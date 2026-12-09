@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Autorenew
@@ -426,8 +427,8 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Vermögen")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            WealthCard("Vermögenswerte", w.assets, Color(0xFF15803D), masked, w.currency, Modifier.weight(1f))
-            WealthCard("Verbindlichkeiten", w.liabilities, Color(0xFFB91C1C), masked, w.currency, Modifier.weight(1f))
+            WealthCard("Vermögenswerte", w.assets, GiroColors.Assets, masked, w.currency, Modifier.weight(1f))
+            WealthCard("Verbindlichkeiten", w.liabilities, GiroColors.Liabilities, masked, w.currency, Modifier.weight(1f))
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -436,12 +437,12 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
             }
         }
         CompositionBar("Zusammensetzung Vermögen", w.assets, masked, listOf(
-            Triple("Konten", w.cash, Color(0xFF1976D2)),
-            Triple("Depot", w.depot, Color(0xFF7B1FA2)),
-            Triple("Sachwerte", w.tangibles, Color(0xFFF9A825)),
+            Triple("Konten", w.cash, GiroColors.WealthCash),
+            Triple("Depot", w.depot, GiroColors.WealthDepot),
+            Triple("Sachwerte", w.tangibles, GiroColors.WealthTangible),
         ), w.currency)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
-            Triple("Kredite", w.loans, Color(0xFFB91C1C)),
+            Triple("Kredite", w.loans, GiroColors.Liabilities),
             Triple("Kreditkarten", w.creditCards, Color(0xFFEF6C00)),
         ), w.currency)
         // Silently dropping money in another currency would look like a complete total.
