@@ -7739,7 +7739,7 @@ fn login_edit_keeps_one_connection_after_sync() {
     let dir = temp_dir("login-edit");
     let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
     let (connection, account, _, _) = bank_fixture(&a);
-    both_ways(&a, &b);
+    merge(&b, &a);
     let account_identity = account_key(&a.db().unwrap(), account).unwrap();
     let peer = n(
         &b,
