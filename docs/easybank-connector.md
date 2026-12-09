@@ -106,8 +106,9 @@ An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y�
   (`OTPRequired: true` → `SendOTP` → erneut mit `TwoFactorAuthentication.Password = <mTAN>`).
   Zeitraum wie bei allen Banken: erster Abruf `sync.days_back` (Standard „max“, hier 730 Tage,
   `connectors/history.rs`), danach ab der neuesten Buchung − 10 Tage; Obergrenze 730 Tage (Portal). Bei `OTPRequired` fällt der Connector
-  auf 89 Tage zurück, ebenso wenn die Liste nach 60 Seiten (3000 Umsätze) noch `HasMore` meldet; endet auch die
-  89-Tage-Liste nicht, entfällt das Konto mit einer Warnung (`HasMore`).
+  auf 89 Tage zurück. Meldet die Liste nach 60 Seiten (3000 Umsätze) noch `HasMore`, gilt das nur im vollständigen Abruf
+  (`full_fetch`, auch der erste Abruf eines neuen Logins); in einem gewöhnlichen Abruf würden die Umsätze dazwischen nie mehr
+  geholt. Dort, oder wenn auch die 89-Tage-Liste nicht endet, entfällt das Konto mit einer eigenen Warnung (Seitengrenze).
 
 ### Felder je Buchung → `RemoteTransaction`
 

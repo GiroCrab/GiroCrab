@@ -242,8 +242,7 @@ fn transaction(account_ref: &str, t: &Value) -> Result<RemoteTransaction, Field>
 
 /// Maps collected cards: `{ "version": 1, "cards": [ { "account": {…},
 /// "transactions": [ … ], "holds_incomplete": bool } ] }` (field names as the
-/// portal returns them; `holds_incomplete` is set by `fetch`, and `unreadable`
-/// names the field when `fetch` could not list the bookings).
+/// portal returns them; `holds_incomplete` and `endless` are set by `card_entry`).
 pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let v: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if v["version"].as_u64() != Some(1) {
@@ -260,12 +259,13 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
             }
             continue;
         }
+        if card["endless"].as_bool() == Some(true) {
+            out.warnings.push(crate::i18n::trf(
+                "easybank: Die Umsatzliste eines Kontos vom Typ „{0}“ endet nach 60 Seiten (3000 Umsätze) nicht; das Konto wurde nicht übernommen.",
+                &[&account_type(&card["account"])],
+            ));
         // One account the portal answers for in another form must not cost the others (#2852).
-        let read = match card["unreadable"].as_str() {
-            Some(field) => Err(field),
-            None => add_card(&mut out, card),
-        };
-        if let Err(field) = read {
+        } else if let Err(field) = add_card(&mut out, card) {
             out.warnings.push(crate::i18n::trf(
                 "easybank: Ein Konto vom Typ „{0}“ wurde nicht übernommen, weil die Portalantwort unvollständig oder ungültig ist (Feld {1}).",
                 &[&account_type(&card["account"]), &field],
@@ -633,12 +633,38 @@ impl EasybankConnector {
 const MAX_BOOKING_PAGES: u32 = 60;
 
 /// A card's booking list for one period.
-enum Listing {
+pub(super) enum Listing {
     Complete(Vec<Value>),
     /// The portal wants an SMS-TAN for this period.
     NeedsTan,
     /// Still `HasMore` after `MAX_BOOKING_PAGES` pages.
     Endless,
+}
+
+/// Whether a card's list for the period since its newest booking is asked again for the window
+/// without TAN: when the portal wants a TAN, and for a list that does not end only in the login's
+/// full fetch. In an ordinary sync the bookings between would be skipped for good
+/// (`ConnectContext::full_fetch`), so the card is left out instead (#2852).
+pub(super) fn retry_without_tan(first: &Listing, full_fetch: bool) -> bool {
+    match first {
+        Listing::NeedsTan => true,
+        Listing::Endless => full_fetch,
+        Listing::Complete(_) => false,
+    }
+}
+
+/// A card as `snapshot` reads it.
+pub(super) fn card_entry(account: &Value, listing: Listing) -> Value {
+    match listing {
+        Listing::Complete(transactions) => {
+            json!({ "account": account, "transactions": transactions })
+        }
+        // still a TAN: the card stays, its stored holds too (#2640)
+        Listing::NeedsTan => {
+            json!({ "account": account, "transactions": [], "holds_incomplete": true })
+        }
+        Listing::Endless => json!({ "account": account, "endless": true }),
+    }
 }
 
 /// 12 statements per page; 10 pages cover the portal's whole archive.
@@ -774,20 +800,11 @@ impl BankConnector for EasybankConnector {
             // At least the window without OTP: the list must hold every open
             // hold, `hold_prefix` removes the stored ones it lacks (#2640).
             let days = days_since(ctx.since_for(&external)).max(NO_TAN_DAYS);
-            let listing = match self.bookings(account, days).await? {
-                // a TAN or more than fits the pages: the window without TAN
-                Listing::NeedsTan | Listing::Endless => self.bookings(account, NO_TAN_DAYS).await?,
-                complete => complete,
-            };
-            cards.push(match listing {
-                Listing::Complete(transactions) => {
-                    json!({ "account": account, "transactions": transactions })
-                }
-                Listing::NeedsTan => {
-                    json!({ "account": account, "transactions": [], "holds_incomplete": true })
-                }
-                Listing::Endless => json!({ "account": account, "unreadable": "HasMore" }),
-            });
+            let mut listing = self.bookings(account, days).await?;
+            if retry_without_tan(&listing, ctx.full_fetch) {
+                listing = self.bookings(account, NO_TAN_DAYS).await?;
+            }
+            cards.push(card_entry(account, listing));
         }
         let mut out = snapshot(&json!({ "version": 1, "cards": cards }).to_string())?;
         let due = ctx.documents.due_statements();
@@ -1244,11 +1261,15 @@ mod tests {
         assert!(w.contains("Card") && w.contains("TransactionNature"), "{w}");
         assert!(!w.contains("9876543210"), "{w}");
         // a booking list the portal does not end is left out the same way
-        f["cards"][1] =
-            json!({"account": f["cards"][1]["account"].clone(), "unreadable": "HasMore"});
+        f["cards"][1] = json!({"account": f["cards"][1]["account"].clone(), "endless": true});
         let r = snapshot(&f.to_string()).unwrap();
         assert_eq!(r.accounts.len(), 1);
-        assert!(r.warnings[0].contains("HasMore"), "{:?}", r.warnings);
+        assert!(r.warnings[0].contains("3000"), "{:?}", r.warnings);
+        assert!(
+            !r.warnings[0].contains("TransactionNature"),
+            "{:?}",
+            r.warnings
+        );
     }
 
     /// #2852: an installment loan listed with the cards is left out with a hint; it neither
