@@ -411,7 +411,9 @@ class AppViewModel(
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+            // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
+            // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
+            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
         }
     }
 
@@ -2007,16 +2009,27 @@ class AppViewModel(
             _state.update { it.copy(error = "Die FinTS-Registrierung braucht einen offenen Tresor.") }
             return
         }
-        viewModelScope.launch {
+        // Unter lastWrite: die Tests warten darauf wie auf jeden anderen Schreibzugriff, und ein
+        // laufender Abruf/Schreibzugriff bleibt über `activeSync`/`saving` sichtbar.
+        lastWrite = viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     vault.setSetting("fints.product_id", value)
                     vault.setFintsProductIdMode("own")
                 }
+                // iOS `OwnProductIDField`: das getippte Feld wird geleert — die Nummer wird nie
+                // im Klartext angezeigt, auch nicht nach dem Speichern.
+                if (ownVault === vault) {
+                    _state.update { it.copy(fintsProductId = "") }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(error = errorText("FinTS-Registrierung speichern", e)) }
+                // Nur in den Tresor schreiben, für den der Lauf lief: ein dazwischen adoptierter
+                // Tresor erbt den Fehler nicht (gleiches Muster wie `runWrite`).
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("FinTS-Registrierung speichern", e)) }
+                }
             }
         }
     }

@@ -339,6 +339,33 @@ class AppViewModelWriteTest {
         assertEquals("leerer Eintrag: kein Schreibzugriff", emptyList<String>(), vault.calls)
     }
 
+    /** Nach dem Sperren bleibt die Build-Eigenschaft bestehen: Einstellungen zeigen keine falsche Warnung. */
+    @Test
+    fun theBuildAvailabilitySurvivesALock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val before = vm.state.value.fintsBuiltinAvailable
+
+        vm.lock(); await(vm)
+
+        assertEquals("gesperrt: der Status bleibt", before, vm.state.value.fintsBuiltinAvailable)
+    }
+
+    /** Nach dem Speichern ist der getippte Entwurf weg — die Nummer wird nie im Klartext angezeigt. */
+    @Test
+    fun aCommittedRegistrationLeavesTheDraft() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId("12AB-3")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals("der Entwurf ist nach dem Speichern geleert", "", vm.state.value.fintsProductId)
+    }
+
     @Test
     fun theRoleChoicesComeFromTheCoreUnchanged() {
         val vm = AppViewModel()
