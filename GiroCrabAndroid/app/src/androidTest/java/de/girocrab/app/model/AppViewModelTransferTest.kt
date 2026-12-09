@@ -468,6 +468,14 @@ class AppViewModelTransferTest {
         override val accountCount: Int get() = 1
         override val accountNames: List<String> get() = listOf("Girokonto")
         override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
+
+        override fun setSetting(key: String, value: String) {
+            throw UnsupportedOperationException("setSetting not wired in this test")
+        }
+
+        override fun setFintsProductIdMode(mode: String) {
+            throw UnsupportedOperationException("setFintsProductIdMode not wired in this test")
+        }
         override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
             unused("createOfflineAccount")
