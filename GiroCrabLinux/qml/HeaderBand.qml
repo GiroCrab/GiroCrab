@@ -76,8 +76,8 @@ QtObject {
         return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
     }
     function hexString(c) {
-        const byte = v => { const s = Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).toUpperCase(); return s.length < 2 ? "0" + s : s }
-        return "#" + byte(c[0]) + byte(c[1]) + byte(c[2])
+        const digits = v => { const s = Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).toUpperCase(); return s.length < 2 ? "0" + s : s }
+        return "#" + digits(c[0]) + digits(c[1]) + digits(c[2])
     }
     function hsl(c) {
         const r = c[0], g = c[1], b = c[2]
