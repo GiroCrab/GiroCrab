@@ -4393,6 +4393,7 @@ QtObject {
     }
     /// `done(null)` = could not be read – not the same as "not split".
     function splitEditorData(booking, done) {
+        if (!booking) { done(null); return }   // not known (any more)
         coreAsync("split_editor_data", { transaction_id: booking.id }, done, () => done(null))
     }
     /// Error text, or "" on success. Through `run()`, so the held bookings show the new parts;

@@ -1027,7 +1027,7 @@ Rectangle {
                 ? (["refund", "both"].includes(b.refund_marker) ? qsTr("Ursprüngliche Buchungen bearbeiten …") : qsTr("Ursprüngliche Buchung zuordnen …"))
                 : (b && ["original", "both"].includes(b.refund_marker) ? qsTr("Erstattungen bearbeiten …") : qsTr("Erstattung zuordnen …"))
             icon.name: SF.icon("arrow.uturn.backward")
-            onTriggered: AppModel.refundBookingID = b.id
+            onTriggered: AppModel.refundBookingID = b ? b.id : null
         }
         // LoanAssignMenu(hidesWhenUnavailable: true): left out for loan bookings and unlinked inflows
         Instantiator {

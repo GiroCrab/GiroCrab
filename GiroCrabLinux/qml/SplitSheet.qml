@@ -67,9 +67,14 @@ Sheet {
     }
     function part(categoryID, amount, note, uuid) { return { uid: nextUid++, uuid: uuid || null, categoryID: categoryID, amount: amount, note: note } }
 
-    onAboutToShow: {
+    onAboutToShow: load()
+    /// Reads the stored split and the booking's amount. Also run while the sheet is open when
+    /// the booking's amount changed (a sync): typed parts would not add up any more.
+    function load() {
         ready = false; error = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
         const b = booking
+        // not known (any more): nothing to read; `canWrite` keeps the sheet from saving
+        if (!b) return
         AppModel.splitEditorData(b, data => {
             if (AppModel.splitBookingID !== b.id) return
             if (data === null) {
@@ -95,6 +100,10 @@ Sheet {
             }
         })
     }
+    function followBooking() {
+        if (ready && booking && String(booking.amount_cents) !== bookingCents) load()
+    }
+    onBookingChanged: followBooking()
     /// Nothing is saved for a booking that is gone or not known (any more).
     readonly property bool canWrite: booking !== null && !gone
     function save() {
@@ -256,7 +265,7 @@ Sheet {
             text: qsTr("Der Rest in der ersten Zeile ist negativ und bucht die anderen Teile gegen. Ist das nicht gewollt, bitte die Beträge prüfen.")
             font.pixelSize: Theme.callout + 1; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true
         }
-        Text { visible: sheet.gone; text: qsTr("Die Buchung ist nicht mehr vorhanden."); font.pixelSize: Theme.callout + 1; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        Text { visible: sheet.gone || sheet.booking === null; text: qsTr("Die Buchung ist nicht mehr vorhanden."); font.pixelSize: Theme.callout + 1; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         Text { visible: sheet.error !== ""; text: sheet.error; font.pixelSize: Theme.callout + 1; color: Theme.negative; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         RowLayout {
             Layout.fillWidth: true
