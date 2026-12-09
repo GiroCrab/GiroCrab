@@ -1537,7 +1537,6 @@ fn adopting_wallets_sharing_an_iban_follows_the_currency() {
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
     v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
-        .map_err(|e| format!("IMPORT ERROR: {e}"))
         .unwrap();
     let conn_id = v.list_bank_connections().unwrap()[0].id;
     let db = v.db().unwrap();
@@ -2664,33 +2663,6 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
     // archived, then deleted: as the last account, the connection goes too
     v.set_account_archived(card.id, true).unwrap();
     v.delete_account(card.id).unwrap();
-    println!(
-        "connections after delete: {:?}",
-        v.list_bank_connections().unwrap()
-    );
-    {
-        let db = v.db().unwrap();
-        let mut st = db
-            .prepare(
-                "SELECT id, connection_id, external_ref, deleted_ms, archived_unix FROM accounts",
-            )
-            .unwrap();
-        let rows: Vec<String> = st
-            .query_map([], |r| {
-                Ok(format!(
-                    "id={} conn={:?} ref={} deleted={:?} archived={:?}",
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                    r.get::<_, Option<i64>>(4)?
-                ))
-            })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        println!("accounts after delete: {rows:?}");
-    }
 
     // the import again: the soft-deleted account (its bookings with their tags)
     // comes back
