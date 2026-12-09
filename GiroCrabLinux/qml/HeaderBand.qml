@@ -16,10 +16,8 @@ QtObject {
         property string headerBandColor: ""
     }
     /// `--header-band <#RRGGBB>` (demo and screenshots) wins over the setting; "" = the style's band.
-    readonly property string hex: {
-        const flag = AppModel.launchValue("--header-band")
-        return normalized(flag !== "" ? flag : store.headerBandColor)
-    }
+    readonly property string hex: resolve(AppModel.launchValue("--header-band"), store.headerBandColor)
+    function resolve(flag, stored) { return normalized(flag !== "" ? flag : stored) }
     /// `#RRGGBB` in capitals, "" for anything else
     function normalized(h) {
         const t = String(h || "").trim().toUpperCase()
@@ -38,7 +36,8 @@ QtObject {
     function fill(h, appDark) {
         return h === "" ? bandFill(Theme.shade("headerBand", appDark), appDark) : bandFill(h, isDark(h, false))
     }
-    readonly property color color: fill(hex, Theme.dark)
+    readonly property string fillHex: fill(hex, Theme.dark)
+    readonly property color color: fillHex
 
     // MARK: text on the band – BandText: the theme's increased-contrast shades (`ReadableColor.bandTexts`)
     readonly property var texts: ({ text: ["#000000", "#FFFFFF"], secondary: ["#1E293B", "#E2E8F0"],
@@ -50,12 +49,13 @@ QtObject {
     readonly property color inflow: texts.inflow[dark ? 1 : 0]
     readonly property color outflow: text
     // the other colours in the band's tone
-    readonly property color accent: Theme.shade("accent", dark)
+    // accent, loan grey and red carry text too: moved like the band, just enough to reach 4.5:1 on it
+    readonly property color accent: readable(Theme.shade("accent", dark), fillHex, dark)
     readonly property color border: Theme.shade("border", dark)
     readonly property color card: Theme.shade("card", dark)
-    readonly property color negative: Theme.shade("negative", dark)
+    readonly property color negative: readable(Theme.shade("negative", dark), fillHex, dark)
     readonly property color warning: Theme.shade("warning", dark)
-    readonly property color loan: Theme.shade("loan", dark)
+    readonly property color loan: readable(Theme.shade("loan", dark), fillHex, dark)
     readonly property color invest: Theme.shade("invest", dark)
     readonly property color neutralTile: Theme.shade("neutralTile", dark)
     /// `onHeaderBand`: on a dark band the balance chart is white
@@ -102,6 +102,19 @@ QtObject {
             return p
         }
         return [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)]
+    }
+    /// `fg` with its lightness moved away from `bg` (lighter on a dark band, darker on a light one,
+    /// hue and saturation kept) until it reaches `minContrast`; unchanged when it already does.
+    function readable(fg, bg, darkBand, minContrast) {
+        const min = minContrast || 4.5
+        const c0 = hsl(rgb(fg))
+        let l = c0[2]
+        let out = hexString(rgb(fg))
+        while (contrast(out, bg) < min && l > 0 && l < 1) {
+            l = darkBand ? Math.min(1, l + 0.01) : Math.max(0, l - 0.01)
+            out = hexString(rgbFromHSL(c0[0], c0[1], l))
+        }
+        return out
     }
     /// ReadableColor.bandFill: lightness moved (darker under light text, lighter under dark text,
     /// hue and saturation kept) until every band text colour reaches `minContrast`.

@@ -182,6 +182,7 @@ Card {
             Layout.fillWidth: true
             account: card.account
             compact: true
+            onBand: true
         }
         HoldingsCard {
             visible: card.isDepot && !card.isTangible

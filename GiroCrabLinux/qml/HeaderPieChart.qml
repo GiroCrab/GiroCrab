@@ -124,7 +124,7 @@ Item {
     Text {
         visible: pie.total <= 0 && (pie.isCategory || pie.expensesShown)
         anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-        text: pie.emptyText; font.pixelSize: Theme.caption; color: Theme.secondary
+        text: pie.emptyText; font.pixelSize: Theme.caption; color: HeaderBand.secondary
     }
     RowLayout {
         visible: pie.total > 0
@@ -192,7 +192,7 @@ Item {
                                 id: row
                                 spacing: 5
                                 Rectangle { width: 7; height: 7; radius: 3.5; color: entry.modelData.color }
-                                Text { text: entry.modelData.label; font.pixelSize: Theme.caption2; color: Theme.text
+                                Text { text: entry.modelData.label; font.pixelSize: Theme.caption2; color: HeaderBand.text
                                        elide: Text.ElideRight
                                        Layout.preferredWidth: Math.ceil(Math.min(implicitWidth, 200 * Theme.textScale - 12 - share.implicitWidth))
                                        Sensitive { labels: true } }
@@ -200,7 +200,7 @@ Item {
                                 Text { id: share; text: BalanceChartPrefs.pieValueMode === "amount" ? Fmt.money(entry.modelData.cents)
                                                                                                     : pie.percent(entry.modelData.cents / pie.total)
                                        font.pixelSize: Theme.caption2
-                                       font.features: { "tnum": 1 }; color: Theme.secondary
+                                       font.features: { "tnum": 1 }; color: HeaderBand.secondary
                                        Sensitive { amounts: true } }
                             }
                             opacity: pie.hovered === "" || pie.hovered === entry.modelData.id ? 1 : 0.5

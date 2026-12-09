@@ -14,6 +14,10 @@ ToolButton {
     property color tint: enabled ? ink.secondary : Theme.withAlpha(ink.secondary, 0.4)
     /// Label colour (role: .destructive → Theme.negative).
     property color textColor: ink.text
+    // on the band: hover and press in the band's tone, not the style's light button face
+    Component { id: bandFace
+        Rectangle { radius: 5; color: b.down ? Theme.withAlpha(b.ink.text, 0.18) : b.hovered || b.visualFocus ? Theme.withAlpha(b.ink.text, 0.1) : "transparent" } }
+    Component.onCompleted: if (onBand) background = bandFace.createObject(b)
     implicitWidth: Math.max(28, content.implicitWidth + 12)
     implicitHeight: 26
     contentItem: Item {
