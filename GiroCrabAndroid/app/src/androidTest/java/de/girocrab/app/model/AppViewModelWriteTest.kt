@@ -415,6 +415,26 @@ class AppViewModelWriteTest {
     }
 
     /**
+     * iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
+     * `addConnectionStored` → `requestSync`): die Oberfläche fragt dann frisch nach der PIN.
+     * Android durfte den Zugang nicht still stehen lassen — „hinzugefügt, aber nichts passiert".
+     */
+    @Test
+    fun afterAddingABankTheFirstSyncIsAskedFor() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "demo")
+        await(vm)
+
+        val askedFor = vm.state.value.syncPinFor
+        assertNotNull("nach dem Anlegen wartet die PIN-Abfrage", askedFor)
+        assertEquals("Testbank", askedFor!!.displayName)
+        assertNull(vm.state.value.error)
+    }
+
+    /**
      * Zwei FinTS-Banken mit demselben Login würden im Kern zu einem Zugang verschmelzen
      * (`add_bank_connection` unterscheidet nur am Anmeldenamen). Die App lehnt das sichtbar ab,
      * statt den ersten Zugang still umzubenennen.

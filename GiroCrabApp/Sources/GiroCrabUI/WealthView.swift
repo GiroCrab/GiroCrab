@@ -47,6 +47,12 @@ struct WealthSummary: Equatable {
         }
     }
 
+    /// The depots the history coverage can show: every active securities depot, in any currency
+    /// (the foreign-currency note above only keeps their amounts out of the totals).
+    static func coverageDepotIds(_ accounts: [Account], tangibleIds: Set<Int64> = []) -> [Int64] {
+        accounts.filter { $0.kind == .brokerage && $0.archivedUnix == nil && !tangibleIds.contains($0.id) }.map(\.id)
+    }
+
     func accounts(_ b: WealthBucket) -> [Account] { buckets[b] ?? [] }
     func cents(_ b: WealthBucket) -> Int64 { accounts(b).reduce(0) { $0 + $1.balanceCents } }
 
@@ -288,11 +294,15 @@ struct WealthView: View {
     @State private var history: [DailyBalance] = []
     /// Value history of the depots shown in the securities tab (`Vault.depotValueHistory`).
     @State private var depotHistory: [DepotValuePoint] = []
+    @State private var coverageShown = false
 
     @State private var ownerFilter = WealthOwnerFilter.all
     /// Every counted account: what is loaded, and what the owner choices are built from.
     private var allSummary: WealthSummary {
         WealthSummary(accounts: model.allAccounts, tangibleIds: Set(model.allAccounts.map(\.id).filter { model.isTangible($0) }))
+    }
+    private var coverageDepotIds: [Int64] {
+        WealthSummary.coverageDepotIds(model.allAccounts, tangibleIds: Set(model.allAccounts.map(\.id).filter { model.isTangible($0) }))
     }
     private var ownerOptions: [WealthOwnerFilter] {
         WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) })
@@ -437,11 +447,15 @@ struct WealthView: View {
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
         .task(id: positionsKey(allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(allSummary.depots, tangibles: allSummary.tangibles) }
+        #if os(macOS)
+        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: coverageDepotIds).environment(model) }
+        #endif
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
         .task(id: historyKey(s)) { await loadHistory(s.cash.map(\.id)) }
         .task(id: depotHistoryKey(s)) { await loadDepotHistory(s.depots.map(\.id)) }
         .onAppear {
             // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
+            if model.options.demoSheetName == "datenlage-vermoegen" { coverageShown = true } // (developer) coverage of all depots
             if let wanted = model.options.demoFilter, wanted.hasPrefix("wealth:") { classFilter = String(wanted.dropFirst(7)) }
         }
         .onChange(of: scope) { classFilter = "all" }
@@ -590,7 +604,19 @@ struct WealthView: View {
         // title (and the period of the securities tab) stay on the left on every width
         let heading = VStack(alignment: .leading, spacing: 6) {
             if scope != .all { Text(scope.title).appFont(.title3, weight: .semibold).foregroundStyle(Theme.text) }
-            if scope == .securities { PeriodMenuButton(forDepot: true).appFont(.caption).foregroundStyle(Theme.secondary) }
+            if scope == .securities {
+                HStack(spacing: 12) {
+                    PeriodMenuButton(forDepot: true)
+                    #if os(macOS)
+                    if !coverageDepotIds.isEmpty { Button { coverageShown = true } label: {
+                        Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind") }
+                    #endif
+                }
+                .appFont(.caption).foregroundStyle(Theme.secondary)
+            }
         }
         return VStack(alignment: .leading, spacing: 14) {
             ViewThatFits(in: .horizontal) {
@@ -770,7 +796,8 @@ struct WealthView: View {
                     Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                 }
                 Divider()
-                ForEach(accounts.sorted { abs($0.balanceCents) > abs($1.balanceCents) }, id: \.id) { a in
+                VStack(spacing: 0) {
+                ForEach(Array(accounts.sorted { abs($0.balanceCents) > abs($1.balanceCents) }.enumerated()), id: \.element.id) { i, a in
                     Button { model.interactiveSidebarSelection = .account(a.id) } label: {
                         HStack {
                             Image(systemName: a.sfSymbol).foregroundStyle(tint).frame(width: 20)
@@ -790,9 +817,13 @@ struct WealthView: View {
                             Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
                                 .foregroundStyle(Theme.tertiary)
                         }
+                        .padding(.vertical, 5).padding(.horizontal, 6)
+                        // alternating row tints of the colour style, like the booking list
+                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                }
                 }
             }
             .card(padding: 18)

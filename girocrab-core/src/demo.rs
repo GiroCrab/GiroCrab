@@ -2812,7 +2812,7 @@ impl Vault {
         //   of one position sold 60 days ago.
         // - Einzeltitel-Depot: connected only 120 days ago, so the sum of the depots is partial
         //   before that ("2 von 3 Depots") and the line breaks where it joins.
-        // - Krypto-Depot: gaps of one to three days (the last value carries on), and an older
+        // - Krypto-Depot: a few gaps of one to seven days (the last value carries on), and an older
         //   stretch from an import; the fetched values win where both exist.
         {
             use crate::depot_values::observations::{
@@ -2861,11 +2861,13 @@ impl Vault {
                 for ago in (0..=365_i64).rev() {
                     match key {
                         "demo-einzeltitel" if ago > 120 => continue,
-                        // gaps: 2 days out of every 9, plus a single day now and then
+                        // a few gaps: prices are only recorded when the user refreshes them
+                        // (three days, one day, two days, a week in the imported stretch)
                         "demo-krypto"
-                            if ago > 0
-                                && ago < 365
-                                && (ago % 9 == 4 || ago % 9 == 5 || ago % 31 == 7) =>
+                            if (41..=43).contains(&ago)
+                                || ago == 96
+                                || (150..=151).contains(&ago)
+                                || (261..=267).contains(&ago) =>
                         {
                             continue;
                         }
@@ -2880,6 +2882,13 @@ impl Vault {
                     if key != "demo-krypto" {
                         // the positions move with the depot, each a little on its own
                         for (k, (isin, name, cents)) in positions.iter().enumerate() {
+                            // coverage view: one position of the Welt-Depot is not reported for
+                            // three weeks, the last holding of the Einzeltitel-Depot never
+                            if (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
+                                || (key == "demo-einzeltitel" && k + 1 == positions.len())
+                            {
+                                continue;
+                            }
                             let wobble = 1.0
                                 + 0.015 * ((ago as f64 * 0.4 + k as f64).sin() - (k as f64).sin());
                             let v = (*cents as f64 * levels[ago as usize] * wobble).round() as i64;
@@ -2900,6 +2909,19 @@ impl Vault {
                             day(ago),
                             v,
                         ));
+                    }
+                }
+                if key == "demo-depot" {
+                    // a position in USD, imported and no longer held, and the USD total of the
+                    // same import (kept apart from the EUR depot total)
+                    for ago in (300..=330_i64).rev() {
+                        let usd = |kind, position: &str, name: &str, cents: i64| ObservedValue {
+                            currency: "USD".into(),
+                            ..value(kind, position, name, day(ago), cents)
+                        };
+                        let n = (120_000.0 * levels[ago as usize]).round() as i64;
+                        imported.push(usd(KIND_POSITION, "US0378331005", "Apple Inc.", n));
+                        imported.push(usd(KIND_TOTAL, "", "", n));
                     }
                 }
                 if key == "demo-krypto" {
@@ -3622,6 +3644,33 @@ mod tests {
             "gaps in the fetched stretch: {fetched}"
         );
         assert!(imported > 100, "an imported stretch exists: {imported}");
+    }
+
+    #[test]
+    fn demo_depots_show_every_case_of_the_coverage_view() {
+        let dir = crate::test_support::TempDir::new("demo-coverage");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        v.seed_demo_data().unwrap();
+        let all = v.depot_history_coverage(vec![]).unwrap();
+        let by = |n: &str| all.iter().find(|c| c.name == n).unwrap();
+        let (welt, einzel, krypto) = (
+            by("Welt-Depot ETF"),
+            by("Einzeltitel-Depot"),
+            by("Krypto-Depot"),
+        );
+        assert!(welt.gaps.is_empty() && !welt.stale);
+        assert_eq!(welt.foreign_currencies, vec!["USD".to_string()]);
+        assert!(welt.positions.iter().any(|p| p.foreign_currency && !p.held));
+        assert!(welt.positions.iter().any(|p| p.sold));
+        assert!(welt.positions.iter().any(|p| p.held && !p.gaps.is_empty()));
+        assert_eq!(einzel.held_without_history.len(), 1);
+        assert!(krypto.crypto && !krypto.gaps.is_empty());
+        let (f, i) = (&krypto.sources[0], &krypto.sources[1]);
+        assert!(f.overlap_days > 0 && f.overlap_days == i.overlap_days);
     }
 
     #[test]

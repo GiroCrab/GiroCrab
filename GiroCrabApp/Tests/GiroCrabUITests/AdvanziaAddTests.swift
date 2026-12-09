@@ -56,6 +56,14 @@ final class AdvanziaAddTests: XCTestCase {
         let connections = try await pin.run { try $0.listBankConnections() }
         XCTAssertEqual(connections.filter { $0.connector == .advanzia && $0.loginName == "demo" }.count, 1)
     }
+    func testTagesgeldPortalIsStoredBeforeTheFirstFetch() async throws {
+        let state = draft(); state.portal = .tagesgeld
+        let saved = await state.save(pin: pin, model: model)
+        let connection = try XCTUnwrap(saved)
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        XCTAssertEqual(profile.portal, "tagesgeld")
+        XCTAssertNil(model.advanziaWorkflow)
+    }
     func testIncompleteInputDoesNotAddAConnection() async throws {
         let state = AdvanziaAddState(keychain: fake.client)
         state.login = "demo"
