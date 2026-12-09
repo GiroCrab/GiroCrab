@@ -60,12 +60,28 @@ fn set_active_vault(v: Option<Arc<Vault>>) {
 /// Whether `identity` (from `pin_refund_target`) still names `v`: every activation of a vault
 /// ends the token (`set_active_vault`), so a request issued before a lock or switch fails.
 pub(crate) fn is_pinned_vault(v: &Vault, identity: &str) -> bool {
-    REFUND_TARGET
-        .lock()
-        .unwrap()
+    names_vault(&REFUND_TARGET.lock().unwrap(), v, identity)
+}
+
+fn names_vault(
+    target: &Option<(String, std::sync::Weak<Vault>)>,
+    v: &Vault,
+    identity: &str,
+) -> bool {
+    target
         .as_ref()
         .and_then(|(token, vault)| (token == identity).then(|| vault.upgrade()).flatten())
         .is_some_and(|target| std::ptr::eq(target.as_ref(), v))
+}
+
+/// Runs `write` only while `identity` names `v`, holding the pin throughout: a restore on another
+/// thread (which ends the pin) waits until the write is done instead of slipping in between.
+fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
+    let target = REFUND_TARGET.lock().unwrap();
+    if !names_vault(&target, v, identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    write()
 }
 
 fn pin_refund_target(v: &Arc<Vault>) -> String {
@@ -327,27 +343,24 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
 /// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
 fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
-    if !is_pinned_vault(v, &identity) {
-        return Err(crate::i18n::tr("Tresor ist gesperrt"));
-    }
-    v.merge_possible_duplicate(
-        arg(a, "bank_booking_id")?,
-        arg(a, "imported_booking_id")?,
-        arg(a, "keep_bank")?,
-    )
-    .map_err(|e| e.to_string())?;
-    ok(())
+    let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
+    let keep_bank: bool = arg(a, "keep_bank")?;
+    with_pinned_vault(v, &identity, || {
+        v.merge_possible_duplicate(bank, imported, keep_bank)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
 }
 
 /// „Kein Doppel“: the pair is no longer offered; bound to its vault like the merge.
 fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
-    if !is_pinned_vault(v, &identity) {
-        return Err(crate::i18n::tr("Tresor ist gesperrt"));
-    }
-    v.dismiss_possible_duplicate(arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?)
-        .map_err(|e| e.to_string())?;
-    ok(())
+    let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
+    with_pinned_vault(v, &identity, || {
+        v.dismiss_possible_duplicate(bank, imported)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
 }
 
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
