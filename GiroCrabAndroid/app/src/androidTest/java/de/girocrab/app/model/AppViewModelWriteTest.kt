@@ -99,6 +99,12 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
+        override fun setSetting(key: String, value: String) =
+            write("setSetting($key, $value)")
+
+        override fun setFintsProductIdMode(mode: String) =
+            write("setFintsProductIdMode($mode)")
+
         override fun restoreBackup(backupPath: String, password: String) {
             if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
             restorePath = backupPath
@@ -300,6 +306,37 @@ class AppViewModelWriteTest {
         await(vm)
 
         assertEquals(listOf("setCategoryRole(7, null)"), vault.calls)
+    }
+
+    /** iOS `OwnProductIDField.commit`: der Eintrag wird gespeichert und auf `own` geschaltet. */
+    @Test
+    fun theOwnFintsRegistrationReachesTheCoreAsSettingAndMode() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId(" 12AB-3 ")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals(
+            listOf("setSetting(fints.product_id, 12AB-3)", "setFintsProductIdMode(own)"),
+            vault.calls,
+        )
+    }
+
+    /** Ein leerer Eintrag ändert nichts — die gespeicherte Nummer wird nie versehentlich gelöscht. */
+    @Test
+    fun anEmptyRegistrationChangesNothing() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId("   ")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals("leerer Eintrag: kein Schreibzugriff", emptyList<String>(), vault.calls)
     }
 
     @Test

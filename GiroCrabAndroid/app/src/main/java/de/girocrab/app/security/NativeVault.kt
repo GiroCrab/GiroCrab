@@ -58,6 +58,12 @@ interface OwnVault : AutoCloseable {
     /** Writes a password-protected copy of this vault — the same format the desktop uses. */
     fun writeBackup(destPath: String, password: String)
 
+    /** Persists an app setting inside the vault (e.g. `fints.product_id`). */
+    fun setSetting(key: String, value: String)
+
+    /** Chooses the FinTS registration the core sends: `builtin`, `own`, or empty = not decided. */
+    fun setFintsProductIdMode(mode: String)
+
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
 
@@ -371,6 +377,14 @@ class NativeVaultOpener {
 
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
+        }
+
+        override fun setSetting(key: String, value: String) {
+            callWith("setSetting", key, value)
+        }
+
+        override fun setFintsProductIdMode(mode: String) {
+            callWith("setFintsProductIdMode", mode)
         }
 
         override fun createOfflineAccount(
