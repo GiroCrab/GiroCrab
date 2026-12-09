@@ -6335,6 +6335,58 @@ fn newer_loan_conditions_win_when_a_twin_is_folded() {
     assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
 }
 
+/// Device B has not folded its twin yet and edits the terms there; the merge into the folded
+/// device A (bank `bank_ms`, if any) puts them on the bank account.
+fn merge_twin_terms(name: &str, b_ms: i64, bank_ms: Option<i64>) -> (Arc<Vault>, Arc<Vault>, i64) {
+    let (a, bank, dir) = fold_loan_twin(name, None, bank_ms);
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &b,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {twin}"),
+    );
+    let conditions = crate::loans::LoanConditions {
+        interest_rate_ppm: Some(20_000),
+        ..Default::default()
+    };
+    b.set_loan_conditions(twin, conditions).unwrap();
+    exec(
+        &b,
+        &format!("UPDATE loan_conditions SET updated_ms = {b_ms}"),
+    );
+    merge(&a, &b);
+    (a, b, bank)
+}
+
+#[test]
+fn loan_conditions_of_an_unfolded_twin_reach_the_bank_account_in_a_merge() {
+    let (v, b, bank) = merge_twin_terms("twin-cond-merge", 7, None);
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+    // no row stays on the invisible twin
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    // merging again changes nothing
+    merge(&v, &b);
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+}
+
+#[test]
+fn a_newer_bank_row_stays_when_an_unfolded_twin_merges() {
+    let (v, _, bank) = merge_twin_terms("twin-cond-merge-older", 5, Some(9));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(40_000)
+    );
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+}
+
 #[test]
 fn newer_cleared_loan_conditions_of_a_twin_clear_the_bank_account() {
     let dir = temp_dir("twin-cond-cleared");
@@ -8040,17 +8092,29 @@ fn v63_login_reuse_during_upgrade_distinguishes_copies_and_separate_creations() 
             "v63-reuse"
         });
         let (pa, pb) = (dir.join("a.db"), dir.join("b.db"));
-        for (path, login, created, edited) in [
-            (&pa, "new", 10, 20),
-            (&pb, "old", if same_creation { 10 } else { 30 }, 0),
-        ] {
+        for (path, created) in [(&pa, 10), (&pb, if same_creation { 10 } else { 30 })] {
             std::fs::copy(&fixture, path).unwrap();
             let db = Connection::open(path).unwrap();
             Vault::apply_key(&db, &key).unwrap();
-            db.execute("INSERT INTO bank_connections(connector, display_name, login_name, sync_key, created_ms, login_ms)
-                VALUES ('comdirect', 'Fixture', ?1, 'comdirect|old|', ?2, ?3)", params![login, created, edited]).unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name, created_ms)
+                 VALUES ('comdirect', 'Fixture', 'old', ?1)",
+                [created],
+            )
+            .unwrap();
         }
         let a = Vault::open(pa.to_string_lossy().into(), key.clone()).unwrap();
+        let id = a
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM bank_connections WHERE display_name = 'Fixture'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        a.update_bank_connection(id, "Fixture".into(), "new".into())
+            .unwrap();
         a.merge_other_vault(pb.to_string_lossy().into(), key.clone())
             .unwrap();
         let b = Vault::open(pb.to_string_lossy().into(), key.clone()).unwrap();

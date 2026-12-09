@@ -5,6 +5,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -18,6 +20,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** 1:1 port of `Theme` in GiroCrabApp/Sources/GiroCrabUI/Formatting.swift (+ AccentColor asset). */
@@ -48,6 +51,12 @@ object GiroColors {
     val InflowBadgeDark = Color(0xFF064E3B)
     val OutflowBadge = Color(0xFFFEF2F2)
     val OutflowBadgeDark = Color(0xFF5B1B1B)
+    // Wealth overview (AccountsAndWealthScreen): asset / category palette.
+    val Assets = Color(0xFF15803D)
+    val Liabilities = Color(0xFFB91C1C)
+    val WealthCash = Color(0xFF1976D2)
+    val WealthDepot = Color(0xFF7B1FA2)
+    val WealthTangible = Color(0xFFF9A825)
     /** Chart bar opacity (CategorySumChart / BalanceHeaderView: `.opacity(0.85)`, corner radius 1.5). */
     const val BarAlpha = 0.85f
     /** `Theme.selection` on iOS: accent.opacity(0.15); demo-banner stroke accent.opacity(0.18). */
@@ -125,6 +134,15 @@ private val DarkScheme = darkColorScheme(
     error = GiroColors.NegativeDark,
 )
 
+/** MD3 shape tokens (MaterialTheme.shapes): the app rounds at 8/12/16/20dp. */
+val GiroShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp),
+)
+
 /** Tabular (fixed-width) digits so amounts align in columns, like `monospacedDigit()` on iOS. */
 fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
 
@@ -170,6 +188,6 @@ fun GiroCrabTheme(
         GiroExtraColors(GiroColors.Inflow, GiroColors.Negative, scheme.surface, scheme.outline)
     }
     CompositionLocalProvider(LocalGiroColors provides extra) {
-        MaterialTheme(colorScheme = scheme, typography = GiroTypography, content = content)
+        MaterialTheme(colorScheme = scheme, typography = GiroTypography, shapes = GiroShapes, content = content)
     }
 }

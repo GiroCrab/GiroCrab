@@ -67,8 +67,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 60 | `accounts.available_credit_cents`: amount the bank reports as still available on a card, device-local (#2626) |
 | 61 | `accounts.iban_ms`: sync stamp of an IBAN the user entered because the bank delivers none (#2607); 0 = from the bank or import |
 | 62 | Last bank-reported balance with retrieval time, date and currency for vault sync (#2602). Imports and derived balances do not create an observation. |
-| 63 | Bank connections keep their creation key across login edits. The latest login edit wins during sync, with the login text breaking ties (#2864). |
-| 64 | A newly added bank connection gets a creation ID. Copies share it. Independently added live connections with the same bank and login retain both IDs when matched. For earlier vaults, the upgrade freezes the stored key and creation stamp as the origin. Identical legacy values cannot distinguish separate creation events (#2864). |
+| 63 | income roles (#931, ADR 0003): the topmost categories without a role of their own and without a user choice that took in more than they paid out, per currency (split parts by their own category), get `role = 'income'` with stamp 0. Sub-categories with a role of their own are not counted and never written. No tables change. |
+| 64 | Bank connections keep their key across login edits. The latest edit wins, with the login text breaking ties. Each new connection gets a creation ID. When independent live connections match by bank and current login, both IDs travel with the connection. For older vaults the upgrade uses the key and creation stamp. Identical legacy values cannot distinguish separate creation events (#2864). |
 | 65+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**

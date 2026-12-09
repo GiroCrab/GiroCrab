@@ -175,7 +175,7 @@ fun AnalyticsScreen(
                     SegmentedButton(
                         selected = months == m,
                         onClick = { months = m },
-                        shape = SegmentedButtonDefaults.itemShape(i, opts.size, RoundedCornerShape(8.dp)),
+                        shape = SegmentedButtonDefaults.itemShape(i, opts.size, MaterialTheme.shapes.small),
                         colors = SegmentedButtonDefaults.colors(
                             activeContainerColor = MaterialTheme.colorScheme.surface,
                             activeContentColor = MaterialTheme.colorScheme.onSurface,
@@ -193,7 +193,7 @@ fun AnalyticsScreen(
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -209,7 +209,7 @@ fun AnalyticsScreen(
             val exp = monthly.sumOf { it.expenseCents }
             Card(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
@@ -246,7 +246,7 @@ fun AnalyticsScreen(
         item {
             Card(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
@@ -293,7 +293,7 @@ fun AnalyticsScreen(
             val expense = monthly.lastOrNull()?.expenseCents ?: 0L
             Card(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
@@ -357,7 +357,7 @@ fun AnalyticsScreen(
         item {
             Card(
                 Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
@@ -429,10 +429,10 @@ private fun LegendDot(color: Color, label: String) {
 @Composable
 private fun ShareBar(fraction: Float, color: Color) {
     val track = MaterialTheme.colorScheme.surfaceVariant
-    Box(Modifier.fillMaxWidth().height(8.dp).background(track, RoundedCornerShape(4.dp))) {
+    Box(Modifier.fillMaxWidth().height(8.dp).background(track, MaterialTheme.shapes.extraSmall)) {
         Box(
             Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(8.dp)
-                .background(color, RoundedCornerShape(4.dp)),
+                .background(color, MaterialTheme.shapes.extraSmall),
         )
     }
 }
