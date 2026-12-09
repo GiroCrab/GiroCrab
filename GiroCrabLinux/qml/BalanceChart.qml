@@ -174,6 +174,7 @@ Item {
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
     Connections { target: Theme; function onDarkChanged() { canvas.requestPaint() } }
+    Connections { target: HeaderBand; function onColorChanged() { canvas.requestPaint() } }
 
     Canvas {
         id: canvas
@@ -187,7 +188,7 @@ Item {
             for (const v of chart.stats.ticks) {
                 ctx.save()
                 const zero = v === 0
-                ctx.strokeStyle = Theme.withAlpha(Theme.tertiary, zero ? 0.7 : 0.45); ctx.lineWidth = zero ? 0.75 : 0.5
+                ctx.strokeStyle = Theme.withAlpha(HeaderBand.tertiary, zero ? 0.7 : 0.45); ctx.lineWidth = zero ? 0.75 : 0.5
                 if (!zero) ctx.setLineDash([2, 3])
                 const y = Math.round(chart.yAt(v)) + 0.5
                 ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(chart.plotWidth, y); ctx.stroke()
@@ -197,7 +198,7 @@ Item {
             // gap already is a turn of the year
             if (!(chart.isBars && chart.unit === "year")) {
                 ctx.save()
-                ctx.strokeStyle = Theme.withAlpha(Theme.tertiary, chart.isBars ? 0.6 : 0.5); ctx.lineWidth = 1
+                ctx.strokeStyle = Theme.withAlpha(HeaderBand.tertiary, chart.isBars ? 0.6 : 0.5); ctx.lineWidth = 1
                 ctx.setLineDash([2, 3])
                 for (let i = 1; i < chart.count; i++) {
                     if (chart.dateAt(i).slice(0, 4) !== chart.dateAt(i - 1).slice(0, 4)) {
@@ -212,7 +213,7 @@ Item {
                 const w = Math.max(1, chart.slot * 0.7)
                 const zero = chart.yAt(0)
                 chart.bars.forEach((b, i) => {
-                    const tint = b.average < 0 ? Theme.outflow : Theme.accent
+                    const tint = b.average < 0 ? (HeaderBand.dark ? HeaderBand.negative : HeaderBand.outflow) : HeaderBand.chart
                     ctx.fillStyle = Theme.withAlpha(tint, chart.active < 0 || chart.active === i ? 0.85 : 0.35)
                     const x = chart.xAt(i) + (chart.slot - w) / 2
                     const y = chart.yAt(b.average)
@@ -236,17 +237,17 @@ Item {
             chart.traceMonotone(ctx, line)
             ctx.lineTo(chart.plotWidth, base); ctx.lineTo(0, base); ctx.closePath()
             const g = ctx.createLinearGradient(0, 0, 0, base)
-            g.addColorStop(0, Theme.withAlpha(Theme.accent, 0.14)); g.addColorStop(1, Theme.withAlpha(Theme.accent, 0.01))
+            g.addColorStop(0, Theme.withAlpha(HeaderBand.chart, 0.14)); g.addColorStop(1, Theme.withAlpha(HeaderBand.chart, 0.01))
             ctx.fillStyle = g; ctx.fill()
             ctx.beginPath()
             chart.traceMonotone(ctx, line)
-            ctx.strokeStyle = Theme.withAlpha(Theme.accent, 0.8); ctx.lineWidth = 1.5; ctx.stroke()
+            ctx.strokeStyle = Theme.withAlpha(HeaderBand.chart, 0.8); ctx.lineWidth = 1.5; ctx.stroke()
             // marker(in:proxy:geo:): the hovered day, else the day at the top of the list
             if (chart.active >= 0 && chart.active < chart.points.length) {
                 const x = chart.xAt(chart.active)
-                ctx.strokeStyle = Theme.withAlpha(Theme.secondary, 0.45); ctx.lineWidth = 1
+                ctx.strokeStyle = Theme.withAlpha(HeaderBand.secondary, 0.45); ctx.lineWidth = 1
                 ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, base); ctx.stroke()
-                ctx.fillStyle = Theme.accent
+                ctx.fillStyle = HeaderBand.chart
                 ctx.beginPath(); ctx.arc(x, chart.yAt(chart.points[chart.active].balance_cents), 3.5, 0, 2 * Math.PI); ctx.fill()
             }
         }
@@ -257,7 +258,7 @@ Item {
         Text {
             required property var modelData
             text: chart.compactEuros(modelData)
-            font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: Theme.tertiary
+            font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: HeaderBand.tertiary
             x: chart.plotWidth + 4
             y: Math.max(0, Math.min(chart.height - chart.axisHeight - height, chart.yAt(modelData) - height / 2))
             Sensitive { amounts: true }
@@ -310,7 +311,7 @@ Item {
         Text {
             required property var modelData
             text: modelData.text
-            font.pixelSize: Theme.caption; color: Theme.tertiary
+            font.pixelSize: Theme.caption; color: HeaderBand.tertiary
             y: chart.height - chart.axisHeight + 2
             x: Math.max(0, Math.min(chart.plotWidth - width, modelData.x - width / 2))
         }

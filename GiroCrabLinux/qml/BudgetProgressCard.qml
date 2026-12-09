@@ -18,23 +18,25 @@ Card {
     readonly property real totalPercent: totalBudget > 0 ? totalSpent / totalBudget * 100 : 0
     /// BudgetTone.color: green < 80 %, yellow 80–100 %, red > 100 %.
     function tone(p) { return p > 100 ? Theme.negative : (p >= 80 ? Theme.warning : Theme.inflow) }
+    /// the amounts on the header band: yellow and red would not read there, the bar shows the status
+    function textTone(p) { return p >= 80 ? HeaderBand.text : HeaderBand.inflow }
     ColumnLayout {
         width: parent.width
         spacing: 8   // ViewLayout.cardSpacing
         RowLayout {
             Layout.fillWidth: true
-            CardChevron { collapsed: card.collapsed; onToggled: card.layout.budgetsCollapsed = !card.collapsed }
-            Text { text: qsTr("Monatsbudgets"); font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
+            CardChevron { onBand: true; collapsed: card.collapsed; onToggled: card.layout.budgetsCollapsed = !card.collapsed }
+            Text { text: qsTr("Monatsbudgets"); font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: HeaderBand.text; Layout.fillWidth: true }
             // folded: all budgets together
             Text {
                 visible: card.collapsed && AppModel.budgets.length > 0
                 text: Fmt.money(card.totalSpent) + " / " + Fmt.money(card.totalBudget)
                 font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
-                color: card.tone(card.totalPercent)
+                color: card.textTone(card.totalPercent)
                 Sensitive { amounts: true }
             }
             BudgetBar { visible: card.collapsed && AppModel.budgets.length > 0; percent: card.totalPercent; Layout.preferredWidth: 60 }
-            IconButton {
+            IconButton { onBand: true
                 visible: !card.collapsed
                 text: qsTr("Budget hinzufügen"); symbol: "plus.circle"; symbolSize: 14
                 display: AbstractButton.TextBesideIcon; flat: true
@@ -48,7 +50,7 @@ Card {
         Text {
             visible: !card.collapsed && AppModel.budgets.length === 0
             text: qsTr("Noch keine Budgets. Legen Sie über das Kontextmenü einer Kategorie ein Monatsbudget fest.")
-            font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
+            font.pixelSize: Theme.caption; color: HeaderBand.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
         }
         Repeater {
             model: card.collapsed ? [] : AppModel.budgets
@@ -71,10 +73,10 @@ Card {
                     AppMenuItem { text: qsTr("Budget bearbeiten …"); icon.name: SF.icon("pencil"); onTriggered: AppModel.budgetCategoryID = modelData.category_id }
                     AppMenuItem { text: qsTr("Budget entfernen"); icon.name: SF.icon("trash"); onTriggered: AppModel.setBudget(null, modelData.category_id) } }
                 RowLayout {
-                    Text { text: modelData.name; font.pixelSize: Theme.callout + 1; color: Theme.text; Layout.fillWidth: true; Sensitive { labels: true } }
-                    Text { text: Fmt.money(modelData.spent_cents) + " / " + Fmt.money(modelData.budget_cents); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: card.tone(modelData.percent); Sensitive { amounts: true } }
+                    Text { text: modelData.name; font.pixelSize: Theme.callout + 1; color: HeaderBand.text; Layout.fillWidth: true; Sensitive { labels: true } }
+                    Text { text: Fmt.money(modelData.spent_cents) + " / " + Fmt.money(modelData.budget_cents); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: card.textTone(modelData.percent); Sensitive { amounts: true } }
                     // shows the row opens the editor (it looked read-only)
-                    SFIcon { symbol: "pencil"; size: Theme.caption; opacity: rowHover.hovered ? 1 : 0 }
+                    SFIcon { symbol: "pencil"; size: Theme.caption; color: HeaderBand.secondary; opacity: rowHover.hovered ? 1 : 0 }
                 }
                 BudgetBar { Layout.fillWidth: true; percent: modelData.percent }
             }
@@ -94,7 +96,7 @@ Card {
         Accessible.role: Accessible.ProgressBar
         Accessible.name: qsTr("Budgetverbrauch")
         Accessible.description: card.spokenValue(percent)
-        implicitHeight: 6; radius: 3; color: Theme.border
+        implicitHeight: 6; radius: 3; color: HeaderBand.border
         Rectangle { height: 6; radius: 3; color: card.tone(parent.percent); width: parent.width * Math.min(Math.max(parent.percent, 0), 100) / 100 }
     }
 }

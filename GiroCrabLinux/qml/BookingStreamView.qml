@@ -298,7 +298,7 @@ Rectangle {
         y: headerColumn.y - headerColumn.Layout.topMargin
         width: parent.width
         height: headerColumn.height + headerColumn.Layout.topMargin + headerColumn.Layout.bottomMargin
-        color: Theme.headerBand
+        color: HeaderBand.color
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
     }
 
@@ -324,10 +324,10 @@ Rectangle {
                 visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
                 Rectangle {
                     implicitWidth: an.implicitWidth + 20; implicitHeight: an.implicitHeight + 8; radius: height / 2
-                    color: stream.showAnalytics ? Theme.withAlpha(Theme.accent, 0.18) : Theme.withAlpha(Theme.secondary, 0.12)
+                    color: stream.showAnalytics ? Theme.withAlpha(HeaderBand.accent, 0.18) : Theme.withAlpha(HeaderBand.secondary, 0.12)
                     RowLayout { id: an; anchors.centerIn: parent; spacing: 4
-                        SFIcon { symbol: "chart.bar.xaxis"; size: 11; color: Theme.text }
-                        Text { text: qsTr("Analysen"); font.pixelSize: Theme.caption; font.weight: Font.Medium; color: Theme.text } }
+                        SFIcon { symbol: "chart.bar.xaxis"; size: 11; color: HeaderBand.text }
+                        Text { text: qsTr("Analysen"); font.pixelSize: Theme.caption; font.weight: Font.Medium; color: HeaderBand.text } }
                     MouseArea { id: analyticsArea; anchors.fill: parent; hoverEnabled: true; onClicked: AppModel.uiDefaults.showAccountAnalytics = !stream.showAnalytics }
                     ToolTip.visible: analyticsArea.containsMouse; ToolTip.delay: 600
                     ToolTip.text: qsTr("Cashflow und Budgets für dieses Konto ein-/ausblenden")
@@ -438,7 +438,7 @@ Rectangle {
                     // right below the pinned header: no canvas gap between the two parts of the band
                     Layout.topMargin: logoTip.visible || investments.visible ? 0 : -4
                     implicitHeight: bandCards.implicitHeight + 1
-                    color: Theme.headerBand
+                    color: HeaderBand.color
                     ColumnLayout {
                         id: bandCards
                         width: parent.width

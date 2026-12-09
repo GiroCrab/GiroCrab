@@ -18,18 +18,38 @@ QtObject {
     readonly property bool dark: forced !== "" ? forced === "dark" : Application.styleHints.colorScheme === Qt.ColorScheme.Dark
     function c(light, darkHex) { return dark ? darkHex : light }
 
+    /// Both shades of the colours the header band draws in its own tone (HeaderBand.qml, a dark
+    /// band in light mode or a light one in dark mode): [light, dark].
+    readonly property var shades: ({
+        /// HeaderBand.swift: the style's band under the list's header (Theme.surfaces(.tinted).headerBand)
+        headerBand: ["#F6F8FA", "#1D2636"],
+        card: ["#FFFFFF", "#1E293B"],
+        border: ["#E2E8F0", "#334155"],
+        text: ["#0F172A", "#F1F5F9"],
+        secondary: ["#4B5A70", "#A3B1C4"],
+        tertiary: ["#64748B", "#8494AA"],
+        outflow: ["#0F172A", "#F1F5F9"],
+        inflow: ["#047857", "#34D399"],
+        accent: ["#2563EB", "#60A5FA"],
+        loan: ["#64748B", "#94A3B8"],
+        warning: ["#B45309", "#F59E0B"],
+        invest: ["#1F7A5C", "#5EC79F"],
+        negative: ["#B91C1C", "#F87171"],
+        neutralTile: ["#F1F3F5", "#273449"]
+    })
+    /// `name` of `shades` in the light (false) or dark (true) tone.
+    function shade(name, darkTone) { return shades[name][darkTone ? 1 : 0] }
+
     readonly property color canvas: c("#F8FAFC", "#0F172A")
     readonly property color sidebar: c("#F3F4F6", "#0B1220")
-    readonly property color card: c("#FFFFFF", "#1E293B")
-    readonly property color border: c("#E2E8F0", "#334155")
-    /// HeaderBand.swift: the band under the list's header, cash flow and budgets (Theme.surfaces(.tinted).headerBand)
-    readonly property color headerBand: c("#F6F8FA", "#1D2636")
-    readonly property color text: c("#0F172A", "#F1F5F9")
-    readonly property color secondary: c("#4B5A70", "#A3B1C4")
-    readonly property color tertiary: c("#64748B", "#8494AA")
-    readonly property color outflow: c("#0F172A", "#F1F5F9")
+    readonly property color card: shade("card", dark)
+    readonly property color border: shade("border", dark)
+    readonly property color text: shade("text", dark)
+    readonly property color secondary: shade("secondary", dark)
+    readonly property color tertiary: shade("tertiary", dark)
+    readonly property color outflow: shade("outflow", dark)
     /// Emerald; light #047857 (was #059669, only 3.8:1 on white – e33d9bc, #571).
-    readonly property color inflow: c("#047857", "#34D399")
+    readonly property color inflow: shade("inflow", dark)
     readonly property color inflowBadge: c("#ECFDF5", "#064E3B")
     /// Order-account charge colour: the red counterpart of `inflow`, paired
     /// with `outflowBadge` so badged charges and refunds read symmetrically.
@@ -38,17 +58,17 @@ QtObject {
     /// charges and refunds symmetrically (direction additionally via sign).
     readonly property color outflowBadge: c("#FEF2F2", "#5B1B1B")
     // AccentColor of the asset catalog (GiroCrab blue).
-    readonly property color accent: c("#2563EB", "#60A5FA")
+    readonly property color accent: shade("accent", dark)
     readonly property color selection: Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.28 : 0.13)
-    readonly property color loan: c("#64748B", "#94A3B8")
-    readonly property color warning: c("#B45309", "#F59E0B")
-    readonly property color invest: c("#1F7A5C", "#5EC79F")
-    readonly property color negative: c("#B91C1C", "#F87171")
+    readonly property color loan: shade("loan", dark)
+    readonly property color warning: shade("warning", dark)
+    readonly property color invest: shade("invest", dark)
+    readonly property color negative: shade("negative", dark)
     readonly property color personFill: c("#E2E8F0", "#334155")
     /// PrivacyRedaction.swift `Color.redactionFill` (systemGray): the opaque box of `Sensitive`.
     readonly property color redactionFill: "#8E8E93"
     readonly property color personText: c("#475569", "#CBD5E1")
-    readonly property color neutralTile: c("#F1F3F5", "#273449")
+    readonly property color neutralTile: shade("neutralTile", dark)
 
     // TextSize.swift › AppTextSize (#343): text size of the whole app, Einstellungen › Allgemein ›
     // Schriftgröße and Darstellung › Größer / Kleiner / Originalgröße.

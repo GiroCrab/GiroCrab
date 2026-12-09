@@ -1,0 +1,120 @@
+pragma Singleton
+import QtQuick
+import QtCore
+
+// HeaderBand.swift: colour of the booking list's header band (title, balance chart, figures,
+// filters, cash flow and budgets). The colour style's band by default (light in light mode, dark
+// in dark mode) or a chosen colour (`list.headerBandColor`, GiroCrab.conf section [list]). A dark
+// band gets light text and a white chart, a light band dark text, whatever the app's appearance.
+// The text on the band takes the colours below instead of Theme's; cards on the band (figures,
+// loan, holdings) and menus keep the app's. Design page: docs/BUCHUNGSLISTE_UI.md › Kopfbereich.
+QtObject {
+    id: band
+
+    property Settings store: Settings {
+        category: "list"
+        property string headerBandColor: ""
+    }
+    /// `--header-band <#RRGGBB>` (demo and screenshots) wins over the setting; "" = the style's band.
+    readonly property string hex: {
+        const flag = AppModel.launchValue("--header-band")
+        return normalized(flag !== "" ? flag : store.headerBandColor)
+    }
+    /// `#RRGGBB` in capitals, "" for anything else
+    function normalized(h) {
+        const t = String(h || "").trim().toUpperCase()
+        const v = t.charAt(0) === "#" ? t : "#" + t
+        return /^#[0-9A-F]{6}$/.test(v) ? v : ""
+    }
+
+    /// HeaderBand.isDark: white text reads on the band (relative luminance below 0.18);
+    /// the style's band ("") is dark exactly in dark mode.
+    function isDark(h, appDark) { return h === "" ? appDark : luminance(h) < 0.18 }
+    readonly property bool dark: isDark(hex, Theme.dark)
+    /// the band's tone differs from the app's: its text needs the other shades
+    readonly property bool flipped: dark !== Theme.dark
+
+    /// HeaderBand.color: the chosen colour moved just enough that all band text reaches 4.5:1.
+    function fill(h, appDark) {
+        return h === "" ? bandFill(Theme.shade("headerBand", appDark), appDark) : bandFill(h, isDark(h, false))
+    }
+    readonly property color color: fill(hex, Theme.dark)
+
+    // MARK: text on the band – BandText: the theme's increased-contrast shades (`ReadableColor.bandTexts`)
+    readonly property var texts: ({ text: ["#000000", "#FFFFFF"], secondary: ["#1E293B", "#E2E8F0"],
+                                     tertiary: ["#334155", "#CBD5E1"], inflow: ["#065F46", "#6EE7B7"] })
+    function bandTexts(darkBand) { return ["text", "secondary", "tertiary", "inflow"].map(n => texts[n][darkBand ? 1 : 0]) }
+    readonly property color text: texts.text[dark ? 1 : 0]
+    readonly property color secondary: texts.secondary[dark ? 1 : 0]
+    readonly property color tertiary: texts.tertiary[dark ? 1 : 0]
+    readonly property color inflow: texts.inflow[dark ? 1 : 0]
+    readonly property color outflow: text
+    // the other colours in the band's tone
+    readonly property color accent: Theme.shade("accent", dark)
+    readonly property color border: Theme.shade("border", dark)
+    readonly property color card: Theme.shade("card", dark)
+    readonly property color negative: Theme.shade("negative", dark)
+    readonly property color warning: Theme.shade("warning", dark)
+    readonly property color loan: Theme.shade("loan", dark)
+    readonly property color invest: Theme.shade("invest", dark)
+    readonly property color neutralTile: Theme.shade("neutralTile", dark)
+    /// `onHeaderBand`: on a dark band the balance chart is white
+    readonly property color chart: dark ? "#FFFFFF" : accent
+
+    // MARK: ReadableColor (Formatting.swift): WCAG luminance and contrast, HSL moves
+    function rgb(h) {
+        const v = parseInt(h.replace("#", ""), 16)
+        return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255]
+    }
+    function luminance(h) {
+        const lin = c => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+        const c = rgb(h)
+        return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    }
+    function contrast(a, b) {
+        const x = luminance(a), y = luminance(b)
+        return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+    }
+    function hexString(c) {
+        const byte = v => { const s = Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).toUpperCase(); return s.length < 2 ? "0" + s : s }
+        return "#" + byte(c[0]) + byte(c[1]) + byte(c[2])
+    }
+    function hsl(c) {
+        const r = c[0], g = c[1], b = c[2]
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2
+        if (mx === mn) return [0, 0, l]
+        const d = mx - mn
+        const s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn)
+        const h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4
+        return [h / 6, s, l]
+    }
+    function rgbFromHSL(h, s, l) {
+        if (s <= 0) return [l, l, l]
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s
+        const p = 2 * l - q
+        const hue = t0 => {
+            let t = t0
+            if (t < 0) t += 1
+            if (t > 1) t -= 1
+            if (t < 1 / 6) return p + (q - p) * 6 * t
+            if (t < 1 / 2) return q
+            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6
+            return p
+        }
+        return [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)]
+    }
+    /// ReadableColor.bandFill: lightness moved (darker under light text, lighter under dark text,
+    /// hue and saturation kept) until every band text colour reaches `minContrast`.
+    function bandFill(h, darkBand, minContrast) {
+        const min = minContrast || 4.5
+        const ts = bandTexts(darkBand)
+        const c0 = hsl(rgb(h))
+        let l = c0[2]
+        let out = hexString(rgb(h))
+        while (ts.some(t => contrast(t, out) < min) && l > 0 && l < 1) {
+            l = darkBand ? Math.max(0, l - 0.01) : Math.min(1, l + 0.01)
+            out = hexString(rgbFromHSL(c0[0], c0[1], l))
+        }
+        return out
+    }
+}
