@@ -174,7 +174,7 @@ fun BookingStreamScreen(
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -478,7 +478,7 @@ private fun AnalyticsPanel(bookings: List<Booking>, categories: List<Category>, 
         .entries.sortedByDescending { it.value }.take(5)
     Card(
         Modifier.fillMaxWidth().padding(12.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
@@ -492,12 +492,12 @@ private fun AnalyticsPanel(bookings: List<Booking>, categories: List<Category>, 
                 top.forEach { (id, cents) ->
                     val c = categories.firstOrNull { it.id == id }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(c?.name ?: "Ohne Kategorie", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                        Text(c?.name ?: "Ohne Kategorie", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = MaterialTheme.typography.bodySmall.fontSize)
                         Box(
                             Modifier.width((90f * cents / max).dp.coerceAtLeast(2.dp)).size(width = 90.dp, height = 6.dp)
                                 .clip(RoundedCornerShape(3.dp)).background(color(c?.colorHex ?: 0xFF9E9E9E)),
                         )
-                        Text(formatMoney(cents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = 13.sp)
+                        Text(formatMoney(cents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.bodySmall.fontSize)
                     }
                 }
             }
@@ -525,9 +525,9 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
         )
-        Text(formatMoney(g.income, masked = masked), fontFamily = tabular, style = tnum, fontSize = 12.sp, color = LocalGiroColors.current.positive)
+        Text(formatMoney(g.income, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = LocalGiroColors.current.positive)
         Spacer(Modifier.width(10.dp))
-        Text(formatMoney(g.expense, masked = masked), fontFamily = tabular, style = tnum, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(formatMoney(g.expense, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -560,7 +560,7 @@ private fun BookingRow(
                     Text(
                         if (masked) "••" else merchantInitials(booking.counterparty),
                         style = MaterialTheme.typography.labelLarge,
-                        fontSize = 13.sp,
+                        fontSize = MaterialTheme.typography.bodySmall.fontSize,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
@@ -578,11 +578,11 @@ private fun BookingRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(booking.bookingDate.format(dayFmt), fontSize = 11.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(booking.bookingDate.format(dayFmt), fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (category != null) {
                     Text(
                         category.name,
-                        fontSize = 11.sp,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         color = color(category.colorHex),
                         modifier = Modifier.clip(RoundedCornerShape(50))
@@ -590,10 +590,10 @@ private fun BookingRow(
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 } else {
-                    Text("Ohne Kategorie", fontSize = 11.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Ohne Kategorie", fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         "⟲ Vorschlag",
-                        fontSize = 11.sp,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.clip(RoundedCornerShape(50))
@@ -605,7 +605,7 @@ private fun BookingRow(
                 if (booking.splits.isNotEmpty()) {
                     Text(
                         "⑂ ${booking.splits.size} Teile",
-                        fontSize = 11.sp,
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.clip(RoundedCornerShape(50))
@@ -683,7 +683,7 @@ private fun merchantInitials(name: String): String {
 private fun Pill(text: String, tint: Color) {
     Text(
         text,
-        fontSize = 11.sp,
+        fontSize = MaterialTheme.typography.labelSmall.fontSize,
         maxLines = 1,
         color = tint,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(tint.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 2.dp),
