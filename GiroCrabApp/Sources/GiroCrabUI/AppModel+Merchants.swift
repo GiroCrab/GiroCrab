@@ -93,8 +93,11 @@ extension AppModel {
             guard let self else { return }
             self.startSelectionLoad(keepingShown: true)
             await self.selectionLoadTask?.value
+            // the setting was written off the main thread, so no write read the held bookings again;
+            // the load does, but not when one of its other queries fails
+            self.refreshHeldBookings()
             // the selected booking may carry a new merchant key now: its history follows the
-            // published data (the load read the booking itself again, also outside the page)
+            // published data and the booking read above, also outside the page
             self.refreshSelectedBookingHistory()
         }
     }
