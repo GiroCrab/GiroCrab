@@ -2598,13 +2598,12 @@ fn taken_over_deleted(conn: &Connection, src: &Source, a: &SrcAccount) -> CoreRe
         return Ok(None);
     }
     let currency = a.currency.trim().to_uppercase();
+    // Do not let two source accounts claim the same recovered vault account,
+    // even when one omits its currency and the other specifies it.
     let competitors = src
         .accounts
         .iter()
-        .filter(|x| {
-            normalize_iban(&x.iban) == iban
-                && (x.currency.trim().to_uppercase() == currency || currency.is_empty())
-        })
+        .filter(|x| normalize_iban(&x.iban) == iban)
         .count();
     if competitors != 1 {
         return Ok(None);
@@ -2633,6 +2632,25 @@ fn taken_over_deleted(conn: &Connection, src: &Source, a: &SrcAccount) -> CoreRe
         .query_map(params![iban, currency], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     Ok((ids.len() == 1).then(|| ids[0]))
+}
+
+/// Restoring an import reference must not steal a reference already owned
+/// by another account (including a soft-deleted one).
+fn ensure_external_ref_available(conn: &Connection, ext: &str, account_id: i64) -> CoreResult<()> {
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE external_ref = ?1 AND id != ?2)",
+        params![ext, account_id],
+        |r| r.get(0),
+    )?;
+    if taken {
+        return Err(CoreError::InvalidInput {
+            message: trf(
+                "Die Import-Referenz ist bereits einem anderen Konto zugeordnet. Es wurde nichts importiert.",
+                &[],
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn reused_by_ref(conn: &Connection, ext: &str) -> CoreResult<Option<i64>> {
@@ -4407,10 +4425,9 @@ impl ImportCtx<'_> {
             }
             let revived = crate::sync_merge::revive_account_if_deleted(conn, id)?;
             if taken_over {
-                // revived: its import reference goes back right away, also when this
-                // import sets up no connections (`create_connections = false`) — a
-                // later import recognizes it by its reference, and the fetch of the
-                // chosen login takes it over whatever reference it reports
+                // Restore ownership immediately, independent of whether this import
+                // creates bank connections. A later import can then link the account.
+                ensure_external_ref_available(conn, &ext, id)?;
                 conn.execute(
                     "UPDATE accounts SET external_ref = ?1
                       WHERE id = ?2 AND external_ref NOT LIKE 'moneymoney-db:%'",
@@ -4824,6 +4841,7 @@ impl ImportCtx<'_> {
                 // fetch then takes it over (by IBAN or as the only card of its kind) and
                 // renames it again. One under the import's reference keeps it, also when
                 // another source went into it: its reference names that one's account.
+                ensure_external_ref_available(self.conn, ext, *account_id)?;
                 self.conn.execute(
                     "UPDATE accounts SET connection_id = ?1,
                             external_ref = CASE WHEN external_ref LIKE 'moneymoney-db:%'
