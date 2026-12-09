@@ -1805,7 +1805,11 @@ pub(crate) fn classify_with_reason(
     if has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS) {
         return (FlowKind::Perk, None);
     }
-    if category_role == Some(CategoryRole::Investment)
+    // A perk keyword left here is only the rate note on the payment that earned
+    // the perk (#2561): the starter rule "Saveback|Round up" still files that
+    // payment into an investment category, whose role does not decide (#2583).
+    let perk_note = contains_any(&t, TR_PERK_WORDS);
+    if (category_role == Some(CategoryRole::Investment) && !perk_note)
         || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
         || contains_any(
             &t,
