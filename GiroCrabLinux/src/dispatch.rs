@@ -6131,6 +6131,35 @@ mod tests {
         assert!(pairs(&account).is_empty(), "merged into one booking");
     }
 
+    /// `with_pinned_vault` keeps the pin locked while the write runs, so a restore (which takes the
+    /// pin first and then ends it) waits for the write; after another activation the old identity
+    /// is refused (CodeRabbit #2891).
+    #[test]
+    fn pinned_write_holds_the_pin() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let identity = identity.as_str().unwrap();
+        let v = vault().unwrap();
+        let mut ran = false;
+        with_pinned_vault(&v, identity, || {
+            assert!(
+                REFUND_TARGET.try_lock().is_err(),
+                "a restore cannot end the pin while the write runs"
+            );
+            ran = true;
+            ok(())
+        })
+        .unwrap();
+        assert!(ran);
+        assert!(REFUND_TARGET.try_lock().is_ok(), "released after the write");
+        call_ok("open_demo", json!({}));
+        let refused = with_pinned_vault(&vault().unwrap(), identity, || {
+            panic!("a write with the old identity must not run")
+        });
+        assert!(refused.is_err());
+    }
+
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the
     /// own vault while it is shown, switched on and with a key; it answers with that key in
     /// `$XDG_RUNTIME_DIR` (folder 0700, socket 0600) and closes for the demo, when switched
