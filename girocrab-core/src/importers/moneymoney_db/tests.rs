@@ -9491,7 +9491,6 @@ fn revived_card_keeps_its_reference_even_without_connections() {
     assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
 }
 
-
 #[test]
 fn created_earning_categories_start_as_income() {
     for existing in [false, true] {
