@@ -214,6 +214,84 @@ fn switching_to_camt_matches_when_both_purposes_start_with_the_code() {
     assert_eq!(ext_ids(&v), ["camt:REF1"]);
 }
 
+/// camt first, MT940 later as fallback (#2549): the MT940 booking is the camt row's.
+fn camt_then_mt940(mt940_purposes: &[&str]) -> (Arc<Vault>, i64, u32) {
+    let (v, conn) = setup();
+    let camt = loan_payment(
+        "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+        "OTHR",
+        "camt:REF1",
+    );
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    let mut ids = ContentIds::default();
+    let mt940 = mt940_purposes
+        .iter()
+        .map(|p| {
+            let mut t = loan_payment(p, "", "");
+            t.external_id = ids.next(&t);
+            t
+        })
+        .collect();
+    let mut f = fetch(mt940);
+    f.mt940_accounts = vec!["ACC".into()];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, f).unwrap();
+    (v, conn, s.transactions_imported)
+}
+
+#[test]
+fn mt940_after_camt_leaves_the_camt_row_alone() {
+    let (v, conn, imported) = camt_then_mt940(&["OTHR Baufinanzierung, Leistungen zum 30.11.2026"]);
+    assert_eq!(imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+    let (text, code): (String, String) = v
+        .db()
+        .unwrap()
+        .query_row("SELECT purpose, purpose_code FROM transactions", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(text.starts_with("EREF+Beleg 7"), "{text}");
+    assert_eq!(code, "OTHR");
+    // camt again: still the one row
+    let camt = loan_payment(
+        "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+        "OTHR",
+        "camt:REF1",
+    );
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1"]);
+}
+
+#[test]
+fn mt940_after_camt_keeps_a_second_identical_booking() {
+    let purpose = "OTHR Baufinanzierung, Leistungen zum 30.11.2026";
+    let (v, _, imported) = camt_then_mt940(&[purpose, purpose]);
+    assert_eq!(imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn camt_booking_without_reference_is_not_taken_for_a_stored_camt_row() {
+    let (v, conn) = setup();
+    let purpose = "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026";
+    let camt = loan_payment(purpose, "OTHR", "camt:REF1");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![camt])).unwrap();
+    // a later camt fetch: another booking with the same content, without a bank reference
+    let mut second = loan_payment(purpose, "OTHR", "");
+    second.external_id = ContentIds::default().next(&second);
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![second])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
+#[test]
+fn mt940_after_camt_keeps_another_purpose() {
+    let (v, _, imported) = camt_then_mt940(&["OTHR Sondertilgung 30.11.2026"]);
+    assert_eq!(imported, 1);
+    assert_eq!(ext_ids(&v).len(), 2);
+}
+
 #[test]
 fn deleted_legacy_booking_stays_deleted_when_adopted() {
     let (v, conn) = setup();

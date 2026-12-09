@@ -205,5 +205,6 @@ Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht al
   zählt als Tag und wird ausgewiesen; ein Depot ohne Beobachtungen ist `balance_only`.
 
 **Demo** (`--demo-seed`): Das Welt-Depot hat ein Jahr lückenloser Abruf-Werte mit Positionen und einer vor 60 Tagen
-verkauften Position, das Einzeltitel-Depot beginnt erst vor 120 Tagen (Teilsumme in der Summe), das Krypto-Depot hat
-Lücken von ein bis drei Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.
+verkauften Position, einer drei Wochen nicht gemeldeten Position und einer importierten Reihe in USD, das Einzeltitel-Depot
+beginnt erst vor 120 Tagen (Teilsumme in der Summe, eine Position ohne Verlauf), das Krypto-Depot hat wenige Lücken von ein
+bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.

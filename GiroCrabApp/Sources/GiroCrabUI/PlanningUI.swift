@@ -16,6 +16,31 @@ extension AppModel {
         reloadCategories()
     }
 
+    /// Shows the bookings a monthly budget counts (GitHub #2500): the category with its
+    /// subcategories in the month the budget is measured for. The budget sums the
+    /// subcategories too (the core walks down the tree), so the list has to show them
+    /// as well – otherwise the list and the budget figure cover different bookings.
+    ///
+    /// The month of the budget is the current one; the category view's own filters do
+    /// not apply (a budget belongs to no filter set).
+    func showBudgetBookings(categoryID: Int64, year: Int, month: Int) {
+        let budgetPeriod = Period.month(year, month)
+        // The category view's filters (its own period, the account filter) are not the
+        // budget's; the drilldown shows the budget month and every subcategory.
+        keepsPeriodOnCategorySelection = true
+        includeSubcategories = true
+        // The list loads in the background so the click answers at once (#2500).
+        loadsSelectionInBackground = true
+        interactiveSidebarSelection = .category(categoryID)
+        loadsSelectionInBackground = false
+        keepsPeriodOnCategorySelection = false
+        // `switchFilterSet` has run with the category's own period; the budget month
+        // is the one that counts, so it replaces it (the list reloads with it).
+        if period != budgetPeriod {
+            period = budgetPeriod
+        }
+    }
+
     /// `nil` = could not be read (error, locked, vault swapped) – not the same as "not split".
     func splits(for booking: Booking) async -> [TransactionSplit]? {
         let id = booking.id
@@ -164,14 +189,81 @@ struct BudgetBar: View {
     }
 }
 
+/// One budget row: the row itself selects the category (its bookings then fill the
+/// booking list, GitHub #2500); the pencil button on the right opens the editor.
+/// Splitting them keeps a nested SwiftUI button from swallowing the tap or the
+/// hover state of either.
+struct BudgetRow: View {
+    @Environment(AppModel.self) private var model
+    let s: CategoryBudgetStatus
+    /// The month the budget is measured for; the drilldown shows it (the budget
+    /// counts this month's bookings).
+    let year: Int
+    let month: Int
+    @Binding var hoveredID: Int64?
+    let showBookings: () -> Void
+    let editBudget: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: showBookings) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
+                        Spacer()
+                        Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
+                            .sensitive(.amounts)
+                            .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
+                    }
+                    BudgetBar(percent: s.percent)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // the button merges its children; keep the bar's value
+            .accessibilityValue(BudgetBar.spokenValue(s.percent))
+            .accessibilityHint(Text("Buchungen dieser Kategorie anzeigen"))
+            .accessibilityAction(named: Text("Budget bearbeiten …"), editBudget)
+            .onHover { inside in
+                if inside { hoveredID = s.categoryId } else if hoveredID == s.categoryId { hoveredID = nil }
+            }
+            .help("Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen")
+            Button(action: editBudget) {
+                Image(systemName: "pencil")
+                    .appFont(.caption)
+                    .foregroundStyle(BandText.secondary)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Budget bearbeiten …")
+            .accessibilityLabel(Text("Budget bearbeiten …"))
+        }
+        .contextMenu {
+            Button("Budget bearbeiten …", systemImage: "pencil", action: editBudget)
+            Button("Budget entfernen", systemImage: "trash", role: .destructive) {
+                model.setBudget(nil, for: s.categoryId)
+            }
+        }
+    }
+}
+
 /// Monthly category budgets of the current month with progress bars.
 struct BudgetProgressCard: View {
     @Environment(AppModel.self) private var model
     @State private var items: [CategoryBudgetStatus] = []
     @State private var editing: IDBox?
+    /// The month the budgets are measured for; the drilldown shows it.
+    @State private var measured: (year: Int, month: Int) = Self.currentMonth()
     /// Budget row under the pointer: shows its pencil.
     @State private var hovered: Int64?
     @AppStorage(ViewLayout.budgetsCollapsedKey) private var collapsed = true
+
+    /// The current calendar month; the budgets are measured for it.
+    static func currentMonth(now: Date = Date()) -> (year: Int, month: Int) {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
+        return (c.year ?? 2025, c.month ?? 1)
+    }
 
     private var totalSpent: Int64 { items.reduce(0) { $0 + $1.spentCents } }
     private var totalBudget: Int64 { items.reduce(0) { $0 + $1.budgetCents } }
@@ -209,44 +301,21 @@ struct BudgetProgressCard: View {
                     .appFont(.caption).foregroundStyle(BandText.secondary)
             }
             if !collapsed { ForEach(items, id: \.categoryId) { s in
-                Button { editing = IDBox(id: s.categoryId) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
-                            Spacer()
-                            Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
-                                .sensitive(.amounts)
-                                .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
-                            // shows the row opens the editor (it looked read-only)
-                            Image(systemName: "pencil")
-                                .appFont(.caption)
-                                .foregroundStyle(BandText.secondary)
-                                .opacity(hovered == s.categoryId ? 1 : 0)
-                                .accessibilityHidden(true)
-                        }
-                        BudgetBar(percent: s.percent)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                // the button merges its children; keep the bar's value
-                .accessibilityValue(BudgetBar.spokenValue(s.percent))
-                .onHover { inside in
-                    if inside { hovered = s.categoryId } else if hovered == s.categoryId { hovered = nil }
-                }
-                .help("Budget bearbeiten …")
-                .contextMenu {
-                    Button("Budget bearbeiten …", systemImage: "pencil") { editing = IDBox(id: s.categoryId) }
-                    Button("Budget entfernen", systemImage: "trash", role: .destructive) {
-                        model.setBudget(nil, for: s.categoryId)
-                    }
-                }
+                // Tap on the row shows the bookings the budget counts (#2500); the
+                // pencil next to it opens the editor so both actions stay reachable.
+                BudgetRow(s: s, year: measured.year, month: measured.month, hoveredID: $hovered,
+                          showBookings: {
+                              model.showBudgetBookings(categoryID: s.categoryId,
+                                                       year: measured.year, month: measured.month)
+                          },
+                          editBudget: { editing = IDBox(id: s.categoryId) })
             } }
         }
         .flatSection(vertical: collapsed ? 4 : ViewLayout.sectionPadding)
         .task(id: token) {
-            let now = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
-            if let loaded = await model.budgetProgress(year: now.year ?? 2025, month: now.month ?? 1) { items = loaded }
+            let month = Self.currentMonth()
+            measured = month
+            if let loaded = await model.budgetProgress(year: month.year, month: month.month) { items = loaded }
         }
         .capturableSheet(item: $editing) { box in BudgetEditorSheet(categoryID: box.id).environment(model) }
     }

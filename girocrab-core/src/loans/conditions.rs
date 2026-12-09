@@ -39,7 +39,10 @@ pub struct LoanConditions {
     pub fixed_until: Option<String>,
 }
 
-fn stored(conn: &Connection, account_id: i64) -> CoreResult<Option<(LoanConditions, i64)>> {
+pub(super) fn stored(
+    conn: &Connection,
+    account_id: i64,
+) -> CoreResult<Option<(LoanConditions, i64)>> {
     Ok(conn
         .query_row(
             "SELECT interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
@@ -60,7 +63,7 @@ fn stored(conn: &Connection, account_id: i64) -> CoreResult<Option<(LoanConditio
         .optional()?)
 }
 
-fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
+pub(super) fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
     let is_loan = conn
         .query_row(
             "SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'loan' AND deleted_ms IS NULL",
@@ -75,6 +78,29 @@ fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
     Err(CoreError::NotFound {
         what: trf("Darlehen {0}", &[&account_id]),
     })
+}
+
+/// Hands the terms of an imported account (a twin folded into its bank account) on to the bank
+/// account, by the rule of the merge: the newer edit wins, the bank account's on a tie; an emptied
+/// row counts like any other. The twin keeps no row. The kind is not checked, it travels
+/// separately and `loan_conditions` shows the row for loans only.
+pub(crate) fn pass_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
+    conn.execute(
+        "INSERT INTO loan_conditions(account_id, interest_rate_ppm, repayment_rate_ppm,
+                                     payment_cents, fixed_until, updated_ms)
+         SELECT ?2, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
+           FROM loan_conditions WHERE account_id = ?1
+         ON CONFLICT(account_id) DO UPDATE SET
+             interest_rate_ppm = excluded.interest_rate_ppm,
+             repayment_rate_ppm = excluded.repayment_rate_ppm,
+             payment_cents = excluded.payment_cents,
+             fixed_until = excluded.fixed_until,
+             updated_ms = excluded.updated_ms
+          WHERE excluded.updated_ms > loan_conditions.updated_ms",
+        params![from, to],
+    )?;
+    conn.execute("DELETE FROM loan_conditions WHERE account_id = ?1", [from])?;
+    Ok(())
 }
 
 /// Checks the values; 0 for a rate means "none". `manual_rate` is the rate of a manual loan.
