@@ -21,7 +21,7 @@ function fn(name) {
     return source.slice(at, end);
 }
 
-const names = ["details", "encodeDetails", "decode", "encode", "copy", "remember", "baseKeyOf", "amountOf", "renamedSiblings",
+const names = ["displayName", "details", "encodeDetails", "decode", "encode", "copy", "remember", "baseKeyOf", "amountOf", "renamedSiblings",
                "reconcile", "currentKey", "setMarked", "setDetails"];
 function model(recurring) {
     const s = {
@@ -220,4 +220,22 @@ test("a save keeps the fields the Mac writes (identity, own name)", () => {
     assert.equal(e.baseKey, "abo");
     assert.equal(e.accountId, 4);
     assert.deepEqual([...e.siblingKeys], ["abo#999"]);
+});
+
+test("a detected series can be renamed; an empty name is the detected one (#2026)", () => {
+    const a = series("netflix", -1299);
+    const s = model([a]);
+    mark(s, a);
+    s.item = { series: a };
+    run(s, "setDetails(item, Object.assign(details(data.entries[item.series.series_key]), { name: '  Streaming  ' }))");
+    assert.equal(run(s, "displayName(data.entries['netflix#1299'], 'NETFLIX.COM')"), "Streaming");
+    // the name survives a price change
+    const risen = series("netflix", -1499);
+    setRecurring(s, [risen]);
+    reconcile(s);
+    assert.equal(entry(s, risen).name, "  Streaming  ");
+    s.item = { series: risen };
+    run(s, "setDetails(item, Object.assign(details(data.entries[item.series.series_key]), { name: null }))");
+    assert.equal(run(s, "displayName(data.entries['netflix#1499'], 'NETFLIX.COM')"), "NETFLIX.COM");
+    assert.equal(run(s, "displayName(details({ name: '   ' }), 'NETFLIX.COM')"), "NETFLIX.COM");
 });

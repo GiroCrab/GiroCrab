@@ -107,6 +107,14 @@ ColumnLayout {
                 width: parent.width; spacing: 12
                 Text { text: qsTr("Information"); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.text }
 
+                // a detected series (#2026): an empty name is the detected one, shown as the placeholder
+                FieldRow {
+                    visible: detail.manual === null && !!detail.item && !!detail.item.series; label: qsTr("Name")
+                    TextField { Layout.fillWidth: true; text: detail.draft.name || ""
+                                placeholderText: detail.item && detail.item.series ? detail.item.series.name : ""
+                                onTextEdited: detail.change({ name: text === "" ? null : text }, 400); Sensitive {}
+                                Accessible.name: qsTr("Name") }
+                }
                 // manual entries: name, kind, amount, one payment date
                 FieldRow {
                     visible: detail.manual !== null; label: qsTr("Name")
