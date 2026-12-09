@@ -149,6 +149,24 @@ final class AccountGroupsTests: XCTestCase {
         assertConsistent()
     }
 
+    /// #2627 review: a drop whose move is refused (a sibling there has the
+    /// name) changes nothing, not even the order among the old siblings.
+    func testRefusedDropKeepsTheGroupInPlace() throws {
+        let p = try XCTUnwrap(model.createUserGroup(name: "P (2627c)"))
+        let q = try XCTUnwrap(model.createUserGroup(name: "Q (2627c)"))
+        let x = try XCTUnwrap(model.createUserGroup(name: "X (2627c)", parent: p))
+        XCTAssertNotNil(model.createUserGroup(name: "Y (2627c)", parent: p))
+        XCTAssertNotNil(model.createUserGroup(name: "X (2627c)", parent: q))
+        let t = try XCTUnwrap(model.createUserGroup(name: "T (2627c)", parent: q))
+        let before = groups.map(\.uuid)
+        XCTAssertFalse(model.dropUserGroup(x, onto: try group(t), before: true))
+        XCTAssertNotNil(model.errorMessage)
+        model.errorMessage = nil
+        XCTAssertEqual(groups.map(\.uuid), before)
+        XCTAssertEqual(try group(x).parentUuid, p)
+        assertConsistent()
+    }
+
     func testRenameToExistingNameAsksToMerge() throws {
         let from = groups[2], into = groups[0], other = groups[1].uuid
         let untouched = groups.dropFirst(3).map(\.uuid)

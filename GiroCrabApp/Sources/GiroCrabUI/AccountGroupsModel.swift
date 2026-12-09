@@ -471,15 +471,18 @@ extension AppModel {
         return true
     }
 
-    /// Makes `g` a subgroup of `parent` (`nil` = top level).
-    func setUserGroupParent(_ g: UserGroup, parent: String?) {
-        guard let vault, !g.isUngrouped else { return }
+    /// Makes `g` a subgroup of `parent` (`nil` = top level). Returns whether it moved.
+    @discardableResult
+    func setUserGroupParent(_ g: UserGroup, parent: String?) -> Bool {
+        guard let vault, !g.isUngrouped else { return false }
         do {
             try vault.setUserGroupParent(uuid: g.uuid, parentUuid: parent)
             if let parent { collapsedUserGroups.remove(parent) }
             afterGroupChange()
+            return true
         } catch {
             errorMessage = describe(error)
+            return false
         }
     }
 
@@ -748,7 +751,8 @@ extension AppModel {
               !userGroupSubtree(uuid).contains(where: { $0.uuid == target.uuid })
         else { return false }
         let parent: String? = target.isUngrouped ? nil : (before ? target.parentUuid : target.uuid)
-        if moving.parentUuid != parent { setUserGroupParent(moving, parent: parent) }
+        // a refused move (a sibling there has the name, #2627) changes nothing, not even the order
+        if moving.parentUuid != parent, !setUserGroupParent(moving, parent: parent) { return false }
         if target.isUngrouped || before {
             var order = namedUserGroups.map(\.uuid).filter { $0 != uuid }
             let at = target.isUngrouped ? order.count : (order.firstIndex(of: target.uuid) ?? order.count)
