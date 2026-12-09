@@ -640,6 +640,34 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertNil(model.selectedBooking)
     }
 
+    /// #2710: locking drops the held bookings; a vault opened next with a booking of the same id
+    /// shows its own booking in the inspector, never the copy read from the previous vault.
+    func testHeldBookingDoesNotOutliveItsVault() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = try Vault.open(path: folder.appendingPathComponent("other.girocrab").path,
+                                   key: Data(repeating: 0x54, count: 32))
+        _ = try other.seedDemoData()
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first { (try? other.listBookingsByIds(ids: [$0.id]))?.isEmpty == false })
+        model.selectedBookingID = b.id
+        model.keepSticky(b)
+        XCTAssertNotNil(model.heldBookings[b.id])
+
+        model.releaseVaultState()
+        XCTAssertTrue(model.heldBookings.isEmpty)
+        XCTAssertNil(model.stickyBookingID)
+        XCTAssertNil(model.selectedBooking)
+
+        try other.updateTransactionNote(transactionId: b.id, note: "anderer Tresor")
+        defer { model.releaseVaultState() }
+        model.useVault(other, demo: true)
+        model.reloadBookings()
+        model.selectedBookingID = b.id
+        XCTAssertEqual(model.selectedBooking?.note, "anderer Tresor")
+    }
+
     /// #2710: a list load that started before a write does not put its older read of the
     /// selected booking back.
     func testOlderListLoadKeepsTheNewerReadOfTheSelectedBooking() throws {
