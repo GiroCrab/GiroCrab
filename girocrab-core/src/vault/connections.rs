@@ -440,7 +440,8 @@ impl Vault {
         login_name: String,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let (kind, old_name, old_login): (String, String, String) = db
+        let tx = db.unchecked_transaction()?;
+        let (kind, old_name, old_login): (String, String, String) = tx
             .query_row(
                 "SELECT connector, display_name, login_name FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
@@ -458,23 +459,28 @@ impl Vault {
         } else {
             display_name.trim().to_string()
         };
-        db.execute(
-            "UPDATE bank_connections SET display_name = ?1, login_name = ?2 WHERE id = ?3",
-            params![name, login, connection_id],
-        )?;
-        // A stored session (cookies, refresh token) belongs to the old login:
-        // keeping it would fetch that login's data under the new one.
         if login != old_login {
-            clear_session_inner(&db, connection_id)?;
+            let key = crate::sync_merge::connection_key(&tx, connection_id)?;
+            tx.execute(
+                "UPDATE bank_connections SET sync_key = ?2, login_name = ?3,
+                     login_ms = MAX(?4, login_ms + 1) WHERE id = ?1",
+                params![connection_id, key, login, crate::dates::now_ms()],
+            )?;
+            clear_session_inner(&tx, connection_id)?;
         }
+        tx.execute(
+            "UPDATE bank_connections SET display_name = ?1 WHERE id = ?2",
+            params![name, connection_id],
+        )?;
         // The sidebar shows `accounts.bank_name`: follow the rename where it
         // still carries the old or generic name (never a name the bank sent).
-        db.execute(
+        tx.execute(
             "UPDATE accounts SET bank_name = ?1
              WHERE connection_id = ?2 AND bank_name IN (?3, ?4, '') AND bank_name <> ?1",
             params![name, connection_id, old_name, generic],
         )?;
-        deduplicate(&db)?;
+        deduplicate(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 

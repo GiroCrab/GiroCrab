@@ -336,9 +336,9 @@ impl Vault {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         db.execute(
-            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix)
-             VALUES (?1, ?2, 'demo-partner', ?3, ?4, strftime('%s','now') - 600)",
-            params![kind, format!("{first_name} (Partner)"), code, symbol],
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key)
+             VALUES (?1, ?2, 'demo-partner', ?3, ?4, strftime('%s','now') - 600, ?5)",
+            params![kind, format!("{first_name} (Partner)"), code, symbol, crate::sync_merge::key_of_connection(&kind, "demo-partner", &code)],
         )?;
         let id = db.last_insert_rowid();
         let row = |r: &str, name: &str, number: &str, owner: &str, pending: bool| {

@@ -118,6 +118,7 @@
 //!   came from the bank or import (or there is none), so only a typed one travels.
 //!
 //! - 62: last bank-reported account balance and its retrieval time (#2602).
+//! - 63: stable bank connection keys and per-login edit stamps (#2864).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -196,6 +197,7 @@ const STEPS: &[Step] = &[
     Step::Hook(account_available_credit), // 60 (#2626)
     Step::Hook(account_iban_stamp), // 61 (#2607)
     Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
+    Step::Hook(bank_connection_keys), // 63 (#2864)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1219,6 +1221,38 @@ fn account_iban_stamp(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Keep each row's pre-upgrade key, including tombstones. An existing login is
+/// the baseline, so a later user edit on either device outranks it.
+fn bank_connection_keys(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "bank_connections", "login_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE bank_connections ADD COLUMN login_ms INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    if !has_column(conn, "main", "bank_connections", "sync_key")? {
+        conn.execute_batch("ALTER TABLE bank_connections ADD COLUMN sync_key TEXT")?;
+    }
+    // includes soft-deleted rows
+    let mut read = conn.prepare(
+        "SELECT id, connector, login_name, bank_code FROM bank_connections WHERE sync_key IS NULL",
+    )?;
+    let mut write = conn.prepare("UPDATE bank_connections SET sync_key = ?2 WHERE id = ?1")?;
+    let rows = read
+        .query_map([], |r| {
+            let key = crate::sync_merge::key_of_connection(
+                &r.get::<_, String>(1)?,
+                &r.get::<_, String>(2)?,
+                &r.get::<_, String>(3)?,
+            );
+            Ok((r.get::<_, i64>(0)?, key))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, key) in rows {
+        write.execute(rusqlite::params![id, key])?;
+    }
+    Ok(())
+}
+
 fn account_bank_label(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "bank_label")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN bank_label TEXT;")?;
@@ -1473,6 +1507,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn v62_connection_keys_preserve_normalized_logins_and_tombstones() {
+        let mut conn = schema_at(62);
+        conn.execute_batch(
+            "INSERT INTO bank_connections(id, connector, display_name, login_name, bank_code, deleted_ms) VALUES
+                (11, 'traderepublic', 'Depot', '0171 1234567', '', NULL),
+                (15, 'fints:20041155', 'Bank', ' old ', '20041155', 50);",
+        ).unwrap();
+        migrate(&mut conn).unwrap();
+        let rows = conn.prepare(
+            "SELECT sync_key, login_name, login_ms, deleted_ms FROM bank_connections ORDER BY id",
+        ).unwrap().query_map([], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?,
+        ))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "traderepublic|+491711234567|".into(),
+                    "0171 1234567".into(),
+                    0,
+                    None
+                ),
+                ("comdirect|old|".into(), " old ".into(), 0, Some(50)),
+            ]
+        );
+    }
+
+    #[test]
     fn schema_version_counts_the_steps() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
@@ -1480,7 +1542,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 62);
+        assert_eq!(SCHEMA_VERSION, 63);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

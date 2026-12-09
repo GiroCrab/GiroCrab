@@ -145,15 +145,18 @@ impl Vault {
             }
             return Ok((*id, false));
         }
+        let bank_code = bank_code.unwrap_or(&info.bank_code);
+        let sync_key = crate::sync_merge::new_connection_key(conn, key, &login_name, bank_code)?;
         conn.execute(
-            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, created_ms, sync_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 key,
                 if display_name.trim().is_empty() { info.name.clone() } else { display_name },
                 login_name,
-                bank_code.map(str::to_string).unwrap_or(info.bank_code),
+                bank_code,
                 info.sf_symbol,
-                crate::dates::now_ms()
+                crate::dates::now_ms(),
+                sync_key
             ],
         )?;
         Ok((conn.last_insert_rowid(), true))
