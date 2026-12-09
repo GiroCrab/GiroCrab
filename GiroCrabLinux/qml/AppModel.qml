@@ -3832,6 +3832,9 @@ QtObject {
     property bool showGroupManager: false
     property bool showCommandPalette: false
     function openGroupManager() { showGroupManager = true }
+    /// CategoryManager.swift (#2596): „Kategorien bearbeiten …“ (sidebar header, Darstellung, palette).
+    property bool showCategoryManager: false
+    function openCategoryManager() { showCategoryManager = true }
 
     function userGroupByUUID(uuid) { return userGroups.find(g => g.uuid === uuid) || null }
     function account(id) { return accountsByID[id] || null }
@@ -5789,6 +5792,7 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
+        case "categories": openCategoryManager(); break
         case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break
         case "rule-edit": reloadRules(); ruleDraft = rules.length ? rules[0] : null; showRuleEditor = true; break

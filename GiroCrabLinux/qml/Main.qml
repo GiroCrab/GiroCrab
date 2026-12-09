@@ -156,6 +156,7 @@ ApplicationWindow {
                 Action { text: qsTr("Nach Kontoart"); checkable: true; checked: AppModel.accountView === "byKind"; onTriggered: AppModel.setAccountView("byKind") }
             }
             Action { text: qsTr("Kontogruppen bearbeiten …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openGroupManager() }
+            Action { text: qsTr("Kategorien bearbeiten …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openCategoryManager() }
             AppMenuSeparator {}
             Action { text: AppModel.demoActive ? qsTr("Eigenen Tresor anzeigen") : qsTr("Demo-Daten anzeigen"); shortcut: "Ctrl+Shift+D"
                      enabled: AppModel.isUnlocked
@@ -664,6 +665,7 @@ ApplicationWindow {
     // MARK: account groups & command palette (AccountGroupsUI.swift, CommandPalette.swift)
     AccountGroupDialogs {}
     Loader { active: AppModel.showGroupManager; sourceComponent: Component { GroupManagerSheet {} } }
+    Loader { active: AppModel.showCategoryManager; sourceComponent: Component { CategoryManagerSheet {} } }
     Loader { active: TagManager.shown; sourceComponent: Component { TagManagerSheet {} } }
     Loader { active: AppModel.accountSelectionConnection !== null; sourceComponent: Component { AccountSelectionSheet {} } }
     Loader { active: AppModel.showCommandPalette; sourceComponent: Component { CommandPaletteSheet {} } }
