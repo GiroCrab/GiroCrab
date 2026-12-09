@@ -292,6 +292,16 @@ Rectangle {
         onDropped: d => { if (d.hasUrls) AppModel.dropAnywhere(d.urls) }
     }
 
+    // HeaderBand.swift: the pinned header lies on a band from edge to edge, a line below it
+    Rectangle {
+        visible: headerColumn.visible && headerColumn.height > 0
+        y: headerColumn.y - headerColumn.Layout.topMargin
+        width: parent.width
+        height: headerColumn.height + headerColumn.Layout.topMargin + headerColumn.Layout.bottomMargin
+        color: Theme.headerBand
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -302,13 +312,14 @@ Rectangle {
 
         // header(isOverview:emptyVault:scope:)
         ColumnLayout {
+            id: headerColumn
             Layout.fillWidth: true
             Layout.fillHeight: false // a nested layout fills by default (all children hidden: empty vault)
             // ViewLayout.cardGap (4): one gap between the stacked cards above the list (#603)
-            Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.topMargin: 18; Layout.bottomMargin: 4
+            Layout.leftMargin: 20; Layout.rightMargin: 20; Layout.topMargin: 18; Layout.bottomMargin: 10
             spacing: 4
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
-            StreamHeaderCard { visible: !stream.emptyVault; Layout.fillWidth: true }
+            StreamHeaderCard { visible: !stream.emptyVault; flat: true; Layout.fillWidth: true }
             RowLayout {
                 visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
                 Rectangle {
@@ -403,23 +414,50 @@ Rectangle {
                 }
                 // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Perks"
                 MerchantLogoTip {
+                    id: logoTip
                     visible: MerchantLogos.tipEligible && !stream.emptyVault && AppModel.scope !== "Investments"
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
                 // Built only in "Sparpläne & Perks" (it is hidden everywhere else).
                 Loader {
+                    id: investments
                     active: AppModel.scope === "Investments" && AppModel.dashboard !== null
                     visible: active
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                     sourceComponent: Component { InvestmentDashboardView {} }
                 }
-                CashflowCard {
-                    visible: stream.showsAnalytics && AppModel.showStatistics
-                    Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-                }
-                BudgetProgressCard {
-                    visible: stream.showsAnalytics && AppModel.showBudgets
-                    Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
+                // cash flow and budgets continue the header band: one flat block from edge to edge,
+                // a line between them and below, then the list
+                Rectangle {
+                    id: band
+                    // the conditions themselves: a child's `visible` is false while this band is hidden
+                    readonly property bool showsCashflow: stream.showsAnalytics && AppModel.showStatistics
+                    readonly property bool showsBudgets: stream.showsAnalytics && AppModel.showBudgets
+                    visible: showsCashflow || showsBudgets
+                    Layout.fillWidth: true
+                    // right below the pinned header: no canvas gap between the two parts of the band
+                    Layout.topMargin: logoTip.visible || investments.visible ? 0 : -4
+                    implicitHeight: bandCards.implicitHeight + 1
+                    color: Theme.headerBand
+                    ColumnLayout {
+                        id: bandCards
+                        width: parent.width
+                        spacing: 0
+                        CashflowCard {
+                            id: cashflow
+                            visible: band.showsCashflow
+                            flat: true
+                            Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
+                        }
+                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                        BudgetProgressCard {
+                            id: budgets
+                            visible: band.showsBudgets
+                            flat: true
+                            Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
+                        }
+                    }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
                 }
                 ColumnLayout {
                     visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection

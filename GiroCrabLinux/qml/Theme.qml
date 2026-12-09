@@ -22,6 +22,8 @@ QtObject {
     readonly property color sidebar: c("#F3F4F6", "#0B1220")
     readonly property color card: c("#FFFFFF", "#1E293B")
     readonly property color border: c("#E2E8F0", "#334155")
+    /// HeaderBand.swift: the band under the list's header, cash flow and budgets (Theme.surfaces(.tinted).headerBand)
+    readonly property color headerBand: c("#F6F8FA", "#1D2636")
     readonly property color text: c("#0F172A", "#F1F5F9")
     readonly property color secondary: c("#4B5A70", "#A3B1C4")
     readonly property color tertiary: c("#64748B", "#8494AA")
