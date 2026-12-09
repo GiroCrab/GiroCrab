@@ -45,6 +45,7 @@ Rectangle {
             Item { Layout.fillWidth: true }
             // manual loans: amount, Stand and rate live in the loan editor
             IconButton {
+                onBand: card.onBand
                 visible: card.manual !== null && card.compact
                 text: qsTr("Stand neu setzen …")
                 font.pixelSize: Theme.caption
