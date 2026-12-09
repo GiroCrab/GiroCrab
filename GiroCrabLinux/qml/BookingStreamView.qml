@@ -550,7 +550,8 @@ Rectangle {
                     visible: item.modelData.type === "row"
                     booking: item.modelData.type === "row" ? item.modelData.booking : null
                     striped: item.modelData.row % 2 === 1
-                    x: compact ? 20 : 0; width: item.width - 2 * x
+                    // „Neue Umsätze“: inset under its account header, unstriped (NewBookingsCards, .macStreamInset())
+                    x: compact || stream.isNewBookings ? 20 : 0; width: item.width - 2 * x
                 }
             }
             }
