@@ -2919,7 +2919,7 @@ fn two_moneymoney_accounts_with_one_iban_do_not_share_the_deleted_account() {
     let deleted = deleted_taken_over_card(&v, true);
     let second = "
 INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
-  (21, 20, '', '50034200', 0, 'DE12 5003 4200 0000 0000 01', 'EUR', 'Amazon Visa Alt', 'Max Mustermann', 0, 3, 21, 0, 1, 'GEHEIM');
+  (21, 20, '', '50034200', 0, 'DE12 5003 4200 0000 0000 01', '', 'Amazon Visa Alt', 'Max Mustermann', 0, 3, 21, 0, 1, 'GEHEIM');
 ";
     let path = fake_db_with(false, &format!("{AMAZON_VISA_DB}{second}"));
     let p = v
