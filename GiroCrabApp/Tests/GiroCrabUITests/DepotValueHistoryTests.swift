@@ -172,4 +172,33 @@ import GiroCrabCore
         #expect(ChartPeriodChips.selected(.quarter(2026, 3), forDepot: true, now: now) == nil)
         #expect(Period.days(1095).title == String(localized: "3 Jahre"))
     }
+
+    @Test func noAmountChangeOnceTheSetOfDepotsChanged() {
+        // 1 of 2 at both ends, but a different depot in between: the difference is no change of value
+        let points = [
+            Self.point("2026-03-01", 100, covered: 1, total: 2), Self.point("2026-03-02", 300, covered: 2, total: 2),
+            Self.point("2026-03-03", 200, covered: 1, total: 2),
+        ]
+        #expect(DepotValueHistory.periodChange(points, upTo: 2) == nil)
+        #expect(DepotValueHistory.periodChange(Self.all, upTo: 3)?.cents == 30)
+        #expect(DepotValueHistory.periodChange(Self.all, upTo: 9) == nil)
+    }
+
+    @Test func thinnedPointsKeepThePercentagesOfTheFullSeries() {
+        let points = [
+            Self.point("2026-03-01", 100, covered: 1, total: 2), Self.point("2026-03-02", 150, covered: 1, total: 2),
+            Self.point("2026-03-03", 400, covered: 2, total: 2), Self.point("2026-03-04", 500, covered: 2, total: 2),
+        ]
+        // thinning dropped the end of the first stretch: the second still continues from +50 %
+        let drawn = [points[0], points[2], points[3]]
+        let percents = DepotValueHistory.percentChange(of: drawn, in: points) ?? []
+        #expect(percents.map { ($0 * 10).rounded() / 10 } == [0, 50, 87.5])
+    }
+
+    @Test func percentLabelsGetAsManyDigitsAsTheStepNeeds() {
+        #expect(DepotValueHistory.axisDigits([-5, 0, 5, 10]) == 0)
+        #expect(DepotValueHistory.axisDigits([0.5, 1, 1.5]) == 1)
+        #expect(DepotValueHistory.axisDigits([0.25, 0.5, 0.75]) == 2)
+        #expect(DepotValueHistory.axisDigits([3]) == 0)
+    }
 }

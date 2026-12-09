@@ -19,7 +19,8 @@ gleich anfühlen:
    und die Zeitraum-Chips 1M · 3M · YTD · 1J · 3J · Max mit Kalender für Monat, Quartal, Jahr und eigenen Zeitraum
    (`ChartPeriodChips`; sie setzen den App-Zeitraum, das Menü im Fuß erscheint nur bei minimiertem Kopf). Der
    %-Verlauf läuft über einen hinzukommenden Depot weiter, ohne Sprung (`DepotValueHistory.percentChange`); der
-   €-Betrag der Veränderung steht nur bei gleicher Abdeckung. Achse ohne Cent, Endwert als Kapsel an der Achse,
+   €-Betrag der Veränderung steht nur, solange die Abdeckung seit dem Start gleich bleibt. Ohne positiven Startwert
+   (eines Abschnitts) gibt es keinen %-Verlauf: Der Umschalter fehlt dann, das Diagramm zeigt Beträge. Achse ohne Cent, Endwert als Kapsel an der Achse,
    gepunktete Linie auf Höhe des Startwerts, „ab hier n von m“ markiert, wo ein Depot hinzukommt.
 2. **Vier Kennzahlen** (`DepotKPITiles.swift`, `DepotKPIs.securities` / `.tangibles`):
    - Wertpapiere: Unrealisierte GuV · Tagesveränderung · Ausschüttungen · Gebühren & Steuern

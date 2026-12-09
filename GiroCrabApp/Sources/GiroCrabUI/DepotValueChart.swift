@@ -44,7 +44,7 @@ struct DepotValueChart: View {
     }
 
     /// Percent needs a positive start of every stretch; otherwise the chart stays in amounts.
-    private var percentValues: [Double]? { unit == .percent ? DepotValueHistory.percentChange(drawnPoints) : nil }
+    private var percentValues: [Double]? { unit == .percent ? DepotValueHistory.percentChange(of: drawnPoints, in: points) : nil }
     private var drawnPoints: [DepotValuePoint] { DepotValueHistory.drawn(points) }
 
     private var marks: [Mark] {
@@ -198,9 +198,15 @@ struct DepotValueChart: View {
     /// "16.000 €" (no cents on the axis) or "+5 %".
     private func axisLabel(_ y: Double) -> String {
         switch unit == .percent && percentValues != nil {
-        case true: return DepotFormat.percent(y, signed: true, digits: 0)
+        case true: return DepotFormat.percent(y, signed: true, digits: axisDigits)
         case false: return Self.wholeAmount(y, currency: currency)
         }
+    }
+
+    /// Enough decimal places that neighbouring percent ticks never read the same ("0 %", "0 %").
+    private var axisDigits: Int {
+        let domain = yDomain(marks)
+        return DepotValueHistory.axisDigits(DepotValueHistory.axisTicks(domain.lowerBound, domain.upperBound))
     }
 
     private func endLabel(_ y: Double) -> String {

@@ -435,26 +435,34 @@ struct AssetValueChart: View {
     private func changeLine(_ points: [DepotValuePoint], fixed: Bool = true) -> some View {
         let first = points[0]
         let percents = DepotValueHistory.percentChange(points)
+        // a hovered day before the first value has no value: it never borrows the last one
         let hovered = hoveredDay.flatMap { day in points.lastIndex { $0.date <= day } }
+        let unknown = hoveredDay != nil && hovered == nil
         let index = hovered ?? points.count - 1
         let point = points[index]
-        let change = DepotValueHistory.change(of: point, since: first)
-        let percent = percents?[index]
+        let change = unknown ? nil : DepotValueHistory.periodChange(points, upTo: index)
+        let percent = unknown ? nil : percents?[index]
         let tint = DepotFormat.tint(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
         let parts = [change.map { Money.signed($0.cents, currency: currency) },
                      percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             if let hoveredDay {
                 Text(DateText.medium(hoveredDay)).appFont(.caption).foregroundStyle(BandText.secondary)
-                Text(Money.format(point.valueCents, currency: currency)).sensitive(.amounts)
-                    .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text)
+                if unknown {
+                    Text("kein Wert bekannt").appFont(.callout).foregroundStyle(BandText.secondary)
+                } else {
+                    Text(Money.format(point.valueCents, currency: currency)).sensitive(.amounts)
+                        .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text)
+                }
             }
             if !parts.isEmpty {
                 Text(parts.joined(separator: " · ")).sensitive(.amounts)
                     .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
             }
-            Text(hoveredDay == nil ? "seit \(DateText.medium(first.date))" : "seit Beginn")
-                .appFont(.caption).foregroundStyle(BandText.secondary)
+            if !unknown {
+                Text(hoveredDay == nil ? "seit \(DateText.medium(first.date))" : "seit Beginn")
+                    .appFont(.caption).foregroundStyle(BandText.secondary)
+            }
             if hoveredDay == nil, let footnote {
                 Button { showsFootnote.toggle() } label: {
                     Image(systemName: showsFootnote ? "info.circle.fill" : "info.circle")

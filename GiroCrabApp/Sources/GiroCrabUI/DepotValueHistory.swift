@@ -160,4 +160,33 @@ enum DepotValueHistory {
         }
         return ticks
     }
+
+    /// The change of `points[index]` since the first point as an amount, only while the coverage stays the
+    /// same over the whole stretch: "1 of 2 depots" at both ends can be two different depots (one stopped,
+    /// another joined), and their difference is no change of value.
+    static func periodChange(_ points: [DepotValuePoint], upTo index: Int) -> Change? {
+        guard points.indices.contains(index), let first = points.first else { return nil }
+        let steady = points[...index].allSatisfy { $0.coveredDepots == first.coveredDepots && $0.totalDepots == first.totalDepots }
+        return steady ? change(of: points[index], since: first) : nil
+    }
+
+    /// The percentages of the drawn points, taken from the complete series: thinning can drop the end of a
+    /// stretch, and the next stretch must still continue from the real end (as the line above the chart does).
+    static func percentChange(of drawn: [DepotValuePoint], in all: [DepotValuePoint]) -> [Double]? {
+        guard let percents = percentChange(all) else { return nil }
+        var byDate: [String: Double] = [:]
+        for (point, percent) in zip(all, percents) { byDate[point.date] = percent }
+        return drawn.map { byDate[$0.date] ?? 0 }
+    }
+
+    /// Decimal places that tell neighbouring axis values apart (0 for whole steps, 1 for 2.5 or 0.5 …).
+    static func axisDigits(_ ticks: [Double]) -> Int {
+        guard ticks.count > 1 else { return 0 }
+        let step = abs(ticks[1] - ticks[0])
+        for digits in 0...3 {
+            let scaled = step * pow(10, Double(digits))
+            if abs(scaled - scaled.rounded()) < 1e-6 { return digits }
+        }
+        return 3
+    }
 }
