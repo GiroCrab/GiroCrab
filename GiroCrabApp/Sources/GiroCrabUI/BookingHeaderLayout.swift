@@ -102,6 +102,15 @@ final class BookingHeaderLayoutStore {
         }
     }
 
+    func restoreDefaults() {
+        layout = BookingHeaderLayout()
+        defaults.set(false, forKey: ViewLayout.lastFetchKey)
+        defaults.set(true, forKey: ViewLayout.headerBankNameKey)
+        defaults.set(true, forKey: ViewLayout.headerAccountIdentifierKey)
+        defaults.set(true, forKey: ViewLayout.headerAccountHolderKey)
+        defaults.set(true, forKey: ViewLayout.headerAccountNoteKey)
+    }
+
     init(defaults: UserDefaults) {
         self.defaults = defaults
         layout = defaults.data(forKey: Self.defaultsKey)

@@ -11322,6 +11322,16 @@
         }
       }
     },
+    "Das erste eingeblendete Element steht ganz links." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first visible item appears at the far left."
+          }
+        }
+      }
+    },
     "Das gespeicherte Passwort ist nicht verfügbar. Melden Sie sich im Bankformular an oder prüfen Sie die Zugangseinstellungen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13865,16 +13875,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The new language is used after a restart."
-          }
-        }
-      }
-    },
-    "Die oberste Zeile erscheint in der Kopfleiste ganz links." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The first row appears at the far left of the booking header."
           }
         }
       }

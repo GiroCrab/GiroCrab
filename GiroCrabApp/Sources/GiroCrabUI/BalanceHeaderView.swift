@@ -58,6 +58,16 @@ enum CompactAccountLine {
     }
 }
 
+#if os(macOS)
+enum BookingHeaderCopyAccess {
+    static func accountForMenu(_ account: Account?, unlocked: Bool, redaction: ReportRedaction) -> Account? {
+        // The menu can copy bank details and balances.
+        guard unlocked, redaction.allowsWholeBookingCopy else { return nil }
+        return account
+    }
+}
+#endif
+
 struct StreamHeaderCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -163,7 +173,7 @@ struct StreamHeaderCard: View {
 
     @ViewBuilder
     private func accountCopyTarget<Content: View>(_ account: Account?, @ViewBuilder content: () -> Content) -> some View {
-        if let account, model.isUnlocked, redaction.isEmpty {
+        if let account = BookingHeaderCopyAccess.accountForMenu(account, unlocked: model.isUnlocked, redaction: redaction) {
             content().contextMenu { AccountCopyMenu(account: account) }
         } else {
             content()

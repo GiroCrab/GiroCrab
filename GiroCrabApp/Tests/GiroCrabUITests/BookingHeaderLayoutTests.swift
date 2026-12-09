@@ -24,6 +24,25 @@ final class BookingHeaderLayoutTests: XCTestCase {
         XCTAssertEqual(BookingHeaderLayoutStore(defaults: defaults).layout, BookingHeaderLayout())
     }
 
+    func testRestoringDefaultsResetsAllAccountDetailsAndTheLayout() throws {
+        let suite = testDefaultsSuite("BookingHeaderDefaults")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = BookingHeaderLayoutStore(defaults: defaults)
+        let visibleByDefault = [ViewLayout.headerBankNameKey, ViewLayout.headerAccountIdentifierKey,
+                                ViewLayout.headerAccountHolderKey, ViewLayout.headerAccountNoteKey]
+        for key in visibleByDefault { defaults.set(false, forKey: key) }
+        defaults.set(true, forKey: ViewLayout.lastFetchKey)
+        store.layout.setShown(false, for: .documents)
+
+        store.restoreDefaults()
+
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        for key in visibleByDefault { XCTAssertEqual(reopened.object(forKey: key) as? Bool, true, key) }
+        XCTAssertEqual(reopened.object(forKey: ViewLayout.lastFetchKey) as? Bool, false)
+        XCTAssertEqual(BookingHeaderLayoutStore(defaults: reopened).layout, BookingHeaderLayout())
+    }
+
     func testSeparatorsCanMoveAndBeRemovedIndependentlyAndKeepTheirOrder() throws {
         let defaults = InMemoryDefaults()
         let store = BookingHeaderLayoutStore(defaults: defaults)

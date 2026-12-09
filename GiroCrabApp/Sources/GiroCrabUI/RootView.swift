@@ -1129,6 +1129,8 @@ enum ToolbarSearch {
 /// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
 struct ToolbarSearchField: View {
     @Binding var text: String
+    let showsLiteralSearch: Bool
+    let searchLiterally: () -> Void
     @FocusState private var focused: Bool
     @Environment(\.textScale) private var textScale
 
@@ -1145,6 +1147,15 @@ struct ToolbarSearchField: View {
                     focused = false
                 }
                 .sensitive()
+            if showsLiteralSearch {
+                Button(action: searchLiterally) {
+                    Label("Wörtlich suchen", systemImage: "text.magnifyingglass")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .help("Wörtlich suchen")
+            }
             if !text.isEmpty {
                 Button {
                     text = ""

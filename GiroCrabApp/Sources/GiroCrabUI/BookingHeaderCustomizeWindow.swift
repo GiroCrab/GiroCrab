@@ -60,20 +60,13 @@ struct BookingHeaderCustomizeWindow: View {
             .appFont(.body)
             .listStyle(.inset)
             .toggleStyle(.checkbox)
-            Text("Die oberste Zeile erscheint in der Kopfleiste ganz links.")
+            Text("Das erste eingeblendete Element steht ganz links.")
                 .appFont(.caption)
                 .foregroundStyle(Theme.secondary)
                 .padding(16)
             Divider()
             HStack {
-                Button("Standard wiederherstellen") {
-                    store.layout = BookingHeaderLayout()
-                    showLastFetch = false
-                    showBankName = true
-                    showAccountIdentifier = true
-                    showAccountHolder = true
-                    showAccountNote = true
-                }
+                Button("Standard wiederherstellen", action: store.restoreDefaults)
                 .disabled(store.layout == BookingHeaderLayout() && !showLastFetch
                     && showBankName && showAccountIdentifier && showAccountHolder && showAccountNote)
                 Spacer()
