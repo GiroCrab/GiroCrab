@@ -100,9 +100,10 @@ QtObject {
 
     property Connections vaultWatch: Connections {
         target: AppModel
-        // the requests name accounts of this vault: another vault (demo / own) closes them. The
-        // new-holding sheet names none and stays: runInOwnVault switches the vault, then opens it.
+        // the requests name accounts of this vault: another vault (demo / own) or the lock closes
+        // them, the new-holding sheet too (runInOwnVault switches the vault first, then opens it)
         function onVaultGenerationChanged() {
+            store.showNewAccount = false
             store.editor = null
             store.deleting = null
             store.refreshing = false

@@ -55,14 +55,19 @@ Item {
         property var storedPrice: null
         property bool busy: false
         property string error: ""
+        /// the stored values of an edited position could not be read: saving would drop its purchase price
+        property bool loadFailed: false
+        /// counts the openings: an answer for an earlier opening (closed with Escape meanwhile) is dropped
+        property int opening: 0
         readonly property string ticker: Crypto.ticker(symbolField.text)
         readonly property var quantity: request ? Crypto.quantity(quantityField.text, prefilledQuantity, request.quantity) : null
         readonly property var purchase: Crypto.purchase(purchaseField.text, storedPrice === null ? null : storedText, storedPrice)
-        readonly property bool valid: ticker !== "" && quantity !== null && purchase.ok
+        readonly property bool valid: ticker !== "" && quantity !== null && purchase.ok && !loadFailed
 
         onAboutToShow: {
             request = Crypto.editor
-            busy = false; error = ""
+            opening++
+            busy = false; error = ""; loadFailed = false
             storedText = ""; storedPrice = null
             symbolField.text = request.previousSymbol || ""
             quantityField.text = request.quantity > 0 ? NumberText.format(request.quantity, 8) : ""
@@ -71,6 +76,8 @@ Item {
             // the depot row holds the purchase price in whole cents only: the unrounded one is read here
             if (request.previousSymbol !== null) {
                 const listed = AppModel.run(() => AppModel.core("list_crypto_positions", { account_id: request.accountId }))
+                loadFailed = !listed
+                if (loadFailed) error = qsTr("Die Position konnte nicht gelesen werden.")
                 const held = listed ? listed.find(p => p.symbol === request.previousSymbol) : null
                 if (held && held.purchase_price_eur !== null && held.purchase_price_eur !== undefined) {
                     storedText = NumberText.formatPrice(held.purchase_price_eur)
@@ -80,20 +87,20 @@ Item {
             }
             Qt.callLater(() => symbolField.forceActiveFocus())
         }
-        onClosed: Crypto.editor = null
+        onClosed: { opening++; Crypto.editor = null }
 
         function save() {
             if (!valid || busy || !request) return
             const r = request, ticker = position.ticker, quantity = position.quantity, price = purchase.price
-            const gen = AppModel.vaultGeneration
+            const gen = AppModel.vaultGeneration, turn = opening
             busy = true
             error = ""
             AppModel.coreAsync("fetch_crypto_price", { symbol: ticker }, () => {
                 Crypto.pricesLogged()
-                if (gen === AppModel.vaultGeneration) store(r, ticker, quantity, price, false)
+                if (gen === AppModel.vaultGeneration && turn === opening) store(r, ticker, quantity, price, false)
             }, err => {
                 Crypto.pricesLogged()
-                if (gen !== AppModel.vaultGeneration) return
+                if (gen !== AppModel.vaultGeneration || turn !== opening) return
                 const e = AppModel.parseCoreError(err)
                 if (e.kind === "InvalidInput") { busy = false; error = e.message; return }
                 store(r, ticker, quantity, price, true)
