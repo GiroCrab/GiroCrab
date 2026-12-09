@@ -178,6 +178,7 @@ private struct ToolbarRowLabel: View {
 /// customization SwiftUI gets wrong (#2049).
 struct MainToolbarCommands: Commands {
     let model: AppModel
+    let openWindow: OpenWindowAction
 
     var body: some Commands {
         CommandGroup(replacing: .toolbar) {
@@ -188,6 +189,8 @@ struct MainToolbarCommands: Commands {
             }
             .keyboardShortcut("t", modifiers: [.command, .option])
             Button("Symbolleiste anpassen …") { store.isCustomizing = true }
+                .disabled(!model.isUnlocked)
+            Button("Kopfleiste anpassen …") { openWindow(id: BookingHeaderCustomizeWindow.id) }
                 .disabled(!model.isUnlocked)
         }
     }
