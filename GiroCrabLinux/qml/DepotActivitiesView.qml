@@ -109,7 +109,7 @@ ColumnLayout {
         clip: true
         // column header in the day band, alternating row tints below it (#2477)
         TableBand { visible: av.wide; height: activitiesHead.y }
-        TableStripes { rows: activityRows }
+        TableStripes { rows: activityRows; roundTop: !av.wide; roundBottom: true }
         ColumnLayout {
             id: listCol
             width: parent.width
