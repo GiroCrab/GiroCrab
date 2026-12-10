@@ -2004,7 +2004,7 @@ class AppViewModel(
         closeSync()
     }
 
-
+    /**
      * Die FinTS-Registrierung gehört in den Tresor (#1430): die App merkt sie sich nicht selbst.
      * Ohne Tresor (Demo) bleibt der lokale Stand, damit die Oberfläche bedienbar bleibt.
      */
