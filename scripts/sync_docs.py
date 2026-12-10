@@ -15,7 +15,8 @@ Only machine-derivable facts are rewritten; all prose stays untouched:
   * the notice between `<!-- sync:connector-note:start -->` and `<!-- sync:connector-note:end -->`
     at the top of each docs/<key>-connector.md in CONNECTOR_DOCS (from the matrix fields `official`
     and `capabilities`: the notice, then a line with the capabilities of the row, plus those of
-    EXTRA_CAPABILITY_ROWS for a page that covers more than one row).
+    EXTRA_CAPABILITY_ROWS for a page that covers more than one row, and CAPABILITY_NOTES for
+    features available through a separate route).
   * website only: the block between `<!-- sync:news:start -->` and `<!-- sync:news:end -->`
     (section "Neu in vX"), built from the README section `### ✨ Neu in vX` of the synced version.
 Idempotent: a second run changes nothing.
@@ -159,6 +160,18 @@ EXTRA_CAPABILITY_ROWS = {
     "consorsbank": ("Consorsbank (Online-Archiv, inoffiziell)",),
 }
 
+# Additional capabilities outside the catalog row's regular fetch, in German and English.
+CAPABILITY_NOTES = {
+    "amazon-visa": (
+        "Die Übersicht gilt für Enable Banking (PSD2). Das Kundenportal ruft PDF-Kontoauszüge ab.",
+        "This summary covers Enable Banking (PSD2). The customer portal fetches PDF statements.",
+    ),
+    "equateplus": (
+        "PDFs lassen sich separat über **Dokumente laden …** abrufen.",
+        "PDFs can be fetched on demand using **Load documents …**.",
+    ),
+}
+
 # BANK_MATRIX row name -> docs/<key>-connector.md that documents it.
 DOC_BY_ROW = {row: f"{key}-connector.md" for key, rows in CONNECTOR_DOCS.items()
               for row in (rows[0], *EXTRA_CAPABILITY_ROWS.get(key, ()))}
@@ -172,15 +185,17 @@ def doc_capabilities(key, by_name):
 
 
 def capability_line(lang, capabilities):
-    """The capability columns of the README table, in its order and wording: `Umsätze ✓ · Salden ✓ · …`."""
+    """The capability columns of the docs/connectors.md table, in its order and wording."""
     marks = ("✓" if cap in capabilities else "–" for cap in CAPS)
     return " · ".join(f"{label} {mark}" for label, mark in zip(TEXT[lang]["heading"][2:-1], marks))
 
 
-def connector_note(bank, official, capabilities):
+def connector_note(bank, official, capabilities, *, key=None):
     """Notice block for the top of a connector doc, from the matrix fields `official` and `capabilities`."""
     de = {True: "offiziell", False: "inoffiziell", None: "noch zu klären"}[official]
     en = {True: "official", False: "unofficial", None: "to be confirmed"}[official]
+    de_note, en_note = CAPABILITY_NOTES.get(key, ("", ""))
+    extra = f">\n> {de_note}\n> {en_note}\n" if de_note else ""
     return (
         f"{NOTE_START}\n"
         f"> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner "
@@ -191,6 +206,7 @@ def connector_note(bank, official, capabilities):
         f">\n"
         f"> **Funktionen / Features:** {capability_line('de', capabilities)}\n"
         f"> Features: {capability_line('en', capabilities)}\n"
+        f"{extra}"
         f"{NOTE_END}"
     )
 
@@ -211,8 +227,9 @@ def _bank_name(lang, e, fmt, doc_base):
     """Displayed bank name, linked to its connector page when it has one; `doc_base` is the path prefix."""
     name = NAMES[lang].get(e["name"], e["name"])
     key = DOC_BY_ROW.get(e["name"])
-    if key and fmt == "html":
-        return f'<a href="{REPO_URL}/blob/main/docs/{key}">{html.escape(name)}</a>'
+    if fmt == "html":
+        name = html.escape(name)
+        return f'<a href="{REPO_URL}/blob/main/docs/{key}">{name}</a>' if key else name
     return f"[{name}]({doc_base}{key})" if key else name
 
 
@@ -356,17 +373,21 @@ def run_readme(root, version):
             sys.exit(f"error: README.md needs exactly 2 sync:connectors blocks (DE, EN), found {k}")
         return text
 
-    edit(root / "README.md", fix)
     # Created on the first run; later runs only replace its generated block.
+    # Validate the existing markers before updating either file.
     path, inner = root / DETAILS_PATH, f"\n{details_text(matrix, n)}\n"
-    replace = lambda t: replace_block(t, lambda m: inner, DETAILS_START, DETAILS_END)[0]
-    if not path.exists():
-        path.write_text(DETAILS_STATIC + DETAILS_START + inner + DETAILS_END + "\n", encoding="utf-8")
-        print(f"updated {path}")
-    elif DETAILS_START not in path.read_text(encoding="utf-8"):
-        sys.exit(f"error: {DETAILS_PATH} has no sync:connector-details block")
+    old_details = path.read_text(encoding="utf-8") if path.exists() else None
+    if old_details is None:
+        new_details = DETAILS_STATIC + DETAILS_START + inner + DETAILS_END + "\n"
     else:
-        edit(path, replace)
+        new_details, k = replace_block(old_details, lambda m: inner, DETAILS_START, DETAILS_END)
+        if k != 1 or old_details.count(DETAILS_START) != 1 or old_details.count(DETAILS_END) != 1:
+            sys.exit(f"error: {DETAILS_PATH} needs exactly 1 complete sync:connector-details block")
+
+    edit(root / "README.md", fix)
+    if new_details != old_details:
+        path.write_text(new_details, encoding="utf-8")
+        print(f"updated {path}")
     edit(root / "docs/assets/download-macos.svg", lambda t: replace_version(t, version))
     run_notes(root, matrix)
 
@@ -378,7 +399,7 @@ def run_notes(root, matrix):
             continue
         if entry not in by_name:
             sys.exit(f"error: {entry!r} not in BANK_MATRIX (docs/{key}-connector.md)")
-        note = connector_note(shown, by_name[entry]["official"], doc_capabilities(key, by_name))
+        note = connector_note(shown, by_name[entry]["official"], doc_capabilities(key, by_name), key=key)
         edit(root / f"docs/{key}-connector.md", lambda t, note=note: replace_connector_note(t, note))
 
 

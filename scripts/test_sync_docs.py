@@ -84,7 +84,7 @@ class SyncDocs(unittest.TestCase):
                       "Überweisung – · Dauerauftrag – · PDF/Postfach ✓\n"
                       "> Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · "
                       "Transfers – · Standing orders – · PDF/post box ✓\n", note)
-        # a row lists all seven columns of the README table, whatever it supports
+        # A row lists all seven capability columns, whatever it supports.
         self.assertEqual(sd.capability_line("de", []).count(" · "), len(sd.CAPS) - 1)
         self.assertEqual(sd.capability_line("en", sd.CAPS).count("✓"), len(sd.CAPS))
 
@@ -116,6 +116,12 @@ class SyncDocs(unittest.TestCase):
         self.assertIn('<a href="https://github.com/GiroCrab/GiroCrab/issues/313">#313</a>', out)
         for banned in ("<script", " style=", " onclick=", "javascript:"):
             self.assertNotIn(banned, out)
+
+    def test_matrix_html_escapes_unlinked_bank_names(self):
+        m = sd.parse_matrix(CATALOG.replace("Volksbank X", "A <b>&</b>"))
+        out = sd.matrix_text("de", m, 1, "html")
+        self.assertIn("<td>A &lt;b&gt;&amp;&lt;/b&gt;</td>", out)
+        self.assertNotIn("A <b>&</b>", out)
 
     def test_matrix_sorts_within_interface_groups_for_markdown_and_html(self):
         matrix = sd.parse_matrix(CATALOG)
@@ -199,13 +205,18 @@ class SyncDocs(unittest.TestCase):
             sd.run_readme(root, "v0.2.0")
             self.assertEqual(first, readme.read_text(encoding="utf-8"))
             self.assertEqual(details, (root / sd.DETAILS_PATH).read_text(encoding="utf-8"))
-            # static text around the block is kept, a file without the block is an error
-            (root / sd.DETAILS_PATH).write_text("intro\n\n" + details, encoding="utf-8")
+            # Static text around the block is kept.
+            path = root / sd.DETAILS_PATH
+            path.write_text("intro\n\n" + details, encoding="utf-8")
             sd.run_readme(root, "v0.2.0")
-            self.assertTrue((root / sd.DETAILS_PATH).read_text(encoding="utf-8").startswith("intro\n\n" + sd.DETAILS_STATIC))
-            (root / sd.DETAILS_PATH).write_text("no block\n", encoding="utf-8")
-            with self.assertRaises(SystemExit):
-                sd.run_readme(root, "v0.2.0")
+            self.assertEqual(path.read_text(encoding="utf-8"), "intro\n\n" + details)
+            for malformed in ("no block\n", sd.DETAILS_START, details + details, sd.DETAILS_START + details):
+                with self.subTest(markers=(malformed.count(sd.DETAILS_START), malformed.count(sd.DETAILS_END))):
+                    path.write_text(malformed, encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, "needs exactly 1 complete sync:connector-details block"):
+                        sd.run_readme(root, "v0.3.0")
+                    self.assertEqual(path.read_text(encoding="utf-8"), malformed)
+                    self.assertEqual(readme.read_text(encoding="utf-8"), first)
 
     NEWS_README = (
         "### ✨ Neu in v0.2.0\n\n"
@@ -310,8 +321,25 @@ class RealRepo(unittest.TestCase):
                 # assertTrue, not assertIn: keep the whole doc/matrix out of the failure message.
                 self.assertTrue(entry in self.matrix, f"CONNECTOR_DOCS[{key!r}]: {entry!r} not parsed from BANK_MATRIX")
                 text = (ROOT / f"docs/{key}-connector.md").read_text(encoding="utf-8")
-                note = sd.connector_note(shown, self.matrix[entry]["official"], sd.doc_capabilities(key, self.matrix))
+                note = sd.connector_note(shown, self.matrix[entry]["official"],
+                                         sd.doc_capabilities(key, self.matrix), key=key)
                 self.assertTrue(note in text, f"docs/{key}-connector.md: notice missing or outdated; {FIX}")
+
+    def test_pdf_notes_describe_separate_fetch_routes(self):
+        for key, de, en in (
+            ("amazon-visa", "Übersicht gilt für Enable Banking (PSD2). Das Kundenportal ruft PDF-Kontoauszüge ab.",
+             "summary covers Enable Banking (PSD2). The customer portal fetches PDF statements."),
+            ("equateplus", "PDFs lassen sich separat über **Dokumente laden …** abrufen.",
+             "PDFs can be fetched on demand using **Load documents …**."),
+        ):
+            with self.subTest(key=key):
+                entry, shown = sd.CONNECTOR_DOCS[key]
+                caps = sd.doc_capabilities(key, self.matrix)
+                note = sd.connector_note(shown, self.matrix[entry]["official"], caps, key=key)
+                self.assertIn("PDF/Postfach –", note)
+                self.assertIn("PDF/post box –", note)
+                self.assertIn(de, note)
+                self.assertIn(en, note)
 
 
 if __name__ == "__main__":

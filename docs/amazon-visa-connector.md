@@ -6,10 +6,13 @@
 >
 > **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot – · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach –
 > Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box –
+>
+> Die Übersicht gilt für Enable Banking (PSD2). Das Kundenportal ruft PDF-Kontoauszüge ab.
+> This summary covers Enable Banking (PSD2). The customer portal fetches PDF statements.
 <!-- sync:connector-note:end -->
 
 Status: **Verified** – `ConnectorKind::AmazonVisa` (Schlüssel `amazonvisa`).
-In der [Bankenmatrix](../README.md) als **EnableBanking, offiziell, Verified**
+In der [Bankenmatrix](connectors.md) als **EnableBanking, offiziell, Verified**
 geführt — das ist die Klassifizierung, nicht der Standardweg: Der Abruf läuft
 standardmäßig über das Kundenportal, den Abruf der Kontoauszugs-PDFs hat
 [#1925](https://github.com/GiroCrab/GiroCrab/pull/1925) ergänzt. Der

@@ -24,7 +24,10 @@ stehen in `scripts/sync_docs.py` (Tests: `python3 -m unittest scripts/test_sync_
 - Der Hinweis zwischen `<!-- sync:connector-note:start -->` und `<!-- sync:connector-note:end -->` oben in jedem
   `docs/<key>-connector.md` (Liste `CONNECTOR_DOCS` in `sync_docs.py`, alphabetisch): keine Verbindung zum Anbieter,
   Schnittstelle offiziell oder inoffiziell laut Feld `official` in `BANK_MATRIX`, danach eine Zeile mit den Funktionen
-  der Matrixzeile (`capabilities`, dieselben Spalten wie die README-Tabelle). Nur diese Blöcke neu erzeugen:
+  der Matrixzeile (`capabilities`, dieselben Spalten wie in der [Funktionsmatrix](connectors.md)). Für Consorsbank
+  kombiniert der Generator die FinTS-Zeile mit der Online-Archiv-Zeile aus `EXTRA_CAPABILITY_ROWS`, sodass der Hinweis
+  auch den PDF-Abruf des Online-Archivs aufführt. `CAPABILITY_NOTES` ergänzt Hinweise zu separaten Abrufwegen für
+  einzelne Konnektoren. Nur diese Blöcke neu erzeugen:
   `python3 scripts/sync_docs.py notes .`. Die Tests verlangen für jede Konnektor-Doku einen Eintrag und den aktuellen
   Hinweis, er gehört also schon in den PR des Konnektors.
 - Website: der Block zwischen `<!-- sync:news:start -->` und `<!-- sync:news:end -->` (Abschnitt „Neu in vX“) aus

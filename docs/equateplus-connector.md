@@ -6,6 +6,9 @@
 >
 > **Funktionen / Features:** Umsätze – · Salden ✓ · Depot ✓ · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach –
 > Features: Transactions – · Balances ✓ · Securities ✓ · Securities activity – · Transfers – · Standing orders – · PDF/post box –
+>
+> PDFs lassen sich separat über **Dokumente laden …** abrufen.
+> PDFs can be fetched on demand using **Load documents …**.
 <!-- sync:connector-note:end -->
 
 Inoffizielle, nur lesende Anbindung für Mitarbeiteraktien und Vergütungsprogramme.
