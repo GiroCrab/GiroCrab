@@ -482,6 +482,8 @@ Card {
             Layout.fillWidth: true
             IconButton { onBand: true; text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
                          onClicked: AppModel.openAccountDocuments(card.account) }
+            // a depot has no filter row: its analytics switch sits here, as the pill did before
+            Loader { active: card.isDepot && card.showsControl("analytics"); visible: active; sourceComponent: analyticsControl }
             Item { Layout.fillWidth: true }
             Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
             BusyIndicator { visible: card.isTangible && AppModel.assetRefreshing; running: visible; implicitWidth: 18; implicitHeight: 18 }
