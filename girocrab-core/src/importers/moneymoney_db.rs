@@ -2421,6 +2421,8 @@ impl Source {
         // split bookings that are not imported (pending, no date or amount), by id:
         // reported once with their parts, which come one by one
         let mut unsplit: HashMap<i64, MoneyMoneyDbBookingIssue> = HashMap::new();
+        // the same bookings as rows: those pending, with date and amount
+        let mut pending_whole: HashMap<i64, MmRow> = HashMap::new();
         for t in &txs {
             let date = t.ts.and_then(unix_to_date);
             let cents = t.amount.and_then(real_to_cents);
@@ -2441,6 +2443,7 @@ impl Source {
                 out.pending += 1;
                 if parents.contains(&t.id) {
                     let kind = MoneyMoneyDbIssueKind::SplitWithoutBooking;
+                    pending_whole.insert(t.id, self.mm_row(a, t, date.clone(), cents));
                     unsplit.insert(t.id, issue_of(t, Some(date), Some(cents), kind));
                 }
                 continue;
@@ -2464,7 +2467,7 @@ impl Source {
                 Ok(()) => out.rows.push(row),
                 // no part to import (pending ones only): the booking as it is
                 Err(parts) if parts.is_empty() => out.rows.push(row),
-                Err(parts) => {
+                Err(mut parts) => {
                     let sum = parts
                         .iter()
                         .try_fold(0i64, |acc, p| acc.checked_add(p.amount_cents));
@@ -2478,18 +2481,26 @@ impl Source {
                     out.issues
                         .extend(kind.map(|k| row_issue(&row, Some(row.amount_cents), k)));
                     out.split_parts += parts.len() as u32;
+                    for p in &mut parts {
+                        p.whole = Some(Box::new(row.clone()));
+                    }
                     out.rows.extend(parts);
                 }
             }
         }
         // parts of a parent that is not imported (pending, no date or amount)
-        for (id, parts) in parts_of {
+        for (id, mut parts) in parts_of {
             // `is_part` keeps only parts whose parent is in this account
             if let Some(issue) = unsplit.remove(&id) {
                 // a pending booking whose parts are all 0.00 adds nothing
                 let lost = issue.kind == MoneyMoneyDbIssueKind::MissingDateOrAmount;
                 if lost || parts.iter().any(|p| p.amount_cents != 0) {
                     out.issues.push(issue);
+                }
+            }
+            if let Some(whole) = pending_whole.remove(&id) {
+                for p in &mut parts {
+                    p.whole = Some(Box::new(whole.clone()));
                 }
             }
             out.split_parts += parts.len() as u32;
@@ -4119,9 +4130,11 @@ fn check_account(
     // bank booking without counterparty the import took as the same booking
     use super::moneymoney_import::{
         load_existing, match_bank_without_counterparty, match_by_fingerprint, match_folded_name,
+        without_held_parts,
     };
     let existing = load_existing(conn, account_id)?;
-    let (rows, _) = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing, &r.rows));
+    let rows = &*without_held_parts(&r.rows, &existing);
+    let (rows, _) = with_known_parts(rows, || KnownKeys::from_existing(&existing, rows));
     let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
     match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);

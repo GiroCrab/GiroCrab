@@ -62,6 +62,10 @@ pub struct MmRow {
     /// row when one of them is already in the account (earlier import), so the
     /// whole booking is never added next to its parts.
     pub parts: Vec<MmRow>,
+    /// Set on the rows of parts that do not form the split of their booking (they do
+    /// not add up, or the booking is pending): that booking as it would be imported.
+    /// Is it in the account already, it stays and the parts are not imported next to it.
+    pub whole: Option<Box<MmRow>>,
 }
 
 /// One part of a split booking.
@@ -1030,6 +1034,24 @@ fn with_folds<'a>(
     (Cow::Owned(all), folds, cut)
 }
 
+/// `rows` without the parts of a split booking that is in the account already
+/// ([`MmRow::whole`]): an earlier import took it whole (pending or unreadable parts),
+/// so parts that do not add up to it are not bookings of their own next to it. Only
+/// once they add up does that booking become the split booking.
+pub(crate) fn without_held_parts<'a>(rows: &'a [MmRow], existing: &[Existing]) -> Cow<'a, [MmRow]> {
+    let held = |r: &MmRow| {
+        r.whole.as_deref().is_some_and(|w| {
+            existing
+                .iter()
+                .any(|e| !e.deleted && (e.fp == w.fp() || e.weak == w.weak_fp()))
+        })
+    };
+    if !rows.iter().any(held) {
+        return Cow::Borrowed(rows);
+    }
+    Cow::Owned(rows.iter().filter(|r| !held(r)).cloned().collect())
+}
+
 /// `rows`, a split booking whose parts are here as bookings of their own (an import
 /// before #877) replaced by those of its parts that are here. Beside it, the rows (by
 /// index) taken apart with a part not here: that part is not imported.
@@ -1730,6 +1752,7 @@ pub(crate) fn merge_rows(
     st: &mut Stats,
 ) -> CoreResult<()> {
     let existing = load_existing(conn, st.account_id)?;
+    let rows = &*without_held_parts(rows, &existing);
     // #877: split bookings whose parts an earlier import left as bookings of their own are
     // imported whole and the parts folded into them; the other rows as before
     let (mut plan, mut kept) = fold_plan(conn, rows, &existing)?;

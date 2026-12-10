@@ -1617,6 +1617,97 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     assert_eq!(split_lines(&v, whole.id).len(), 2);
 }
 
+/// Parts that do not form the split of their booking are not imported next to that
+/// booking, which an earlier import took whole (its parts were pending). They wait
+/// until they add up; then the booking becomes the split booking. The same when the
+/// booking is pending in MoneyMoney meanwhile.
+#[test]
+fn parts_that_do_not_add_up_wait_next_to_the_whole_booking() {
+    let extra = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (90, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 90, 1),
+  (91, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 90, 2),
+  (92, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 90, 4);
+"#;
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let first = import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    let whole = one_booking(&v, giro, -2400).id;
+    assert!(
+        first.booking_issues.is_empty(),
+        "{:?}",
+        first.booking_issues
+    );
+    let n = bookings(&v, giro).len();
+    let change = |ids: &str, sql: &str| {
+        let mm = Connection::open(&path).unwrap();
+        mm.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
+            .unwrap();
+        mm.execute_batch(&format!(
+            "UPDATE transactions SET {sql} WHERE rowid IN ({ids})"
+        ))
+        .unwrap();
+    };
+    let mismatch = (
+        "Girokonto",
+        "2026-03-07",
+        Some(-2400),
+        "Markt Q",
+        MoneyMoneyDbIssueKind::SplitSumDiffers,
+    );
+    // the parts: bookings of their own before the fix
+    let held = |r: &MoneyMoneyDbImportResult, issue| {
+        assert_eq!(r.bookings_new, 0, "not the parts next to the whole");
+        assert_eq!(issues(r), issue);
+        let bs = bookings(&v, giro);
+        assert_eq!(bs.len(), n, "{:?}", bs);
+        assert_eq!(one_booking(&v, giro, -2400).id, whole);
+        assert!(
+            bs.iter()
+                .all(|b| ![-1400, -1000, -400].contains(&b.amount_cents))
+        );
+        assert!(split_lines(&v, whole).is_empty());
+    };
+
+    // only one of the two parts is booked
+    change("91", "booked = 1");
+    held(&import_with(&v, &path, |_| {}), vec![mismatch]);
+
+    // both booked, but they do not add up
+    change("92", "booked = 1, amount = -4.0");
+    held(&import_with(&v, &path, |_| {}), vec![mismatch]);
+
+    // the booking pending in MoneyMoney: its booked parts do not move in either
+    change("90", "booked = 0");
+    held(
+        &import_with(&v, &path, |_| {}),
+        vec![(
+            "Girokonto",
+            "2026-03-07",
+            Some(-2400),
+            "Markt Q",
+            MoneyMoneyDbIssueKind::SplitWithoutBooking,
+        )],
+    );
+
+    // they add up and the booking is booked: it becomes the split booking
+    change("90", "booked = 1");
+    change("92", "amount = -10.0");
+    let last = import_with(&v, &path, |_| {});
+    assert_eq!(last.bookings_new, 0);
+    assert!(last.booking_issues.is_empty(), "{:?}", last.booking_issues);
+    assert_eq!(bookings(&v, giro).len(), n);
+    assert_eq!(one_booking(&v, giro, -2400).id, whole);
+    assert_eq!(
+        split_lines(&v, whole),
+        vec![
+            (-1400, "Supermarkt".into(), "Obst".into()),
+            (-1000, "Strom".into(), "Brot".into()),
+        ]
+    );
+}
+
 #[test]
 fn split_bookings_that_cannot_be_splits() {
     let extra = r#"
