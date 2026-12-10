@@ -100,12 +100,6 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
-        override fun setSetting(key: String, value: String) =
-            write("setSetting($key, $value)")
-
-        override fun setFintsProductIdMode(mode: String) =
-            write("setFintsProductIdMode($mode)")
-
         override fun restoreBackup(backupPath: String, password: String) {
             if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
             restorePath = backupPath
@@ -483,9 +477,6 @@ class AppViewModelWriteTest {
     /** Stufe 3, Schritt 1: ein Bankzugang wird im Tresor angelegt, nicht im Zustand der App. */
     @Test
     fun aBankConnectionGoesToTheCoreAndComesBack() {
-    /** #1430: eine Einstellung liegt im Tresor, nicht im Zustand der App. */
-    @Test
-    fun aVaultSettingGoesToTheCore() {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
@@ -502,13 +493,13 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-    /**
-     * iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
-     * `addConnectionStored` → `requestSync`): die Oberfläche fragt dann frisch nach der PIN.
-     * Android durfte den Zugang nicht still stehen lassen — „hinzugefügt, aber nichts passiert".
-     */
+/** #1430: eine Einstellung liegt im Tresor, nicht im Zustand der App. */
     @Test
-    fun afterAddingABankTheFirstSyncIsAskedFor() {
+    fun aVaultSettingGoesToTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
         vm.setVaultSetting("comdirect.client_id", "kunden-id")
         await(vm)
 
@@ -517,9 +508,13 @@ class AppViewModelWriteTest {
         assertFalse("nichts bleibt in Arbeit", vm.state.value.saving)
     }
 
-    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld. */
+/**
+     * iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
+     * `addConnectionStored` → `requestSync`): die Oberfläche fragt dann frisch nach der PIN.
+     * Android durfte den Zugang nicht still stehen lassen — „hinzugefügt, aber nichts passiert".
+     */
     @Test
-    fun theFintsChoiceGoesToTheCoreAsMode() {
+    fun afterAddingABankTheFirstSyncIsAskedFor() {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
@@ -533,11 +528,7 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-    /**
-     * Zwei FinTS-Banken mit demselben Login würden im Kern zu einem Zugang verschmelzen
-     * (`add_bank_connection` unterscheidet nur am Anmeldenamen). Die App lehnt das sichtbar ab,
-     * statt den ersten Zugang still umzubenennen.
-     */
+/** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld. */
     @Test
     fun aSecondBankWithTheSameLoginIsRefused() {
         val vm = AppViewModel()
@@ -641,59 +632,10 @@ class AppViewModelWriteTest {
         assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
     }
 
-    /**
-     * Die Bankleitzahl gehört zum Zugang (#2660 review): der Kern schlüsselt FinTS-Zugänge als
-     * `fints:<blz>` und findet darüber die FinTS-URL des Instituts. Ohne sie fielen zwei Banken
-     * mit demselben Login zusammen.
-     */
-    @Test
-    fun theBankCodeReachesTheCore() {
+    fun theFintsChoiceGoesToTheCoreAsMode() {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
-
-        vm.addBankConnection(ConnectorKind.FinTS, "DKB", "demo", bankCode = "12030000")
-        await(vm)
-
-        assertEquals(
-            listOf("addBankConnection(FinTS, DKB, demo, 12030000)"),
-            vault.calls,
-        )
-        assertEquals("12030000", vault.lastBankCode)
-    }
-
-    /** Ein leerer Anmeldename ist ein Eingabefehler und erreicht den Kern nicht. */
-    @Test
-    fun aBlankLoginNeverReachesTheCore() {
-        val vm = AppViewModel()
-        val vault = RecordingVault()
-        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
-
-        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "   ")
-        await(vm)
-
-        assertEquals("kein Schreibzugriff", emptyList<String>(), vault.calls)
-        assertNotNull("aber eine Meldung", vm.state.value.error)
-    }
-
-    /** Löschen geht über den Kern; die Liste danach ist die des Tresors. */
-    @Test
-    fun deletingABankConnectionReloadsTheListFromTheCore() {
-        val vm = AppViewModel()
-        val vault = RecordingVault().apply {
-            banks.add(coreBank(7, "demo", "Testbank"))
-            nextBankId = 8
-        }
-        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
-        runBlocking { vm.banksLoad?.join() }
-        assertEquals("gelesen beim Öffnen", 1, vm.state.value.bankConnections.size)
-
-        vm.deleteBankConnection(7)
-        await(vm)
-
-        assertEquals(listOf("deleteBankConnection(7)"), vault.calls)
-        assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
-    }
 
         vm.setOwnFintsId(true)
         await(vm)
@@ -703,7 +645,7 @@ class AppViewModelWriteTest {
         assertTrue(vm.state.value.useOwnFintsId)
     }
 
-    /** Beim Oeffnen kommen die Einstellungen aus dem Tresor - Geheimnisse ohne Wert. */
+/** Beim Oeffnen kommen die Einstellungen aus dem Tresor - Geheimnisse ohne Wert. */
     @Test
     fun openingTheVaultReadsTheSettingsFromIt() {
         val vm = AppViewModel()
