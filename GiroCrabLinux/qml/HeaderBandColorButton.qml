@@ -20,6 +20,8 @@ IconButton {
         x: Math.min(0, button.width - width)
         padding: 14
         width: 260 * Theme.textScale
+        // focused on open, so Escape closes it right away (CloseOnEscape needs the active focus)
+        focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         background: Rectangle { radius: 9; color: Theme.card; border.color: Theme.border }
         contentItem: ColumnLayout {
