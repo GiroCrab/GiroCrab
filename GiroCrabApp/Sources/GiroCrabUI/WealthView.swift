@@ -106,6 +106,15 @@ struct WealthSummary: Equatable {
                 return a.section.sortOrder < b.section.sortOrder
             }
     }
+
+    /// EUR accounts eligible for historical charts of `bucket` (#2781): active accounts and
+    /// archived accounts whose own switch and group hierarchy keep them in totals (`inHistory`).
+    static func historyAccounts(in accounts: [Account], bucket: WealthBucket, tangibleIds: Set<Int64> = []) -> [Account] {
+        accounts.filter {
+            $0.inHistory && $0.currency == "EUR"
+                && WealthBucket.bucket(for: $0, tangible: tangibleIds.contains($0.id)) == bucket
+        }
+    }
 }
 
 /// The cash accounts of one kind and their subtotal; `id` is also the id of its donut slice.
@@ -399,49 +408,76 @@ struct WealthView: View {
     private var allSummary: WealthSummary {
         WealthSummary(accounts: model.allAccounts, tangibleIds: tangibleAccountIds)
     }
-    private var coverageDepotIds: [Int64] {
-        WealthSummary.coverageDepotIds(model.allAccounts, tangibleIds: Set(model.allAccounts.map(\.id).filter { model.isTangible($0) }))
-    }
     private var ownerOptions: [WealthOwnerFilter] {
         WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) })
     }
     /// An owner that no longer exists (renamed, account archived) shows everybody.
     private var activeOwner: WealthOwnerFilter { ownerOptions.contains(ownerFilter) ? ownerFilter : .all }
-    /// Live accounts of the selected owner: history charts always query against live accounts so
-    /// clicking a historical date never reloads or shrinks the chart series.
+    /// Live accounts of the selected owner (used by `activeIncome`).
     private var liveFullSummary: WealthSummary {
         let owner = activeOwner
         let accounts = owner == .all ? model.allAccounts : model.allAccounts.filter(owner.keeps)
         return WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
     }
-    /// Effective accounts of the selected owner (live or historical snapshot); everything below derives from this.
-    private var fullSummary: WealthSummary {
-        let owner = activeOwner
-        let source = effectiveAccounts
-        let accounts = owner == .all ? source : source.filter(owner.keeps)
-        return WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
-    }
     /// Everything the cards derive from accounts and positions, built once per render.
     private struct Derived {
+        let tangibleIds: Set<Int64>
+        /// Every live counted account: what is loaded, and what the owner choices are built from.
+        let allSummary: WealthSummary
+        let coverageDepotIds: [Int64]
+        let ownerOptions: [WealthOwnerFilter]
+        /// An owner that no longer exists (renamed, account archived) shows everybody.
+        let activeOwner: WealthOwnerFilter
+        /// Live accounts of the selected owner, scoped to the active tab.
+        let liveScope: WealthSummary
+        /// Effective accounts of the selected owner (live or historical snapshot); everything below derives from this.
+        let fullSummary: WealthSummary
         let selection: WealthAssetSelection
         /// Limited to the selected tab.
         let summary: WealthSummary
         let positions: [WealthPosition]
         /// Class view only: the rows of the selected tab, before the class filter.
         let classRows: [WealthClassRow]
+        /// Live + archived `inHistory` accounts driving the historical charts (unaffected by Stichtag snapshots).
+        let cashHistory: [Account]
+        let depotHistory: [Account]
     }
     private var derived: Derived {
+        let liveAccounts = model.allAccounts
+        let tangibleIds = Set(liveAccounts.map(\.id).filter { model.isTangible($0) })
+        let allSummary = WealthSummary(accounts: liveAccounts, tangibleIds: tangibleIds)
+        let coverageDepotIds = WealthSummary.coverageDepotIds(liveAccounts, tangibleIds: tangibleIds)
+        let ownerOptions = WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) })
+        let activeOwner = ownerOptions.contains(ownerFilter) ? ownerFilter : .all
+        let liveOwnerAccounts = activeOwner == .all ? liveAccounts : liveAccounts.filter(activeOwner.keeps)
+        let liveFullSummary = WealthSummary(accounts: liveOwnerAccounts, tangibleIds: tangibleIds)
+        let liveScope = liveFullSummary.scoped(to: scope)
+        let effectiveSource = effectiveAccounts
+        let effectiveOwnerAccounts = activeOwner == .all ? effectiveSource : effectiveSource.filter(activeOwner.keeps)
+        let fullSummary = WealthSummary(accounts: effectiveOwnerAccounts, tangibleIds: tangibleIds)
         let selection = WealthAssetSelection(summary: fullSummary, assets: effectiveClassified, hideDirectProperty: hideDirectProperty)
+        let summary = selection.summary.scoped(to: scope)
         let rows = classMode
             ? WealthClassRow.make(selection.summary, assets: selection.assets, unvalued: activeSnapshot?.unvaluedTangibleItemIds ?? [])
                 .filter { scope == .all || $0.scope == scope }
             : []
         let depots = selection.summary.depots
         let snapshot = activeSnapshot
-        return Derived(selection: selection, summary: selection.summary.scoped(to: scope),
+        let cashHistory = (scope == .all || scope == .cash)
+            ? WealthSummary.historyAccounts(in: liveOwnerAccounts, bucket: .cash)
+            : []
+        let depotHistory: [Account] = if scope == .securities {
+            liveScope.depots + WealthSummary.historyAccounts(in: liveOwnerAccounts, bucket: .securities, tangibleIds: tangibleIds)
+                .filter(\.isArchived)
+        } else {
+            []
+        }
+        return Derived(tangibleIds: tangibleIds, allSummary: allSummary, coverageDepotIds: coverageDepotIds,
+                       ownerOptions: ownerOptions, activeOwner: activeOwner, liveScope: liveScope,
+                       fullSummary: fullSummary, selection: selection, summary: summary,
                        positions: WealthPosition.aggregate(depots.map { (selection.assets[$0.id] ?? []).map(\.holding) },
                                                            lacksQuantity: { snapshot?.lacksQuantity(depots[$0].id, $1) ?? false }),
-                       classRows: rows)
+                       classRows: rows, cashHistory: cashHistory, depotHistory: depotHistory)
     }
     /// The selected donut slice of the account view, applied to the lists below it.
     struct SliceFilter {
@@ -469,10 +505,9 @@ struct WealthView: View {
     var body: some View {
         let d = derived
         let s = d.summary
-        let liveScope = liveFullSummary.scoped(to: scope)
         // account view only: the grouped view filters its own cards
         let slice = SliceFilter(selected: classMode ? "all" : classFilter, slices: classMode ? [] : slices(s, d).slices)
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 #if os(iOS)
                 // title above the picker: side by side the word breaks letter by letter on the iPhone
@@ -487,13 +522,13 @@ struct WealthView: View {
                 }
                 #endif
                 if displayMode.showsBreakdown {
-                    ownerChips
+                    ownerChips(d)
                 }
                 snapshotBanner
                 if case .failedHistorical(let message) = displayMode {
                     snapshotFailedCard(message)
                 }
-                wealthContent(s, d, liveScope: liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
+                wealthContent(s, d, liveScope: d.liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -506,13 +541,13 @@ struct WealthView: View {
         // positions and transactions can change while the depot total stays the same: a finished
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
-        .task(id: positionsKey(allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(allSummary.depots, tangibles: allSummary.tangibles) }
+        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots, tangibles: d.allSummary.tangibles) }
         #if os(macOS)
-        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: coverageDepotIds).environment(model) }
+        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: d.coverageDepotIds).environment(model) }
         #endif
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
-        .task(id: historyKey(liveScope)) { await loadHistory(liveScope.cash.map(\.id)) }
-        .task(id: depotHistoryKey(liveScope)) { await loadDepotHistory(liveScope.depots.map(\.id)) }
+        .task(id: historyKey(d.cashHistory)) { await loadHistory(d.cashHistory.map(\.id)) }
+        .task(id: depotHistoryKey(d.depotHistory)) { await loadDepotHistory(d.depotHistory.map(\.id)) }
         .task(id: snapshotTaskKey) { await loadSnapshot() }
         .onAppear {
             // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
@@ -539,7 +574,7 @@ struct WealthView: View {
     private func wealthContent(_ s: WealthSummary, _ d: Derived, liveScope: WealthSummary, slice: SliceFilter, showsBreakdown: Bool) -> some View {
         let staleOpacity: Double = (showSlowLoading && displayMode.isStale) ? 0.75 : 1
         // Keep the securities chart card mounted even while loading/failed so clicking a point never unmounts the chart.
-        if showsBreakdown || (scope == .securities && !liveScope.depots.isEmpty) {
+        if showsBreakdown || (scope == .securities && !d.depotHistory.isEmpty) {
             summaryCard(s, d, liveScope: liveScope, showsBreakdown: showsBreakdown)
                 .opacity(showsBreakdown ? staleOpacity : 1)
         }
@@ -569,7 +604,7 @@ struct WealthView: View {
             // "Alles": a slice is a whole section; in a tab it is one account or position
             let section = { (id: String) in scope != .all || !showsBreakdown || slice.keeps(id) }
             if scope == .all || scope == .cash, section("cash") {
-                if !liveScope.cash.isEmpty { cashHistoryCard(s, showsPie: showsBreakdown) }
+                if !d.cashHistory.isEmpty { cashHistoryCard(s, showsPie: showsBreakdown) }
                 if showsBreakdown {
                     let missingCash = missingAccounts(in: .cash)
                     if scope == .cash && grouping == .accountKind {
@@ -922,12 +957,12 @@ struct WealthView: View {
 
     /// One chip per owner with that owner's share of the shown total; hidden while there is nobody to tell apart.
     @ViewBuilder
-    private var ownerChips: some View {
-        let options = ownerOptions
+    private func ownerChips(_ d: Derived) -> some View {
+        let options = d.ownerOptions
         if !options.isEmpty {
-            let selected = activeOwner
+            let selected = d.activeOwner
             // Reflect the global switches in every tooltip, regardless of who holds real estate.
-            let allOwned = WealthSummary(accounts: effectiveAccounts, tangibleIds: tangibleAccountIds)
+            let allOwned = WealthSummary(accounts: effectiveAccounts, tangibleIds: d.tangibleIds)
             let hasDirectProperty = WealthAssetSelection(summary: allOwned, assets: effectiveClassified, hideDirectProperty: false).directPropertyCount > 0
             let help = scope == .all
                 ? scope.totalLabel(includingLiabilities: includeLiabilities, propertyHidden: hideDirectProperty && hasDirectProperty)
@@ -938,7 +973,7 @@ struct WealthView: View {
                         // the same figure as the summary card would show for this owner: it follows
                         // the tab and the property switch, so the chips split what is on screen
                         let accounts = effectiveAccounts.filter(option.keeps)
-                        let owned = WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
+                        let owned = WealthSummary(accounts: accounts, tangibleIds: d.tangibleIds)
                         let selection = WealthAssetSelection(summary: owned, assets: effectiveClassified, hideDirectProperty: hideDirectProperty)
                         let shown = selection.summary.scoped(to: scope)
                         let total = shown.netCents(includingLiabilities: includeLiabilities)
@@ -979,16 +1014,21 @@ struct WealthView: View {
 
     private struct HistoryTaskKey: Equatable {
         let cash: [WealthSnapshotViewData.AccountFingerprint]
+        let inHistory: [Bool]
         let days: Int
         let offlineRevision: Int
+        let totalsVersion: Int
+        let vaultRevision: Int
         let syncStamp: String
     }
 
-    /// Late bookings can change the history while today's balance stays the same.
-    private func historyKey(_ s: WealthSummary) -> HistoryTaskKey {
+    /// Late bookings, archive changes or exclusion switches reload the history.
+    private func historyKey(_ accounts: [Account]) -> HistoryTaskKey {
         // (with the opening balance and its date: the chart starts where a computed balance is known)
-        HistoryTaskKey(cash: WealthSnapshotViewData.accountsFingerprint(s.cash),
+        HistoryTaskKey(cash: WealthSnapshotViewData.accountsFingerprint(accounts),
+                       inHistory: accounts.map(\.inHistory),
                        days: historyDays, offlineRevision: model.offlineStore.changeRevision,
+                       totalsVersion: model.totalsVersion, vaultRevision: model.vaultRevision,
                        syncStamp: syncStamp)
     }
 
@@ -1014,7 +1054,7 @@ struct WealthView: View {
         case .tangibles: d.selection.directProperty[.tangibles] ?? 0
         case .cash: 0
         }
-        let offerPropertySwitch = properties > 0 || (scope != .cash && scope != .securities && !fullSummary.tangibles.isEmpty)
+        let offerPropertySwitch = properties > 0 || (scope != .cash && scope != .securities && !d.fullSummary.tangibles.isEmpty)
         let propertyHidden = hideDirectProperty && properties > 0
         let label = Text(scope.totalLabel(includingLiabilities: includeLiabilities, propertyHidden: propertyHidden))
             .appFont(.caption).foregroundStyle(Theme.secondary)
@@ -1063,7 +1103,7 @@ struct WealthView: View {
                 }
             }
         }
-        let depotCurrencies = liveScope.depots.map(\.currency)
+        let depotCurrencies = d.depotHistory.map(\.currency)
         let depotChart = AssetValueChart(content: depotChartContent, currency: DepotValueHistory.chartCurrency(depotCurrencies),
                                          footnote: DepotValueHistory.footnote,
                                          excludedNote: DepotValueHistory.excludedNote(depotCurrencies),
@@ -1078,7 +1118,7 @@ struct WealthView: View {
                     // with depots, the chart's period chips choose the period
                     if s.depots.isEmpty { PeriodMenuButton(forDepot: true) }
                     #if os(macOS)
-                    if !coverageDepotIds.isEmpty { Button { coverageShown = true } label: {
+                    if !d.coverageDepotIds.isEmpty { Button { coverageShown = true } label: {
                         Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)
                     }
                     .buttonStyle(.borderless)
@@ -1108,7 +1148,7 @@ struct WealthView: View {
                 heading
             }
             // under the title and the total over the full width, as in the depot header
-            if scope == .securities, !liveScope.depots.isEmpty { depotChart }
+            if scope == .securities, !d.depotHistory.isEmpty { depotChart }
             if showsBreakdown { details }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1762,9 +1802,9 @@ struct WealthView: View {
 
     /// A new value, a sync, an import or a merge (`reloadAll`) reloads the history; the period only cuts
     /// what is shown.
-    private func depotHistoryKey(_ s: WealthSummary) -> String {
-        let depots = s.depots.map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")
-        return "\(depots)|\(model.assetClassificationVersion)|\(model.vaultRevision)|" + syncStamp
+    private func depotHistoryKey(_ depots: [Account]) -> String {
+        let key = depots.map { "\($0.id):\($0.balanceCents):\($0.balanceDate):\($0.archivedUnix ?? 0):\($0.inHistory)" }.joined(separator: ",")
+        return "\(key)|\(model.assetClassificationVersion)|\(model.totalsVersion)|\(model.vaultRevision)|" + syncStamp
     }
 
     /// The chart of the securities header: the period menu above steers what it shows.
@@ -1775,7 +1815,7 @@ struct WealthView: View {
     private func loadDepotHistory(_ ids: [Int64]) async {
         guard !ids.isEmpty else { depotHistory = []; return }
         let days = DepotValueHistory.lookbackDays
-        let loaded = try? await model.vaultOffMain { vault in try vault.depotValueHistory(accountIds: ids, days: days) }
+        let loaded = try? await model.vaultOffMain { vault in try vault.depotValueHistoryAggregate(accountIds: ids, days: days) }
         if !Task.isCancelled, let loaded { depotHistory = loaded }
     }
 
@@ -1829,7 +1869,7 @@ struct WealthView: View {
     private func loadHistory(_ ids: [Int64]) async {
         guard !ids.isEmpty else { history = []; return }
         let days = UInt32(historyDays)
-        let loaded = try? await model.vaultOffMain { vault in try vault.balanceHistory(accountIds: ids, days: days) }
+        let loaded = try? await model.vaultOffMain { vault in try vault.balanceHistoryAggregate(accountIds: ids, days: days) }
         if !Task.isCancelled, let loaded { history = loaded }
     }
 
