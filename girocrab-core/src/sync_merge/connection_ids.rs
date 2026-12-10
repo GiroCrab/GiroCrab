@@ -17,7 +17,7 @@ struct Identity {
     scope: String,
     current: String,
     has_login: bool,
-    edited: bool,
+    login_ms: i64,
     live: bool,
     origins: BTreeSet<String>,
 }
@@ -46,7 +46,7 @@ fn read(conn: &Connection, schema: &str) -> CoreResult<Vec<Identity>> {
             has_login: current != scope,
             current,
             scope,
-            edited: row.get::<_, i64>(5)? > 0,
+            login_ms: row.get(5)?,
             live: row.get::<_, Option<i64>>(6)?.is_none(),
             origins,
         });
@@ -89,42 +89,120 @@ pub(super) struct Match {
 
 struct Group<'a> {
     local: Option<&'a Identity>,
-    peer: Option<&'a Identity>,
+    peers: Vec<&'a Identity>,
     key: String,
     edited: bool,
     origins: BTreeSet<String>,
 }
 
 impl<'a> Group<'a> {
-    fn new(local: Option<&'a Identity>, peer: Option<&'a Identity>) -> Self {
+    fn new(local: Option<&'a Identity>, peers: Vec<&'a Identity>) -> Self {
         // Keep a key already disambiguated on another device. For a
         // previously matched setup, prefer the row with more known origins
         // over a stale snapshot. Otherwise prefer the renamed row's key.
         // Ties use synced content, never device-local row IDs.
-        let rows = local.into_iter().chain(peer);
+        let rows = local.into_iter().chain(peers.iter().copied());
         let owner = rows
             .clone()
             .max_by_key(|r| {
                 (
                     !r.key.contains('|'),
                     r.origins.len(),
-                    r.edited,
+                    r.login_ms > 0,
                     Reverse(&r.key),
                 )
             })
             .expect("a connection group has a member");
+        let key = owner.key.clone();
+        let edited = rows.clone().any(|r| r.login_ms > 0);
+        let origins = rows.flat_map(|r| r.origins.iter().cloned()).collect();
         Self {
             local,
-            peer,
-            key: owner.key.clone(),
-            edited: rows.clone().any(|r| r.edited),
-            origins: rows.flat_map(|r| r.origins.iter().cloned()).collect(),
+            peers,
+            key,
+            edited,
+            origins,
         }
     }
 }
 
+/// Fold only rows linked by explicit origin evidence. A peer can already
+/// know that two connections were one access while this device still has both.
+fn fold_shared_origins(
+    conn: &Connection,
+    local: &[Identity],
+    peer: &[Identity],
+) -> CoreResult<bool> {
+    let mut by_origin = HashMap::new();
+    for row in local {
+        for origin in &row.origins {
+            by_origin.entry(origin).or_insert(row);
+        }
+    }
+    for remote in peer {
+        let mut matches: Vec<_> = remote
+            .origins
+            .iter()
+            .filter_map(|origin| by_origin.get(origin).copied())
+            .collect();
+        matches.sort_by_key(|r| (Reverse(r.login_ms), Reverse(&r.current), &r.key, r.id));
+        matches.dedup_by_key(|r| r.id);
+        if matches.iter().any(|r| r.scope != remote.scope) {
+            return Err(CoreError::invalid(
+                "Conflicting banks for the same connection origin",
+            ));
+        }
+        if matches.len() > 1 && matches.iter().all(|r| r.live) {
+            let keep = matches[0];
+            for duplicate in &matches[1..] {
+                if duplicate.current != keep.current {
+                    crate::vault::Vault::purge_connection_secrets(conn, duplicate.id)?;
+                }
+                crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A remote login edit may only become a duplicate after its timestamp wins.
+/// Translate every incoming account reference to the surviving local connection.
+pub(super) fn fold_merged_logins(conn: &Connection, map: &mut HashMap<i64, i64>) -> CoreResult<()> {
+    let mut rows = read(conn, "main")?;
+    rows.retain(|r| r.live && r.has_login);
+    rows.sort_by(|a, b| {
+        (Reverse(a.login_ms), &a.key, a.id).cmp(&(Reverse(b.login_ms), &b.key, b.id))
+    });
+    let touched: HashSet<_> = map.values().copied().collect();
+    let mut groups = HashMap::<_, Vec<&Identity>>::new();
+    for row in &rows {
+        groups
+            .entry((&row.scope, &row.current))
+            .or_default()
+            .push(row);
+    }
+    let mut replacements = HashMap::new();
+    for group in groups.values() {
+        let keep = group[0];
+        if keep.login_ms == 0 || !group.iter().any(|row| touched.contains(&row.id)) {
+            continue;
+        }
+        for duplicate in &group[1..] {
+            crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;
+            replacements.insert(duplicate.id, keep.id);
+        }
+    }
+    for id in map.values_mut() {
+        if let Some(keep) = replacements.get(id) {
+            *id = *keep;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
-    let local = read(conn, "main")?;
+    let mut local = read(conn, "main")?;
     let peer = read(conn, "other")?;
     // A key may change owners within one bank when a login is reused. It
     // must never join data across banks, including incoming tombstones.
@@ -137,6 +215,9 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
                 "Conflicting banks for the same connection sync key",
             ));
         }
+    }
+    while fold_shared_origins(conn, &local, &peer)? {
+        local = read(conn, "main")?;
     }
     let mut by_origin = HashMap::new();
     for (i, row) in local.iter().enumerate() {
@@ -192,17 +273,22 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         }
     }
 
-    let mut groups: Vec<_> = peer
-        .iter()
-        .zip(pairs)
-        .map(|(p, j)| Group::new(j.map(|j| &local[j]), Some(p)))
-        .collect();
+    // All incoming aliases of one local row share its key and the full
+    // union of origins, including origins first seen in different peer rows.
+    let mut peers_by_local = vec![Vec::new(); local.len()];
+    let mut groups = Vec::new();
+    for (row, pair) in peer.iter().zip(pairs) {
+        if let Some(j) = pair {
+            peers_by_local[j].push(row);
+        } else {
+            groups.push(Group::new(None, vec![row]));
+        }
+    }
     groups.extend(
         local
             .iter()
-            .enumerate()
-            .filter(|(j, _)| !claimed.contains(j))
-            .map(|(_, l)| Group::new(Some(l), None)),
+            .zip(peers_by_local)
+            .map(|(row, peers)| Group::new(Some(row), peers)),
     );
 
     // Two genuinely different accesses can have been assigned the very same
@@ -236,13 +322,13 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
                 params![l.id, g.key, origins],
             )?;
         }
-        if let Some(p) = g.peer {
+        for p in g.peers {
             result.insert(
                 p.id,
                 Match {
                     local_id: g.local.map(|l| l.id),
-                    key: g.key,
-                    origins,
+                    key: g.key.clone(),
+                    origins: origins.clone(),
                 },
             );
         }

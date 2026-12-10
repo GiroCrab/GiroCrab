@@ -7956,8 +7956,11 @@ fn add_login_with_booking(v: &Vault, login: &str, account_ref: &str) -> i64 {
         .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), login.into())
         .unwrap();
     let db = v.db().unwrap();
-    db.execute("INSERT INTO account_groups(id, name) VALUES (1, 'G')", [])
-        .unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(id, name) VALUES (1, 'G')",
+        [],
+    )
+    .unwrap();
     db.execute(
         "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, 1, ?2, ?2)",
         params![c, account_ref],
@@ -8204,53 +8207,50 @@ fn login_edit_syncs_with_a_v62_peer_on_its_first_merge() {
 
 #[test]
 fn sync_folded_login_into_peer_with_both_origins() {
-    let dir = temp_dir("folded-origin-peer");
-    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
-    let first = a
-        .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "first".into())
-        .unwrap();
-    a.add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "second".into())
-        .unwrap();
-    merge(&b, &a);
-    a.update_bank_connection(first, "Bank".into(), "second".into())
-        .unwrap();
-    assert_eq!(
-        n(
-            &a,
-            "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
-        ),
-        1
-    );
-    both_ways(&b, &a);
-    assert_eq!(
-        n(
-            &b,
-            "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
-        ),
-        1
-    );
+    check_login_fold(true);
 }
 
 #[test]
 fn sync_rename_into_peer_with_independent_destination_login() {
-    let dir = temp_dir("rename-existing-destination");
-    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
-    let first = a
-        .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "first".into())
-        .unwrap();
-    merge(&b, &a);
-    b.add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "second".into())
-        .unwrap();
-    a.update_bank_connection(first, "Bank".into(), "second".into())
-        .unwrap();
-    merge(&b, &a);
-    assert_eq!(
-        n(
-            &b,
-            "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
-        ),
-        1
-    );
+    check_login_fold(false);
+}
+
+fn check_login_fold(already_folded: bool) {
+    for reverse in [false, true] {
+        let dir = temp_dir("login-fold");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let first = add_login_with_booking(&a, "first", "A");
+        if already_folded {
+            add_login_with_booking(&a, "second", "B");
+        }
+        merge(&b, &a);
+        if !already_folded {
+            add_login_with_booking(&b, "second", "B");
+        }
+        a.update_bank_connection(first, "Bank".into(), "second".into())
+            .unwrap();
+        let (into, from) = if reverse { (&a, &b) } else { (&b, &a) };
+        merge(into, from);
+        merge(from, into);
+        both_ways(into, from);
+        for vault in [&a, &b] {
+            assert_eq!(live_login_accounts(vault), ["second/A", "second/B"]);
+            assert_eq!(
+                n(
+                    vault,
+                    "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+                ),
+                1
+            );
+            assert_eq!(
+                uuids(
+                    vault,
+                    "SELECT a.external_ref || '/' || t.external_id || '/' || t.amount_cents FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.deleted_ms IS NULL ORDER BY 1"
+                ),
+                ["A/booking/-5", "B/booking/-5"]
+            );
+        }
+    }
 }
 
 #[test]

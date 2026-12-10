@@ -125,6 +125,7 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
         };
         map.insert(oid, id);
     }
+    connection_ids::fold_merged_logins(conn, &mut map)?;
     Ok(map)
 }
 

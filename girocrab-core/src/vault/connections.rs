@@ -319,6 +319,60 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     Ok(())
 }
 
+/// Fold a proven duplicate inside the caller's transaction.
+pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -> CoreResult<()> {
+    // move accounts; merge accounts with the same external_ref
+    let accs: Vec<(i64, String)> = {
+        let mut st =
+            // includes soft-deleted rows
+            conn.prepare("SELECT id, external_ref FROM accounts WHERE connection_id = ?1")?;
+
+        st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (acc_id, ext) in accs {
+        let target: Option<i64> = conn
+            .query_row(
+                // includes soft-deleted rows
+                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+                params![keep, ext],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match target {
+            Some(t) => {
+                merge_duplicate_account(conn, t, acc_id)?;
+                // only true duplicates are left; their data now lives on `t`
+                conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
+                crate::offline::loan_payments::reconcile(conn)?;
+                crate::loans::refresh_all(conn)?;
+            }
+            None => {
+                conn.execute(
+                    "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+                    params![keep, acc_id],
+                )?;
+            }
+        }
+    }
+    // keep a stored PIN if the keeper has none
+    conn.execute(
+        "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+        params![pin_key(keep), pin_key(id)],
+    )?;
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
+        [pin_key(id)],
+    )?;
+    // and its own Enable Banking application (#824)
+    super::enable_banking_apps::merge_into(conn, keep, id)?;
+    // and its own PayPal credentials (#1846)
+    super::paypal_logins::merge_into(conn, keep, id)?;
+    crate::sync_merge::connection_ids::retain_origins(conn, keep, id)?;
+    conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
     let rows: Vec<(i64, String, String)> = {
         let mut st =
@@ -342,55 +396,7 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
             .find(|(k, l, _)| *k == kind_s && l.eq_ignore_ascii_case(&norm))
         {
             let keep = *keep;
-            // move accounts; merge accounts with the same external_ref
-            let accs: Vec<(i64, String)> = {
-                let mut st =
-                    // includes soft-deleted rows
-                    conn.prepare("SELECT id, external_ref FROM accounts WHERE connection_id = ?1")?;
-
-                st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            for (acc_id, ext) in accs {
-                let target: Option<i64> = conn
-                    .query_row(
-                        // includes soft-deleted rows
-                        "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
-                        params![keep, ext],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                match target {
-                    Some(t) => {
-                        merge_duplicate_account(conn, t, acc_id)?;
-                        // only true duplicates are left; their data now lives on `t`
-                        conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
-                        crate::offline::loan_payments::reconcile(conn)?;
-                        crate::loans::refresh_all(conn)?;
-                    }
-                    None => {
-                        conn.execute(
-                            "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
-                            params![keep, acc_id],
-                        )?;
-                    }
-                }
-            }
-            // keep a stored PIN if the keeper has none
-            conn.execute(
-                "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
-                params![pin_key(keep), pin_key(id)],
-            )?;
-            conn.execute(
-                "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
-                [pin_key(id)],
-            )?;
-            // and its own Enable Banking application (#824)
-            super::enable_banking_apps::merge_into(conn, keep, id)?;
-            // and its own PayPal credentials (#1846)
-            super::paypal_logins::merge_into(conn, keep, id)?;
-            crate::sync_merge::connection_ids::retain_origins(conn, keep, id)?;
-            conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
+            fold_duplicate_connection(conn, keep, id)?;
             removed += 1;
         } else {
             if norm != login {
