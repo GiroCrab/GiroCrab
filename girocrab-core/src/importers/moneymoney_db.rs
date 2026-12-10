@@ -461,6 +461,11 @@ pub struct MoneyMoneyDbAccountCheck {
 }
 
 /// Why a booking of the database did not come over as MoneyMoney has it.
+///
+/// The parts of a split booking come as bookings of their own, unless the booking is
+/// in the account already, taken whole by an earlier import: then they stay out. The
+/// kind names the cause in both cases; that the parts stayed out says only the
+/// Abrufprotokoll (`issues_note`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MoneyMoneyDbIssueKind {
@@ -2443,8 +2448,9 @@ impl Source {
                 out.pending += 1;
                 if parents.contains(&t.id) {
                     let kind = MoneyMoneyDbIssueKind::SplitWithoutBooking;
-                    pending_whole.insert(t.id, self.mm_row(a, t, date.clone(), cents));
-                    unsplit.insert(t.id, issue_of(t, Some(date), Some(cents), kind));
+                    let row = self.mm_row(a, t, date, cents);
+                    pending_whole.insert(t.id, row.clone());
+                    unsplit.insert(t.id, row_issue(&row, Some(cents), kind));
                 }
                 continue;
             }
@@ -2481,8 +2487,9 @@ impl Source {
                     out.issues
                         .extend(kind.map(|k| row_issue(&row, Some(row.amount_cents), k)));
                     out.split_parts += parts.len() as u32;
+                    let whole = Arc::new(row);
                     for p in &mut parts {
-                        p.whole = Some(Box::new(row.clone()));
+                        p.whole = Some(whole.clone());
                     }
                     out.rows.extend(parts);
                 }
@@ -2499,8 +2506,9 @@ impl Source {
                 }
             }
             if let Some(whole) = pending_whole.remove(&id) {
+                let whole = Arc::new(whole);
                 for p in &mut parts {
-                    p.whole = Some(Box::new(whole.clone()));
+                    p.whole = Some(whole.clone());
                 }
             }
             out.split_parts += parts.len() as u32;
@@ -2628,24 +2636,39 @@ impl Source {
     }
 }
 
+/// The counterparty of `row`, else its purpose ("" when neither).
+fn issue_name(row: &MmRow) -> &str {
+    if row.name.trim().is_empty() {
+        row.purpose.trim()
+    } else {
+        row.name.trim()
+    }
+}
+
 /// An issue about the booking `row` (its date, currency and name) with `amount_cents`.
 pub(crate) fn row_issue(
     row: &MmRow,
     amount_cents: Option<i64>,
     kind: MoneyMoneyDbIssueKind,
 ) -> MoneyMoneyDbBookingIssue {
-    let name = if row.name.trim().is_empty() {
-        row.purpose.trim()
-    } else {
-        row.name.trim()
-    };
     MoneyMoneyDbBookingIssue {
         account: String::new(),
         booking_date: row.booking_date.clone(),
         amount_cents,
         currency: row.currency.clone(),
-        name: name.to_string(),
+        name: issue_name(row).to_string(),
         kind,
+    }
+}
+
+impl MoneyMoneyDbBookingIssue {
+    /// Whether it is about the booking `row` (as [`row_issue`] names one), whatever
+    /// its reason.
+    fn is_about(&self, row: &MmRow) -> bool {
+        self.booking_date == row.booking_date
+            && self.amount_cents == Some(row.amount_cents)
+            && self.currency == row.currency
+            && self.name == issue_name(row)
     }
 }
 
@@ -4117,23 +4140,25 @@ fn import_category_rules(
 
 /// Reads an imported account back from the vault and compares it with
 /// MoneyMoney: every booking matched by its fingerprint (as a multiset, like
-/// the import itself), and the balance.
+/// the import itself), and the balance. `held`: the split bookings whose parts the
+/// import kept out (`Stats::held`) – they are no bookings of their own here.
 fn check_account(
     conn: &Connection,
     a: &SrcAccount,
     name: &str,
     account_id: i64,
     r: &AccountRows,
+    held: &[Arc<MmRow>],
     balance_from_bank: bool,
 ) -> CoreResult<MoneyMoneyDbAccountCheck> {
     // every MoneyMoney row matched once (multiset): exact fingerprint, plus a
     // bank booking without counterparty the import took as the same booking
     use super::moneymoney_import::{
-        load_existing, match_bank_without_counterparty, match_by_fingerprint, match_folded_name,
-        without_held_parts,
+        held_back, load_existing, match_bank_without_counterparty, match_by_fingerprint,
+        match_folded_name,
     };
     let existing = load_existing(conn, account_id)?;
-    let rows = &*without_held_parts(&r.rows, &existing);
+    let rows = &*held_back(&r.rows, held);
     let (rows, _) = with_known_parts(rows, || KnownKeys::from_existing(&existing, rows));
     let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
@@ -4172,13 +4197,16 @@ fn check_account(
     })
 }
 
+/// The import in the transaction `conn`. Returns what it brought over and, for the
+/// Abrufprotokoll, the indexes in its `booking_issues` of the split bookings whose
+/// parts stayed out ([`ImportCtx::held`]).
 fn import(
     conn: &Connection,
     src: &Source,
     options: &MoneyMoneyDbImportOptions,
     files: Option<StatementFiles>,
     observer: Option<&dyn MoneyMoneyImportObserver>,
-) -> CoreResult<MoneyMoneyDbImportResult> {
+) -> CoreResult<(MoneyMoneyDbImportResult, Vec<usize>)> {
     // categories created from here on may start as income (#931)
     let last_category = Vault::last_category_id(conn)?;
     // what there is to do, for the progress bar
@@ -4237,6 +4265,7 @@ fn import(
         files,
         cat_cache: HashMap::new(),
         res: MoneyMoneyDbImportResult::default(),
+        held: Vec::new(),
         to_link: Vec::new(),
         created_groups: Vec::new(),
     };
@@ -4269,7 +4298,7 @@ fn import(
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
     Vault::seed_income_roles(conn, Some(last_category))?;
-    Ok(cx.res)
+    Ok((cx.res, cx.held))
 }
 
 struct ImportCtx<'a> {
@@ -4280,6 +4309,10 @@ struct ImportCtx<'a> {
     files: Option<StatementFiles>,
     cat_cache: HashMap<String, i64>,
     res: MoneyMoneyDbImportResult,
+    /// Indexes in `res.booking_issues` of the split bookings that are in the account
+    /// already, so their parts stayed out: the Abrufprotokoll does not say of them
+    /// that the parts came as bookings of their own.
+    held: Vec<usize>,
     /// (account id, MoneyMoney bank rowid, closed there, may move it to that login) of
     /// the importer's own accounts, linked to the bank's login once the connections exist
     to_link: Vec<(i64, i64, bool, bool)>,
@@ -4381,6 +4414,18 @@ impl ImportCtx<'_> {
         self.res.categories_created += st.categories_created;
         self.res.pending_skipped += r.pending;
         let account = src.account_name(a);
+        // The parts of the bookings in `st.held` stayed out, so the Abrufprotokoll
+        // does not say of their issues that they came as bookings of their own
+        // (`held`, by index). One issue per booking, so that of a twin keeps its reason.
+        let mut held = Vec::new();
+        for w in &st.held {
+            if let Some(i) =
+                (0..r.issues.len()).find(|&i| !held.contains(&i) && r.issues[i].is_about(w))
+            {
+                held.push(i);
+            }
+        }
+        let at = self.res.booking_issues.len();
         self.res
             .booking_issues
             .extend(
@@ -4393,6 +4438,7 @@ impl ImportCtx<'_> {
                         ..i
                     }),
             );
+        self.held.extend(held.iter().map(|i| at + i));
         if options.import_statements {
             for d in src.docs.iter().filter(|d| d.account_key == a.id) {
                 import_document(
@@ -4413,6 +4459,7 @@ impl ImportCtx<'_> {
             &src.account_name(a),
             account_id,
             r,
+            &st.held,
             !owned,
         )?);
         if let (true, Some(bank)) = (owned, a.bank_key) {
@@ -5043,8 +5090,9 @@ const LOGGED_NAME: usize = 40;
 /// stand in «…», which a bug report masks from the note's lead-in on (the wording of
 /// both lead-ins: `ISSUE_NOTE_LEAD` in `report_sanitizer`): neither need be
 /// among the vault's known names (a purpose, a booking never imported, an account
-/// merged into one named otherwise). `None` without issues.
-fn issues_note(issues: &[MoneyMoneyDbBookingIssue]) -> Option<String> {
+/// merged into one named otherwise). Of the issues in `held` (by index) the parts
+/// stayed out because the booking is in the account already. `None` without issues.
+fn issues_note(issues: &[MoneyMoneyDbBookingIssue], held: &[usize]) -> Option<String> {
     if issues.is_empty() {
         return None;
     }
@@ -5062,7 +5110,7 @@ fn issues_note(issues: &[MoneyMoneyDbBookingIssue]) -> Option<String> {
     };
     let mut listed = Vec::new();
     let mut chars = 0;
-    for i in issues.iter().take(LOGGED_ISSUES) {
+    for (n, i) in issues.iter().enumerate().take(LOGGED_ISSUES) {
         let date = if i.booking_date.is_empty() {
             tr("ohne Datum").to_string()
         } else {
@@ -5081,7 +5129,13 @@ fn issues_note(issues: &[MoneyMoneyDbBookingIssue]) -> Option<String> {
         .flatten()
         .collect::<Vec<_>>()
         .join(", ");
-        let entry = format!("{place}: {}", i.kind.reason());
+        // not "imported separately" when the parts stayed out
+        let reason = if held.contains(&n) {
+            tr("Splitbuchung schon übernommen, Teile nicht zusätzlich importiert")
+        } else {
+            i.kind.reason()
+        };
+        let entry = format!("{place}: {reason}");
         chars += entry.chars().count() + 2;
         if !listed.is_empty() && chars > LOGGED_CHARS {
             break;
@@ -5146,13 +5200,13 @@ impl Vault {
     ) -> CoreResult<MoneyMoneyDbImportResult> {
         let res = self.run_import_moneymoney(path, password, options, observer);
         let (outcome, message, imported) = match &res {
-            Ok(r) => {
+            Ok((r, held)) => {
                 let done = trf(
                     "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt",
                     &[&r.bookings_new, &r.accounts_created, &r.accounts_merged],
                 );
                 // the bookings the summary lists, so they stay findable after it closes
-                match issues_note(&r.booking_issues) {
+                match issues_note(&r.booking_issues, held) {
                     Some(note) => (
                         SyncLogOutcome::Partial,
                         format!("{done}. {note}"),
@@ -5168,7 +5222,7 @@ impl Vault {
         };
         // best effort: the log must not turn a finished import into an error
         let _ = self.log_import(tr("Datenimport"), outcome, &message, imported);
-        res
+        res.map(|(r, _)| r)
     }
 
     fn run_import_moneymoney(
@@ -5177,7 +5231,7 @@ impl Vault {
         password: String,
         options: MoneyMoneyDbImportOptions,
         observer: Option<&dyn MoneyMoneyImportObserver>,
-    ) -> CoreResult<MoneyMoneyDbImportResult> {
+    ) -> CoreResult<(MoneyMoneyDbImportResult, Vec<usize>)> {
         let password = SecretString::new(password);
         let (db_path, found) = locate(&path)?;
         // "reading the database" until the accounts start

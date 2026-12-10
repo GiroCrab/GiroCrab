@@ -1617,19 +1617,29 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     assert_eq!(split_lines(&v, whole.id).len(), 2);
 }
 
+/// A split booking (rowid 90, −24.00 at "Markt Q") whose two parts (91, 92) are pending.
+const PENDING_SPLIT: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (90, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 90, 1),
+  (91, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 90, 2),
+  (92, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 90, 4);
+"#;
+
+/// Runs `sql` on the fake MoneyMoney database at `path`: to change it between imports.
+fn change_db(path: &str, sql: &str) {
+    let mm = Connection::open(path).unwrap();
+    mm.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
+        .unwrap();
+    mm.execute_batch(sql).unwrap();
+}
+
 /// Parts that do not form the split of their booking are not imported next to that
 /// booking, which an earlier import took whole (its parts were pending). They wait
 /// until they add up; then the booking becomes the split booking. The same when the
 /// booking is pending in MoneyMoney meanwhile.
 #[test]
 fn parts_that_do_not_add_up_wait_next_to_the_whole_booking() {
-    let extra = r#"
-INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
-  (90, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 90, 1),
-  (91, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 90, 2),
-  (92, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 90, 4);
-"#;
-    let path = fake_db_with(false, extra);
+    let path = fake_db_with(false, PENDING_SPLIT);
     let v = vault();
     let first = import_with(&v, &path, |_| {});
     let giro = account_by_name(&v, "Girokonto").id;
@@ -1641,13 +1651,10 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     );
     let n = bookings(&v, giro).len();
     let change = |ids: &str, sql: &str| {
-        let mm = Connection::open(&path).unwrap();
-        mm.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
-            .unwrap();
-        mm.execute_batch(&format!(
-            "UPDATE transactions SET {sql} WHERE rowid IN ({ids})"
-        ))
-        .unwrap();
+        change_db(
+            &path,
+            &format!("UPDATE transactions SET {sql} WHERE rowid IN ({ids})"),
+        )
     };
     let mismatch = (
         "Girokonto",
@@ -1705,6 +1712,348 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
             (-1400, "Supermarkt".into(), "Obst".into()),
             (-1000, "Strom".into(), "Brot".into()),
         ]
+    );
+}
+
+/// A plain booking of the same day, amount and counterparty as the split booking of
+/// [`PENDING_SPLIT`], with another purpose.
+const TWIN: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (80, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Kaffee', 'Markt Q', 0, 0, 80, 1);
+"#;
+
+/// An account of its own in the database (rowid 6, found by its IBAN) with three split
+/// bookings (90, 93, 96), both parts of each pending: the first with the end-to-end
+/// reference `EREF-24`, the second at "Müller Markt", the third a day after its
+/// counterparty-less bank booking.
+const BANK_FORMS: &str = r#"
+INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+  (6, 3, '0006789', '12345678', 0, 'DE91 1000 0000 0123 4567 89', 'EUR', 'Girokonto 2', 'Max Mustermann', 0, 0, 6, 0, 0, 'GEHEIM');
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, eref, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (90, 6, '', '', -24.0, 'EUR', 1772884800, 0, 'EREF-24', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 90, 1),
+  (91, 6, '', '', -14.0, 'EUR', 1772884800, 0, 'EREF-24', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 90, 2),
+  (92, 6, '', '', -10.0, 'EUR', 1772884800, 0, 'EREF-24', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 90, 4),
+  (93, 6, '', '', -36.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Müller Markt', 0, 1, 93, 1),
+  (94, 6, '', '', -20.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Müller Markt', 0, 0, 93, 2),
+  (95, 6, '', '', -16.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Müller Markt', 0, 0, 93, 4),
+  (96, 6, '', '', 12.34, 'EUR', 1772884800, 0, '', 1, 'GUTSCHRIFT', 'Zinsen für März', 'Abschluss Zinsen Kto 1234', 0, 1, 96, 1),
+  (97, 6, '', '', 7.0, 'EUR', 1772884800, 0, '', 0, 'GUTSCHRIFT', 'Zinsen', 'Abschluss Zinsen Kto 1234', 0, 0, 96, 2),
+  (98, 6, '', '', 5.34, 'EUR', 1772884800, 0, '', 0, 'GUTSCHRIFT', 'Zinsen', 'Abschluss Zinsen Kto 1234', 0, 0, 96, 4);
+"#;
+
+/// A split booking (50, −60.00 at "Kaufhaus Muster", another purpose) with one part
+/// booked and one pending: the day, amount and counterparty of the first old part
+/// ([`OLD_PARTS`]).
+const OLD_PARTS_SPLIT: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (50, 1, '', '', -60.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf Sonstiges', 'Kaufhaus Muster', 0, 1, 50, 2),
+  (51, 1, '', '', -35.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Kaffee', 'Kaufhaus Muster', 0, 0, 50, 2),
+  (52, 1, '', '', -25.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Kaffee', 'Kaufhaus Muster', 0, 0, 50, 4);
+"#;
+
+/// (amount, purpose) of the account's bookings, sorted.
+fn amounts(v: &Vault, account: i64) -> Vec<(i64, String)> {
+    let mut out: Vec<_> = bookings(v, account)
+        .into_iter()
+        .map(|b| (b.amount_cents, b.purpose.clone()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether the booking of such parts is here is what the import's own matching says,
+/// every existing booking once. A booking that is another row's – the twin T, imported
+/// before – does not make the split booking W one that is here: W never came, so its
+/// booked part is a booking of its own, as before.
+#[test]
+fn a_booking_of_another_row_does_not_hold_the_parts_of_a_booking_never_imported() {
+    let v = vault();
+    let path = fake_db_with(false, TWIN);
+    import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    let before = amounts(&v, giro);
+    assert!(before.contains(&(-2400, "Kaffee".into())), "{before:?}");
+    // W turns up with one of its two parts booked
+    change_db(
+        &path,
+        &format!("{PENDING_SPLIT} UPDATE transactions SET booked = 1 WHERE rowid = 91;"),
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 1, "W's booked part");
+    let after = amounts(&v, giro);
+    assert!(after.contains(&(-1400, "Obst".into())), "{after:?}");
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(
+        issues(&r),
+        vec![(
+            "Girokonto",
+            "2026-03-07",
+            Some(-2400),
+            "Markt Q",
+            MoneyMoneyDbIssueKind::SplitSumDiffers
+        )]
+    );
+}
+
+/// Two split bookings alike in every field (90 and 93, −24.00 at "Markt Q"): the first
+/// booked with both parts pending, the second pending altogether.
+const TWIN_SPLITS: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (90, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 90, 1),
+  (91, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 90, 2),
+  (92, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 90, 4),
+  (93, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 93, 1),
+  (94, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Obst', 'Markt Q', 0, 0, 93, 2),
+  (95, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 93, 4);
+"#;
+
+/// One booking in the account is one of two split bookings alike in every field, the
+/// one imported before. The other never came: its booked part is a booking of its own.
+#[test]
+fn one_booking_here_is_one_of_two_split_bookings_alike() {
+    let v = vault();
+    let path = fake_db_with(false, TWIN_SPLITS);
+    let giro = import_giro(&v, &path, true);
+    let before = amounts(&v, giro);
+    assert_eq!(
+        before.iter().filter(|a| a.0 == -2400).count(),
+        1,
+        "{before:?}"
+    );
+    // the first one's part booked, the second one booked with one part
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid IN (91, 93, 94);",
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 1, "the part of the booking never imported");
+    let after = amounts(&v, giro);
+    assert_eq!(
+        after.iter().filter(|a| a.0 == -1400).count(),
+        1,
+        "{after:?}"
+    );
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+}
+
+/// Both of them imported before, their parts pending: with one part of each booked,
+/// neither comes next to its booking – one booking here for each of the two.
+#[test]
+fn two_split_bookings_alike_here_hold_the_parts_of_each() {
+    let v = vault();
+    let path = fake_db_with(false, TWIN_SPLITS);
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid = 93;",
+    );
+    let giro = import_giro(&v, &path, true);
+    let before = amounts(&v, giro);
+    assert_eq!(
+        before.iter().filter(|a| a.0 == -2400).count(),
+        2,
+        "{before:?}"
+    );
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid IN (91, 94);",
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(amounts(&v, giro), before);
+}
+
+/// The other way round: the split booking's whole was imported before, and a plain
+/// booking alike by date, amount and counterparty turns up next to its booked part.
+/// The plain row matches the booking here only without its purpose, the split booking
+/// by its fingerprint: its part stays out, nothing counts twice.
+#[test]
+fn a_look_alike_plain_booking_does_not_take_the_booking_of_the_split_booking() {
+    let v = vault();
+    let path = fake_db_with(false, PENDING_SPLIT);
+    let giro = import_giro(&v, &path, true);
+    let before = amounts(&v, giro);
+    change_db(
+        &path,
+        &format!("{TWIN} UPDATE transactions SET booked = 1 WHERE rowid = 91;"),
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0, "not the part next to its booking");
+    assert_eq!(amounts(&v, giro), before);
+}
+
+/// A whole booking in the trash is here too (the import never brings a deleted booking
+/// back): its parts do not come next to it either.
+#[test]
+fn parts_stay_out_next_to_a_whole_booking_in_the_trash() {
+    let v = vault();
+    let path = fake_db_with(false, PENDING_SPLIT);
+    import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    let whole = one_booking(&v, giro, -2400).id;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+            [whole],
+        )
+        .unwrap();
+    let before = amounts(&v, giro);
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid = 91;",
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0, "not the part next to the deleted whole");
+    assert_eq!(amounts(&v, giro), before);
+}
+
+/// The bank's bookings the import took for three split bookings – by the end-to-end
+/// reference, by the name apart from accents, as the counterparty-less twin within two
+/// days – are those bookings, whichever pass found them: their parts stay out too.
+#[test]
+fn a_whole_booking_here_in_the_bank_s_form_holds_its_parts() {
+    let v = vault();
+    let acc = {
+        let db = v.db().unwrap();
+        let gid = Vault::ensure_group(&db, "Girokonten", "building.columns", 1).unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, iban, currency, kind, balance_cents)
+             VALUES (?1, 'abc-123', 'Mein Giro', 'DE91100000000123456789', 'EUR', 'checking', 0)",
+            [gid],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, end_to_end_id) VALUES
+              (?1, 'bank-eref', '2026-03-07', -2400, 'MARKT Q GMBH', 'Karte 0000', 'EREF-24'),
+              (?1, 'bank-fold', '2026-03-07', -3600, 'Muller Markt', 'Karte 0000', ''),
+              (?1, 'bank-zins', '2026-03-06', 1234, '', 'Abschluss Zinsen Kto 1234', '')",
+            [id],
+        )
+        .unwrap();
+        id
+    };
+    let path = fake_db_with(false, BANK_FORMS);
+    let import = || import_with(&v, &path, |o| o.accounts.retain(|c| c.mm_id == 6));
+    // their parts pending, the three bookings are the bank's
+    assert_eq!(import().bookings_new, 0);
+    let before = amounts(&v, acc);
+    assert_eq!(before.len(), 3, "{before:?}");
+    // one part of each booked: none of them next to the booking that stands in for its own
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid IN (91, 94, 97);",
+    );
+    let r = import();
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(amounts(&v, acc), before);
+    // the cause stays the issue's kind: that the parts stayed out says the Abrufprotokoll
+    assert_eq!(
+        issue_kinds(&r),
+        [
+            MoneyMoneyDbIssueKind::SplitSumDiffers,
+            MoneyMoneyDbIssueKind::SplitSumDiffers,
+            MoneyMoneyDbIssueKind::SplitSumDiffers
+        ]
+    );
+}
+
+/// The import keeps bookings apart whose end-to-end references differ (#1995): a whole
+/// booking that now has another reference than the booking here is not here. Its parts
+/// come as bookings of their own, as for any booking never imported.
+#[test]
+fn a_whole_booking_apart_by_its_end_to_end_reference_is_not_here() {
+    let v = vault();
+    let path = fake_db_with(false, PENDING_SPLIT);
+    change_db(
+        &path,
+        "UPDATE transactions SET eref = 'EREF-1' WHERE rowid = 90;",
+    );
+    import_with(&v, &path, |_| {});
+    let giro = account_by_name(&v, "Girokonto").id;
+    let before = amounts(&v, giro);
+    assert!(
+        before.contains(&(-2400, "Einkauf EREF: EREF-1".into())),
+        "{before:?}"
+    );
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid = 91;
+         UPDATE transactions SET eref = 'EREF-2' WHERE rowid = 90;",
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(
+        r.bookings_new, 1,
+        "the part next to the booking with the other reference"
+    );
+    assert!(amounts(&v, giro).contains(&(-1400, "Obst".into())));
+}
+
+/// Old part bookings (an import before #877) belong to the rows that fold them, as in
+/// the import: they are not taken for the booking of parts whose own booking never
+/// came.
+#[test]
+fn old_part_bookings_do_not_hold_the_parts_of_a_booking_never_imported() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    change_db(&path, OLD_PARTS_SPLIT);
+    let r = import_with(&v, &path, |_| {});
+    // the old parts are folded into their split booking, as always
+    assert_eq!(
+        r.bookings_new, 2,
+        "the split booking whole and the booked part"
+    );
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    // the part of the booking that never came whole is a booking of its own
+    assert_eq!(one_booking(&v, giro, -3500).purpose, "Kaffee");
+    assert_eq!(
+        issues(&r),
+        vec![(
+            "Girokonto",
+            "2026-03-07",
+            Some(-6000),
+            "Kaufhaus Muster",
+            MoneyMoneyDbIssueKind::SplitSumDiffers
+        )]
+    );
+}
+
+/// Parts that stay out are not "imported separately": the Abrufprotokoll says why. The
+/// issue keeps its cause.
+#[test]
+fn held_parts_are_reported_as_such() {
+    let v = vault();
+    let path = fake_db_with(false, PENDING_SPLIT);
+    import_with(&v, &path, |_| {});
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid = 91;",
+    );
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(issue_kinds(&r), [MoneyMoneyDbIssueKind::SplitSumDiffers]);
+    let log = v
+        .list_sync_log(crate::sync_log::SyncLogFilter {
+            connection_id: None,
+            only_errors: false,
+            search: None,
+            limit: 0,
+        })
+        .unwrap();
+    assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Partial);
+    let (_, note) = log[0].message.split_once(". ").unwrap();
+    assert_eq!(
+        note,
+        "Eine Buchung weicht von den importierten Daten ab: «Girokonto», 2026-03-07, -24,00 EUR, «Markt Q»: Splitbuchung schon übernommen, Teile nicht zusätzlich importiert"
+    );
+    // a bug report keeps the reason, not the account, the name or the amount
+    let public = crate::report_sanitizer::sanitize_report_text(note.into(), vec![]);
+    assert_eq!(
+        public,
+        "Eine Buchung weicht von den importierten Daten ab: [REDACTED], 2026-03-07, [Betrag] EUR, [REDACTED]: Splitbuchung schon übernommen, Teile nicht zusätzlich importiert"
     );
 }
 
@@ -5206,6 +5555,7 @@ fn account_check_flags_missing_bookings_and_a_wrong_balance() {
         "Girokonto",
         giro.account_id,
         &src.rows_for(a),
+        &[],
         false,
     )
     .unwrap();
@@ -5213,7 +5563,16 @@ fn account_check_flags_missing_bookings_and_a_wrong_balance() {
     assert_eq!((c.mm_bookings, c.found_bookings), (4, 3));
     assert_eq!(c.girocrab_balance_cents, c.mm_balance_cents + 1);
     // a bank-synced account keeps the bank's balance: only the bookings count
-    let c = check_account(&db, a, "Girokonto", giro.account_id, &src.rows_for(a), true).unwrap();
+    let c = check_account(
+        &db,
+        a,
+        "Girokonto",
+        giro.account_id,
+        &src.rows_for(a),
+        &[],
+        true,
+    )
+    .unwrap();
     assert!(!c.ok, "a missing booking is still flagged");
 }
 
@@ -5995,7 +6354,7 @@ fn the_logged_issues_leave_room_for_the_count() {
         kind: MoneyMoneyDbIssueKind::SplitSumDiffers,
     };
     let issues: Vec<_> = (0..12).map(issue).collect();
-    let note = issues_note(&issues).unwrap();
+    let note = issues_note(&issues, &[]).unwrap();
     // about 165 characters each: nine fit into 1500
     let listed = note.matches("»: ").count();
     assert_eq!(listed, 9, "{note}");
@@ -6008,7 +6367,7 @@ fn the_logged_issues_leave_room_for_the_count() {
     // a guillemet or quote in the name does not end the mask early
     let mut odd = issue(0);
     odd.name = "Café «Zur Linde» \"Inh.\" Muster's".into();
-    let note = issues_note(&[odd]).unwrap();
+    let note = issues_note(&[odd], &[]).unwrap();
     assert!(note.contains("«Café Zur Linde Inh. Musters»"), "{note}");
 }
 

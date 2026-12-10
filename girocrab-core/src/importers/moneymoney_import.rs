@@ -11,9 +11,9 @@
 //!   FinTS, never duplicates – existing rows are enriched instead. A later
 //!   FinTS sync adopts imported rows (see [`adopt_import`]).
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -63,9 +63,10 @@ pub struct MmRow {
     /// whole booking is never added next to its parts.
     pub parts: Vec<MmRow>,
     /// Set on the rows of parts that do not form the split of their booking (they do
-    /// not add up, or the booking is pending): that booking as it would be imported.
-    /// Is it in the account already, it stays and the parts are not imported next to it.
-    pub whole: Option<Box<MmRow>>,
+    /// not add up, or the booking is pending): that booking as it would be imported,
+    /// one shared allocation per booking. When it is in the account already, it stays
+    /// and the parts are not imported next to it.
+    pub whole: Option<Arc<MmRow>>,
 }
 
 /// One part of a split booking.
@@ -642,6 +643,9 @@ pub(crate) struct Stats {
     pub(crate) balance_cents: i64,
     /// Split bookings whose old parts stay bookings of their own (#877, `account` empty).
     pub(crate) issues: Vec<MoneyMoneyDbBookingIssue>,
+    /// Split bookings in the account already whose parts stay out (`MmRow::whole`):
+    /// their issue does not say "imported separately".
+    pub(crate) held: Vec<Arc<MmRow>>,
 }
 
 pub(crate) struct Existing {
@@ -746,9 +750,10 @@ pub(crate) struct KnownKeys {
 
 /// The keys of `rows`: a booking with one of them is that row's, never a part of
 /// another row ([`Existing::is_row_of`]).
-fn row_keys(rows: &[MmRow]) -> HashSet<String> {
+fn row_keys<R: Borrow<MmRow>>(rows: &[R]) -> HashSet<String> {
     let mut keys = HashSet::new();
     for r in rows {
+        let r = r.borrow();
         keys.insert(r.fp());
         keys.insert(r.weak_fp());
         keys.extend(r.named_fp());
@@ -767,7 +772,7 @@ impl Existing {
 impl KnownKeys {
     /// The bookings an import brought over. Only those that are no row of `rows` count
     /// as parts by date and amount.
-    pub(crate) fn from_existing(existing: &[Existing], rows: &[MmRow]) -> Self {
+    pub(crate) fn from_existing<R: Borrow<MmRow>>(existing: &[Existing], rows: &[R]) -> Self {
         let mut keys = Self::default();
         let row_keys = row_keys(rows);
         for e in existing.iter().filter(|e| e.from_import) {
@@ -1037,19 +1042,76 @@ fn with_folds<'a>(
 /// `rows` without the parts of a split booking that is in the account already
 /// ([`MmRow::whole`]): an earlier import took it whole (pending or unreadable parts),
 /// so parts that do not add up to it are not bookings of their own next to it. Only
-/// once they add up does that booking become the split booking.
-pub(crate) fn without_held_parts<'a>(rows: &'a [MmRow], existing: &[Existing]) -> Cow<'a, [MmRow]> {
-    let held = |r: &MmRow| {
-        r.whole.as_deref().is_some_and(|w| {
-            existing
-                .iter()
-                .any(|e| !e.deleted && (e.fp == w.fp() || e.weak == w.weak_fp()))
-        })
-    };
-    if !rows.iter().any(held) {
+/// once they add up does that booking become the split booking. Beside the rows, the
+/// bookings that are here, one per split booking.
+///
+/// In the account already is what the import takes for the same booking, by its own
+/// matching ([`match_existing`]: every pass, a deleted booking too, each booking
+/// once). First the old part bookings the import takes ([`fold_plan`],
+/// [`with_known_parts`]): a folded one is gone by the end of the import. Then the
+/// other rows and, where its first part stands, each split booking that came apart,
+/// in the order of `rows`: a plain row keeps the booking that is its by fingerprint,
+/// and one that is alike only by date, amount and counterparty does not take it
+/// from the split booking.
+pub(crate) fn without_held_parts<'a>(
+    rows: &'a [MmRow],
+    existing: &[Existing],
+) -> (Cow<'a, [MmRow]>, Vec<Arc<MmRow>>) {
+    if rows.iter().all(|r| r.whole.is_none()) {
+        return (Cow::Borrowed(rows), Vec::new());
+    }
+    // what the import matches, in the order of `rows`: a plain row as it is, a split
+    // booking that came apart where the first of its parts stands. Told apart by the
+    // booking the parts share, not by its data: two alike in every field are two.
+    let mut seq: Vec<&MmRow> = Vec::with_capacity(rows.len());
+    let mut whole_of: Vec<Option<Arc<MmRow>>> = Vec::with_capacity(rows.len());
+    let mut seen: HashSet<*const MmRow> = HashSet::new();
+    for r in rows {
+        match &r.whole {
+            None => {
+                seq.push(r);
+                whole_of.push(None);
+            }
+            Some(w) if seen.insert(Arc::as_ptr(w)) => {
+                seq.push(w);
+                whole_of.push(Some(w.clone()));
+            }
+            Some(_) => {}
+        }
+    }
+    // the old part bookings the import takes too, each by itself
+    let keys = KnownKeys::from_existing(existing, &seq);
+    let old: Vec<&MmRow> = seq
+        .iter()
+        .filter(|r| !r.parts.is_empty())
+        .flat_map(|r| r.parts.iter().filter(|p| keys.contains(p)))
+        .collect();
+    let mut used = vec![false; existing.len()];
+    match_unused(&old, existing, &mut used);
+    let held: Vec<Arc<MmRow>> = match_unused(&seq, existing, &mut used)
+        .into_iter()
+        .zip(whole_of)
+        .filter_map(|(m, w)| w.filter(|_| m.is_some()))
+        .collect();
+    (held_back(rows, &held), held)
+}
+
+/// `rows` without the parts of the split bookings in `held` (each once, however many
+/// parts carry it), for [`without_held_parts`] and the check after the import.
+pub(crate) fn held_back<'a>(rows: &'a [MmRow], held: &[Arc<MmRow>]) -> Cow<'a, [MmRow]> {
+    if held.is_empty() {
         return Cow::Borrowed(rows);
     }
-    Cow::Owned(rows.iter().filter(|r| !held(r)).cloned().collect())
+    Cow::Owned(
+        rows.iter()
+            .filter(|r| {
+                r.whole
+                    .as_ref()
+                    .is_none_or(|w| !held.iter().any(|h| Arc::ptr_eq(h, w)))
+            })
+            .cloned()
+            .collect(),
+    )
 }
 
 /// `rows`, a split booking whose parts are here as bookings of their own (an import
@@ -1143,13 +1205,22 @@ fn join_notes(notes: impl IntoIterator<Item = String>) -> String {
 /// 4. [`match_folded_name`],
 /// 5. [`match_bank_without_counterparty`].
 pub(crate) fn match_existing(rows: &[MmRow], existing: &[Existing]) -> Vec<Option<usize>> {
+    match_unused(rows, existing, &mut vec![false; existing.len()])
+}
+
+/// [`match_existing`] against the bookings not `used` so far, each once; marks the
+/// ones it takes.
+fn match_unused<R: Borrow<MmRow>>(
+    rows: &[R],
+    existing: &[Existing],
+    used: &mut [bool],
+) -> Vec<Option<usize>> {
     let mut out: Vec<Option<usize>> = vec![None; rows.len()];
-    let mut used = vec![false; existing.len()];
     let e2e_key =
         |date: &str, cents: i64, id: Option<&str>| id.map(|id| format!("{date}|{cents}|{id}"));
     let mut pass = |row_key: &dyn Fn(&MmRow) -> Option<String>,
                     key: &dyn Fn(&Existing) -> Option<String>| {
-        match_by_key(rows, existing, &mut out, &mut used, row_key, key)
+        match_by_key(rows, existing, &mut out, used, row_key, key)
     };
     pass(
         &|r| e2e_key(&r.booking_date, r.amount_cents, r.e2e()),
@@ -1158,8 +1229,8 @@ pub(crate) fn match_existing(rows: &[MmRow], existing: &[Existing]) -> Vec<Optio
     pass(&|r| Some(r.fp()), &|e| Some(e.fp.clone()));
     pass(&|r| Some(r.weak_fp()), &|e| Some(e.weak.clone()));
     pass(&MmRow::named_fp, &|e| Some(e.named.clone()));
-    match_folded_name(rows, existing, &mut out, &mut used);
-    match_bank_without_counterparty(rows, existing, &mut out, &mut used);
+    match_folded_name(rows, existing, &mut out, used);
+    match_bank_without_counterparty(rows, existing, &mut out, used);
     out
 }
 
@@ -1168,8 +1239,8 @@ pub(crate) fn match_existing(rows: &[MmRow], existing: &[Existing]) -> Vec<Optio
 /// without, or both the same). Pass 3 compares names exactly and only for
 /// rows without IBAN, so an accent or an IBAN on one side only kept them
 /// apart. In order, like the other passes.
-pub(crate) fn match_folded_name(
-    rows: &[MmRow],
+pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
+    rows: &[R],
     existing: &[Existing],
     out: &mut [Option<usize>],
     used: &mut [bool],
@@ -1178,17 +1249,18 @@ pub(crate) fn match_folded_name(
         if m.is_some() {
             continue;
         }
-        let (name, iban) = (fold(&r.name), norm(&r.iban));
+        let row = r.borrow();
+        let (name, iban) = (fold(&row.name), norm(&row.iban));
         if name.len() < 3 {
             continue;
         }
         let hit = existing.iter().enumerate().position(|(j, e)| {
             !used[j]
-                && e.booking_date == r.booking_date
-                && e.amount_cents == r.amount_cents
+                && e.booking_date == row.booking_date
+                && e.amount_cents == row.amount_cents
                 && e.name_fold == name
                 && (iban.is_empty() || e.iban_norm.is_empty() || e.iban_norm == iban)
-                && !e2e_differs(r, e)
+                && !e2e_differs(row, e)
         });
         if let Some(j) = hit {
             used[j] = true;
@@ -1218,8 +1290,8 @@ pub(crate) fn match_by_fingerprint(
 
 /// One multiset pass: each unmatched row takes the first unused booking with
 /// the same key whose end-to-end reference does not contradict it.
-fn match_by_key(
-    rows: &[MmRow],
+fn match_by_key<R: Borrow<MmRow>>(
+    rows: &[R],
     existing: &[Existing],
     out: &mut [Option<usize>],
     used: &mut [bool],
@@ -1233,11 +1305,12 @@ fn match_by_key(
         }
     }
     for (r, m) in rows.iter().zip(out.iter_mut()).filter(|(_, m)| m.is_none()) {
-        let Some(k) = row_key(r) else { continue };
+        let row = r.borrow();
+        let Some(k) = row_key(row) else { continue };
         let Some(q) = by_key.get_mut(&k) else {
             continue;
         };
-        let hit = q.iter().position(|&j| !e2e_differs(r, &existing[j]));
+        let hit = q.iter().position(|&j| !e2e_differs(row, &existing[j]));
         if let Some(j) = hit.and_then(|i| q.remove(i)) {
             used[j] = true;
             *m = Some(j);
@@ -1281,8 +1354,8 @@ fn row_e2e_falls_back_to_purpose_reference() {
 /// amount, booking date within ±2 days, and the MoneyMoney name inside the
 /// bank's purpose or both purposes starting alike. Only a unique candidate
 /// counts – a guess would put the category on the wrong booking.
-pub(crate) fn match_bank_without_counterparty(
-    rows: &[MmRow],
+pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
+    rows: &[R],
     existing: &[Existing],
     out: &mut [Option<usize>],
     used: &mut [bool],
@@ -1295,14 +1368,15 @@ pub(crate) fn match_bank_without_counterparty(
         if m.is_some() {
             continue;
         }
-        let (name, purpose) = (fold(&r.name), fold(&purpose_without_refs(&r.purpose)));
+        let row = r.borrow();
+        let (name, purpose) = (fold(&row.name), fold(&purpose_without_refs(&row.purpose)));
         // Neither side names a counterparty: only the purpose tells them apart,
         // so a shared prefix ("… Filiale A" / "… Filiale B") is not enough (#1995).
-        let nameless = norm(&r.name).is_empty() && norm(&r.iban).is_empty();
+        let nameless = norm(&row.name).is_empty() && norm(&row.iban).is_empty();
         let mut hits = existing.iter().enumerate().filter(|(j, e)| {
             !used[*j]
-                && e.amount_cents == r.amount_cents
-                && days(&e.booking_date, &r.booking_date).is_some_and(|d| d <= 2)
+                && e.amount_cents == row.amount_cents
+                && days(&e.booking_date, &row.booking_date).is_some_and(|d| d <= 2)
                 && e.bare_bank_purpose.as_deref().is_some_and(|p| {
                     if nameless {
                         !purpose.is_empty() && p == purpose
@@ -1310,7 +1384,7 @@ pub(crate) fn match_bank_without_counterparty(
                         (name.len() >= 3 && p.contains(&name)) || purposes_alike(p, &purpose)
                     }
                 })
-                && !e2e_differs(r, e)
+                && !e2e_differs(row, e)
         });
         if let (Some((j, _)), None) = (hits.next(), hits.next()) {
             used[j] = true;
@@ -1752,7 +1826,9 @@ pub(crate) fn merge_rows(
     st: &mut Stats,
 ) -> CoreResult<()> {
     let existing = load_existing(conn, st.account_id)?;
-    let rows = &*without_held_parts(rows, &existing);
+    let (rows, held) = without_held_parts(rows, &existing);
+    st.held.extend(held);
+    let rows = &*rows;
     // #877: split bookings whose parts an earlier import left as bookings of their own are
     // imported whole and the parts folded into them; the other rows as before
     let (mut plan, mut kept) = fold_plan(conn, rows, &existing)?;

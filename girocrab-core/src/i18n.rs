@@ -2098,6 +2098,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Splitbuchung nicht gebucht, Teile einzeln übernommen" => {
             "Split booking not posted, parts imported separately"
         }
+        "Splitbuchung schon übernommen, Teile nicht zusätzlich importiert" => {
+            "Split booking already imported, parts not imported in addition"
+        }
         "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln" => {
             "Earlier part bookings ambiguous, kept separate"
         }
