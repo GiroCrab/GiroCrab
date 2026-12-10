@@ -51,8 +51,8 @@ struct PrintSheet: View {
         #if os(macOS)
         .desktopFrame(minWidth: 880, idealWidth: 960, minHeight: 520, idealHeight: 640)
         #endif
-        .onAppear {
-            report = model.printSource()
+        .task {
+            report = await model.loadPrintSource()
             selected = Set(report?.rows.map(\.id) ?? [])
         }
         .onChange(of: options) { _, o in o.save() }
@@ -148,7 +148,7 @@ struct PrintSheet: View {
 
     private var selectionHeader: some View {
         // in the currency of the first selected row only (#569)
-        let currency = selectedRows.first?.currency ?? "EUR"
+        let currency = selectedRows.first.map(PrintReportBuilder.code) ?? "EUR"
         let totals = PrintReportBuilder.totals(selectedRows, currency: currency)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {

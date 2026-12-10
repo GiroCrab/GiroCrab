@@ -4553,7 +4553,13 @@ QtObject {
         coreAsync("list_transactions", { filter: filter }, page => {
             if (gen !== vaultGeneration) { done(null); return }
             // with the KPI share of every row: the printout takes income and expenses from the core
-            withKpi(page.transactions, gen, bookings => done(printReportOf(bookings, filter)), () => done(null))
+            withKpi(page.transactions, gen, bookings => done(printReportOf(bookings, filter)), e => {
+                if (e) {
+                    errorTitle = qsTr("Drucken nicht möglich")
+                    errorMessage = parseCoreError(e).message
+                }
+                done(null)
+            })
         }, err => {
             // a failure from a vault that is no longer shown must not raise (or replace) an error
             if (gen === vaultGeneration) {

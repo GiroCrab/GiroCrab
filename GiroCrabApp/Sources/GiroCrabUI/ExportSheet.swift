@@ -489,7 +489,7 @@ struct ExportSheet: View {
                 return
             }
             guard let bookings = try await loadBookings(accountIDs: key.accountIDs, bookingIDs: key.bookingIDs,
-                                                        options: key.options)?.bookings,
+                                                        options: key.options, withKpi: false)?.bookings,
                   !Task.isCancelled, key == previewKey else { return }
             let report = model.exportReport(bookings: bookings, accountIDs: key.accountIDs, period: period(for: key.options),
                                             bookingIDs: key.bookingIDs, options: key.options)
@@ -514,14 +514,15 @@ struct ExportSheet: View {
     /// Bookings for an export, off the main thread. CAMT.053 ignores the list's search,
     /// category and direction filters so its closing balance matches the bank's.
     /// `withBalances`: the CSV „Saldo“ column (#577); the preview count needs none.
+    /// `withKpi`: the KPI shares; a mere count needs none.
     private func loadBookings(accountIDs: [Int64], bookingIDs: Set<Int64>?, options: ExportOptions,
-                              withBalances: Bool = false) async throws
+                              withBalances: Bool = false, withKpi: Bool = true) async throws
     -> (bookings: [Booking], balances: [Int64: Int64], kpi: [Int64: BookingKpiShare])? {
         try await model.loadExportPage(
             accountIDs: accountIDs.isEmpty ? nil : accountIDs,
             period: period(for: options),
             bookingIDs: bookingIDs, options: options, ignoreListFilters: options.format.isCamt,
-            withBalances: withBalances)
+            withBalances: withBalances, withKpi: withKpi)
     }
 
     @MainActor

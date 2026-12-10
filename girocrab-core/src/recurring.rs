@@ -161,11 +161,13 @@ pub struct RecurringMonthOverview {
     pub year: i32,
     pub month: u32,
     pub items: Vec<RecurringMonthItem>,
-    /// Expenses still to come this month (positive cents).
+    /// Expenses still to come this month (positive cents; negative when the month's refunds
+    /// exceed its spending, ADR 0003).
     pub open_expense_cents: i64,
     /// Income still to come this month.
     pub open_income_cents: i64,
-    /// Recurring expenses already booked this month (positive cents).
+    /// Recurring expenses already booked this month (positive cents; negative when its
+    /// refunds exceed its spending, ADR 0003).
     pub booked_expense_cents: i64,
 }
 
@@ -791,6 +793,7 @@ fn month_items(
         };
         let series_currency = currency_of.get(&s.last_booking_id).copied().unwrap_or("");
         let counts = crate::planning::counts_in_sums(account_count, series_currency);
+        let side = if counts { Some(open_side(s)) } else { None };
         // step forward from the last booking into the month (bounded loop)
         for _ in 0..400 {
             let Some(n) = next_after(due, s.interval, &s.custom_dates) else {
@@ -808,8 +811,8 @@ fn month_items(
                     booking_id: None,
                     amount_cents: s.amount_cents,
                 });
-                if counts {
-                    match open_side(s) {
+                if let Some(side) = side {
+                    match side {
                         KpiSide::Income => {
                             ov.open_income_cents =
                                 ov.open_income_cents.saturating_add(s.amount_cents)

@@ -42,12 +42,13 @@ fn add(v: &mut Vec<Slice>, name: &str, color: &str, cents: i64) {
 }
 
 /// Top categories of expenses (`expenses`) or income by the core's classification (ADR 0003):
-/// what each booking adds to the KPI tiles; transfers add nothing.
+/// what each booking adds to the KPI tiles; transfers add nothing. Signed: a refund lowers
+/// its category's slice, a category that nets to nothing or a gain is left out.
 pub fn categories(rows: &[&Row], expenses: bool, n: usize) -> Vec<Slice> {
     let mut v = Vec::new();
     for r in rows {
         let cents = if expenses {
-            r.kpi_expense_cents
+            -r.kpi_expense_cents
         } else {
             r.kpi_income_cents
         };
@@ -59,8 +60,9 @@ pub fn categories(rows: &[&Row], expenses: bool, n: usize) -> Vec<Slice> {
         } else {
             &r.category_name
         };
-        add(&mut v, name, &r.category_color_hex, cents.abs());
+        add(&mut v, name, &r.category_color_hex, cents);
     }
+    v.retain(|s| s.cents > 0);
     finish(v, n)
 }
 
@@ -111,15 +113,17 @@ mod tests {
         r
     }
 
-    /// ADR 0003: the core's KPI share decides, not the sign of the amount – a refund in a
-    /// spending category is spending, money out of an income category is income.
+    /// ADR 0003: the core's KPI share decides, not the sign of the amount. A refund (+30
+    /// next to -100) lowers its category's expense slice to 70 instead of raising it to 130;
+    /// money out of an income category lowers the income.
     #[test]
     fn breakdown_follows_the_role_not_the_sign() {
         let rows = [
+            row(-100, "A", &[]),
             Row {
                 kpi_income_cents: 0,
-                kpi_expense_cents: 300,
-                ..row(300, "A", &[])
+                kpi_expense_cents: 30,
+                ..row(30, "A", &[])
             },
             Row {
                 kpi_income_cents: -700,
@@ -129,9 +133,9 @@ mod tests {
         ];
         let refs: Vec<&Row> = rows.iter().collect();
         let c = categories(&refs, true, 5);
-        assert_eq!((c.len(), c[0].name.as_str(), c[0].cents), (1, "A", 300));
-        assert_eq!(categories(&refs, false, 5)[0].name, "B");
-        assert_eq!(totals(&refs), (-700, -300, -400));
+        assert_eq!((c.len(), c[0].name.as_str(), c[0].cents), (1, "A", 70));
+        assert!(categories(&refs, false, 5).is_empty());
+        assert_eq!(totals(&refs), (-700, 70, -770));
     }
 
     #[test]

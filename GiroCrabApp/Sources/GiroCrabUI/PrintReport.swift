@@ -193,10 +193,13 @@ enum PrintReportBuilder {
         var netCents: Int64 = 0
     }
 
+    /// ISO code of a row's currency; an empty one means EUR.
+    static func code(_ r: PrintRow) -> String { r.currency.isEmpty ? "EUR" : r.currency }
+
     /// Income and expenses in `currency` only (#569), from the KPI share the core gives each row.
     static func totals(_ rows: [PrintRow], currency: String) -> Totals {
         var t = Totals()
-        for r in rows where r.currency.isEmpty ? "EUR" : r.currency == currency {
+        for r in rows where Self.code(r) == currency {
             t.incomeCents += r.incomeCents
             t.expenseCents += r.expenseCents
             t.netCents += r.amountCents
@@ -312,7 +315,7 @@ enum PrintReportBuilder {
             groups = [(nil, printed)]
         }
         let showAccountColumn = !options.groupByAccount && Set(printed.map(\.accountId)).count > 1
-        let currency = printed.first?.currency ?? "EUR"
+        let currency = printed.first.map(Self.code) ?? "EUR"
 
         let bodyClass = options.statementStyle ? "statement" : ""
         var h = """
@@ -360,7 +363,7 @@ enum PrintReportBuilder {
                         h += periodBalanceBlock(
                             rows: g.rows,
                             endOfDay: report.dailyBalances[g.account ?? account?.id ?? 0] ?? [:],
-                            currency: g.rows.first?.currency ?? currency
+                            currency: g.rows.first.map(Self.code) ?? currency
                         )
                     }
                 }
@@ -369,7 +372,7 @@ enum PrintReportBuilder {
             h += table(g.rows, options: options, showAccount: showAccountColumn, balances: balances,
                        combinedBalance: showAccountColumn)
             if options.showTotals && !options.statementStyle && options.groupByAccount && groups.count > 1 {
-                let groupCurrency = g.rows.first?.currency ?? currency
+                let groupCurrency = g.rows.first.map(Self.code) ?? currency
                 h += totalsBlock(totals(g.rows, currency: groupCurrency), currency: groupCurrency,
                                  label: String(localized: "Summe Konto"))
             }
@@ -407,7 +410,7 @@ enum PrintReportBuilder {
             h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: a.currency)
         } else if accounts.count > 1, !options.groupByAccount {
             let eod = report.dailyBalances[0] ?? [:]
-            h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: printed.first?.currency ?? "EUR")
+            h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: printed.first.map(Self.code) ?? "EUR")
         }
         return h
     }

@@ -108,8 +108,10 @@ The totals in the apps come from the core alone. A view that sums bookings it ho
 selection, a printout, a breakdown of the loaded rows) takes from `Vault::booking_kpi_shares`
 what each booking adds to the income and expense tiles, with the rules of the list's sums
 (flow by role, each split part with its own, linked refunds netted), and adds these per
-currency. No app splits a booking by the sign of its amount; the recurring month and the
-list over all accounts give the same figures for the same bookings.
+currency. macOS/iOS, Linux and Windows take these figures for a selection, a printout, an
+export and a breakdown of loaded rows; the recurring month and the list over all accounts give
+the same figures for the same bookings. Android still splits by the sign of the amount for its
+selection and export sums; switching it over is left to the maintainers.
 
 On the update, every `Consumption` category that has so far taken in more money than it
 paid out, in each currency it has bookings in, gets the role `Income`, unless the user chose

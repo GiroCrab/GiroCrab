@@ -52,7 +52,19 @@ final class PrintReportTests: XCTestCase {
         XCTAssertEqual(t.incomeCents, 250_000)
         XCTAssertEqual(t.expenseCents, -5_499)
         XCTAssertEqual(t.netCents, 244_501)
-        XCTAssertEqual(PrintReportBuilder.totals([refund] + rows, currency: "USD").netCents, 0)
+        let all = [refund] + rows
+        // a row in another currency is never part of the EUR totals
+        XCTAssertEqual(PrintReportBuilder.totals(all, currency: "USD").netCents, 0)
+        let usd = PrintRow(id: 4, accountId: 30, accountName: "Karte", date: "2025-03-04", amountCents: -900,
+                           currency: "USD", counterparty: "Shop", expenseCents: -900)
+        let u = PrintReportBuilder.totals(all + [usd], currency: "USD")
+        XCTAssertEqual((u.incomeCents, u.expenseCents, u.netCents), (0, -900, -900))
+        let e = PrintReportBuilder.totals(all + [usd], currency: "EUR")
+        XCTAssertEqual((e.incomeCents, e.expenseCents, e.netCents), (250_000, -5_499, 244_501))
+        // an empty currency is EUR
+        XCTAssertEqual(PrintReportBuilder.totals([PrintRow(id: 5, accountId: 10, accountName: "G", date: "2025-03-05",
+                                                          amountCents: 7, currency: "", counterparty: "X", incomeCents: 7)],
+                                                currency: "EUR").incomeCents, 7)
     }
 
     func testHTMLEscapesAndHonoursOptions() {
@@ -186,6 +198,15 @@ final class PrintReportTests: XCTestCase {
         let totals = PrintReportBuilder.totals(source.rows, currency: "EUR")
         XCTAssertEqual(totals.incomeCents, page.incomeCents)
         XCTAssertEqual(totals.expenseCents, page.expenseCents)
+    }
+
+    /// The print sheet loads the same report off the main thread, rows and shares from one vault.
+    func testLoadPrintSourceMatchesPrintSource() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.period = .all
+        let source = try XCTUnwrap(model.printSource())
+        let loaded = try XCTUnwrap(await model.loadPrintSource())
+        XCTAssertEqual(loaded.rows, source.rows)
     }
 
     func testOptionsRoundTrip() throws {

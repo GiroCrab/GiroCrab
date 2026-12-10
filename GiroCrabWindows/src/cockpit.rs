@@ -236,15 +236,35 @@ pub fn cashflow_from_rows(
             expense_cents: 0,
         })
         .collect();
+    // Spending per period and category, signed, by the core's classification (ADR 0003):
+    // a refund lowers its category's spending.
+    let mut spending: Vec<(String, String, i64)> = Vec::new();
     for r in rows {
         let Some((y, m, _)) = parse_iso(&r.booking_date) else {
             continue;
         };
         let k = key(y, m);
         if let Some(p) = out.iter_mut().find(|p| p.key == k) {
-            // by the core's classification (ADR 0003), like the tiles: a refund is spending
             p.income_cents += r.kpi_income_cents;
-            p.expense_cents += -r.kpi_expense_cents;
+        }
+        if r.kpi_expense_cents != 0 {
+            let name = if r.category_name.is_empty() {
+                "Ohne Kategorie"
+            } else {
+                &r.category_name
+            };
+            match spending.iter_mut().find(|s| s.0 == k && s.1 == name) {
+                Some(s) => s.2 -= r.kpi_expense_cents,
+                None => spending.push((k, name.to_string(), -r.kpi_expense_cents)),
+            }
+        }
+    }
+    // a category whose refunds exceed its purchases is no spending of the period
+    for (k, _, cents) in spending {
+        if cents > 0
+            && let Some(p) = out.iter_mut().find(|p| p.key == k)
+        {
+            p.expense_cents += cents;
         }
     }
     out
@@ -325,6 +345,7 @@ pub fn budgets(status: &[CategoryBudgetStatus]) -> Vec<Budget> {
 /// Fallback without budgets: the categories with the highest spending in `year`-`month`
 /// of the loaded rows; bars are relative to the largest one.
 pub fn top_spending(rows: &[Row], year: i32, month: u32, n: usize) -> Vec<Budget> {
+    // Signed, by the core's classification (ADR 0003): a refund lowers its category's sum.
     let mut sums: Vec<(String, String, i64)> = Vec::new();
     for r in rows.iter().filter(|r| r.kpi_expense_cents != 0) {
         if parse_iso(&r.booking_date).map(|(y, m, _)| (y, m)) != Some((year, month)) {
@@ -340,6 +361,8 @@ pub fn top_spending(rows: &[Row], year: i32, month: u32, n: usize) -> Vec<Budget
             None => sums.push((name, r.category_color_hex.clone(), -r.kpi_expense_cents)),
         }
     }
+    // a category whose refunds exceed its purchases is no spending
+    sums.retain(|s| s.2 > 0);
     sums.sort_by_key(|s| std::cmp::Reverse(s.2));
     sums.truncate(n);
     let max = sums.first().map_or(1, |s| s.2).max(1);
@@ -508,5 +531,40 @@ pub(crate) mod tests {
         assert_eq!(top[0].name, "Essen");
         assert_eq!(top[0].spent_cents, 4500);
         assert!((top[1].progress - 1500.0 / 4500.0).abs() < 1e-6);
+    }
+
+    /// Rows of a month: a purchase of 100 in "Essen" with a refund of 30, and "Reisen" with
+    /// only a refund of 50. ADR 0003: a refund (positive amount, expense share) lowers the
+    /// spending of its category; what it exceeds is no spending, never a negative figure.
+    fn rows_with_refunds() -> [Row; 3] {
+        [
+            row("2026-11-02", -100, "Essen"),
+            Row {
+                kpi_income_cents: 0,
+                kpi_expense_cents: 30,
+                ..row("2026-11-03", 30, "Essen")
+            },
+            Row {
+                kpi_income_cents: 0,
+                kpi_expense_cents: 50,
+                ..row("2026-11-04", 50, "Reisen")
+            },
+        ]
+    }
+
+    #[test]
+    fn cashflow_refunds_lower_the_spending() {
+        let m = cashflow_from_rows(&rows_with_refunds(), 0, (2026, 11), 1);
+        assert_eq!((m[0].income_cents, m[0].expense_cents), (0, 70));
+    }
+
+    #[test]
+    fn top_spending_leaves_out_net_gains() {
+        let top = top_spending(&rows_with_refunds(), 2026, 11, 4);
+        assert_eq!(
+            (top.len(), top[0].name.as_str(), top[0].spent_cents),
+            (1, "Essen", 70)
+        );
+        assert_eq!(top[0].progress, 1.0);
     }
 }
