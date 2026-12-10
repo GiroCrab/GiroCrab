@@ -86,16 +86,17 @@ Card {
                 Text { text: card.headerTitle; font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.title2 + 3; font.weight: Font.DemiBold; color: HeaderBand.text; elide: Text.ElideRight; Layout.fillWidth: true
                        Sensitive { labels: card.account === null } }   // an account name, or a group / category
                 Text {
-                    visible: !card.compact
+                    visible: !card.compact && text !== ""
                     // BalanceHeaderView.swift › accountSubtitle: "Offline note · bank · IBAN"
                     text: card.account ? [OfflineAccounts.isOffline(card.account.id) ? OfflineAccounts.subtitle(card.account) : "",
-                                          card.account.bank_name, Fmt.iban(card.account.iban)].filter(s => s).join(" · ") : AppModel.lastSyncText
+                                          BookingHeaderLayout.store.headerShowBankName ? card.account.bank_name : "",
+                                          BookingHeaderLayout.store.headerShowAccountIdentifier ? Fmt.iban(card.account.iban) : ""].filter(s => s).join(" · ") : AppModel.lastSyncText
                     font.pixelSize: Theme.caption; color: HeaderBand.secondary
                     Sensitive { when: card.account !== null }   // IBAN
                 }
                 // BalanceHeaderView.swift: the account holder under the bank/IBAN line (#606)
                 Text {
-                    visible: card.holder !== "" && !card.compact
+                    visible: card.holder !== "" && !card.compact && BookingHeaderLayout.store.headerShowAccountHolder
                     text: card.holder; font.pixelSize: Theme.caption; color: HeaderBand.secondary
                     elide: Text.ElideRight; Layout.fillWidth: true
                     HoverHandler { id: holderHover }
@@ -105,7 +106,7 @@ Card {
                 // BalanceHeaderView.swift: the account note (AccountEditSheet, #605)
                 Text {
                     readonly property string note: card.account ? (card.account.note || "") : ""
-                    visible: note !== "" && !card.compact
+                    visible: note !== "" && !card.compact && BookingHeaderLayout.store.headerShowAccountNote
                     text: note; font.pixelSize: Theme.caption; color: HeaderBand.secondary
                     wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true
                     HoverHandler { id: noteHover }

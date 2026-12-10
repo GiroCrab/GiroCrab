@@ -19,10 +19,12 @@ function bodyAfter(marker) {
 function fn(signature) { return `function ${signature} {${bodyAfter(`function ${signature}`)}}`; }
 const itemIDs = [...source.matchAll(/\{ id: "(\w+)", title:/g)].map(m => m[1]);
 const store = { headerLayout: "" };
-const ctx = { store, itemIDs, separatorPrefix: "separator:" };
+const infoToggles = [...source.matchAll(/\{ key: "(\w+)", title:/g)].map(m => ({ key: m[1] }));
+const LastFetch = { shown: false, setShown(on) { this.shown = on; } };
+const ctx = { store, itemIDs, infoToggles, LastFetch, separatorPrefix: "separator:" };
 vm.createContext(ctx);
 vm.runInContext(`${["isSeparator(id)", "isRow(id)", "rowsOf(l)", "parse(value)", "save(order, hidden)", "isShown(id)", "setShown(id, shown)",
-   "addSeparator()", "removeSeparator(id)", "canMove(id, step)", "move(id, step)", "reset()"].map(fn).join("\n")}
+   "addSeparator()", "removeSeparator(id)", "canMove(id, step)", "move(id, step)", "reset()", "infoShown(key)", "setInfo(key, on)", "restoreDefaults()"].map(fn).join("\n")}
 Object.defineProperty(globalThis, "current", { get: () => parse(store.headerLayout) });
 Object.defineProperty(globalThis, "rows", { get: () => rowsOf(current) });`, ctx);
 // arrays of the vm context have its prototypes: copy them for deepEqual
@@ -85,4 +87,16 @@ test("separators: added at the front, moved like controls, removed by id", () =>
     ctx.removeSeparator(first);
     ctx.removeSeparator("period");
     assert.deepEqual(rows(), ["period", second].concat(itemIDs.slice(1)));
+});
+
+test("Standard wiederherstellen: the layout and every account detail, the fetch time off", () => {
+    // the Mac's order: Bankname, IBAN / Kontonummer, Kontoinhaber, Abrufzeit, Kontonotiz
+    assert.deepEqual(infoToggles.map(t => t.key), ["headerShowBankName", "headerShowAccountIdentifier", "headerShowAccountHolder", "lastFetch", "headerShowAccountNote"]);
+    ctx.setShown("amount", false);
+    for (const t of infoToggles) ctx.setInfo(t.key, t.key === "lastFetch");
+    assert.equal(LastFetch.shown, true);
+    assert.equal(ctx.infoShown("headerShowBankName"), false);
+    ctx.restoreDefaults();
+    assert.equal(store.headerLayout, "");
+    for (const t of infoToggles) assert.equal(ctx.infoShown(t.key), t.key !== "lastFetch", t.key);
 });

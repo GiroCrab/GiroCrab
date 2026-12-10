@@ -2,15 +2,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// BookingHeaderCustomizeWindow.swift (#2876): Darstellung › Kopfleiste anpassen … – which controls
-// the filter row of the booking list shows, in which order, and where separators stand
-// (BookingHeaderLayout.qml). Window("Kopfleiste anpassen"), 400 wide.
+// BookingHeaderCustomizeWindow.swift (#2876): Darstellung › Kopfleiste anpassen … – which account
+// details the header shows, which controls the filter row of the booking list shows, in which
+// order, and where separators stand (BookingHeaderLayout.qml). Window("Kopfleiste anpassen"), 400 × 680.
 ApplicationWindow {
     id: win
     Binding on palette { when: Theme.forced !== ""; value: Theme.forcedPalette }
     font.pointSize: Theme.controlPointSize   // appTextSize (#343)
     title: qsTr("Kopfleiste anpassen")
-    width: 400; height: 535
+    width: 400; height: 680
     minimumWidth: 340; minimumHeight: 360
     color: Theme.canvas
     visible: true
@@ -31,7 +31,19 @@ ApplicationWindow {
             header: ColumnLayout {
                 width: list.width
                 spacing: 6
-                Text { Layout.leftMargin: 16; text: qsTr("Schaltflächen"); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
+                Text { Layout.leftMargin: 16; text: qsTr("Kontoinformationen"); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
+                Repeater {
+                    model: BookingHeaderLayout.infoToggles
+                    CheckBox {
+                        required property var modelData
+                        Layout.leftMargin: 12; implicitHeight: 30
+                        text: modelData.title
+                        checked: BookingHeaderLayout.infoShown(modelData.key)
+                        onToggled: { BookingHeaderLayout.setInfo(modelData.key, checked); checked = Qt.binding(() => BookingHeaderLayout.infoShown(modelData.key)) }
+                        ToolTip.visible: hovered && !!modelData.help; ToolTip.delay: 600; ToolTip.text: modelData.help || ""
+                    }
+                }
+                Text { Layout.leftMargin: 16; Layout.topMargin: 10; text: qsTr("Schaltflächen"); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
                 IconButton {
                     Layout.leftMargin: 10; Layout.bottomMargin: 4
                     symbol: "plus"; symbolSize: 12; text: qsTr("Trennbalken hinzufügen")
@@ -91,7 +103,7 @@ ApplicationWindow {
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
         RowLayout {
             Layout.fillWidth: true; Layout.margins: 16
-            Button { text: qsTr("Standard wiederherstellen"); enabled: !BookingHeaderLayout.isStandard; onClicked: BookingHeaderLayout.reset() }
+            Button { text: qsTr("Standard wiederherstellen"); enabled: !BookingHeaderLayout.allStandard; onClicked: BookingHeaderLayout.restoreDefaults() }
             Item { Layout.fillWidth: true }
             Button { text: qsTr("Fertig"); highlighted: true; onClicked: BookingHeaderLayout.showCustomizer = false }
         }

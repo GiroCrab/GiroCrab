@@ -23,7 +23,25 @@ QtObject {
     readonly property string separatorPrefix: "separator:"
     function title(id) { const i = items.find(x => x.id === id); return i ? i.title : qsTr("Trennbalken") }
 
-    property Settings store: Settings { category: "booking"; property string headerLayout: "" }
+    property Settings store: Settings {
+        category: "booking"
+        property string headerLayout: ""
+        // ViewLayout.headerBankNameKey … headerAccountNoteKey: the account details under the title
+        property bool headerShowBankName: true
+        property bool headerShowAccountIdentifier: true
+        property bool headerShowAccountHolder: true
+        property bool headerShowAccountNote: true
+    }
+    /// BookingHeaderCustomizeWindow › „Kontoinformationen“; the fetch time is LastFetch.shown, the
+    /// same switch as Darstellung › Letzten Abruf anzeigen (off by default, the others on).
+    readonly property var infoToggles: [
+        { key: "headerShowBankName", title: qsTr("Bankname") },
+        { key: "headerShowAccountIdentifier", title: qsTr("IBAN / Kontonummer") },
+        { key: "headerShowAccountHolder", title: qsTr("Kontoinhaber"), help: qsTr("Zeigt den in den Kontoeinstellungen hinterlegten Namen.") },
+        { key: "lastFetch", title: qsTr("Abrufzeit") },
+        { key: "headerShowAccountNote", title: qsTr("Kontonotiz") }]
+    function infoShown(key) { return key === "lastFetch" ? LastFetch.shown : store[key] }
+    function setInfo(key, on) { if (key === "lastFetch") LastFetch.setShown(on); else store[key] = on }
 
     readonly property var current: parse(store.headerLayout)
     /// Every row once in order; controls of a later version (or lost in a broken value) at the end.
@@ -76,4 +94,11 @@ QtObject {
         save(list, current.hidden)
     }
     function reset() { store.headerLayout = "" }
+    /// BookingHeaderLayoutStore.restoreDefaults: the layout and every account detail
+    readonly property bool allStandard: isStandard && !LastFetch.shown && store.headerShowBankName && store.headerShowAccountIdentifier
+                                        && store.headerShowAccountHolder && store.headerShowAccountNote
+    function restoreDefaults() {
+        reset()
+        for (const t of infoToggles) setInfo(t.key, t.key !== "lastFetch")
+    }
 }
