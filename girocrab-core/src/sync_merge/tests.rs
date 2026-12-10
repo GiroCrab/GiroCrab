@@ -8201,3 +8201,78 @@ fn login_edit_syncs_with_a_v62_peer_on_its_first_merge() {
         );
     }
 }
+
+#[test]
+fn sync_folded_login_into_peer_with_both_origins() {
+    let dir = temp_dir("folded-origin-peer");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let first = a
+        .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "first".into())
+        .unwrap();
+    a.add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "second".into())
+        .unwrap();
+    merge(&b, &a);
+    a.update_bank_connection(first, "Bank".into(), "second".into())
+        .unwrap();
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+        ),
+        1
+    );
+    both_ways(&b, &a);
+    assert_eq!(
+        n(
+            &b,
+            "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+        ),
+        1
+    );
+}
+
+#[test]
+fn sync_rename_into_peer_with_independent_destination_login() {
+    let dir = temp_dir("rename-existing-destination");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let first = a
+        .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "first".into())
+        .unwrap();
+    merge(&b, &a);
+    b.add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "second".into())
+        .unwrap();
+    a.update_bank_connection(first, "Bank".into(), "second".into())
+        .unwrap();
+    merge(&b, &a);
+    assert_eq!(
+        n(
+            &b,
+            "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+        ),
+        1
+    );
+}
+
+#[test]
+fn sync_bank_code_change_with_preserved_key_reports_scope_conflict() {
+    let dir = temp_dir("bank-code-change-with-preserved-key");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = a
+        .add_bank_connection(ConnectorKind::Direkt1822, "Bank".into(), "login".into())
+        .unwrap();
+    merge(&b, &a);
+    // Model an existing key with inconsistent bank metadata in one copy.
+    a.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET bank_code = '00000000' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    for (into, from) in [(&b, &a), (&a, &b)] {
+        let Err(error) = into.merge_other_vault(from.file_path(), vec![7u8; 32]) else {
+            panic!("cross-bank identity conflict was silently accepted");
+        };
+        assert!(error.to_string().contains("Conflicting banks"), "{error}");
+    }
+}
