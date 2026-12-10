@@ -989,7 +989,11 @@ extension AppModel {
     /// read in the same load; a read taken since the load started stays (#2710).
     func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
         shownListFilter = filter
-        if let found = held.found, held.generation == heldReadGeneration { applyHeldBookings(ids: held.ids, found: found) }
+        if let found = held.found, held.generation == heldReadGeneration {
+            applyHeldBookings(ids: held.ids, found: found)
+            // a background read that started before a write this load already shows is older
+            heldReadGeneration &+= 1
+        }
         // taken first: the fallback selection below would otherwise cancel it
         let selectAll = selectAllAfterReload
         selectAllAfterReload = false
@@ -1443,8 +1447,10 @@ extension AppModel {
         guard !ids.isEmpty else { return }
         heldReadGeneration &+= 1
         let read = HeldRead(ids: ids, generation: heldReadGeneration)
+        heldReadTask?.cancel()   // superseded: its result would be dropped anyway
         heldReadTask = Task { [weak self] in
-            guard let self, let found = try? await self.vaultOffMain({ try $0.listBookingsByIds(ids: ids) }) else { return }
+            guard let self, !Task.isCancelled,
+                  let found = try? await self.vaultOffMain({ try $0.listBookingsByIds(ids: ids) }) else { return }
             self.publishHeldRead(HeldRead(ids: read.ids, generation: read.generation, found: found))
         }
     }
@@ -1453,7 +1459,10 @@ extension AppModel {
     /// (a later write's read supersedes it) of the open vault is shown.
     func publishHeldRead(_ read: HeldRead) {
         guard read.generation == heldReadGeneration, let found = read.found else { return }
+        let merchant = selectedBooking?.merchant.key
         applyHeldBookings(ids: read.ids, found: found)
+        // an edited text can move the booking to another merchant: its history follows
+        if selectedBooking?.merchant.key != merchant { loadMerchantStats(keepShown: true) }
     }
 
     /// Takes a read of the held bookings `ids`. One it did not find (deleted, merged on sync) is no

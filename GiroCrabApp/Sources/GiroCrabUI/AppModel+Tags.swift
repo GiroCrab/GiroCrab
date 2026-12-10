@@ -216,7 +216,8 @@ extension AppModel {
         }
     }
 
-    /// Optimistic update of the loaded rows (the inspector's booking was read again after the write, #2710).
+    /// Optimistic update of the loaded rows and of the inspector's booking, whose read after the
+    /// write runs off the main thread (#2710).
     private func showTag(_ tagID: Int64, on ids: Set<Booking.ID>, adding: Bool) {
         guard let t = tags.first(where: { $0.id == tagID }) else { reloadBookings(); return }
         let tag = BookingTag(id: t.id, name: t.name, colorHex: t.colorHex)
@@ -227,9 +228,7 @@ extension AppModel {
                 b.tags.sort { tagRank($0) < tagRank($1) }
             }
         }
-        var rows = bookings
-        for i in rows.indices where ids.contains(rows[i].id) { patch(&rows[i]) }
-        bookings = rows
+        patchLoadedRows(ids, patch)
     }
 
     // MARK: Tag management window (#228, part 2b)

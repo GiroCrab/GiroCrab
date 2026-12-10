@@ -201,6 +201,8 @@ extension AppModel {
         // written off the main thread: the inspector's booking (also one kept outside the list) is read again (#2710)
         refreshHeldBookings()
         startSelectionLoad(keepingShown: true)
+        // the refund card shows the new link when the caller's await returns
+        await heldReadTask?.value
     }
 
     /// Einstellungen › Allgemein › Auswertungen „Erstattungen mit der Ursprungsbuchung verrechnen“ (#714). Queued behind
