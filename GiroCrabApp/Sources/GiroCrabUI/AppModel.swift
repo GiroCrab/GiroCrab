@@ -627,6 +627,8 @@ public final class AppModel {
     /// Bumped by every read of the held bookings: a list load that started before one
     /// does not put its older read back (`publish`).
     @ObservationIgnored var heldReadGeneration = 0
+    /// The last read of the held bookings, off the main thread (`refreshHeldBookings`); awaited by tests.
+    @ObservationIgnored var heldReadTask: Task<Void, Never>?
     /// The sticky booking was checked while selected in a list of new
     /// bookings: its row stays in place (shown as checked) until the user
     /// selects something else, instead of vanishing under the cursor.

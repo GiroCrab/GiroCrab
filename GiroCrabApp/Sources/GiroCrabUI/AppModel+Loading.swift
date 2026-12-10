@@ -1424,6 +1424,7 @@ extension AppModel {
     func rereadingHeld<T>(_ body: () throws -> T) rethrows -> T {
         let before = threadWriteCount()
         let vaultBefore = vault
+        // a body that swapped the vault leaves the held ids of the one before: nothing to read
         defer {
             if threadWriteCount() != before, let vaultBefore, vault === vaultBefore { refreshHeldBookings() }
         }
@@ -1433,14 +1434,26 @@ extension AppModel {
     /// Reads the held bookings again: after a write in `runCore` or `rereadingHeld`, and after
     /// writes that run off the main thread. One row while the data is unchanged (#2712); right
     /// after a write it rebuilds what the next list read would rebuild anyway (the finisher,
-    /// with refund links in the vault their projection over every booking), so on a big vault
-    /// this read costs what that costs.
+    /// with refund links in the vault their projection over every booking), so it runs off the
+    /// main thread: the edit shows at once through the optimistic patches (`patchLoadedRows`),
+    /// the derived fields follow from the read. A read of a vault that was locked or swapped
+    /// meanwhile, or that a later write's read superseded, is dropped (`publishHeldRead`).
     func refreshHeldBookings() {
         let ids = heldBookingIDs
-        guard let vault, !ids.isEmpty else { return }
+        guard !ids.isEmpty else { return }
         heldReadGeneration &+= 1
-        guard let found = try? vault.listBookingsByIds(ids: ids) else { return }
-        applyHeldBookings(ids: ids, found: found)
+        let read = HeldRead(ids: ids, generation: heldReadGeneration)
+        heldReadTask = Task { [weak self] in
+            guard let self, let found = try? await self.vaultOffMain({ try $0.listBookingsByIds(ids: ids) }) else { return }
+            self.publishHeldRead(HeldRead(ids: read.ids, generation: read.generation, found: found))
+        }
+    }
+
+    /// Takes a read of the held bookings started by `refreshHeldBookings`: only the latest one
+    /// (a later write's read supersedes it) of the open vault is shown.
+    func publishHeldRead(_ read: HeldRead) {
+        guard read.generation == heldReadGeneration, let found = read.found else { return }
+        applyHeldBookings(ids: read.ids, found: found)
     }
 
     /// Takes a read of the held bookings `ids`. One it did not find (deleted, merged on sync) is no

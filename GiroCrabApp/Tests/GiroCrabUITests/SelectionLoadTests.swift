@@ -602,7 +602,7 @@ final class SelectionLoadTests: XCTestCase {
     /// #2710: after a write through `runCore` the inspector shows the booking as the core has it,
     /// before any list load; the list row follows with the next load. A read through `runCore`
     /// does not read the booking again.
-    func testInspectorShowsAWriteAtOnceByTheBookingsID() throws {
+    func testInspectorShowsAWriteByTheBookingsIDAfterAReadOffTheMainThread() async throws {
         let vault = try XCTUnwrap(model.vault)
         model.reloadBookings()
         let b = try XCTUnwrap(model.bookings.first)
@@ -612,6 +612,10 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.heldReadGeneration, generation, "a read is not a write")
 
         model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        // Nothing yielded the main actor since the write: a read on it would have shown already.
+        XCTAssertNotEqual(model.selectedBooking?.note, "neu", "the read runs off the main thread")
+        XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, b.note, "the row waits for the list")
+        await model.heldReadTask?.value
         XCTAssertEqual(model.selectedBooking?.note, "neu")
         XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, b.note, "the row waits for the list")
         model.reloadBookings()
@@ -619,9 +623,31 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.selectedBooking?.note, "neu")
     }
 
+    /// #2710: a read of the held bookings that a later write's read superseded, or that a vault
+    /// left meanwhile, is dropped: the inspector keeps the newer state and never the old vault's.
+    func testStaleReadOfTheHeldBookingIsDropped() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        let older = AppModel.readHeld(model.heldReadRequest, in: vault)
+
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+        model.publishHeldRead(older)
+        XCTAssertEqual(model.selectedBooking?.note, "neu", "an older generation does not put its read back")
+
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "noch neuer") }
+        model.releaseVaultState()
+        await model.heldReadTask?.value
+        XCTAssertTrue(model.heldBookings.isEmpty, "a read of the vault left meanwhile shows nothing")
+        XCTAssertNil(model.selectedBooking)
+    }
+
     /// #2710: a booking kept in the inspector after it left the list follows writes by its id, also
     /// when the copy it was kept with is out of date; once it is gone, it is no longer kept.
-    func testKeptBookingFollowsWritesUntilItIsGone() throws {
+    func testKeptBookingFollowsWritesUntilItIsGone() async throws {
         let vault = try XCTUnwrap(model.vault)
         let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
         let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
@@ -631,11 +657,13 @@ final class SelectionLoadTests: XCTestCase {
         copy.bookingDate = "1999-01-01"
         model.keepSticky(copy)
         model.runCore { try vault.updateTransactionNote(transactionId: id, note: "neu") }
+        await model.heldReadTask?.value
         XCTAssertEqual(model.selectedBooking?.note, "neu")
         XCTAssertEqual(model.selectedBooking?.bookingDate, "2026-01-15")
         XCTAssertEqual(model.stickyBookingID, id)
 
         model.runCore { try vault.deleteManualBooking(bookingId: id) }
+        await model.heldReadTask?.value
         XCTAssertNil(model.stickyBookingID)
         XCTAssertNil(model.selectedBooking)
     }
@@ -670,7 +698,7 @@ final class SelectionLoadTests: XCTestCase {
 
     /// #2710: a list load that started before a write does not put its older read of the
     /// selected booking back.
-    func testOlderListLoadKeepsTheNewerReadOfTheSelectedBooking() throws {
+    func testOlderListLoadKeepsTheNewerReadOfTheSelectedBooking() async throws {
         let vault = try XCTUnwrap(model.vault)
         model.reloadBookings()
         let b = try XCTUnwrap(model.bookings.first)
@@ -680,6 +708,7 @@ final class SelectionLoadTests: XCTestCase {
         let page = try vault.listTransactions(filter: filter)
         model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
         model.publish(page, filter: filter, held: older)
+        await model.heldReadTask?.value
         XCTAssertEqual(model.selectedBooking?.note, "neu")
     }
 
@@ -704,6 +733,7 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.selectedBooking?.checked, true, "and the inspector's booking with it")
 
         await model.checkedWriteTask?.value
+        await model.heldReadTask?.value
         let stored = try XCTUnwrap(model.vault).listBookingsByIds(ids: ids)
         XCTAssertEqual(stored.count, 3)
         XCTAssertTrue(stored.allSatisfy(\.checked))

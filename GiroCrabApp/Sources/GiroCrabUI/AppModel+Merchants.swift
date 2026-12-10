@@ -96,6 +96,7 @@ extension AppModel {
             // the setting was written off the main thread, so no write read the held bookings again;
             // the load does, but not when one of its other queries fails
             self.refreshHeldBookings()
+            await self.heldReadTask?.value
             // the selected booking may carry a new merchant key now: its history follows the
             // published data and the booking read above, also outside the page
             self.refreshSelectedBookingHistory()
