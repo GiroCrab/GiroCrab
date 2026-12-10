@@ -38,6 +38,18 @@ Card {
     readonly property bool compact: AppModel.compactHeader
     readonly property string compactHeaderTitle: compact ? qsTr("Kopfbereich einblenden") : qsTr("Kopfbereich minimieren")
     readonly property bool isCategory: AppModel.sidebarSelection.startsWith("category:")
+    readonly property bool showAnalytics: AppModel.uiDefaults.showAccountAnalytics
+    /// Whether a control of the filter row applies here (BalanceHeaderView.swift › filterControl).
+    function showsControl(id) {
+        switch (id) {
+        case "tags": return TagFilter.available
+        case "accounts": return AppModel.showsAccountFilter && AppModel.accountFilterCandidates.length > 1
+        case "reset": return ListFilters.hasActive
+        case "documents": return account !== null
+        case "analytics": return AppModel.showStatistics && AppModel.sidebarSelection !== "all" && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
+        default: return true
+        }
+    }
     /// accountHolderLine (#606): the account holder under the bank/IBAN line; "" when empty.
     readonly property string holder: account ? (account.owner || "").trim() : ""
 
@@ -265,167 +277,204 @@ Card {
             clip: interactive
             flickableDirection: Flickable.HorizontalFlick
             boundsBehavior: Flickable.StopAtBounds
+        // BookingHeaderLayout (#2876): the controls in the order and with the visibility the user chose
         RowLayout {
             id: filterContent
             width: Math.max(filterFlick.width, implicitWidth); height: filterFlick.height
             spacing: 12
-            MenuLabel {
-                symbol: "calendar"; text: AppModel.periodTitle
-                onClicked: { periodMenu.rebuild(); periodMenu.popup() }
-                // MoneyMoney's sections (#382), separated by dividers; rebuilt on every open
-                // because the named months, quarters and years count back from today.
-                Component { id: periodEntry
-                    AppMenuItem { property string periodID; text: AppModel.periodTitleOf(periodID); checkable: true
-                                  checked: AppModel.period === periodID; onTriggered: AppModel.choosePeriod(periodID) } }
-                Component { id: periodDivider; AppMenuSeparator {} }
-                AppMenu {
-                    id: periodMenu
-                    property var entries: []
-                    function rebuild() {
-                        for (const o of entries) removeItem(o)   // Menu.removeItem destroys it
-                        const built = []
-                        for (const section of AppModel.periodMenu()) {
-                            for (const id of section) built.push(periodEntry.createObject(null, { periodID: id }))
-                            built.push(periodDivider.createObject(null))
-                        }
-                        built.forEach((o, i) => insertItem(i, o))
-                        entries = built
-                    }
-                    // The checkmark shows while the custom range is active (PlanningUI.swift › CustomPeriodForm).
-                    AppMenuItem {
-                        text: AppModel.period === "custom" ? qsTr("Benutzerdefiniert: %1 …").arg(AppModel.periodTitle) : qsTr("Benutzerdefiniert …")
-                        checkable: true; checked: AppModel.period === "custom"
-                        onTriggered: { checked = Qt.binding(() => AppModel.period === "custom"); AppModel.showCustomPeriod = true }
-                    }
+            Repeater {
+                model: BookingHeaderLayout.visibleRows
+                Loader {
+                    required property string modelData
+                    active: card.showsControl(modelData)
+                    visible: active
+                    Layout.alignment: Qt.AlignVCenter
+                    sourceComponent: BookingHeaderLayout.isSeparator(modelData) ? separatorControl
+                        : ({ period: periodControl, filters: filtersControl, tags: tagsControl, accounts: accountsControl,
+                             amount: amountControl, reset: resetControl, documents: documentsControl, analytics: analyticsControl })[modelData]
                 }
             }
-            MenuLabel {
-                symbol: AppModel.statusFilter === "all" && AppModel.directionFilter === "All" && !ListFilters.excludesSubcategories
-                        ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
-                text: AppModel.filterTitle
-                onClicked: filterMenu.popup()
-                AppMenu {
-                    id: filterMenu
-                    AppMenuSeparator { contentItem: Text { text: qsTr("Status"); font.pixelSize: Theme.caption; color: Theme.secondary; leftPadding: 8 } }
-                    Repeater {
-                        model: AppModel.statusFilters
-                        AppMenuItem { required property var modelData; text: modelData.title; checkable: true
-                                   checked: AppModel.statusFilter === modelData.id; onTriggered: AppModel.statusFilter = modelData.id }
-                    }
-                    AppMenuSeparator { contentItem: Text { text: qsTr("Buchungsart"); font.pixelSize: Theme.caption; color: Theme.secondary; leftPadding: 8 } }
-                    Repeater {
-                        model: AppModel.directions
-                        AppMenuItem { required property var modelData; text: modelData.title; checkable: true
-                                   checked: AppModel.directionFilter === modelData.id; onTriggered: AppModel.directionFilter = modelData.id }
-                    }
-                    // Toggle("Unterkategorien einbeziehen") in a category's list (#1494)
-                    AppMenuSeparator { visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0 }
-                    AppMenuItem {
-                        visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0
-                        text: qsTr("Unterkategorien einbeziehen"); checkable: true; checked: ListFilters.includeSubcategories
-                        // the click flipped `checked`: back to the binding (Filter zurücksetzen sets it too)
-                        onTriggered: { ListFilters.includeSubcategories = checked; checked = Qt.binding(() => ListFilters.includeSubcategories) }
-                    }
-                }
-            }
-            // TagFilterUI.swift › TagFilterButton (#228, part 3): the popover anchors on the button
-            MenuLabel {
-                id: tagFilterButton
-                visible: TagFilter.available
-                symbol: TagFilter.isActive ? "tag.fill" : "tag"; text: TagFilter.title; chevron: false
-                tint: TagFilter.isActive ? HeaderBand.accent : HeaderBand.text
-                onClicked: TagFilter.shown = !TagFilter.shown
-                ToolTip.visible: hovered && !TagFilter.shown; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Tags filtern")
-                TagFilterPopover { wanted: TagFilter.shown && tagFilterButton.visible }
-            }
-            // Only the bookings of the chosen accounts: category views (GitHub #406), „Alle Konten“,
-            // groups and „Neue Umsätze“ (#357).
-            MenuLabel {
-                visible: AppModel.showsAccountFilter && AppModel.accountFilterCandidates.length > 1
-                symbol: AppModel.categoryAccountIDs.length ? "building.columns.fill" : "building.columns"
-                text: AppModel.categoryAccountFilterTitle
-                onClicked: accountMenu.popup()
-                ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Nur Buchungen ausgewählter Konten anzeigen")
-                AppMenu {
-                    id: accountMenu
-                    AppMenuItem { text: qsTr("Alle Konten"); checkable: true
-                                  checked: AppModel.categoryAccountIDs.length === 0
-                                  onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.length === 0); AppModel.setCategoryAccountFilter([]) } }
-                    // Grouped like the sidebar (#357): a group's entry chooses all its accounts at
-                    // once, its accounts stay choosable below it; with one group the flat list stays.
-                    readonly property var entries: {
-                        const groups = AppModel.accountFilterGroups
-                        if (groups.length <= 1)
-                            return [{ type: "separator" }].concat(AppModel.accountFilterCandidates.map(a => ({ type: "account", account: a })))
-                        const out = []
-                        for (const g of groups) {
-                            out.push({ type: "separator" }, { type: "group", group: g })
-                            for (const a of g.accounts) out.push({ type: "account", account: a })
-                        }
-                        return out
-                    }
-                    Repeater {
-                        model: accountMenu.entries
-                        delegate: DelegateChooser {
-                            role: "type"
-                            DelegateChoice { roleValue: "separator"; delegate: AppMenuSeparator {} }
-                            DelegateChoice { roleValue: "group"; delegate: AppMenuItem {
-                                required property var modelData
-                                text: modelData.group.name
-                                icon.name: SF.icon(modelData.group.symbol)
-                                checkable: true
-                                checked: AppModel.isCategoryGroupChosen(modelData.group)
-                                onTriggered: { checked = Qt.binding(() => AppModel.isCategoryGroupChosen(modelData.group)); AppModel.toggleCategoryGroup(modelData.group) }
-                            } }
-                            DelegateChoice { roleValue: "account"; delegate: AppMenuItem {
-                                required property var modelData
-                                readonly property var a: modelData.account
-                                text: !a.bank_name || a.name.toLowerCase().indexOf(a.bank_name.toLowerCase()) >= 0
-                                      ? a.name : a.name + " · " + a.bank_name
-                                checkable: true
-                                checked: AppModel.categoryAccountIDs.indexOf(a.id) >= 0
-                                onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(a.id) >= 0); AppModel.toggleCategoryAccount(a.id) }
-                            } }
-                        }
-                    }
-                }
-            }
-            // amountFilterPill (#357): the pill opens the popover and shows the range while one is set;
-            // the cross next to it resets it with one click.
-            RowLayout {
-                spacing: 4
-                MenuLabel {
-                    id: amountPill
-                    symbol: ListFilters.amountActive ? "eurosign.circle.fill" : "eurosign.circle"
-                    text: ListFilters.amountTitle
-                    sensitiveText: ListFilters.amountActive
-                    onClicked: amountPopover.visible ? amountPopover.close() : amountPopover.open()
-                    ToolTip.visible: hovered && !amountPopover.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Betrag filtern")
-                    AmountFilterPopover { id: amountPopover }
-                }
-                IconButton { onBand: true
-                    visible: ListFilters.amountActive
-                    symbol: "xmark.circle.fill"; symbolSize: 13
-                    implicitWidth: 20; implicitHeight: 20
-                    ToolTip.text: qsTr("Betragsfilter zurücksetzen")
-                    Accessible.name: qsTr("Betragsfilter zurücksetzen")
-                    onClicked: ListFilters.clearAmount()
-                }
-            }
-            // all list filters at once (#840); the period is a view choice and stays
-            MenuLabel {
-                visible: ListFilters.hasActive
-                symbol: "xmark.circle"; text: qsTr("Filter zurücksetzen"); chevron: false
-                onClicked: ListFilters.reset()
-                ToolTip.visible: hovered; ToolTip.delay: 600
-                ToolTip.text: qsTr("Alle Buchungsfilter zurücksetzen")
-            }
-            MenuLabel { visible: card.account !== null; symbol: "doc.text"; text: qsTr("Dokumente"); chevron: false
-                        onClicked: AppModel.openAccountDocuments(card.account) }
             Item { Layout.fillWidth: true }
             Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
         }
         }
+        }
+        Component { id: periodControl
+                MenuLabel {
+                    symbol: "calendar"; text: AppModel.periodTitle
+                    onClicked: { periodMenu.rebuild(); periodMenu.popup() }
+                    // MoneyMoney's sections (#382), separated by dividers; rebuilt on every open
+                    // because the named months, quarters and years count back from today.
+                    Component { id: periodEntry
+                        AppMenuItem { property string periodID; text: AppModel.periodTitleOf(periodID); checkable: true
+                                      checked: AppModel.period === periodID; onTriggered: AppModel.choosePeriod(periodID) } }
+                    Component { id: periodDivider; AppMenuSeparator {} }
+                    AppMenu {
+                        id: periodMenu
+                        property var entries: []
+                        function rebuild() {
+                            for (const o of entries) removeItem(o)   // Menu.removeItem destroys it
+                            const built = []
+                            for (const section of AppModel.periodMenu()) {
+                                for (const id of section) built.push(periodEntry.createObject(null, { periodID: id }))
+                                built.push(periodDivider.createObject(null))
+                            }
+                            built.forEach((o, i) => insertItem(i, o))
+                            entries = built
+                        }
+                        // The checkmark shows while the custom range is active (PlanningUI.swift › CustomPeriodForm).
+                        AppMenuItem {
+                            text: AppModel.period === "custom" ? qsTr("Benutzerdefiniert: %1 …").arg(AppModel.periodTitle) : qsTr("Benutzerdefiniert …")
+                            checkable: true; checked: AppModel.period === "custom"
+                            onTriggered: { checked = Qt.binding(() => AppModel.period === "custom"); AppModel.showCustomPeriod = true }
+                        }
+                    }
+                }
+        }
+        Component { id: filtersControl
+                MenuLabel {
+                    symbol: AppModel.statusFilter === "all" && AppModel.directionFilter === "All" && !ListFilters.excludesSubcategories
+                            ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
+                    text: AppModel.filterTitle
+                    onClicked: filterMenu.popup()
+                    AppMenu {
+                        id: filterMenu
+                        AppMenuSeparator { contentItem: Text { text: qsTr("Status"); font.pixelSize: Theme.caption; color: Theme.secondary; leftPadding: 8 } }
+                        Repeater {
+                            model: AppModel.statusFilters
+                            AppMenuItem { required property var modelData; text: modelData.title; checkable: true
+                                       checked: AppModel.statusFilter === modelData.id; onTriggered: AppModel.statusFilter = modelData.id }
+                        }
+                        AppMenuSeparator { contentItem: Text { text: qsTr("Buchungsart"); font.pixelSize: Theme.caption; color: Theme.secondary; leftPadding: 8 } }
+                        Repeater {
+                            model: AppModel.directions
+                            AppMenuItem { required property var modelData; text: modelData.title; checkable: true
+                                       checked: AppModel.directionFilter === modelData.id; onTriggered: AppModel.directionFilter = modelData.id }
+                        }
+                        // Toggle("Unterkategorien einbeziehen") in a category's list (#1494)
+                        AppMenuSeparator { visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0 }
+                        AppMenuItem {
+                            visible: ListFilters.showsSubcategoryFilter; height: visible ? implicitHeight : 0
+                            text: qsTr("Unterkategorien einbeziehen"); checkable: true; checked: ListFilters.includeSubcategories
+                            // the click flipped `checked`: back to the binding (Filter zurücksetzen sets it too)
+                            onTriggered: { ListFilters.includeSubcategories = checked; checked = Qt.binding(() => ListFilters.includeSubcategories) }
+                        }
+                    }
+                }
+        }
+        Component { id: tagsControl
+                // TagFilterUI.swift › TagFilterButton (#228, part 3): the popover anchors on the button
+                MenuLabel {
+                    id: tagFilterButton
+                    symbol: TagFilter.isActive ? "tag.fill" : "tag"; text: TagFilter.title; chevron: false
+                    tint: TagFilter.isActive ? HeaderBand.accent : HeaderBand.text
+                    onClicked: TagFilter.shown = !TagFilter.shown
+                    ToolTip.visible: hovered && !TagFilter.shown; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Tags filtern")
+                    TagFilterPopover { wanted: TagFilter.shown }
+                }
+        }
+        Component { id: accountsControl
+                // Only the bookings of the chosen accounts: category views (GitHub #406), „Alle Konten“,
+                // groups and „Neue Umsätze“ (#357).
+                MenuLabel {
+                    symbol: AppModel.categoryAccountIDs.length ? "building.columns.fill" : "building.columns"
+                    text: AppModel.categoryAccountFilterTitle
+                    onClicked: accountMenu.popup()
+                    ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Nur Buchungen ausgewählter Konten anzeigen")
+                    AppMenu {
+                        id: accountMenu
+                        AppMenuItem { text: qsTr("Alle Konten"); checkable: true
+                                      checked: AppModel.categoryAccountIDs.length === 0
+                                      onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.length === 0); AppModel.setCategoryAccountFilter([]) } }
+                        // Grouped like the sidebar (#357): a group's entry chooses all its accounts at
+                        // once, its accounts stay choosable below it; with one group the flat list stays.
+                        readonly property var entries: {
+                            const groups = AppModel.accountFilterGroups
+                            if (groups.length <= 1)
+                                return [{ type: "separator" }].concat(AppModel.accountFilterCandidates.map(a => ({ type: "account", account: a })))
+                            const out = []
+                            for (const g of groups) {
+                                out.push({ type: "separator" }, { type: "group", group: g })
+                                for (const a of g.accounts) out.push({ type: "account", account: a })
+                            }
+                            return out
+                        }
+                        Repeater {
+                            model: accountMenu.entries
+                            delegate: DelegateChooser {
+                                role: "type"
+                                DelegateChoice { roleValue: "separator"; delegate: AppMenuSeparator {} }
+                                DelegateChoice { roleValue: "group"; delegate: AppMenuItem {
+                                    required property var modelData
+                                    text: modelData.group.name
+                                    icon.name: SF.icon(modelData.group.symbol)
+                                    checkable: true
+                                    checked: AppModel.isCategoryGroupChosen(modelData.group)
+                                    onTriggered: { checked = Qt.binding(() => AppModel.isCategoryGroupChosen(modelData.group)); AppModel.toggleCategoryGroup(modelData.group) }
+                                } }
+                                DelegateChoice { roleValue: "account"; delegate: AppMenuItem {
+                                    required property var modelData
+                                    readonly property var a: modelData.account
+                                    text: !a.bank_name || a.name.toLowerCase().indexOf(a.bank_name.toLowerCase()) >= 0
+                                          ? a.name : a.name + " · " + a.bank_name
+                                    checkable: true
+                                    checked: AppModel.categoryAccountIDs.indexOf(a.id) >= 0
+                                    onTriggered: { checked = Qt.binding(() => AppModel.categoryAccountIDs.indexOf(a.id) >= 0); AppModel.toggleCategoryAccount(a.id) }
+                                } }
+                            }
+                        }
+                    }
+                }
+        }
+        Component { id: amountControl
+                // amountFilterPill (#357): the pill opens the popover and shows the range while one is set;
+                // the cross next to it resets it with one click.
+                RowLayout {
+                    spacing: 4
+                    MenuLabel {
+                        id: amountPill
+                        symbol: ListFilters.amountActive ? "eurosign.circle.fill" : "eurosign.circle"
+                        text: ListFilters.amountTitle
+                        sensitiveText: ListFilters.amountActive
+                        onClicked: amountPopover.visible ? amountPopover.close() : amountPopover.open()
+                        ToolTip.visible: hovered && !amountPopover.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Betrag filtern")
+                        AmountFilterPopover { id: amountPopover }
+                    }
+                    IconButton { onBand: true
+                        visible: ListFilters.amountActive
+                        symbol: "xmark.circle.fill"; symbolSize: 13
+                        implicitWidth: 20; implicitHeight: 20
+                        ToolTip.text: qsTr("Betragsfilter zurücksetzen")
+                        Accessible.name: qsTr("Betragsfilter zurücksetzen")
+                        onClicked: ListFilters.clearAmount()
+                    }
+                }
+        }
+        Component { id: resetControl
+                // all list filters at once (#840); the period is a view choice and stays
+                MenuLabel {
+                    symbol: "xmark.circle"; text: qsTr("Filter zurücksetzen"); chevron: false
+                    onClicked: ListFilters.reset()
+                    ToolTip.visible: hovered; ToolTip.delay: 600
+                    ToolTip.text: qsTr("Alle Buchungsfilter zurücksetzen")
+                }
+        }
+        Component { id: documentsControl
+                MenuLabel { symbol: "doc.text"; text: qsTr("Dokumente"); chevron: false
+                            onClicked: AppModel.openAccountDocuments(card.account) }
+        }
+        // headerSeparator: Divider().frame(height: 20)
+        Component { id: separatorControl
+            Rectangle { implicitWidth: 1; implicitHeight: 20; color: HeaderBand.border; Accessible.ignored: true }
+        }
+        // analyticsButton: Cashflow and budgets of this account on / off
+        Component { id: analyticsControl
+            IconButton { onBand: true
+                symbol: "chart.bar.xaxis"; symbolSize: 15; checked: card.showAnalytics
+                ToolTip.text: qsTr("Cashflow und Budgets für dieses Konto ein-/ausblenden")
+                Accessible.name: qsTr("Analyse")
+                onClicked: AppModel.uiDefaults.showAccountAnalytics = !card.showAnalytics
+            }
         }
         // depotRow
         RowLayout {

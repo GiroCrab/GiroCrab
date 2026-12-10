@@ -231,6 +231,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the header band colours of the Linux app
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
+      - name: Test the header layout of the Linux booking list (#2876)
+        run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
       - name: Test the loan links of split parts in the Linux app (#2345)
         run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
       - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)
