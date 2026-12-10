@@ -29,6 +29,7 @@ final class InspectorWidthTests: XCTestCase {
     }
 }
 
+#if os(macOS)
 final class SplitDragGateTests: XCTestCase {
     func testMouseDragFreezesColumnAtItsWidthBeforeTheFirstStep() {
         var gate = SplitDragGate()
@@ -67,3 +68,4 @@ final class SplitDragGateTests: XCTestCase {
         XCTAssertNil(gate.frozenWidth)
     }
 }
+#endif

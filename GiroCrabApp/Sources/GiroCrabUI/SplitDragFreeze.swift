@@ -54,13 +54,14 @@ private struct SplitDragFreeze: ViewModifier {
 
 extension View {
     /// Draws the content `width` wide (cut off at the edge) while `width` is set, else at the
-    /// width it is given. `live` reports that given width, but never while the content is held.
+    /// width it is given. `live` reports that given width at every change, also while the content is held (it is the
+    /// container's width, not the held one), so the next drag starts from the current width.
     /// The content sits in an overlay, so the held width does not push back on its container.
     func heldAtWidth(_ width: CGFloat?, live: @escaping (CGFloat) -> Void) -> some View {
         Color.clear
             .overlay(alignment: .leading) { frame(width: width) }
             .clipped()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if width == nil { live($0) } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { live($0) }
     }
 }
 
