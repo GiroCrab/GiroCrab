@@ -323,7 +323,11 @@ fun GiroCrabRoot(
     // A rejected write has to be visible: `state.error` was set all along but never shown, so an
     // edit the vault did not take looked like it worked (#1430).
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(state.error) {
+    // #1430 rule: a rejected write has to be VISIBLE. While locked the snackbar would run
+    // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
+    // then appears right after the unlock.
+    LaunchedEffect(state.error, locked) {
+        if (locked) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
@@ -397,7 +401,12 @@ fun GiroCrabRoot(
                           )
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
-                        MainTab.Payments -> PaymentsScreen(
+                        MainTab.Payments -> if (locked) {
+                            // TransferRunDialogs is a sheet window and would sit above the lock;
+                            // transferChallenge is ViewModel state, so the TAN step returns
+                            // after the unlock (field inputs start fresh, as before this change).
+                            Box(Modifier.fillMaxSize())
+                        } else PaymentsScreen(
                             state = state,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
@@ -447,7 +456,11 @@ fun GiroCrabRoot(
         }
     }
 
-    detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+    // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
+    // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
+    if (!locked) {
+        detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+    }
 
         if (!locked) {
             dialogStateHolder.SaveableStateProvider("dialog") {
