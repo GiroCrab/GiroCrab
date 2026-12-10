@@ -4054,6 +4054,46 @@ async fn a_fonds_depot_takes_its_balance_also_when_asked_after_the_bookings() {
 }
 
 #[tokio::test]
+async fn a_fonds_depot_asks_for_its_late_balance_even_after_a_closing_balance() {
+    // #1828 leaves out the late HKSAL when the bookings carry a closing balance; that one is
+    // no Fonds-Depot's value, so HKSAL is still asked (review of #2947)
+    let (url, seen) = mock_bank(vec![
+        reply_with_binary("HIKAZ:3:7:3+", MT940_CLOSING_347655),
+        SAL_TAN_DEMANDED,
+        SAL_A,
+    ]);
+    let mut c = deka_depot(&url, &["HKKAZ", "HKSAL"]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    c.st.sca_seen.insert("HKSAL".into());
+    let (ctx, asked) = tan_prompt(crate::connectors::PromptAnswer::Code(SecretString::new(
+        "123456".into(),
+    )));
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert_eq!(asked.await.unwrap().len(), 1);
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKKAZ", "HKSAL"]);
+    assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+}
+
+#[tokio::test]
+async fn an_automatic_sync_does_not_ask_a_fonds_depots_late_balance_after_a_closing_balance() {
+    // it could not ask for the TAN: the job would be left out and the sync back off (#1828)
+    let (url, seen) = mock_bank(vec![reply_with_binary(
+        "HIKAZ:3:7:3+",
+        MT940_CLOSING_347655,
+    )]);
+    let mut c = deka_depot(&url, &["HKKAZ", "HKSAL"]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    c.st.sca_seen.insert("HKSAL".into());
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKKAZ"]);
+    assert!(!r.approval_skipped);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.balances_unknown.len(), 1, "{:?}", r.balances_unknown);
+}
+
+#[tokio::test]
 async fn a_fonds_depot_without_hkwpd_does_not_take_the_closing_balance_of_its_bookings() {
     // only its own HKSAL balance is a Fonds-Depot's value (#2832), not the bookings' (#1743)
     let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
