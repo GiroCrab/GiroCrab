@@ -3364,6 +3364,24 @@ fn product_words_and_namesakes_get_no_own_login() {
     }
 }
 
+/// Punctuation in the login name does not count: brackets, commas and `&`
+/// neither hide a brand nor make one up (#2834).
+#[test]
+fn own_login_names_with_punctuation_find_their_bank() {
+    for (name, kind) in [
+        ("BHW (Bausparen)", ConnectorKind::Bhw),
+        ("Alte Leipziger, Bausparen", ConnectorKind::AlteLeipziger),
+        ("Ford Money,", ConnectorKind::FordMoney),
+        ("FFB (FIL Fondsbank)", ConnectorKind::Ffb),
+        ("Bondora (Go & Grow)", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for("", name), Some(kind), "{name}");
+    }
+    for name in ["(Bausparen)", " & "] {
+        assert_eq!(connector_for("", name), None, "{name}");
+    }
+}
+
 /// The preview offers such a login instead of "Nicht verfügbar" (#2695);
 /// PSD2 stays the alternative where the catalogue has the bank.
 #[test]
@@ -8952,5 +8970,35 @@ fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
             .to_string();
         assert!(err.contains(expected), "{err}");
         assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
+    }
+}
+
+/// #931: a category the import creates that took in more than it paid out starts as income
+/// (stamp 0); one that already existed in the vault keeps its role.
+#[test]
+fn created_earning_categories_start_as_income() {
+    for existing in [false, true] {
+        let v = vault();
+        if existing {
+            v.create_category("Gehalt".into(), None, "tag".into(), "".into())
+                .unwrap();
+        }
+        import_with(&v, &fake_db(), |_| {});
+        let cats = v.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        let salary = find("Gehalt");
+        let want = (!existing).then_some(crate::models::CategoryRole::Income);
+        assert_eq!(salary.role, want, "existing={existing}");
+        assert_eq!(find("Supermarkt").role, None);
+        let role_ms: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1",
+                [salary.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(role_ms, 0);
     }
 }

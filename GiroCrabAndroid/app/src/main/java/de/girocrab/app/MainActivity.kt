@@ -502,6 +502,7 @@ fun GiroCrabRoot(
                             onTogglePrivacy = vm::togglePrivacy,
                             onUseOwnFintsId = vm::setOwnFintsId,
                             onFintsProductId = vm::setFintsProductId,
+                            onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             backupBusy = backupBusy,

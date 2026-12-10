@@ -277,7 +277,12 @@ struct BookingStreamView: View {
         }
         #if os(macOS)
         // own capsule field: `.searchable` draws AppKit's square search bezel (`ToolbarSearchField`)
-        .toolbar { ToolbarItem(placement: .primaryAction) { ToolbarSearchField(text: $model.searchText) } }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                ToolbarSearchField(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
+                                   searchLiterally: model.searchLiterally)
+            }
+        }
         #else
         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Händler, Zweck, IBAN …")
         #endif

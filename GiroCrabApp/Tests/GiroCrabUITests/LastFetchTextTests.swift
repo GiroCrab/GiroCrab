@@ -28,6 +28,23 @@ final class LastFetchTextTests: XCTestCase {
             "the tooltip names the difference to the whole login: \(String(describing: fetch.help))")
     }
 
+    func testHeaderShowsDateAndTimeOfSelectedAccount() throws {
+        let own = try online { $0.lastFetchUnix != nil }
+        let other = try online { $0.lastFetchUnix == nil }
+        let times = [
+            (own, own.lastFetchUnix),
+            (other, model.connections.first { $0.id == other.connectionId }?.lastSyncUnix)
+        ]
+        for (account, unix) in times {
+            let time = Date(timeIntervalSince1970: TimeInterval(try XCTUnwrap(unix)))
+                .formatted(date: .numeric, time: .shortened)
+            let fetch = try XCTUnwrap(model.lastFetchText(for: account, absolute: true))
+            XCTAssertEqual(fetch.text, time)
+        }
+        let offline = try XCTUnwrap(model.allAccounts.first { model.isOffline($0.id) })
+        XCTAssertNil(model.lastFetchText(for: offline, absolute: true))
+    }
+
     func testOtherAccountsKeepTheLoginsTimeWithoutNote() throws {
         let other = try online { $0.lastFetchUnix == nil }
         let fetch = try XCTUnwrap(model.lastFetchText(for: other))

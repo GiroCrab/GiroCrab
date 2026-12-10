@@ -1,5 +1,5 @@
-// Loan links of split parts in the Linux app (#2345): assigning updates the shown copies at
-// once and can be undone, and removing a split checks the stored links, not the copy the sheet
+// Loan links of split parts in the Linux app (#2345): assigning updates the listed row at once
+// (the inspector's booking is read again by `run()`, #2710) and can be undone, and removing a split checks the stored links, not the copy the sheet
 // opened with.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -28,15 +28,19 @@ const booking = () => ({ id: 7, merchant: { name: "Bank" }, counterparty: "", pa
 function assignContext(listed) {
     const b = booking();
     const s = {
-        bookings: listed ? [b] : [], stickyBooking: b, toast: "", calls: [],
+        bookings: listed ? [b] : [], toast: "", calls: [], inRun: false,
         qsTr: t => ({ arg(x) { return qsTrArg(t, x) } }),
-        // like AppModel.run: a core error is shown and yields undefined
-        run(fn) { try { return fn() } catch (e) { s.shownError = e.message; return undefined } },
-        core(name, args) { if (s.failCore) throw new Error("refused"); s.calls.push([name, args]) },
+        // like AppModel.run: a core error is shown and yields undefined; a write inside it
+        // reads the held bookings (the inspector's) again
+        run(fn) {
+            s.inRun = true
+            try { return fn() } catch (e) { s.shownError = e.message; return undefined } finally { s.inRun = false }
+        },
+        core(name, args) { if (s.failCore) throw new Error("refused"); s.calls.push([name, args, s.inRun]) },
         UndoManager: { register(name, fn) { s.undo = fn } },
         manualLoan: id => id === 3 ? { setup: { name: "Haus" } } : null,
         rebuildStream() { s.rebuilt = true },
-        reloadAccounts() {}, reloadLoansNow() {}, reloadBookings() { s.reloadSaw = s.stickyBooking },
+        reloadAccounts() {}, reloadLoansNow() {}, reloadBookings() { s.reloadSaw = s.bookings[0] },
     };
     function qsTrArg(t, x) { const r = t.replace("%1", x); return { arg: y => r.replace("%2", y) } }
     vm.createContext(s);
@@ -45,16 +49,19 @@ function assignContext(listed) {
 }
 
 for (const listed of [true, false]) {
-    test(`assigning a part's loan updates the sticky copy${listed ? " and the listed row" : ""} before the reload`, () => {
+    test(`assigning a part's loan writes through run()${listed ? " and updates the listed row before the reload" : ""}`, () => {
         const { s, b } = assignContext(listed);
         vm.runInContext("assignPartLoan(3, b.parts[1], b)", Object.assign(s, { b }));
-        assert.equal(JSON.stringify(s.calls[0]), JSON.stringify(["set_split_part_loan", { transaction_id: 7, part_uuid: "b", loan_account_id: 3 }]));
-        for (const copy of listed ? [s.stickyBooking, s.bookings[0]] : [s.stickyBooking]) {
-            assert.equal(copy.parts[1].loan_account_id, 3);
-            assert.equal(copy.parts[1].loan_account_name, "Haus");
-            assert.equal(copy.parts[0].loan_account_id, null);
+        assert.equal(JSON.stringify(s.calls[0]), JSON.stringify(["set_split_part_loan", { transaction_id: 7, part_uuid: "b", loan_account_id: 3 }, true]));
+        if (listed) {
+            const row = s.bookings[0];
+            assert.equal(row.parts[1].loan_account_id, 3);
+            assert.equal(row.parts[1].loan_account_name, "Haus");
+            assert.equal(row.parts[0].loan_account_id, null);
+            assert.equal(s.reloadSaw.parts[1].loan_account_id, 3);
+        } else {
+            assert.equal(s.bookings.length, 0);
         }
-        assert.equal(s.reloadSaw.parts[1].loan_account_id, 3);
         assert.equal(!!s.rebuilt, listed);
         assert.equal(b.parts[1].loan_account_id, null, "the caller's object is not mutated");
     });
@@ -62,25 +69,22 @@ for (const listed of [true, false]) {
 
 test("unlinking a part clears the shown loan name too", () => {
     const { s, b } = assignContext(true);
-    s.stickyBooking.parts[0] = Object.assign({}, b.parts[0], { loan_account_id: 3, loan_account_name: "Haus" });
-    s.bookings = [s.stickyBooking];
-    vm.runInContext("assignPartLoan(null, stickyBooking.parts[0], stickyBooking)", s);
-    assert.equal(s.stickyBooking.parts[0].loan_account_id, null);
-    assert.equal(s.stickyBooking.parts[0].loan_account_name, "");
+    s.bookings[0].parts[0] = Object.assign({}, b.parts[0], { loan_account_id: 3, loan_account_name: "Haus" });
+    vm.runInContext("assignPartLoan(null, bookings[0].parts[0], bookings[0])", s);
+    assert.equal(s.bookings[0].parts[0].loan_account_id, null);
+    assert.equal(s.bookings[0].parts[0].loan_account_name, "");
 });
 
-test("undo puts the part's previous loan back, in the core and in the shown copies", () => {
+test("undo puts the part's previous loan back, in the core and in the listed row", () => {
     const { s, b } = assignContext(true);
     vm.runInContext("assignPartLoan(3, b.parts[1], b)", Object.assign(s, { b }));
     s.undo();
-    assert.equal(JSON.stringify(s.calls[1]), JSON.stringify(["set_split_part_loan", { transaction_id: 7, part_uuid: "b", loan_account_id: null }]));
-    for (const copy of [s.stickyBooking, s.bookings[0]]) {
-        assert.equal(copy.parts[1].loan_account_id, null);
-        assert.equal(copy.parts[1].loan_account_name, "");
-    }
+    assert.equal(JSON.stringify(s.calls[1]), JSON.stringify(["set_split_part_loan", { transaction_id: 7, part_uuid: "b", loan_account_id: null }, true]));
+    assert.equal(s.bookings[0].parts[1].loan_account_id, null);
+    assert.equal(s.bookings[0].parts[1].loan_account_name, "");
     s.undo();   // redo
     assert.equal(s.calls[2][1].loan_account_id, 3);
-    assert.equal(s.stickyBooking.parts[1].loan_account_id, 3);
+    assert.equal(s.bookings[0].parts[1].loan_account_id, 3);
 });
 
 test("a refused assignment changes nothing shown and registers no undo", () => {
@@ -92,7 +96,6 @@ test("a refused assignment changes nothing shown and registers no undo", () => {
     assert.equal(s.undo, undefined);
     assert.equal(s.reloadSaw, "none");
     assert.equal(s.toast, "");
-    assert.equal(s.stickyBooking.parts[1].loan_account_id, null);
     assert.equal(s.bookings[0].parts[1].loan_account_id, null);
 });
 

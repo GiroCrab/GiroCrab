@@ -25,6 +25,10 @@ enum ViewLayout {
     static let budgetsCollapsedKey = "budgetsCollapsed"
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"
+    static let headerBankNameKey = "booking.header.showBankName"
+    static let headerAccountIdentifierKey = "booking.header.showAccountIdentifier"
+    static let headerAccountHolderKey = "booking.header.showAccountHolder"
+    static let headerAccountNoteKey = "booking.header.showAccountNote"
     /// Header chart folded to its title row; balance, KPIs and filters stay (#634).
     /// Independent of the statistics switch (GitHub #1760).
     static let headerChartCollapsedKey = "headerChartCollapsed"

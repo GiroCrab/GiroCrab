@@ -256,6 +256,35 @@ fn a_reference_shows_up_like_a_stored_document() {
     );
 }
 
+/// The search finds a reference by its account's name and bank, also on an archived
+/// account (#2714), like a stored document (#2814).
+#[test]
+fn a_reference_is_found_by_account_and_bank_name() {
+    let dir = TempDir::new("links-search-account");
+    let v = open(&dir, "v.db");
+    let acc = seed(&v, &["T1"]);
+    exec(
+        &v,
+        &format!(
+            "UPDATE accounts SET name = 'Plus Sparbrief', bank_name = 'Beispielbank', \
+             archived_unix = 1 WHERE id = {acc}"
+        ),
+    );
+    v.attach_document_link(id_of(&v, "T1"), URL.into(), String::new())
+        .unwrap();
+    let found = |q: &str| {
+        v.list_all_documents(DocumentFilter {
+            search: Some(q.into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .len()
+    };
+    assert_eq!(found("Sparbrief"), 1);
+    assert_eq!(found("beispielbank"), 1);
+    assert_eq!(found("Girokonto"), 0);
+}
+
 #[test]
 fn a_given_title_is_kept() {
     let dir = TempDir::new("links-title");
