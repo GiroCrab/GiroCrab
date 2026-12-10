@@ -56,12 +56,14 @@ final class SplitDragGateTests: XCTestCase {
         gate.resizeStep(liveWidth: 900, mouseDown: false, windowResizing: false) // sidebar toggle animation
         XCTAssertNil(gate.frozenWidth)
     }
-}
 
-final class InspectorMarkerTests: XCTestCase {
-    func testMarkerMovesRightWhenInspectorGetsNarrower() {
-        XCTAssertEqual(InspectorWidth.markerOffset(current: 320, preview: 300, textScale: 1), 20)
-        XCTAssertEqual(InspectorWidth.markerOffset(current: 320, preview: 350, textScale: 1.3), -39, accuracy: 0.0001)
-        XCTAssertEqual(InspectorWidth.markerOffset(current: 320, preview: 320, textScale: 1), 0)
+    /// Inspector splitter: the booking column keeps the width it had at the first drag step.
+    func testInspectorDragHoldsTheBookingColumnUntilRelease() {
+        var gate = SplitDragGate()
+        gate.hold(liveWidth: 1000)
+        gate.hold(liveWidth: 940) // the column shrinks under the held content: ignored
+        XCTAssertEqual(gate.frozenWidth, 1000)
+        gate.release()
+        XCTAssertNil(gate.frozenWidth)
     }
 }

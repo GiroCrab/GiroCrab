@@ -512,9 +512,11 @@ struct MainSplitView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
-    /// Width the drag has reached so far. Only the marker line follows it; the columns take it
-    /// when the mouse is released: laying out the booking column at every mouse step took ~190 ms.
-    @State private var inspectorDragWidth: CGFloat?
+    /// Booking column while the inspector splitter is dragged: it keeps its width (cut off at the
+    /// edge) and lays out once on release; laying it out at every mouse step took ~190 ms (#2914).
+    @State private var bookingHold = SplitDragGate()
+    /// Its width as a reference: it changes with every window resize, which must not run `body`.
+    @State private var bookingWidth = ColumnWidth()
     @State private var splitterHovered = false
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
@@ -528,6 +530,10 @@ struct MainSplitView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var span = WindowSpan()
+    #endif
+
+    #if os(macOS)
+    private final class ColumnWidth { var value: CGFloat = 0 }
     #endif
 
     private var sidebar: some View {
@@ -573,6 +579,7 @@ struct MainSplitView: View {
         } detail: {
             HStack(spacing: 0) {
                 bookingColumn
+                    .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {
@@ -602,14 +609,6 @@ struct MainSplitView: View {
     private var inspectorSplitter: some View {
         Theme.systemSeparator.frame(width: 1).frame(maxHeight: .infinity)
             .overlay { inspectorSplitterGrip }
-            .overlay(alignment: .leading) {
-                if let preview = inspectorDragWidth {
-                    // marker for the new edge, drawn over the layout that stays put until release
-                    Theme.accent.opacity(0.7).frame(width: 2).frame(maxHeight: .infinity)
-                        .offset(x: InspectorWidth.markerOffset(current: inspectorWidth, preview: preview, textScale: textScale))
-                        .allowsHitTesting(false)
-                }
-            }
     }
 
     private var inspectorSplitterGrip: some View {
@@ -623,7 +622,7 @@ struct MainSplitView: View {
             .onDisappear {
                 splitterHovered = false
                 inspectorDragStart = nil
-                inspectorDragWidth = nil
+                bookingHold.release()
                 updateSplitterCursor()
             }
             .gesture(
@@ -632,15 +631,17 @@ struct MainSplitView: View {
                 // Window coordinates stay put.
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        if inspectorDragStart == nil { inspectorDragStart = inspectorWidth }
-                        inspectorDragWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
-                                                                    translation: value.translation.width,
-                                                                    textScale: textScale)
+                        if inspectorDragStart == nil {
+                            inspectorDragStart = inspectorWidth
+                            bookingHold.hold(liveWidth: bookingWidth.value)
+                        }
+                        inspectorWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
+                                                                translation: value.translation.width,
+                                                                textScale: textScale)
                         updateSplitterCursor()
                     }
                     .onEnded { _ in
-                        if let width = inspectorDragWidth { inspectorWidth = width }
-                        inspectorDragWidth = nil
+                        bookingHold.release()
                         inspectorDragStart = nil
                         updateSplitterCursor()
                     }

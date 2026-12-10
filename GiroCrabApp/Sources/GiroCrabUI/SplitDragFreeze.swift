@@ -15,6 +15,13 @@ struct SplitDragGate: Equatable {
         if frozenWidth == nil, liveWidth > 0 { frozenWidth = liveWidth }
     }
 
+    /// Drag of a splitter of our own (inspector): held from its first step until `release()`.
+    mutating func hold(liveWidth: CGFloat) {
+        if frozenWidth == nil, liveWidth > 0 { frozenWidth = liveWidth }
+    }
+
+    mutating func release() { frozenWidth = nil }
+
     /// Timer tick during the drag: the release of the mouse ends the freeze.
     mutating func poll(mouseDown: Bool) {
         if !mouseDown { frozenWidth = nil }
@@ -39,13 +46,21 @@ private struct SplitDragFreeze: ViewModifier {
     @State private var state = SplitDragState()
 
     func body(content: Content) -> some View {
-        Color.clear
-            .overlay(alignment: .leading) { content.frame(width: state.gate.frozenWidth) }
-            .clipped()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                if state.gate.frozenWidth == nil { state.liveWidth = width }
-            }
+        content
+            .heldAtWidth(state.gate.frozenWidth) { state.liveWidth = $0 }
             .background(SplitDragWatcher(state: state))
+    }
+}
+
+extension View {
+    /// Draws the content `width` wide (cut off at the edge) while `width` is set, else at the
+    /// width it is given. `live` reports that given width, but never while the content is held.
+    /// The content sits in an overlay, so the held width does not push back on its container.
+    func heldAtWidth(_ width: CGFloat?, live: @escaping (CGFloat) -> Void) -> some View {
+        Color.clear
+            .overlay(alignment: .leading) { frame(width: width) }
+            .clipped()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if width == nil { live($0) } }
     }
 }
 
