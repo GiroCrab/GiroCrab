@@ -512,6 +512,9 @@ struct MainSplitView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
+    /// Width the drag has reached so far. Only the marker line follows it; the columns take it
+    /// when the mouse is released: laying out the booking column at every mouse step took ~190 ms.
+    @State private var inspectorDragWidth: CGFloat?
     @State private var splitterHovered = false
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
@@ -581,6 +584,8 @@ struct MainSplitView: View {
                 }
             }
             .frame(minHeight: 0, maxHeight: .infinity)
+            // while the sidebar divider is dragged the columns keep their width until release (#2914)
+            .freezesWidthWhileDraggingDivider()
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
@@ -597,6 +602,14 @@ struct MainSplitView: View {
     private var inspectorSplitter: some View {
         Theme.systemSeparator.frame(width: 1).frame(maxHeight: .infinity)
             .overlay { inspectorSplitterGrip }
+            .overlay(alignment: .leading) {
+                if let preview = inspectorDragWidth {
+                    // marker for the new edge, drawn over the layout that stays put until release
+                    Theme.accent.opacity(0.7).frame(width: 2).frame(maxHeight: .infinity)
+                        .offset(x: InspectorWidth.markerOffset(current: inspectorWidth, preview: preview, textScale: textScale))
+                        .allowsHitTesting(false)
+                }
+            }
     }
 
     private var inspectorSplitterGrip: some View {
@@ -610,6 +623,7 @@ struct MainSplitView: View {
             .onDisappear {
                 splitterHovered = false
                 inspectorDragStart = nil
+                inspectorDragWidth = nil
                 updateSplitterCursor()
             }
             .gesture(
@@ -619,12 +633,14 @@ struct MainSplitView: View {
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
                         if inspectorDragStart == nil { inspectorDragStart = inspectorWidth }
-                        inspectorWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
-                                                                translation: value.translation.width,
-                                                                textScale: textScale)
+                        inspectorDragWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
+                                                                    translation: value.translation.width,
+                                                                    textScale: textScale)
                         updateSplitterCursor()
                     }
                     .onEnded { _ in
+                        if let width = inspectorDragWidth { inspectorWidth = width }
+                        inspectorDragWidth = nil
                         inspectorDragStart = nil
                         updateSplitterCursor()
                     }

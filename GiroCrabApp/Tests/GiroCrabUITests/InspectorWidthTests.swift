@@ -28,3 +28,40 @@ final class InspectorWidthTests: XCTestCase {
         XCTAssertEqual(first, again)
     }
 }
+
+final class SplitDragGateTests: XCTestCase {
+    func testMouseDragFreezesColumnAtItsWidthBeforeTheFirstStep() {
+        var gate = SplitDragGate()
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: false)
+        gate.resizeStep(liveWidth: 850, mouseDown: true, windowResizing: false) // later steps do not move it
+        XCTAssertEqual(gate.frozenWidth, 900)
+    }
+
+    func testReleaseEndsTheFreezeInTheTimerAndInTheNextStep() {
+        var gate = SplitDragGate()
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: false)
+        gate.poll(mouseDown: true)
+        XCTAssertEqual(gate.frozenWidth, 900)
+        gate.poll(mouseDown: false)
+        XCTAssertNil(gate.frozenWidth)
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: false)
+        gate.resizeStep(liveWidth: 800, mouseDown: false, windowResizing: false) // final step after release
+        XCTAssertNil(gate.frozenWidth)
+    }
+
+    func testWindowResizeAndToggleAreNeverFrozen() {
+        var gate = SplitDragGate()
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: true) // window edge dragged
+        XCTAssertNil(gate.frozenWidth)
+        gate.resizeStep(liveWidth: 900, mouseDown: false, windowResizing: false) // sidebar toggle animation
+        XCTAssertNil(gate.frozenWidth)
+    }
+}
+
+final class InspectorMarkerTests: XCTestCase {
+    func testMarkerMovesRightWhenInspectorGetsNarrower() {
+        XCTAssertEqual(InspectorWidth.markerOffset(current: 320, preview: 300, textScale: 1), 20)
+        XCTAssertEqual(InspectorWidth.markerOffset(current: 320, preview: 350, textScale: 1.3), -39, accuracy: 0.0001)
+        XCTAssertEqual(InspectorWidth.markerOffset(current: 320, preview: 320, textScale: 1), 0)
+    }
+}

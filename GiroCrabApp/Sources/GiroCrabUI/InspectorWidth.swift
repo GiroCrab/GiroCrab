@@ -15,6 +15,12 @@ enum InspectorWidth {
         return clamped(start - translation / scale)
     }
 
+    /// Shift of the marker line from the inspector's current edge to the dragged one: a narrower
+    /// inspector puts the edge further right.
+    static func markerOffset(current: CGFloat, preview: CGFloat, textScale: CGFloat) -> CGFloat {
+        (current - preview) * max(textScale, 0.1)
+    }
+
     static func clamped(_ width: CGFloat) -> CGFloat {
         min(maximum, max(minimum, width))
     }
