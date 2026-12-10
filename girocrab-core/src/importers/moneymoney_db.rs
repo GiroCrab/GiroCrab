@@ -1131,12 +1131,12 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         // bleibt ohne Konnektor.
         let by_name = rows
             .iter()
-            .find(|(_, name, _)| matches(&words_of(name, false)) || matches(&words_of(name, true)));
+            .find(|(_, name, _, _)| matches(&words_of(name, false)) || matches(&words_of(name, true)));
         // Bewusst kein Nachbessern über einzelne Wörter: „Alte Meilenkarte“
         // gehört nicht zur Alten Leipziger. Ein Login, dessen Name nur einen
         // Teil des Anzeigenamens trägt, bleibt ohne Konnektor und bekommt den
         // PSD2-Vorschlag — falsche Zuordnungen wären schlimmer.
-        by_name.map(|(kind, _, _)| *kind)
+        by_name.map(|(kind, _, _, _)| *kind)
     }
 }
 

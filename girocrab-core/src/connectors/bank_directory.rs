@@ -228,7 +228,7 @@ fn psd2_country_readings<'a>(words: &[&'a str]) -> Vec<(&'static str, Vec<&'a st
 /// and comma-separated, never products: a bank login named elsewhere belongs
 /// to the bank when its name contains one as whole words (`own_login_for_name`,
 /// MoneyMoney import #2695). Empty where a name is not enough.
-fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
+pub(crate) fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
     vec![
         (ConnectorKind::Bunq, "bunq", "bunq", "niederlande"),
         (
