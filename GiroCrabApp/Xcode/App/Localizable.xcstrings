@@ -34594,6 +34594,17 @@
         }
       }
     },
+    "Startet denselben Abruf wie bei einer einzelnen Aktualisierung. PIN-Eingabe und ein gegebenenfalls nötiger Browser-Fallback laufen im normalen FNZ-Ablauf." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starts the same fetch as an individual update. PIN entry and any required browser fallback follow the normal FNZ flow."
+          }
+        }
+      }
+    },
     "Startsaldo" : {
       "extractionState" : "manual",
       "localizations" : {
