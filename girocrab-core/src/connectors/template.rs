@@ -177,6 +177,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cancel_while_the_tan_is_asked_sends_no_order() {
+        let (prompt, mut questions) = FetchPrompt::channel();
+        let ctx = ConnectContext {
+            prompt: Some(prompt),
+            ..context()
+        };
+        let mut c = asking_bank();
+        let user = async {
+            let (_, answer) = questions.recv().await.unwrap();
+            ctx.cancelled.set();
+            let _ = answer.send(PromptAnswer::Code(SecretString::new("123456".into())));
+        };
+        let (r, ()) = tokio::join!(c.fetch(&ctx), user);
+        assert!(matches!(r, Err(CoreError::SessionClosed)));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_tan_keeps_the_accounts_without_the_bookings() {
+        let (prompt, mut questions) = FetchPrompt::channel();
+        let ctx = ConnectContext {
+            prompt: Some(prompt),
+            ..context()
+        };
+        let mut c = asking_bank();
+        let user = async {
+            let (_, answer) = questions.recv().await.unwrap();
+            let _ = answer.send(PromptAnswer::Skip);
+        };
+        let (r, ()) = tokio::join!(c.fetch(&ctx), user);
+        let r = r.unwrap();
+        assert_eq!((r.accounts.len(), r.transactions.len()), (1, 0));
+        assert!(r.approval_skipped);
+    }
+
+    #[tokio::test]
     async fn an_automatic_sync_does_not_ask_and_keeps_the_accounts() {
         let r = asking_bank().fetch(&context()).await.unwrap();
         assert_eq!((r.accounts.len(), r.transactions.len()), (1, 0));
