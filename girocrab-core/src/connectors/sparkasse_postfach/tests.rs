@@ -1104,6 +1104,8 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
     .await
     .unwrap();
     assert!(!r.fetched);
+    assert!(r.approval_skipped);
+    assert!(!r.hints.is_empty());
     assert!(empty.is_none());
 
     // 2) Quiet sync with an expired trust cookie that hits SCA_LEGITIMATION must clear
@@ -1142,6 +1144,7 @@ async fn quiet_sync_clears_expired_trust_cookie_and_does_not_create_empty_state(
     .await
     .unwrap();
     assert!(r2.approval_skipped);
+    assert!(!r2.hints.is_empty());
     let st = expired.unwrap();
     assert!(!st.has_trust_cookie(), "stale trust cookie must be cleared");
     assert_eq!(st.documents, vec!["existing|2026-01-01"]);
@@ -1552,4 +1555,70 @@ fn masked_card_number_resolves_to_matching_fints_card_account() {
     assert_eq!(covered.len(), 1);
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0].account_ref, card_pan);
+}
+
+#[test]
+fn resolve_redirect_url_resolves_relative_location_against_request_url() {
+    let host = "www.sparkasse-bremen.de";
+    let req = Url::parse(&format!(
+        "https://{host}/de/home/onlinebanking/e_postfach/start.html?old=1"
+    ))
+    .unwrap();
+
+    assert_eq!(
+        resolve_redirect_url(
+            reqwest::StatusCode::FOUND,
+            &req,
+            host,
+            Some("Posteingang.html?sp:ac=tok1"),
+        )
+        .unwrap()
+        .as_deref(),
+        Some(
+            "https://www.sparkasse-bremen.de/de/home/onlinebanking/e_postfach/Posteingang.html?sp:ac=tok1"
+        )
+    );
+    assert_eq!(
+        resolve_redirect_url(
+            reqwest::StatusCode::SEE_OTHER,
+            &req,
+            host,
+            Some("?sp:ac=tok2"),
+        )
+        .unwrap()
+        .as_deref(),
+        Some(
+            "https://www.sparkasse-bremen.de/de/home/onlinebanking/e_postfach/start.html?sp:ac=tok2"
+        )
+    );
+    assert_eq!(
+        resolve_redirect_url(
+            reqwest::StatusCode::FOUND,
+            &req,
+            host,
+            Some("../finanzuebersicht.html"),
+        )
+        .unwrap()
+        .as_deref(),
+        Some("https://www.sparkasse-bremen.de/de/home/onlinebanking/finanzuebersicht.html")
+    );
+    assert_eq!(
+        resolve_redirect_url(
+            reqwest::StatusCode::OK,
+            &req,
+            host,
+            Some("Posteingang.html?sp:ac=ignored"),
+        )
+        .unwrap(),
+        None
+    );
+    assert!(
+        resolve_redirect_url(
+            reqwest::StatusCode::FOUND,
+            &req,
+            host,
+            Some("https://evil.example/steal"),
+        )
+        .is_err()
+    );
 }

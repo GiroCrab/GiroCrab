@@ -4684,3 +4684,232 @@ async fn empty_hiupd_allowed_list_does_not_clear_confirmed_statement_denial() {
     assert_eq!(saved.postfach_accounts.len(), 1);
     assert_eq!(saved.postfach_accounts[0].number, "12345678");
 }
+
+#[tokio::test]
+async fn sparkasse_auto_statements_skip_portal_without_trust_cookie_even_with_prompt() {
+    use crate::connectors::sparkasse_postfach::{Binary, Page, Portal, ScaStatus};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingPortal {
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl Portal for CountingPortal {
+        fn seed_cookies(&self, _: &[(String, String)]) {}
+        fn cookies(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        async fn get(&self, _: &str) -> CoreResult<Page> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Page::default())
+        }
+        async fn post(&self, _: &str, _: &[(String, String)]) -> CoreResult<Page> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Page::default())
+        }
+        async fn post_binary(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn post_multipart(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn get_binary(&self, _: &str) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn sca_status(&self, _: &str) -> CoreResult<ScaStatus> {
+            unreachable!()
+        }
+    }
+
+    let iban = "DE93290501010012345678";
+    let (url, _) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+D1+1'HIRMG:2:2+0010::ok'HISAL:3:7:3+0012345678::280:29050101+Giro+EUR+C:100,00:EUR:20261201'",
+        ACCEPT,
+    ]);
+    let mut c = two_step_connector(&url, synced());
+    c.blz = "29050101".into();
+    c.st.versions.insert("HKSAL".into(), vec![7]);
+    c.upd = vec![upd_acc("12345678", "", iban, "Girokonto", &["HKSAL"])];
+    let portal = std::sync::Arc::new(CountingPortal {
+        calls: AtomicUsize::new(0),
+    });
+    c.postfach_portal = Some(portal.clone());
+
+    let (prompt, asked) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Skip));
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::On {
+            statements: vec![iban.to_string()],
+            catchup_since: None,
+        },
+        prompt: Some(prompt),
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert!(asked.await.unwrap().is_empty());
+    assert_eq!(portal.calls.load(Ordering::SeqCst), 0);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(!r.approval_skipped);
+}
+
+#[tokio::test]
+async fn sparkasse_auto_statements_interactive_skip_clears_stale_cookie() {
+    use crate::connectors::sparkasse_postfach::{Binary, Page, Portal, PostfachState, ScaStatus};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ExpiredPortal {
+        calls: AtomicUsize,
+        gets: Mutex<VecDeque<Page>>,
+        posts: Mutex<VecDeque<Page>>,
+    }
+    #[async_trait::async_trait]
+    impl Portal for ExpiredPortal {
+        fn seed_cookies(&self, _: &[(String, String)]) {}
+        fn cookies(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        async fn get(&self, _: &str) -> CoreResult<Page> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.gets.lock().unwrap().pop_front().unwrap())
+        }
+        async fn post(&self, _: &str, _: &[(String, String)]) -> CoreResult<Page> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.posts.lock().unwrap().pop_front().unwrap())
+        }
+        async fn post_binary(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn post_multipart(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn get_binary(&self, _: &str) -> CoreResult<Binary> {
+            unreachable!()
+        }
+        async fn sca_status(&self, _: &str) -> CoreResult<ScaStatus> {
+            unreachable!()
+        }
+    }
+
+    let iban = "DE93290501010012345678";
+    let login_page = r#"<html><body>
+        <form action="/de/home/onlinebanking/e_postfach.html?sp:ac=l1" method="post">
+            <input type="text" name="user">
+            <input type="password" name="pin">
+            <input type="submit" name="go" value="Anmelden">
+        </form></body></html>"#;
+    let sca_page = r#"<html><body data-wfid="SCA_LEGITIMATION">
+        <script>pushTanDecoupledStatus</script>
+        <form action="/de/home/onlinebanking/sca.html?sp:ac=s1" method="post">
+            <input type="submit" name="go" value="Senden">
+        </form></body></html>"#;
+
+    let portal = std::sync::Arc::new(ExpiredPortal {
+        calls: AtomicUsize::new(0),
+        gets: Mutex::new(VecDeque::from([Page {
+            body: login_page.into(),
+            location: None,
+        }])),
+        posts: Mutex::new(VecDeque::from([Page {
+            body: sca_page.into(),
+            location: None,
+        }])),
+    });
+
+    let sal = "HNHBK:1:3+000000000000+300+D1+1'HIRMG:2:2+0010::ok'HISAL:3:7:3+0012345678::280:29050101+Giro+EUR+C:100,00:EUR:20261201'";
+    let (url, _) = mock_bank(vec![sal, ACCEPT]);
+    let mut c = two_step_connector(&url, synced());
+    c.blz = "29050101".into();
+    c.st.versions.insert("HKSAL".into(), vec![7]);
+    c.st.postfach = Some(PostfachState {
+        cookies: vec![("DeviceID".into(), "expired".into())],
+        documents: vec!["doc1|2026-01-01".into()],
+    });
+    c.upd = vec![upd_acc("12345678", "", iban, "Girokonto", &["HKSAL"])];
+    c.postfach_portal = Some(portal.clone());
+
+    let (prompt, asked) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Skip));
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::On {
+            statements: vec![iban.to_string()],
+            catchup_since: None,
+        },
+        prompt: Some(prompt),
+        ..test_ctx()
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert_eq!(asked.await.unwrap().len(), 1);
+    assert!(
+        !r.approval_skipped,
+        "optional auto statement skip must not trigger 24h back-off"
+    );
+    assert_eq!(r.hints.len(), 1);
+    assert!(r.statements_fetched.is_empty());
+    let saved: FinTsState = r.state.unwrap().decode().unwrap();
+    let pf = saved.postfach.as_ref().unwrap();
+    assert!(
+        !pf.has_trust_cookie(),
+        "stale trust cookie must be cleared after interactive skip"
+    );
+    assert_eq!(pf.documents, vec!["doc1|2026-01-01"]);
+
+    // Second manual sync with the saved state must not contact the portal again.
+    let calls_before = portal.calls.load(Ordering::SeqCst);
+    let (url2, _) = mock_bank(vec![sal, ACCEPT]);
+    let mut c2 = two_step_connector(&url2, serde_json::to_value(&saved).unwrap());
+    c2.blz = "29050101".into();
+    c2.upd = vec![upd_acc("12345678", "", iban, "Girokonto", &["HKSAL"])];
+    c2.postfach_portal = Some(portal.clone());
+    let (prompt2, asked2) = answering_prompt(|_| Some(crate::connectors::PromptAnswer::Skip));
+    let ctx2 = ConnectContext {
+        documents: crate::connectors::Documents::On {
+            statements: vec![iban.to_string()],
+            catchup_since: None,
+        },
+        prompt: Some(prompt2),
+        ..test_ctx()
+    };
+    let r2 = c2.fetch(&ctx2).await.unwrap();
+    drop(ctx2);
+    assert!(asked2.await.unwrap().is_empty());
+    assert_eq!(portal.calls.load(Ordering::SeqCst), calls_before);
+    assert!(r2.hints.is_empty());
+}
+
+#[tokio::test]
+async fn sparkasse_postfach_only_quiet_without_trust_cookie_reports_skipped_and_hint() {
+    let iban = "DE93290501010012345678";
+    let (url, _) = mock_bank(vec![]);
+    let state = serde_json::json!({
+        "system_id": "123",
+        "sec_func": "923",
+        "tan_method_name": "pushTAN 2.0",
+        "tan_medium": "",
+        "versions": {"HKSAL": [7]},
+        "tan_required": {},
+        "fints_statements_denied": [iban]
+    });
+    let mut c = FinTsConnector::new("29050101");
+    let mut ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(iban.to_string()),
+        state: crate::secret::SecretJson::encode(&state).unwrap(),
+        ..test_ctx()
+    };
+    ctx.settings.insert(
+        "fints.url.29050101".into(),
+        crate::secret::SecretString::new(url),
+    );
+    ctx.settings.insert(
+        "fints.product_id".into(),
+        crate::secret::SecretString::new("TESTPRODUCT".into()),
+    );
+    assert!(matches!(c.begin(&ctx).await.unwrap(), Phase::Ready));
+    assert!(c.postfach_only);
+
+    let r = c.fetch(&ctx).await.unwrap();
+    assert!(r.documents.is_empty());
+    assert!(r.approval_skipped);
+    assert!(!r.hints.is_empty());
+}

@@ -192,9 +192,9 @@ struct FinTsState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     postfach: Option<super::sparkasse_postfach::PostfachState>,
     /// Account refs where FinTS confirmed no PDF statements are offered (HIUPD omits
-    /// HKEKA/HKEKP, or bank rejected with 9130/9140/9370). Lets Sparkasse
-    /// `StatementsOnly` fetches go directly to the e-Postfach without opening a FinTS
-    /// dialog first (#2633).
+    /// HKEKA/HKEKP, or bank rejected with 9370 or `"Unerlaubter Wert für das
+    /// Auszugsformat"`). Lets Sparkasse `StatementsOnly` fetches go directly to the
+    /// e-Postfach without opening a FinTS dialog first (#2633).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fints_statements_denied: Vec<String>,
     /// The login's sole Girokonto (if unambiguous), learned from `HIUPD`/account list
@@ -509,34 +509,17 @@ impl FinTsConnector {
         self.end_dialog(ctx, &sec).await;
         let before = self.st.postfach.clone();
         #[cfg(test)]
-        let res = if let Some(portal) = &self.postfach_portal {
-            super::sparkasse_postfach::fetch_with_portal(
-                ctx,
-                &self.blz,
-                portal.as_ref(),
-                login_accounts,
-                wanted_refs,
-                default_account,
-                &mut self.st.postfach,
-            )
-            .await
-        } else {
-            super::sparkasse_postfach::fetch_for_fints(
-                ctx,
-                &self.blz,
-                host,
-                login_accounts,
-                wanted_refs,
-                default_account,
-                &mut self.st.postfach,
-            )
-            .await
-        };
+        let test_portal = self.postfach_portal.clone();
         #[cfg(not(test))]
-        let res = super::sparkasse_postfach::fetch_for_fints(
+        let test_portal: Option<std::sync::Arc<dyn super::sparkasse_postfach::Portal>> = None;
+        let portal = match test_portal {
+            Some(p) => p,
+            None => std::sync::Arc::new(super::sparkasse_postfach::HttpPortal::new(host)?),
+        };
+        let res = super::sparkasse_postfach::fetch_with_portal(
             ctx,
             &self.blz,
-            host,
+            portal.as_ref(),
             login_accounts,
             wanted_refs,
             default_account,
@@ -1295,7 +1278,7 @@ impl BankConnector for FinTsConnector {
             });
         }
         // said once for the sync, not after every account
-        let hints: Vec<String> = period_too_long
+        let mut hints: Vec<String> = period_too_long
             .then(|| period_hint().into())
             .into_iter()
             .chain(not_offered)
@@ -1317,42 +1300,67 @@ impl BankConnector for FinTsConnector {
             });
         }
         // Something worked: the sync is done, and says what did not (#1083).
+        // Auto-statements in a regular sync only contact the Sparkasse e-Postfach
+        // when a trust cookie is already present, so manual account refreshes never
+        // surprise the user with a web-portal pushTAN; initial authorization happens
+        // through explicit "Kontoauszüge abrufen" (`StatementsOnly`).
         if !postfach_due.is_empty()
             && let Some(host) = self.sparkasse_postfach_host()
         {
-            let login_accounts = to_login_accounts(&accounts);
-            let wanted: Vec<&str> = postfach_due.iter().map(String::as_str).collect();
-            let default_acc = self.st.default_postfach_account.clone();
-            match self
-                .run_sparkasse_postfach(ctx, host, &login_accounts, &wanted, default_acc.as_deref())
-                .await
-            {
-                Ok(spk) => {
-                    result.documents.extend(spk.documents);
-                    result.documents_incomplete |= spk.incomplete;
-                    let had_warnings = !spk.warnings.is_empty();
-                    errors.extend(spk.warnings);
-                    if spk.incomplete && !had_warnings {
-                        errors.push(
-                            tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
-                                .into(),
-                        );
+            let has_trust = self
+                .st
+                .postfach
+                .as_ref()
+                .is_some_and(super::sparkasse_postfach::PostfachState::has_trust_cookie);
+            if has_trust {
+                let login_accounts = to_login_accounts(&accounts);
+                let wanted: Vec<&str> = postfach_due.iter().map(String::as_str).collect();
+                let default_acc = self.st.default_postfach_account.clone();
+                match self
+                    .run_sparkasse_postfach(
+                        ctx,
+                        host,
+                        &login_accounts,
+                        &wanted,
+                        default_acc.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(spk) => {
+                        result.documents.extend(spk.documents);
+                        result.documents_incomplete |= spk.incomplete;
+                        let had_warnings = !spk.warnings.is_empty();
+                        errors.extend(spk.warnings);
+                        if spk.incomplete && !had_warnings {
+                            errors.push(
+                                tr("Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen.")
+                                    .into(),
+                            );
+                        }
+                        if spk.approval_skipped {
+                            // Stale trust cookie was cleared on skip; surface the hint once
+                            // without setting `result.approval_skipped` (#2125).
+                            hints.extend(spk.hints);
+                        } else if spk.fetched && !spk.incomplete {
+                            result.statements_fetched.extend(postfach_due);
+                        }
                     }
-                    if spk.fetched && !spk.incomplete {
-                        result.statements_fetched.extend(postfach_due);
+                    Err(e) => {
+                        result.documents_incomplete = true;
+                        errors.push(trf(
+                            "Postfach-Dokumente konnten nicht geladen werden: {0}",
+                            &[&e.to_string()],
+                        ));
+                        crate::depot_debug::log(&format!(
+                            "statements: sparkasse postfach auto fetch failed: {}",
+                            e.to_string().chars().take(160).collect::<String>()
+                        ));
                     }
                 }
-                Err(e) => {
-                    result.documents_incomplete = true;
-                    errors.push(trf(
-                        "Postfach-Dokumente konnten nicht geladen werden: {0}",
-                        &[&e.to_string()],
-                    ));
-                    crate::depot_debug::log(&format!(
-                        "statements: sparkasse postfach auto fetch failed: {}",
-                        e.to_string().chars().take(160).collect::<String>()
-                    ));
-                }
+            } else {
+                crate::depot_debug::log(
+                    "statements: sparkasse postfach auto fetch skipped (no trust cookie)",
+                );
             }
         }
         result.warnings = errors;

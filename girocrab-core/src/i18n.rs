@@ -525,6 +525,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Freigabe für das Sparkassen-Postfach wurde übersprungen." => {
             "Confirmation for the Sparkasse mailbox was skipped."
         }
+        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
+            "A pushTAN confirmation is required for the Sparkasse mailbox – please fetch statements manually."
+        }
         "Unerwartete Antwort der Sparkasse (HTTP {0})." => {
             "Unexpected response from Sparkasse (HTTP {0})."
         }

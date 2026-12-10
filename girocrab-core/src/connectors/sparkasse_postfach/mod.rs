@@ -1,11 +1,12 @@
 //! Sparkasse e-Postfach fallback for FinTS logins (#2633).
 //!
 //! Many Sparkassen do not offer PDF statements over FinTS (`HKEKA`/`HKEKP`
-//! absent in BPD/UPD or rejected with 9370/9130/9140); statements and mailbox
-//! notices live only in the online-banking e-Postfach. When a FinTS statement
-//! fetch finds that the bank offers none over FinTS and its BLZ is in
-//! [`portals::PORTALS`], [`fetch_for_fints`] runs directly against the bank's
-//! portal using the same FinTS login name and PIN:
+//! absent in BPD/UPD or rejected with 9370 or `"Unerlaubter Wert für das
+//! Auszugsformat"`); statements and mailbox notices live only in the
+//! online-banking e-Postfach. When a FinTS statement fetch finds that the bank
+//! offers none over FinTS and its BLZ is in [`portals::PORTALS`],
+//! [`fetch_with_portal`] runs directly against the bank's portal using the same
+//! FinTS login name and PIN:
 //!
 //! 1. `GET /de/home/onlinebanking/e_postfach.html` serves a two-step (or
 //!    one-step) login form (`Anmeldename` → `Weiter`, `PIN` → `Anmelden`).
@@ -318,37 +319,14 @@ pub(crate) struct PostfachFetchResult {
 }
 
 /// Fetches statements/documents from the Sparkasse myif e-Postfach for the
-/// FinTS accounts listed in `wanted_refs` (each an `external_ref` of `accounts`).
+/// FinTS accounts listed in `wanted_refs` (each an `external_ref` of `accounts`)
+/// over an abstract [`Portal`] (`HttpPortal` in production, mock in unit tests).
 /// `default_account` is the login's sole Girokonto (if unambiguous, mirroring
 /// `comdirect_postbox` / `norisbank_postbox`) and receives general mailbox
 /// documents that name no account; `None` leaves them unassigned.
 ///
 /// Updates `state` immediately after login (so trust cookies survive a later
 /// download error) and after each downloaded page.
-pub(crate) async fn fetch_for_fints(
-    ctx: &ConnectContext,
-    blz: &str,
-    host: &str,
-    accounts: &[LoginAccount],
-    wanted_refs: &[&str],
-    default_account: Option<&str>,
-    state: &mut Option<PostfachState>,
-) -> CoreResult<PostfachFetchResult> {
-    let portal = HttpPortal::new(host)?;
-    fetch_with_portal(
-        ctx,
-        blz,
-        &portal,
-        accounts,
-        wanted_refs,
-        default_account,
-        state,
-    )
-    .await
-}
-
-/// Core flow over an abstract [`Portal`], used by both [`fetch_for_fints`]
-/// and deterministic unit tests.
 pub(crate) async fn fetch_with_portal(
     ctx: &ConnectContext,
     blz: &str,
@@ -369,7 +347,14 @@ pub(crate) async fn fetch_with_portal(
     // empty postfach state or contacting the portal (which would push a TAN).
     if ctx.prompt.is_none() && !state.as_ref().is_some_and(PostfachState::has_trust_cookie) {
         crate::depot_debug::log("sparkasse postfach: quiet sync skipped (no trust cookie)");
-        return Ok(PostfachFetchResult::default());
+        return Ok(PostfachFetchResult {
+            approval_skipped: true,
+            hints: vec![
+                tr("Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen.")
+                    .into(),
+            ],
+            ..Default::default()
+        });
     }
 
     let had_state = state.is_some();
@@ -458,16 +443,18 @@ impl<'a> Runner<'a> {
         let inbox_page = match self.login(ctx).await? {
             LoginOutcome::Inbox(p) => p,
             LoginOutcome::Skipped { interactive } => {
-                let mut out = PostfachFetchResult {
-                    approval_skipped: true,
-                    ..Default::default()
+                let hint = if interactive {
+                    tr("Die Freigabe für das Sparkassen-Postfach wurde übersprungen.")
+                } else {
+                    tr(
+                        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen.",
+                    )
                 };
-                if interactive {
-                    out.hints.push(
-                        tr("Die Freigabe für das Sparkassen-Postfach wurde übersprungen.").into(),
-                    );
-                }
-                return Ok(out);
+                return Ok(PostfachFetchResult {
+                    approval_skipped: true,
+                    hints: vec![hint.into()],
+                    ..Default::default()
+                });
             }
         };
         // Persist trust cookies immediately after login so a failed download
@@ -622,6 +609,9 @@ impl<'a> Runner<'a> {
                             }
                             match prompt.ask(Phase::Pending(challenge.clone())).await? {
                                 PromptAnswer::Skip => {
+                                    // The portal demanded SCA, so any stored trust cookie is
+                                    // stale; clear it so later syncs do not re-trigger pushTAN.
+                                    self.state.clear_cookies();
                                     return Ok(LoginOutcome::Skipped { interactive: true });
                                 }
                                 PromptAnswer::Poll | PromptAnswer::Code(_) => {}
@@ -1109,7 +1099,7 @@ pub(crate) trait Portal: Send + Sync {
     async fn sca_status(&self, action: &str) -> CoreResult<ScaStatus>;
 }
 
-struct HttpPortal {
+pub(crate) struct HttpPortal {
     host: String,
     base: Url,
     jar: Arc<reqwest::cookie::Jar>,
@@ -1117,7 +1107,7 @@ struct HttpPortal {
 }
 
 impl HttpPortal {
-    fn new(host: &str) -> CoreResult<Self> {
+    pub(crate) fn new(host: &str) -> CoreResult<Self> {
         if !portals::is_known_host(host) {
             return Err(CoreError::invalid(tr("Kein Sparkassen-Portal-Host")));
         }
@@ -1166,13 +1156,14 @@ impl HttpPortal {
         )))
     }
 
-    async fn read_page(resp: reqwest::Response) -> CoreResult<Page> {
+    fn resolve_redirect(&self, resp: &reqwest::Response) -> CoreResult<Option<String>> {
+        let loc = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok());
+        resolve_redirect_url(resp.status(), resp.url(), &self.host, loc)
+    }
+
+    async fn read_page(&self, resp: reqwest::Response) -> CoreResult<Page> {
         Self::check_status(resp.status())?;
-        let location = resp
-            .headers()
-            .get(LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
+        let location = self.resolve_redirect(&resp)?;
         let body = if location.is_some() {
             String::new()
         } else {
@@ -1181,13 +1172,9 @@ impl HttpPortal {
         Ok(Page { body, location })
     }
 
-    async fn read_binary(resp: reqwest::Response) -> CoreResult<Binary> {
+    async fn read_binary(&self, resp: reqwest::Response) -> CoreResult<Binary> {
         Self::check_status(resp.status())?;
-        let location = resp
-            .headers()
-            .get(LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
+        let location = self.resolve_redirect(&resp)?;
         let content_type = resp
             .headers()
             .get(CONTENT_TYPE)
@@ -1205,6 +1192,21 @@ impl HttpPortal {
             location,
         })
     }
+}
+
+fn resolve_redirect_url(
+    status: reqwest::StatusCode,
+    request_url: &Url,
+    host: &str,
+    location: Option<&str>,
+) -> CoreResult<Option<String>> {
+    if !status.is_redirection() {
+        return Ok(None);
+    }
+    let Some(loc) = location else {
+        return Ok(None);
+    };
+    Ok(Some(resolve_same_host(request_url, host, loc)?.into()))
 }
 
 fn resolve_same_host(base: &Url, host: &str, path: &str) -> CoreResult<Url> {
@@ -1265,7 +1267,7 @@ impl Portal for HttpPortal {
 
     async fn get(&self, path: &str) -> CoreResult<Page> {
         let resp = self.client.get(self.resolve_url(path)?).send().await?;
-        Self::read_page(resp).await
+        self.read_page(resp).await
     }
 
     async fn post(&self, path: &str, fields: &[(String, String)]) -> CoreResult<Page> {
@@ -1275,7 +1277,7 @@ impl Portal for HttpPortal {
             .form(fields)
             .send()
             .await?;
-        Self::read_page(resp).await
+        self.read_page(resp).await
     }
 
     async fn post_binary(&self, path: &str, fields: &[(String, String)]) -> CoreResult<Binary> {
@@ -1285,7 +1287,7 @@ impl Portal for HttpPortal {
             .form(fields)
             .send()
             .await?;
-        Self::read_binary(resp).await
+        self.read_binary(resp).await
     }
 
     async fn post_multipart(&self, path: &str, fields: &[(String, String)]) -> CoreResult<Binary> {
@@ -1300,12 +1302,12 @@ impl Portal for HttpPortal {
             .body(body)
             .send()
             .await?;
-        Self::read_binary(resp).await
+        self.read_binary(resp).await
     }
 
     async fn get_binary(&self, path: &str) -> CoreResult<Binary> {
         let resp = self.client.get(self.resolve_url(path)?).send().await?;
-        Self::read_binary(resp).await
+        self.read_binary(resp).await
     }
 
     async fn sca_status(&self, action: &str) -> CoreResult<ScaStatus> {
