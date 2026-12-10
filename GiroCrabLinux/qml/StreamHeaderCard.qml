@@ -288,6 +288,11 @@ Card {
                     required property string modelData
                     active: card.showsControl(modelData)
                     visible: active
+                    // Tab onto a control scrolled out of the clipped row: scroll it into view
+                    onActiveFocusChanged: if (activeFocus) {
+                        if (x < filterFlick.contentX) filterFlick.contentX = x
+                        else if (x + width > filterFlick.contentX + filterFlick.width) filterFlick.contentX = x + width - filterFlick.width
+                    }
                     Layout.alignment: Qt.AlignVCenter
                     sourceComponent: BookingHeaderLayout.isSeparator(modelData) ? separatorControl
                         : ({ period: periodControl, filters: filtersControl, tags: tagsControl, accounts: accountsControl,
@@ -465,7 +470,7 @@ Card {
         }
         // headerSeparator: Divider().frame(height: 20)
         Component { id: separatorControl
-            Rectangle { implicitWidth: 1; implicitHeight: 20; color: HeaderBand.border; Accessible.ignored: true }
+            Rectangle { implicitWidth: 1; implicitHeight: 20; color: HeaderBand.rule; Accessible.ignored: true }
         }
         // analyticsButton: Cashflow and budgets of this account on / off
         Component { id: analyticsControl
