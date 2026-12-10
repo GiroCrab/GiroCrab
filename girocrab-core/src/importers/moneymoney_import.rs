@@ -1054,10 +1054,11 @@ fn with_folds<'a>(
 /// matching ([`match_unused`]: every pass, a deleted booking too, each booking
 /// once). First the old part bookings the import takes ([`fold_plan`],
 /// [`with_known_parts`]): a folded one is gone by the end of the import. Then the
-/// other rows and, where its first part stands, each split booking that came apart,
-/// in the order of `rows`: a plain row keeps the booking that is its by fingerprint,
-/// and one that is alike only by date, amount and counterparty does not take it
-/// from the split booking. A split booking that takes no booking that way is not
+/// other rows and each split booking that came apart, pass by pass: in a pass the
+/// rows go first, so a plain row keeps the booking that is its by fingerprint even
+/// when a split booking has the same one, and one that is alike only by date, amount
+/// and counterparty does not take it from the split booking that has it by
+/// fingerprint. A split booking that takes no booking that way is not
 /// here, and its parts are bookings of their own: they take theirs before it (#2740),
 /// so a booking imported as a part stays that part's, whatever is alike to it.
 pub(crate) fn without_held_parts<'a>(
@@ -1067,13 +1068,15 @@ pub(crate) fn without_held_parts<'a>(
     if rows.iter().all(|r| r.whole.is_none()) {
         return (Cow::Borrowed(rows), Vec::new(), Vec::new());
     }
-    // what the import matches, in the order of `rows`: a plain row as it is, a split
-    // booking that came apart where the first of its parts stands, then each of its
-    // parts (only for the split bookings in `apart`). Told apart by the booking the
-    // parts share, not by its data: two alike in every field are two.
+    // what the import matches: the plain rows and the parts of the split bookings in
+    // `apart`, in the order of `rows`, then each split booking that came apart, told
+    // apart by the booking the parts share, not by its data (two alike in every field
+    // are two). Rows first: in a pass a row keeps a booking it has the same key as a
+    // split booking for; the split booking takes one only by an earlier pass.
     let build = |apart: Option<&HashSet<*const MmRow>>| {
         let mut seq: Vec<&MmRow> = Vec::with_capacity(rows.len());
         let mut whole_of: Vec<Option<Arc<MmRow>>> = Vec::with_capacity(rows.len());
+        let mut wholes: Vec<&Arc<MmRow>> = Vec::new();
         let mut seen: HashSet<*const MmRow> = HashSet::new();
         for r in rows {
             match &r.whole {
@@ -1083,8 +1086,7 @@ pub(crate) fn without_held_parts<'a>(
                 }
                 Some(w) => {
                     if seen.insert(Arc::as_ptr(w)) {
-                        seq.push(w);
-                        whole_of.push(Some(w.clone()));
+                        wholes.push(w);
                     }
                     if apart.is_some_and(|a| a.contains(&Arc::as_ptr(w))) {
                         seq.push(r);
@@ -1092,6 +1094,10 @@ pub(crate) fn without_held_parts<'a>(
                     }
                 }
             }
+        }
+        for w in wholes {
+            seq.push(w.as_ref());
+            whole_of.push(Some(w.clone()));
         }
         (seq, whole_of)
     };
@@ -1308,14 +1314,14 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
     }
 }
 
-/// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset. Returns
-/// the matches and which existing bookings they used.
+/// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
+/// not `used` already. Returns the matches and which existing bookings are used.
 pub(crate) fn match_by_fingerprint(
     rows: &[MmRow],
     existing: &[Existing],
+    mut used: Vec<bool>,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut out = vec![None; rows.len()];
-    let mut used = vec![false; existing.len()];
     match_by_key(
         rows,
         existing,

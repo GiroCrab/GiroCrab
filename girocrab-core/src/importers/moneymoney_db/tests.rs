@@ -1956,6 +1956,65 @@ fn a_chain_of_split_bookings_apart_adds_nothing_on_a_second_import() {
     assert_eq!(amounts(&v, giro), before);
 }
 
+/// A plain booking identical to the split booking of [`PENDING_SPLIT`] (rowid 97: same
+/// date, amount, counterparty and purpose as 90, not split).
+const WHOLE_TWIN: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (97, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 0, 97, 1);
+"#;
+
+/// A booking that is a plain row's by fingerprint stays that row's, also when a split
+/// booking earlier in the database has the same fingerprint: importing the same
+/// database again adds nothing (#2740).
+#[test]
+fn a_plain_booking_alike_a_split_booking_is_not_imported_twice() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        &format!(
+            "{PENDING_SPLIT} {WHOLE_TWIN} UPDATE transactions SET booked = 1 WHERE rowid = 91;"
+        ),
+    );
+    let giro = import_giro(&v, &path, true);
+    let before = amounts(&v, giro);
+    let again = import_with(&v, &path, |_| {});
+    assert_eq!(again.bookings_new, 0, "{:?}", amounts(&v, giro));
+    assert_eq!(amounts(&v, giro), before);
+    assert!(again.account_checks[0].ok, "{:?}", again.account_checks);
+}
+
+/// The same for a part: a split booking earlier in the database with the fingerprint
+/// of a part's booking does not take it, so the part is not imported twice and the
+/// split booking's own booked part comes (#2740).
+#[test]
+fn a_part_s_booking_stays_the_part_s_against_an_earlier_split_booking() {
+    let v = vault();
+    let path = fake_db_with(false, PENDING_SPLIT);
+    change_db(
+        &path,
+        "UPDATE transactions SET booked = 1 WHERE rowid = 91;",
+    );
+    let giro = import_giro(&v, &path, true);
+    let before = amounts(&v, giro);
+    // the alike split booking a day earlier in the database, the same booking date
+    change_db(
+        &path,
+        &format!(
+            "{PART_TWIN} UPDATE transactions SET timestamp = 1772881200 WHERE rowid IN (93, 94, 95);"
+        ),
+    );
+    let r = import_with(&v, &path, |_| {});
+    let after = amounts(&v, giro);
+    assert_eq!(r.bookings_new, 1, "{after:?}");
+    assert!(after.contains(&(-900, "Obst".into())), "{after:?}");
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(
+        after.iter().filter(|a| a.0 == -1400).count(),
+        1,
+        "{after:?}"
+    );
+}
+
 /// A whole booking in the trash is here too (the import never brings a deleted booking
 /// back): its parts do not come next to it either.
 #[test]
@@ -5631,6 +5690,7 @@ fn account_check_flags_missing_bookings_and_a_wrong_balance() {
         giro.account_id,
         &src.rows_for(a),
         &[],
+        &[],
         false,
     )
     .unwrap();
@@ -5644,6 +5704,7 @@ fn account_check_flags_missing_bookings_and_a_wrong_balance() {
         "Girokonto",
         giro.account_id,
         &src.rows_for(a),
+        &[],
         &[],
         true,
     )
