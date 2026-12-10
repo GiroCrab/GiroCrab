@@ -71,6 +71,7 @@ Sheet {
     /// Reads the stored split and the booking's amount. Also run while the sheet is open when
     /// the booking's amount changed (a sync): typed parts would not add up any more.
     function load() {
+        bookingChangedDuringRead = false
         ready = false; error = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
         const b = booking
         // not known (any more): nothing to read; `canWrite` keeps the sheet from saving
@@ -78,8 +79,10 @@ Sheet {
         AppModel.splitEditorData(b, data => {
             if (AppModel.splitBookingID !== b.id) return
             if (data === null) {
+                // a booking deleted meanwhile says so (`gone`) instead of a read error
+                AppModel.refreshHeldBookings()
                 // never offer a fresh split over one that could not be read
-                error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden.")
+                if (!gone) error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden.")
                 return
             }
             bookingCents = data.booking_cents
@@ -98,10 +101,17 @@ Sheet {
                 const percent = AppModel.splitPresetPercent
                 ignoredShare = percent === null ? "" : qsTr("%1 %").arg(percent)
             }
+            // the booking changed while this read ran: compare its amount once now
+            if (bookingChangedDuringRead) followBooking()
         })
     }
+    /// The held booking changed while a read ran (`followBooking` waits for its answer).
+    property bool bookingChangedDuringRead: false
     function followBooking() {
-        if (ready && booking && String(booking.amount_cents) !== bookingCents) load()
+        if (!booking) return
+        if (!ready) { bookingChangedDuringRead = true; return }
+        bookingChangedDuringRead = false
+        if (String(booking.amount_cents) !== bookingCents) load()
     }
     onBookingChanged: followBooking()
     /// Nothing is saved for a booking that is gone or not known (any more).

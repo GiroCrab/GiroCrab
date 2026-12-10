@@ -1,6 +1,7 @@
 // The Linux sheets hold the id of their booking and read the booking by id (#2710, #2722):
 // a failed save shows its error in the sheet only, a closed or moved holder drops its read, and
-// „Umsatz aufteilen“ reads the stored split again when the booking's amount changed meanwhile.
+// „Umsatz aufteilen“ reads the stored split again when the booking's amount changed meanwhile
+// (also during a read), and „Individueller Turnus“ saves nothing for a missing booking.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -79,10 +80,12 @@ test("the read of a booking nobody holds any more is dropped, also when another 
 function splitSheet() {
     const s = {
         ready: false, error: "", hasSplits: false, storedPartsDiffer: false, ignoredShare: "", confirmRemoveSplit: false,
-        parts: [], bookingCents: "", nextUid: 0, focusUid: -1, reads: 0,
+        parts: [], bookingCents: "", nextUid: 0, focusUid: -1, reads: 0, gone: false,
+        bookingChangedDuringRead: false, heldReads: 0,
         AppModel: {
             splitBookingID: 7, splitPresetPercent: null,
             splitEditorData(b, done) { s.reads++; s.lastRead = b.id; s.done = done },
+            refreshHeldBookings() { s.heldReads++; if (s.deleted) s.gone = true },
         },
         qsTr: t => t,
         amountText: c => c,
@@ -147,4 +150,72 @@ test("the answer of a read whose sheet closed is dropped", () => {
     s.AppModel.splitBookingID = null;
     s.done({ booking_cents: "-1000", parts: [], stored_parts_differ: false });
     assert.equal(s.ready, false);
+});
+
+test("an amount that changes while the split is read loads it again once the read is there", () => {
+    const s = splitSheet();
+    s.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    vm.runInContext("load()", s);
+    // a held read publishes the new amount before the split read answers
+    s.booking = { id: 7, category_id: 4, amount_cents: -1200 };
+    vm.runInContext("followBooking()", s);
+    assert.equal(s.reads, 1, "no second read while one runs");
+    s.done({ booking_cents: "-1000", parts: [], stored_parts_differ: false });
+    assert.equal(s.reads, 2, "the old amount's read is followed by a new one");
+    assert.equal(s.ready, false);
+    s.done({ booking_cents: "-1200", parts: [], stored_parts_differ: false });
+    assert.equal(s.ready, true);
+    assert.equal(s.reads, 2);
+});
+
+test("a held copy older than the split read does not read again and again", () => {
+    const s = splitSheet();
+    s.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    vm.runInContext("load()", s);
+    // the core has the newer amount already, the held copy not yet; nothing changed meanwhile
+    s.done({ booking_cents: "-1200", parts: [], stored_parts_differ: false });
+    assert.equal(s.ready, true);
+    assert.equal(s.reads, 1);
+});
+
+test("a split that cannot be read because the booking was deleted says so, not a read error", () => {
+    const s = splitSheet();
+    s.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    s.deleted = true;
+    vm.runInContext("load()", s);
+    s.done(null);
+    assert.equal(s.heldReads, 1, "the held booking is read again");
+    assert.equal(s.gone, true);
+    assert.equal(s.error, "");
+    assert.equal(s.ready, false, "nothing can be saved");
+    // another read failure keeps its message
+    const t = splitSheet();
+    t.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    vm.runInContext("load()", t);
+    t.done(null);
+    assert.equal(t.error, "Die bestehende Aufteilung konnte nicht geladen werden.");
+    assert.equal(t.ready, false);
+});
+
+test("„Individueller Turnus“ saves nothing for a booking that is missing or gone, by Enter or the button", () => {
+    const dates = readFileSync(new URL("../qml/CustomDatesSheet.qml", import.meta.url), "utf8");
+    // Enter and the button both go through `save()`, which checks `canSave` itself
+    assert.match(dates, /onAccepted: sheet\.save\(\)/);
+    assert.match(dates, /enabled: sheet\.canSave; onClicked: sheet\.save\(\)/);
+    assert.match(dates, /canSave: parsed\.valid\.length > 0 && parsed\.invalid\.length === 0 && booking !== null && !gone/);
+    const s = { marked: [], closed: 0, parsed: { valid: ["03-15"], invalid: [] },
+        AppModel: { markRecurring(b, kind, days) { s.marked.push([b.id, kind, days]) } },
+        close() { s.closed++ } };
+    vm.createContext(s);
+    vm.runInContext(`function save() {${bodyAfter("function save()", dates)}}`, s);
+    for (const [booking, gone] of [[null, false], [{ id: 7 }, true]]) {
+        s.booking = booking; s.gone = gone; s.canSave = booking !== null && !gone;
+        vm.runInContext("save()", s);
+    }
+    assert.deepEqual(s.marked, []);
+    assert.equal(s.closed, 0);
+    s.booking = { id: 7 }; s.gone = false; s.canSave = true;
+    vm.runInContext("save()", s);
+    assert.deepEqual(s.marked, [[7, "Custom", ["03-15"]]]);
+    assert.equal(s.closed, 1);
 });
