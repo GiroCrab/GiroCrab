@@ -30,6 +30,8 @@ QtObject {
     readonly property var rows: rowsOf(current)
     readonly property var visibleRows: rows.filter(id => current.hidden.indexOf(id) < 0)
     readonly property bool isStandard: store.headerLayout === ""
+    /// Darstellung › Kopfleiste anpassen … (BookingHeaderCustomizeWindow.qml)
+    property bool showCustomizer: false
 
     function isSeparator(id) { return id.indexOf(separatorPrefix) === 0 && id.length > separatorPrefix.length }
     function isRow(id) { return typeof id === "string" && (itemIDs.indexOf(id) >= 0 || isSeparator(id)) }
@@ -44,7 +46,10 @@ QtObject {
         if (!saved || !Array.isArray(saved.order) || !Array.isArray(saved.hidden)) return { order: itemIDs.slice(), hidden: [] }
         return { order: saved.order.filter(isRow), hidden: saved.hidden.filter(isRow) }
     }
-    function save(order, hidden) { store.headerLayout = JSON.stringify({ order: order, hidden: hidden }) }
+    /// The standard layout is stored empty, so controls of a later version take their standard place.
+    function save(order, hidden) {
+        store.headerLayout = !hidden.length && order.join() === itemIDs.join() ? "" : JSON.stringify({ order: order, hidden: hidden })
+    }
 
     function isShown(id) { return current.hidden.indexOf(id) < 0 }
     function setShown(id, shown) {

@@ -57,6 +57,7 @@ test("a hidden control keeps its place and comes back there", () => {
     assert.ok(!visible().includes("tags"));
     ctx.setShown("tags", true);
     assert.deepEqual(visible(), itemIDs);
+    assert.equal(store.headerLayout, "", "back to the standard: stored empty");
 });
 
 test("moving swaps neighbours and stops at both ends", () => {
@@ -65,6 +66,9 @@ test("moving swaps neighbours and stops at both ends", () => {
     assert.equal(ctx.canMove("analytics", 1), false);
     ctx.move("filters", -1);
     assert.deepEqual(rows().slice(0, 3), ["filters", "period", "tags"]);
+    ctx.move("period", -1);
+    assert.equal(store.headerLayout, "", "moved back: the standard again");
+    ctx.move("filters", -1);
     ctx.move("analytics", 1);
     assert.equal(rows().at(-1), "analytics");
     assert.equal(ctx.canMove("nothing", 1), false);
