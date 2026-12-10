@@ -121,6 +121,8 @@
 //! - 63: income roles (#931): the topmost categories that nobody gave a role and that took in
 //!   more than they paid out, per currency, get `role = 'income'` with stamp 0
 //!   ([`income_roles`], `Vault::seed_income_roles`).
+//! - 64: explicit marker for a credit card balance derived from open bookings in `store_fetch`:
+//!   `accounts.card_balance_derived` (0 = bank/import/unknown, 1 = derived), device-local.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -200,6 +202,7 @@ const STEPS: &[Step] = &[
     Step::Hook(account_iban_stamp), // 61 (#2607)
     Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
     Step::Hook(income_roles), // 63 (#931)
+    Step::Hook(account_card_balance_derived), // 64
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1227,6 +1230,18 @@ fn account_available_credit(conn: &Connection) -> CoreResult<()> {
 fn account_iban_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "iban_ms")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN iban_ms INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
+/// Step 64: marks a credit card's stored balance as derived from its open bookings
+/// (`store_fetch`), rather than reported by the bank, so a later sync without a balance
+/// refreshes only derived values and never overwrites a bank-reported balance. Device-local.
+fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "card_balance_derived")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN card_balance_derived INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
     Ok(())
 }
