@@ -528,7 +528,6 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-/** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld. */
     @Test
     fun aSecondBankWithTheSameLoginIsRefused() {
         val vm = AppViewModel()
@@ -632,6 +631,8 @@ class AppViewModelWriteTest {
         assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
     }
 
+    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld. */
+    @Test
     fun theFintsChoiceGoesToTheCoreAsMode() {
         val vm = AppViewModel()
         val vault = RecordingVault()
@@ -679,6 +680,60 @@ class AppViewModelWriteTest {
             isSecret = secret,
             hasValue = hasValue,
         )
+
+    /**
+     * Die Bankleitzahl gehört zum Zugang (#2660 review): der Kern schlüsselt FinTS-Zugänge als
+     * `fints:<blz>` und findet darüber die FinTS-URL des Instituts. Ohne sie fielen zwei Banken
+     * mit demselben Login zusammen.
+     */
+    @Test
+    fun theBankCodeReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "DKB", "demo", bankCode = "12030000")
+        await(vm)
+
+        assertEquals(
+            listOf("addBankConnection(FinTS, DKB, demo, 12030000)"),
+            vault.calls,
+        )
+        assertEquals("12030000", vault.lastBankCode)
+    }
+
+    /** Ein leerer Anmeldename ist ein Eingabefehler und erreicht den Kern nicht. */
+    @Test
+    fun aBlankLoginNeverReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "   ")
+        await(vm)
+
+        assertEquals("kein Schreibzugriff", emptyList<String>(), vault.calls)
+        assertNotNull("aber eine Meldung", vm.state.value.error)
+    }
+
+    /** Löschen geht über den Kern; die Liste danach ist die des Tresors. */
+    @Test
+    fun deletingABankConnectionReloadsTheListFromTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            nextBankId = 8
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        assertEquals("gelesen beim Öffnen", 1, vm.state.value.bankConnections.size)
+
+        vm.deleteBankConnection(7)
+        await(vm)
+
+        assertEquals(listOf("deleteBankConnection(7)"), vault.calls)
+        assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
+    }
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test

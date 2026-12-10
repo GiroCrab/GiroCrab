@@ -2004,35 +2004,10 @@ class AppViewModel(
         closeSync()
     }
 
-    /**
-     * Die FinTS-Registrierung gehört in den Tresor (#1430): die App merkt sie sich nicht selbst.
-     * Ohne Tresor (Demo) bleibt der lokale Stand, damit die Oberfläche bedienbar bleibt.
-     */
-    fun setOwnFintsId(own: Boolean) {
-        val vault = settingsVault()
-        if (vault == null) {
-            _state.update { it.copy(useOwnFintsId = own) }
-            return
-        }
-        lastWrite = viewModelScope.launch {
-            runSettingsWrite("FinTS-Registrierung speichern", vault) {
-                it.setFintsProductIdMode(if (own) "own" else "builtin")
-            }
-        }
-    }
-    /** Die eigene FinTS-Produkt-ID (`set_setting`); leer löscht sie. */
-    fun setFintsProductId(id: String) {
-        val vault = settingsVault()
-        if (vault == null) {
-            _state.update { it.copy(fintsProductId = id.trim()) }
-            return
-        }
-        lastWrite = viewModelScope.launch {
-            runSettingsWrite("FinTS-Produkt-ID speichern", vault) {
-                it.setSetting(FINTS_PRODUCT_ID_KEY, id.trim())
-            }
-        }
-    }
+    fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
+    /** Draft only — der eigentliche Schreibzugriff geschieht in `commitFintsProductId` (#1430). */
+    fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
+
     /** Eine Einstellung aus dem Katalog des Kerns (`set_setting`); ein leerer Wert löscht sie. */
     fun setVaultSetting(key: String, value: String) {
         val vault = settingsVault()
