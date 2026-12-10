@@ -468,3 +468,45 @@ fn balance_history_zero_balance_card_does_not_double_count_or_include_future() {
         "zero-balance credit card must not double-count bookings or include tomorrow's charge"
     );
 }
+
+#[test]
+fn balance_history_derived_credit_card_uses_additive_balance_before_future_reversal() {
+    let v = vault("bh-derived-card-additive");
+    let today = crate::dates::today();
+    let today_iso = crate::dates::iso(today);
+    let yesterday_iso = crate::dates::iso(today.yesterday().unwrap());
+    let tomorrow_iso = crate::dates::iso(today.tomorrow().unwrap());
+
+    let card = account(&v, "Offline-Karte", None);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET kind = 'credit_card' WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+    }
+    add(&v, card, "c1", &yesterday_iso, -5_000);
+    let settle_id = add(&v, card, "c2", &tomorrow_iso, 10_000);
+    add(&v, card, "c3", &tomorrow_iso, -5_000);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET purpose = 'AUSGLEICH' WHERE id = ?1",
+            [settle_id],
+        )
+        .unwrap();
+    }
+    // Clearing the opening balance sets stored additive balance to sum = 0, while
+    // `list_accounts_locked` displays the post-settlement open amount (-5000).
+    v.set_account_opening_balance(card, None, yesterday_iso)
+        .unwrap();
+
+    let bh = v.balance_history(vec![card], 5).unwrap();
+    let last = bh.last().expect("today point");
+    assert_eq!(last.date, today_iso);
+    assert_eq!(
+        last.balance_cents, -5_000,
+        "derived credit card must start from stored additive 0 before subtracting tomorrow's net +5000"
+    );
+}

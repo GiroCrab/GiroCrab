@@ -896,6 +896,17 @@ impl Vault {
             let mut derived = Vec::new();
             for a in chosen.iter().filter(|a| book_ids.contains(&a.id)) {
                 if a.balance_derived {
+                    // `list_accounts_locked` may have replaced a stored 0 on a derived card
+                    // without an opening balance by its post-settlement open amount; undo that
+                    // so subtracting future bookings starts from the additive stored balance.
+                    if derives_open_card_balance(a) {
+                        let stored: i64 = db.query_row(
+                            "SELECT balance_cents FROM accounts WHERE id = ?1",
+                            [a.id],
+                            |r| r.get(0),
+                        )?;
+                        balance += stored - a.balance_cents;
+                    }
                     derived.push(a.id);
                 } else {
                     balance += bank_balance_today(&db, a, &today_iso)? - a.balance_cents;
