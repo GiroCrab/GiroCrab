@@ -4141,8 +4141,7 @@ fn import_category_rules(
 /// Reads an imported account back from the vault and compares it with
 /// MoneyMoney: every booking matched by its fingerprint (as a multiset, like
 /// the import itself), and the balance. `held`: the split bookings whose parts the
-/// import kept out (`Stats::held`) – they are no bookings of their own here, and the
-/// bookings they took (`Stats::held_ids`) stay theirs.
+/// import kept out (`Stats::held`) – they are no bookings of their own here.
 fn check_account(
     conn: &Connection,
     a: &SrcAccount,
@@ -4150,7 +4149,6 @@ fn check_account(
     account_id: i64,
     r: &AccountRows,
     held: &[Arc<MmRow>],
-    held_ids: &[i64],
     balance_from_bank: bool,
 ) -> CoreResult<MoneyMoneyDbAccountCheck> {
     // every MoneyMoney row matched once (multiset): exact fingerprint, plus a
@@ -4162,9 +4160,7 @@ fn check_account(
     let existing = load_existing(conn, account_id)?;
     let rows = &*held_back(&r.rows, held);
     let (rows, _) = with_known_parts(rows, || KnownKeys::from_existing(&existing, rows));
-    // the bookings the whole of a held split booking took are not another row's
-    let held_here = existing.iter().map(|e| held_ids.contains(&e.id)).collect();
-    let (mut matched, mut used) = match_by_fingerprint(&rows, &existing, held_here);
+    let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
     match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);
     let live_total = existing.iter().filter(|e| !e.deleted).count() as u32;
@@ -4464,7 +4460,6 @@ impl ImportCtx<'_> {
             account_id,
             r,
             &st.held,
-            &st.held_ids,
             !owned,
         )?);
         if let (true, Some(bank)) = (owned, a.bank_key) {

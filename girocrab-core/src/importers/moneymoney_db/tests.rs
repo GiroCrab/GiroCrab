@@ -1889,32 +1889,6 @@ fn a_look_alike_plain_booking_does_not_take_the_booking_of_the_split_booking() {
     assert!(r.account_checks[0].ok, "{:?}", r.account_checks);
 }
 
-/// A plain booking identical to the split booking whose whole was imported before
-/// (rowid 97: same date, amount, counterparty and purpose as 90, not split).
-const WHOLE_TWIN: &str = r#"
-INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
-  (97, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 0, 97, 1);
-"#;
-
-/// The check after the import leaves the booking here to the split booking that took
-/// it, also against a plain booking identical to it: that one is the booking the
-/// import just added, and nothing is reported missing (#2740).
-#[test]
-fn the_check_leaves_the_held_booking_to_its_split_booking() {
-    let v = vault();
-    let path = fake_db_with(false, PENDING_SPLIT);
-    let giro = import_giro(&v, &path, true);
-    let before = amounts(&v, giro);
-    change_db(
-        &path,
-        &format!("{WHOLE_TWIN} UPDATE transactions SET booked = 1 WHERE rowid = 91;"),
-    );
-    let r = import_with(&v, &path, |_| {});
-    assert_eq!(r.bookings_new, 1, "the plain booking, not the part");
-    assert_eq!(amounts(&v, giro).len(), before.len() + 1);
-    assert!(r.account_checks[0].ok, "{:?}", r.account_checks);
-}
-
 /// A split booking (rowid 93, −14.00 at "Markt Q", purpose "Obst") with one part
 /// (94, −9.00) booked and one pending: alike the booked part 91 of [`PENDING_SPLIT`].
 const PART_TWIN: &str = r#"
@@ -1948,6 +1922,38 @@ fn a_split_booking_never_imported_does_not_take_the_booking_of_a_part() {
     assert!(after.contains(&(-900, "Obst".into())), "{after:?}");
     assert_eq!(after.len(), before.len() + 1, "{after:?}");
     assert!(r.account_checks[0].ok, "{:?}", r.account_checks);
+}
+
+/// Two more split bookings at "Markt Q" whose parts are not all booked: 70 (−34.00) with
+/// a booked part 71 alike the whole of [`PENDING_SPLIT`] (−24.00 "Einkauf"), and 100
+/// (−14.00, after it) alike its part 91 by date, amount and counterparty.
+const SPLIT_CHAIN: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (70, 1, '', '', -34.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 1, 70, 1),
+  (71, 1, '', '', -24.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Einkauf', 'Markt Q', 0, 0, 70, 2),
+  (72, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Brot', 'Markt Q', 0, 0, 70, 4),
+  (100, 1, '', '', -14.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Gemüse', 'Markt Q', 0, 1, 100, 1),
+  (101, 1, '', '', -8.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Gemüse', 'Markt Q', 0, 0, 100, 2),
+  (102, 1, '', '', -6.0, 'EUR', 1772884800, 0, '', 0, 'KARTENZAHLUNG', 'Salat', 'Markt Q', 0, 0, 100, 4);
+"#;
+
+/// A split booking whose booking a part of another took is not here, so its own parts
+/// take theirs, also from a split booking that matched one only by date, amount and
+/// counterparty: importing the same database again adds nothing (#2740).
+#[test]
+fn a_chain_of_split_bookings_apart_adds_nothing_on_a_second_import() {
+    let v = vault();
+    let path = fake_db_with(false, PENDING_SPLIT);
+    let giro = import_giro(&v, &path, true);
+    change_db(
+        &path,
+        &format!("{SPLIT_CHAIN} UPDATE transactions SET booked = 1 WHERE rowid = 91;"),
+    );
+    import_with(&v, &path, |_| {});
+    let before = amounts(&v, giro);
+    let again = import_with(&v, &path, |_| {});
+    assert_eq!(again.bookings_new, 0, "{:?}", amounts(&v, giro));
+    assert_eq!(amounts(&v, giro), before);
 }
 
 /// A whole booking in the trash is here too (the import never brings a deleted booking
@@ -5625,7 +5631,6 @@ fn account_check_flags_missing_bookings_and_a_wrong_balance() {
         giro.account_id,
         &src.rows_for(a),
         &[],
-        &[],
         false,
     )
     .unwrap();
@@ -5639,7 +5644,6 @@ fn account_check_flags_missing_bookings_and_a_wrong_balance() {
         "Girokonto",
         giro.account_id,
         &src.rows_for(a),
-        &[],
         &[],
         true,
     )

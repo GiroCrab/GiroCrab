@@ -1126,11 +1126,15 @@ pub(crate) fn without_held_parts<'a>(
         }
         (held, ids, apart)
     };
-    let (mut held, mut ids, apart) = run(&seq, &whole_of);
-    if !apart.is_empty() {
-        let (seq, whole_of) = build(Some(&apart));
-        let (h, i, _) = run(&seq, &whole_of);
-        (held, ids) = (h, i);
+    // until no other split booking comes apart: once its parts take a booking, the
+    // split booking that needed it is not here either, and its parts compete too.
+    // Each round only adds rows, so what came apart stays apart and this ends.
+    let (mut held, mut ids, mut apart) = run(&seq, &whole_of);
+    let mut all_apart = HashSet::new();
+    while !apart.is_subset(&all_apart) {
+        all_apart.extend(apart);
+        let (seq, whole_of) = build(Some(&all_apart));
+        (held, ids, apart) = run(&seq, &whole_of);
     }
     (held_back(rows, &held), held, ids)
 }
@@ -1304,14 +1308,14 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
     }
 }
 
-/// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
-/// not `used` already. Returns the matches and which existing bookings are used.
+/// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset. Returns
+/// the matches and which existing bookings they used.
 pub(crate) fn match_by_fingerprint(
     rows: &[MmRow],
     existing: &[Existing],
-    mut used: Vec<bool>,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut out = vec![None; rows.len()];
+    let mut used = vec![false; existing.len()];
     match_by_key(
         rows,
         existing,
