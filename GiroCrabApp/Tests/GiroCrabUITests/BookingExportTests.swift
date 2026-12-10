@@ -70,12 +70,14 @@ final class BookingExportTests: XCTestCase {
         let model = demoModel()
         let account = try camtAccount(model)
         model.sidebarSelection = .account(account.id)
-        let counted = try XCTUnwrap(try await model.loadExportPage(
-            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil, withKpi: false))
+        let countPage = try await model.loadExportPage(
+            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let counted = try XCTUnwrap(countPage)
         XCTAssertFalse(counted.bookings.isEmpty)
         XCTAssertTrue(counted.kpi.isEmpty)
-        let exported = try XCTUnwrap(try await model.loadExportPage(
-            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil))
+        let exportPage = try await model.loadExportPage(
+            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil)
+        let exported = try XCTUnwrap(exportPage)
         XCTAssertEqual(Set(exported.kpi.keys), Set(exported.bookings.map(\.id)))
     }
 

@@ -169,7 +169,8 @@ final class NewBookingsTests: XCTestCase {
     func testPrintoutDoesNotNameAPeriod() async throws {
         model.period = Period.menu()[2][0]
         model.sidebarSelection = .newBookings
-        let report = try XCTUnwrap(await model.loadPrintSource())
+        let source = await model.loadPrintSource()
+        let report = try XCTUnwrap(source)
         XCTAssertEqual(report.periodLabel, Period.all.title)
         XCTAssertFalse(model.showsAccountMarkers)
     }

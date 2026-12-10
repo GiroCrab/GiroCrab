@@ -56,14 +56,19 @@ final class PrintReportTests: XCTestCase {
         // a row in another currency is never part of the EUR totals
         XCTAssertEqual(PrintReportBuilder.totals(all, currency: "USD").netCents, 0)
         let usd = PrintRow(id: 4, accountId: 30, accountName: "Karte", date: "2025-03-04", amountCents: -900,
-                           currency: "USD", counterparty: "Shop", expenseCents: -900)
+                           currency: "USD", counterparty: "Shop", purpose: "", expenseCents: -900)
         let u = PrintReportBuilder.totals(all + [usd], currency: "USD")
-        XCTAssertEqual((u.incomeCents, u.expenseCents, u.netCents), (0, -900, -900))
+        XCTAssertEqual(u.incomeCents, 0)
+        XCTAssertEqual(u.expenseCents, -900)
+        XCTAssertEqual(u.netCents, -900)
         let e = PrintReportBuilder.totals(all + [usd], currency: "EUR")
-        XCTAssertEqual((e.incomeCents, e.expenseCents, e.netCents), (250_000, -5_499, 244_501))
+        XCTAssertEqual(e.incomeCents, 250_000)
+        XCTAssertEqual(e.expenseCents, -5_499)
+        XCTAssertEqual(e.netCents, 244_501)
         // an empty currency is EUR
         XCTAssertEqual(PrintReportBuilder.totals([PrintRow(id: 5, accountId: 10, accountName: "G", date: "2025-03-05",
-                                                          amountCents: 7, currency: "", counterparty: "X", incomeCents: 7)],
+                                                          amountCents: 7, currency: "", counterparty: "X", purpose: "",
+                                                          incomeCents: 7)],
                                                 currency: "EUR").incomeCents, 7)
     }
 
@@ -71,7 +76,7 @@ final class PrintReportTests: XCTestCase {
     /// what it adds to the income less the expenses.
     func testTotalsBlockNamesOtherCurrencies() {
         let usd = PrintRow(id: 4, accountId: 30, accountName: "Karte", date: "2025-03-04", amountCents: -900,
-                           currency: "USD", counterparty: "Shop", expenseCents: -900)
+                           currency: "USD", counterparty: "Shop", purpose: "", expenseCents: -900)
         var o = PrintOptions()
         o.groupByAccount = true
         let html = PrintReportBuilder.html(report(rows + [usd]), options: o)
@@ -82,7 +87,7 @@ final class PrintReportTests: XCTestCase {
         XCTAssertTrue(html.contains(line))
         // a currency that adds nothing is not named
         let back = PrintRow(id: 5, accountId: 30, accountName: "Karte", date: "2025-03-05", amountCents: 900,
-                            currency: "USD", counterparty: "Shop", incomeCents: 900)
+                            currency: "USD", counterparty: "Shop", purpose: "", incomeCents: 900)
         XCTAssertFalse(PrintReportBuilder.html(report([usd, back]), options: o).contains("Zusätzlich"))
     }
 
@@ -199,11 +204,13 @@ final class PrintReportTests: XCTestCase {
     func testLoadPrintSourceFollowsTheListFilter() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = .all
-        let source = try XCTUnwrap(await model.loadPrintSource())
+        let allReport = await model.loadPrintSource()
+        let source = try XCTUnwrap(allReport)
         XCTAssertEqual(source.rows.count, Int(model.page?.totalCount ?? 0))
         model.period = Period.previousMonth()
         let (from, to) = model.periodRange
-        let month = try XCTUnwrap(await model.loadPrintSource())
+        let monthReport = await model.loadPrintSource()
+        let month = try XCTUnwrap(monthReport)
         XCTAssertTrue(month.rows.allSatisfy { $0.date >= from! && $0.date <= to! })
     }
 
@@ -214,7 +221,8 @@ final class PrintReportTests: XCTestCase {
     func testLoadPrintSourceTotalsAreTheTiles() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = .all
-        let source = try XCTUnwrap(await model.loadPrintSource())
+        let report = await model.loadPrintSource()
+        let source = try XCTUnwrap(report)
         var filter = model.currentFilter
         filter.respectInTotal = false
         let page = try XCTUnwrap(model.vault).listTransactions(filter: filter)
