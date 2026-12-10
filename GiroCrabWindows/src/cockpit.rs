@@ -538,6 +538,11 @@ pub(crate) mod tests {
     fn cashflow_refunds_lower_the_spending() {
         let m = cashflow_from_rows(&rows_with_refunds(), 0, (2026, 11), 1);
         assert_eq!((m[0].income_cents, m[0].expense_cents), (0, 20));
+        // a month with only a refund: its spending goes below zero, like the tile (the chart
+        // draws no bar below zero)
+        let refund_only = [rows_with_refunds()[2].clone()];
+        let m = cashflow_from_rows(&refund_only, 0, (2026, 11), 1);
+        assert_eq!((m[0].income_cents, m[0].expense_cents), (0, -50));
     }
 
     #[test]

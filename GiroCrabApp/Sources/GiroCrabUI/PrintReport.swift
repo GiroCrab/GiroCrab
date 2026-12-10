@@ -207,12 +207,13 @@ enum PrintReportBuilder {
         return t
     }
 
-    /// The currencies of `rows` other than `primary` (#569), by code, with what they add to
-    /// the income less the expenses; a currency summing to zero is left out.
+    /// The currencies of `rows` other than `primary` (#569), by code, with the sum of their
+    /// amounts (like the „Summe“ line of the primary currency); a currency summing to zero is
+    /// left out.
     static func extraCurrencies(_ rows: [PrintRow], primary: String) -> [(currency: String, netCents: Int64)] {
         var nets: [String: Int64] = [:]
         for r in rows where Self.code(r) != primary {
-            nets[Self.code(r), default: 0] += r.incomeCents + r.expenseCents
+            nets[Self.code(r), default: 0] += r.amountCents
         }
         return nets.filter { $0.value != 0 }
             .map { (currency: $0.key, netCents: $0.value) }

@@ -288,13 +288,13 @@ QtObject {
         return h + "</tbody></table>"
     }
 
-    /// The currencies of `list` other than `primary` (#569), by code: [{ currency, net }] with
-    /// what each adds to the income less the expenses; a currency summing to zero is left out.
+    /// The currencies of `list` other than `primary` (#569), by code: [{ currency, net }] with the
+    /// sum of their amounts (like the „Summe“ line); a currency summing to zero is left out.
     function extraCurrencies(list, primary) {
         const nets = {}
         for (const r of list) {
             const c = r.currency || "EUR"
-            if (c !== (primary || "EUR")) nets[c] = (nets[c] || 0) + (r.income_cents || 0) + (r.expense_cents || 0)
+            if (c !== (primary || "EUR")) nets[c] = (nets[c] || 0) + r.amount_cents
         }
         return Object.keys(nets).filter(c => nets[c] !== 0).sort().map(c => ({ currency: c, net: nets[c] }))
     }

@@ -80,7 +80,6 @@ test("the totals block names every other currency in its own line (#569)", () =>
     const h = P.totalsBlock(P.totals(rows, "EUR"), "EUR", "Summe", rows);
     assert.match(h, /Zusätzlich: USD<\/td><td class="amount">-5 USD/);
     assert.doesNotMatch(h, /Zusätzlich: EUR/);
-    assert.match(h, /Zusätzlich: USD<\/td><td class="amount">-5 USD/);
     // before the "Summe" row; a currency adding nothing is not named
     assert.ok(h.indexOf("Zusätzlich: USD") < h.indexOf("Summe"));
     const even = [booking(1, -500, "USD"), booking(2, 500, "USD")].map(P.rowFromBooking);
