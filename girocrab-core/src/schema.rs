@@ -1507,7 +1507,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 63);
+        assert_eq!(SCHEMA_VERSION, 64);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

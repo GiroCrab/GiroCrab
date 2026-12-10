@@ -4293,3 +4293,196 @@ fn store_fetch_keeps_bank_reported_card_balance_matching_open_sum() {
     .unwrap();
     assert_eq!(stored(), (-5_000, yesterday_iso));
 }
+
+#[test]
+fn bank_balance_merge_clears_derived_flag_even_on_equal_balance_and_date() {
+    let dir = crate::test_support::TempDir::new("card-merge-provenance");
+    let local_path = dir.join("local.db");
+    let peer_path = dir.join("peer.db");
+    let key = vec![7u8; 32];
+    let local = Vault::open(local_path.to_string_lossy().to_string(), key.clone()).unwrap();
+    let peer = Vault::open(peer_path.to_string_lossy().to_string(), key.clone()).unwrap();
+
+    let today_iso = crate::dates::iso(crate::dates::today());
+    let local_conn = local
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "card-user".into(),
+        )
+        .unwrap();
+    let peer_conn = peer
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "card-user".into(),
+        )
+        .unwrap();
+
+    let mut card = RemoteAccount {
+        external_ref: "card-merge-1".into(),
+        name: "Visa".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: "411111******2222".into(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: String::new(),
+    };
+    let tx = |id: &str, cents: i64| RemoteTransaction {
+        account_ref: "card-merge-1".into(),
+        external_id: id.into(),
+        booking_date: today_iso.clone(),
+        value_date: today_iso.clone(),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: "Shop".into(),
+        counterparty_iban: String::new(),
+        purpose: "Einkauf".into(),
+        booking_text: "Kartenumsatz".into(),
+        ..Default::default()
+    };
+
+    // Local device derives -50 € dated today (unreported 0 balance).
+    store_fetch(
+        &local,
+        ConnectorKind::EnableBanking,
+        local_conn,
+        FetchResult {
+            accounts: vec![card.clone()],
+            transactions: vec![tx("m1", -5_000)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Peer device receives the SAME -50 € dated today as a bank-reported balance.
+    card.balance_cents = -5_000;
+    card.balance_date = today_iso.clone();
+    store_fetch(
+        &peer,
+        ConnectorKind::EnableBanking,
+        peer_conn,
+        FetchResult {
+            accounts: vec![card.clone()],
+            transactions: vec![tx("m1", -5_000)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Merge peer into local: equal balance & date must still clear `card_balance_derived`.
+    local
+        .merge_other_vault(peer_path.to_string_lossy().to_string(), key)
+        .unwrap();
+
+    // Subsequent unreported-0 sync with a new -20 € booking must keep the bank-reported -50 €.
+    card.balance_cents = 0;
+    card.balance_date = String::new();
+    store_fetch(
+        &local,
+        ConnectorKind::EnableBanking,
+        local_conn,
+        FetchResult {
+            accounts: vec![card],
+            transactions: vec![tx("m2", -2_000)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let bal: i64 = local
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT balance_cents FROM accounts WHERE external_ref = 'card-merge-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bal, -5_000);
+}
+
+#[test]
+fn running_balance_honors_dated_derived_zero_card_with_future_booking() {
+    let (v, _path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "card-user".into(),
+        )
+        .unwrap();
+    let today = crate::dates::today();
+    let today_iso = crate::dates::iso(today);
+    let tomorrow_iso = crate::dates::iso(today.tomorrow().unwrap());
+
+    let card = RemoteAccount {
+        external_ref: "card-zero-dated".into(),
+        name: "Visa".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: "411111******3333".into(),
+        currency: "EUR".into(),
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: String::new(),
+    };
+    let mk_tx = |id: &str, date: &str, cents: i64, purpose: &str| RemoteTransaction {
+        account_ref: "card-zero-dated".into(),
+        external_id: id.into(),
+        booking_date: date.into(),
+        value_date: date.into(),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        counterparty: "Shop".into(),
+        counterparty_iban: String::new(),
+        purpose: purpose.into(),
+        booking_text: "Kartenumsatz".into(),
+        ..Default::default()
+    };
+
+    // Today's -50 € settled by today's +50 € KARTENABRECHNUNG -> derived 0 € dated today.
+    // Tomorrow's -10 € posted purchase must be counted once via `booked_after`, not twice.
+    store_fetch(
+        &v,
+        ConnectorKind::EnableBanking,
+        conn,
+        FetchResult {
+            accounts: vec![card],
+            transactions: vec![
+                mk_tx("z1", &today_iso, -5_000, "Einkauf"),
+                mk_tx("z2", &today_iso, 5_000, "KARTENABRECHNUNG"),
+                mk_tx("z3", &tomorrow_iso, -1_000, "Einkauf morgen"),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE external_ref = 'card-zero-dated'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let page = v
+        .list_transactions(crate::models::BookingFilter {
+            account_ids: vec![id],
+            with_balances: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let day_bal = |d: &str| {
+        page.day_balances
+            .iter()
+            .find(|b| b.date == d)
+            .map(|b| b.balance_cents)
+    };
+    assert_eq!(day_bal(&today_iso), Some(0));
+    assert_eq!(day_bal(&tomorrow_iso), Some(-1_000));
+}

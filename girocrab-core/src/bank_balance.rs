@@ -61,7 +61,7 @@ pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> Core
             changed += conn.execute(
                 "UPDATE accounts SET balance_date = ?2, balance_cents = ?3, available_credit_cents = NULL,
                         card_balance_derived = 0
-                 WHERE id = ?1 AND (balance_date <> ?2 OR balance_cents <> ?3)",
+                 WHERE id = ?1 AND (balance_date <> ?2 OR balance_cents <> ?3 OR card_balance_derived <> 0)",
                 params![id, date, cents],
             )? as u32;
         }
