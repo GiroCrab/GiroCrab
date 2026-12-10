@@ -585,7 +585,7 @@ impl Vault {
 }
 
 impl Vault {
-    pub(super) fn list_accounts_locked(
+    pub(crate) fn list_accounts_locked(
         db: &rusqlite::Connection,
     ) -> Result<Vec<Account>, CoreError> {
         // Sachwerte (#87): a stored value from an earlier day is recomputed first
