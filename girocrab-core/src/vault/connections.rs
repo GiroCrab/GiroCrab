@@ -142,7 +142,7 @@ pub(crate) fn deduplicate(conn: &Connection) -> CoreResult<u32> {
 /// Moves the user data of the duplicate account `dup` onto `keep` (same
 /// connection + external_ref) before `dup` is deleted: bookings that exist in
 /// both keep `keep`'s values and only gain what is missing there (category,
-/// note, checked, salary flag, splits, loan link, documents).
+/// note, checked, salary flag, splits, loan link, documents, tags).
 fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
     // bookings present in both accounts (same bank id)
     #[allow(clippy::type_complexity)]
@@ -238,6 +238,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // Unlike those they are merged between devices: the move is stamped,
         // or another device would bring the old booking back.
         crate::document_links::hand_over(conn, o, k)?;
+        // the duplicate's tags go to the kept booking too, stamped for sync (#2559)
+        crate::tags::hand_over_tags(conn, o, k)?;
         // the kept booking may now hold a category or loan link next to parts (#1662)
         crate::planning::enforce_split_rules_for(conn, k)?;
     }
@@ -1798,6 +1800,98 @@ mod tests {
             )
             .unwrap();
         assert_eq!((parts, category), (2, None));
+    }
+
+    /// A duplicate login: a booking present in both accounts keeps its own tags and
+    /// gains the duplicate's (that copy goes with its account), stamped for sync; a
+    /// booking only in the duplicate's account keeps its tags.
+    #[test]
+    fn dedup_hands_the_tags_of_the_twin_booking_over() {
+        let dir = crate::test_support::TempDir::new("dedup-tags");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let (kept_account, kept, twin, only_twin) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut accounts = Vec::new();
+            for _ in 0..2 {
+                db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+                let c = db.last_insert_rowid();
+                db.execute("INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', 'Giro')", params![c, g]).unwrap();
+                accounts.push(db.last_insert_rowid());
+            }
+            let booking = |acc: i64, ext: &str| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents) VALUES (?1, ?2, '2026-11-01', -100)",
+                    params![acc, ext],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            (
+                accounts[0],
+                booking(accounts[0], "x1"),
+                booking(accounts[1], "x1"),
+                booking(accounts[1], "x2"),
+            )
+        };
+        let tag = |name: &str| v.create_tag(name.into(), String::new()).unwrap().id;
+        let (urlaub, steuer, sohn) = (tag("Urlaub"), tag("Steuer"), tag("Sohn"));
+        v.set_booking_tags(kept, vec![urlaub]).unwrap();
+        v.set_booking_tags(twin, vec![steuer, urlaub]).unwrap();
+        v.set_booking_tags(only_twin, vec![sohn]).unwrap();
+        // the stamps of edits that synced earlier
+        v.db()
+            .unwrap()
+            .execute("UPDATE transactions SET tags_ms = 1", [])
+            .unwrap();
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let names = |id: i64| {
+            let mut names: Vec<String> = v
+                .list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .into_iter()
+                .find(|b| b.id == id)
+                .unwrap()
+                .tags
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(kept), ["Steuer", "Urlaub"]);
+        let stamp: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT tags_ms FROM transactions WHERE id = ?1",
+                [kept],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            stamp > 1,
+            "the merged tag set is not stamped: tags_ms = {stamp}"
+        );
+        // a booking only in the duplicate's account moves over whole
+        let account: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT account_id FROM transactions WHERE id = ?1",
+                [only_twin],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(account, kept_account);
+        assert_eq!(names(only_twin), ["Sohn"]);
     }
 
     #[test]
