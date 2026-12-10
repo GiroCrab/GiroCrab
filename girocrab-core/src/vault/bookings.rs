@@ -1528,7 +1528,9 @@ impl Vault {
     /// The KPI share ([`BookingKpiShare`]) of each of these bookings, with the rules of the
     /// list's sums (`list_page`: flow by role, each split part with its own, linked refunds
     /// netted when the user chose so). Every currency is kept apart (#569), whatever the
-    /// number of accounts. An id whose booking is gone is left out; empty ids read nothing.
+    /// number of accounts. Accounts switched off for the totals (`include_in_total`) count here,
+    /// like the list over one such account, and are not left out like the tiles over all accounts.
+    /// An id whose booking is gone is left out; empty ids read nothing.
     /// Apps use it for totals of bookings they hold (a selection, a printout).
     pub fn booking_kpi_shares(&self, ids: Vec<i64>) -> Result<Vec<BookingKpiShare>, CoreError> {
         if ids.is_empty() {

@@ -239,6 +239,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-subscription-keys.mjs
       - name: Test creating subscriptions in the Linux app (#1787)
         run: node --test GiroCrabLinux/scripts/test-subscription-add.mjs
+      - name: Test the print sheet totals of the Linux app (#931)
+        run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

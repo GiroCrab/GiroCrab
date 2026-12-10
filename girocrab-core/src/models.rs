@@ -1193,8 +1193,9 @@ pub struct CurrencyFlow {
 /// What one booking adds to the income and expense KPI tiles (`BookingPage::income_cents`,
 /// `BookingPage::expense_cents`), by the core's classification (ADR 0003): the role of its
 /// category, the flow of each split part and the netting of linked refunds. `expense_cents`
-/// is zero or negative, like the page sum. Apps add these per currency and never split a
-/// booking by the sign of its amount (#569).
+/// is negative for spending and positive for a refund (the page sum counts spending as a
+/// negative figure). Apps add these per currency and never split a booking by the sign of its
+/// amount (#569).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BookingKpiShare {

@@ -166,10 +166,10 @@ final class NewBookingsTests: XCTestCase {
         XCTAssertEqual(model.visibleBookings.map(\.id), cardOrder)
     }
 
-    func testPrintoutDoesNotNameAPeriod() throws {
+    func testPrintoutDoesNotNameAPeriod() async throws {
         model.period = Period.menu()[2][0]
         model.sidebarSelection = .newBookings
-        let report = try XCTUnwrap(model.printSource())
+        let report = try XCTUnwrap(await model.loadPrintSource())
         XCTAssertEqual(report.periodLabel, Period.all.title)
         XCTAssertFalse(model.showsAccountMarkers)
     }

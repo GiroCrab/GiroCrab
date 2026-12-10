@@ -67,6 +67,25 @@ final class PrintReportTests: XCTestCase {
                                                 currency: "EUR").incomeCents, 7)
     }
 
+    /// #569: the totals block names every other currency in its own „Zusätzlich“ line, with
+    /// what it adds to the income less the expenses.
+    func testTotalsBlockNamesOtherCurrencies() {
+        let usd = PrintRow(id: 4, accountId: 30, accountName: "Karte", date: "2025-03-04", amountCents: -900,
+                           currency: "USD", counterparty: "Shop", expenseCents: -900)
+        var o = PrintOptions()
+        o.groupByAccount = true
+        let html = PrintReportBuilder.html(report(rows + [usd]), options: o)
+        // in the block for all (each account's block holds one currency only)
+        XCTAssertEqual(html.components(separatedBy: "Zusätzlich: USD").count, 2)
+        // the line is part of the totals block, before its "Summe" row
+        let line = "Zusätzlich: USD</td><td class=\"amount\">\(Money.format(-900, currency: "USD"))</td></tr>"
+        XCTAssertTrue(html.contains(line))
+        // a currency that adds nothing is not named
+        let back = PrintRow(id: 5, accountId: 30, accountName: "Karte", date: "2025-03-05", amountCents: 900,
+                            currency: "USD", counterparty: "Shop", incomeCents: 900)
+        XCTAssertFalse(PrintReportBuilder.html(report([usd, back]), options: o).contains("Zusätzlich"))
+    }
+
     func testHTMLEscapesAndHonoursOptions() {
         var o = PrintOptions()
         o.showCategory = false
@@ -177,36 +196,31 @@ final class PrintReportTests: XCTestCase {
         XCTAssertTrue(html.contains("Keine Buchungen ausgewählt."))
     }
 
-    func testPrintSourceFollowsTheListFilter() throws {
+    func testLoadPrintSourceFollowsTheListFilter() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = .all
-        let source = try XCTUnwrap(model.printSource())
+        let source = try XCTUnwrap(await model.loadPrintSource())
         XCTAssertEqual(source.rows.count, Int(model.page?.totalCount ?? 0))
         model.period = Period.previousMonth()
         let (from, to) = model.periodRange
-        let month = try XCTUnwrap(model.printSource())
+        let month = try XCTUnwrap(await model.loadPrintSource())
         XCTAssertTrue(month.rows.allSatisfy { $0.date >= from! && $0.date <= to! })
     }
 
-    /// ADR 0003: the printout's income and expenses are the KPI tiles' sums of the list (the
-    /// core's classification), not a sum split by the sign of the amounts.
-    func testPrintSourceTotalsAreTheTiles() throws {
+    /// ADR 0003: the printout's income and expenses are the KPI tiles' sums (the core's
+    /// classification), not a sum split by the sign of the amounts. The shares come from
+    /// `booking_kpi_shares`, which sums over all accounts; the list's tiles leave out the
+    /// accounts switched off for the totals. So the tiles are read over the same accounts.
+    func testLoadPrintSourceTotalsAreTheTiles() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = .all
-        let source = try XCTUnwrap(model.printSource())
-        let page = try XCTUnwrap(model.page)
+        let source = try XCTUnwrap(await model.loadPrintSource())
+        var filter = model.currentFilter
+        filter.respectInTotal = false
+        let page = try XCTUnwrap(model.vault).listTransactions(filter: filter)
         let totals = PrintReportBuilder.totals(source.rows, currency: "EUR")
         XCTAssertEqual(totals.incomeCents, page.incomeCents)
         XCTAssertEqual(totals.expenseCents, page.expenseCents)
-    }
-
-    /// The print sheet loads the same report off the main thread, rows and shares from one vault.
-    func testLoadPrintSourceMatchesPrintSource() async throws {
-        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        model.period = .all
-        let source = try XCTUnwrap(model.printSource())
-        let loaded = try XCTUnwrap(await model.loadPrintSource())
-        XCTAssertEqual(loaded.rows, source.rows)
     }
 
     func testOptionsRoundTrip() throws {

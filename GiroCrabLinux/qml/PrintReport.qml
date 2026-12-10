@@ -188,10 +188,10 @@ QtObject {
             const balances = options.show_daily_balance ? (report.daily_balances[g.account === null ? 0 : g.account] || {}) : null
             h += table(g.rows, options, showAccountColumn, balances, showAccountColumn)
             if (options.show_totals && !options.statement_style && options.group_by_account && groups.length > 1)
-                h += totalsBlock(totals(g.rows, g.rows[0].currency), g.rows[0].currency, qsTr("Summe Konto"))
+                h += totalsBlock(totals(g.rows, g.rows[0].currency), g.rows[0].currency, qsTr("Summe Konto"), g.rows)
             h += "</section>"
         }
-        if (options.show_totals && !options.statement_style && printed.length) h += totalsBlock(totals(printed, currency), currency, qsTr("Summe"))
+        if (options.show_totals && !options.statement_style && printed.length) h += totalsBlock(totals(printed, currency), currency, qsTr("Summe"), printed)
         h += "</div>"
         const footer = options.statement_style ? createdLine(report.generated_at, true) : report.title + " · " + report.period_label
         const footerMid = options.statement_style ? report.title + " · " + report.period_label : ""
@@ -288,10 +288,26 @@ QtObject {
         return h + "</tbody></table>"
     }
 
-    function totalsBlock(t, currency, label) {
+    /// The currencies of `list` other than `primary` (#569), by code: [{ currency, net }] with
+    /// what each adds to the income less the expenses; a currency summing to zero is left out.
+    function extraCurrencies(list, primary) {
+        const nets = {}
+        for (const r of list) {
+            const c = r.currency || "EUR"
+            if (c !== (primary || "EUR")) nets[c] = (nets[c] || 0) + (r.income_cents || 0) + (r.expense_cents || 0)
+        }
+        return Object.keys(nets).filter(c => nets[c] !== 0).sort().map(c => ({ currency: c, net: nets[c] }))
+    }
+
+    /// `rows`: the bookings the totals sum, for their other currencies (PrintReport.swift).
+    function totalsBlock(t, currency, label, rows) {
+        let extra = ""
+        for (const c of PrintReport.extraCurrencies(rows, currency))
+            extra += "<tr><td>" + esc(qsTr("Zusätzlich: %1").arg(c.currency)) + "</td><td class=\"amount\">" + esc(Fmt.money(c.net, c.currency)) + "</td></tr>\n"
         return "\n<table class=\"totals\"><tbody>\n"
             + "<tr><td>" + esc(qsTr("Einnahmen")) + "</td><td class=\"amount\">" + esc(Fmt.money(t.income, currency)) + "</td></tr>\n"
             + "<tr><td>" + esc(qsTr("Ausgaben")) + "</td><td class=\"amount\">" + esc(Fmt.money(t.expense, currency)) + "</td></tr>\n"
+            + extra
             + "<tr class=\"net\"><td>" + esc(label) + "</td><td class=\"amount\">" + esc(Fmt.money(t.net, currency)) + "</td></tr>\n"
             + "</tbody></table>"
     }

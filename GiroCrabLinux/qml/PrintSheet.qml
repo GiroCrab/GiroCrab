@@ -44,6 +44,9 @@ Sheet {
     // in the currency of the first selected row only (#569)
     readonly property string selectionCurrency: selectedRows.length ? (selectedRows[0].currency || "EUR") : "EUR"
     readonly property var selectionTotals: PrintReport.totals(selectedRows, selectionCurrency)
+    /// #569: what the selected rows add in the other currencies, one " · "-joined line
+    readonly property string selectionExtra: PrintReport.extraCurrencies(selectedRows, selectionCurrency)
+                                   .map(c => Fmt.money(c.net, c.currency)).join(" · ")
 
     /// Only the answer to the latest opening counts. printSource may answer synchronously
     /// (locked vault, before the sheet is visible) or after a later opening started.
@@ -174,6 +177,8 @@ Sheet {
                         Text { text: qsTr("%1 von %2 ausgewählt").arg(sheet.selectedRows.length).arg(sheet.visibleRows.length)
                                font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text }
                         Text { text: qsTr("Einnahmen %1 · Ausgaben %2").arg(Fmt.money(sheet.selectionTotals.income, sheet.selectionCurrency)).arg(Fmt.money(sheet.selectionTotals.expense, sheet.selectionCurrency))
+                               font.pixelSize: Theme.caption; color: Theme.secondary; font.features: { "tnum": 1 }; Sensitive { amounts: true } }
+                        Text { visible: sheet.selectionExtra !== ""; text: qsTr("Zusätzlich: %1").arg(sheet.selectionExtra)
                                font.pixelSize: Theme.caption; color: Theme.secondary; font.features: { "tnum": 1 }; Sensitive { amounts: true } }
                         // Linux addition: a long selection says how much paper it is
                         Text { readonly property int pages: PrintReport.pageEstimate(sheet.selectedRows.length)

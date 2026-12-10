@@ -42,7 +42,8 @@ pub struct Row {
     pub purpose: String,
     pub amount_cents: i64,
     pub currency: String,
-    /// Income / expense tile share by the core's classification (ADR 0003); expense ≤ 0.
+    /// Income / expense tile share by the core's classification (ADR 0003); expense negative
+    /// for spending, positive for a refund.
     pub kpi_income_cents: i64,
     pub kpi_expense_cents: i64,
 }

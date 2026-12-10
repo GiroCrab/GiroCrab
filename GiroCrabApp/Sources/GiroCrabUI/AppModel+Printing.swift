@@ -78,22 +78,10 @@ extension AppModel {
     /// Accounts of the sidebar selection (empty = all) – which accounts the export sheet ticks.
     var exportScopeAccountIDs: [Int64] { selectionAccountIDs }
 
-    /// Everything the list shows (account, period, search, scope, status) without the list limit.
-    func printSource() -> PrintReport? {
-        guard let vault else { return nil }
-        do {
-            let (rows, kpi) = try Self.printRows(vault, filter: currentFilter)
-            return exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil,
-                                kpi: kpi)
-        } catch {
-            showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
-            return nil
-        }
-    }
-
-    /// The same off the main thread (the list pass enriches every row); rows and their KPI
-    /// shares come from one vault. `nil` when the vault was locked or swapped meanwhile or on
-    /// an error, which is shown like in `printSource()`.
+    /// Everything the list shows (account, period, search, scope, status) without the list
+    /// limit, off the main thread (the list pass enriches every row); rows and their KPI shares
+    /// come from one vault. `nil` when the vault was locked or swapped meanwhile or on an
+    /// error, which is shown.
     func loadPrintSource() async -> PrintReport? {
         do {
             let filter = currentFilter

@@ -18,6 +18,8 @@ struct PrintSheet: View {
     @State private var options = PrintOptions.load()
     @State private var report: PrintReport?
     @State private var selected: Set<Int64> = []
+    /// The bookings are on their way (`loadPrintSource` reads them off the main thread).
+    @State private var loading = true
     #if os(macOS)
     /// Paper of the page setup, shown in the dialog and refreshed after „Papierformat …“.
     @State private var paper = HTMLPrinter.currentPaper
@@ -54,6 +56,7 @@ struct PrintSheet: View {
         .task {
             report = await model.loadPrintSource()
             selected = Set(report?.rows.map(\.id) ?? [])
+            loading = false
         }
         .onChange(of: options) { _, o in o.save() }
     }
@@ -70,6 +73,7 @@ struct PrintSheet: View {
         Form {
             optionSections
             Section {
+                if loading { ProgressView() }
                 selectionHeader
                 ForEach(visibleRows) { row($0) }
             } header: {
@@ -136,7 +140,9 @@ struct PrintSheet: View {
             selectionHeader
                 .padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
-            if visibleRows.isEmpty {
+            if loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if visibleRows.isEmpty {
                 ContentUnavailableView("Keine Buchungen", systemImage: "doc.text",
                                        description: Text("Im gewählten Zeitraum und Filter gibt es nichts zu drucken."))
             } else {
@@ -157,6 +163,14 @@ struct PrintSheet: View {
                 Text("Einnahmen \(Money.format(totals.incomeCents, currency: currency)) · Ausgaben \(Money.format(totals.expenseCents, currency: currency))")
                     .appFont(.caption).foregroundStyle(.secondary).monospacedDigit()
                     .sensitive(.amounts)
+                // #569: what the selected rows add in the other currencies
+                let extra = PrintReportBuilder.extraCurrencies(selectedRows, primary: currency)
+                    .map { Money.format($0.netCents, currency: $0.currency) }.joined(separator: " · ")
+                if !extra.isEmpty {
+                    Text("Zusätzlich: \(extra)")
+                        .appFont(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .sensitive(.amounts)
+                }
             }
             Spacer()
             Button("Alle auswählen") { selected.formUnion(visibleRows.map(\.id)) }

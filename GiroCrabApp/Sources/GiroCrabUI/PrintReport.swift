@@ -115,7 +115,7 @@ struct PrintRow: Identifiable, Equatable {
     let tagNames: [String]
     /// What the booking adds to the income / expense tiles, by the core's classification
     /// (ADR 0003: the role of the category decides, never the sign of `amountCents`);
-    /// `expenseCents` is zero or negative.
+    /// `expenseCents` is negative for spending and positive for a refund.
     let incomeCents: Int64
     let expenseCents: Int64
 
@@ -205,6 +205,18 @@ enum PrintReportBuilder {
             t.netCents += r.amountCents
         }
         return t
+    }
+
+    /// The currencies of `rows` other than `primary` (#569), by code, with what they add to
+    /// the income less the expenses; a currency summing to zero is left out.
+    static func extraCurrencies(_ rows: [PrintRow], primary: String) -> [(currency: String, netCents: Int64)] {
+        var nets: [String: Int64] = [:]
+        for r in rows where Self.code(r) != primary {
+            nets[Self.code(r), default: 0] += r.incomeCents + r.expenseCents
+        }
+        return nets.filter { $0.value != 0 }
+            .map { (currency: $0.key, netCents: $0.value) }
+            .sorted { $0.currency < $1.currency }
     }
 
     /// "Letzter Monat · Nur Ausgaben · 25 Buchungen": a filtered printout says what it leaves out.
@@ -374,12 +386,13 @@ enum PrintReportBuilder {
             if options.showTotals && !options.statementStyle && options.groupByAccount && groups.count > 1 {
                 let groupCurrency = g.rows.first.map(Self.code) ?? currency
                 h += totalsBlock(totals(g.rows, currency: groupCurrency), currency: groupCurrency,
-                                 label: String(localized: "Summe Konto"))
+                                 label: String(localized: "Summe Konto"), rows: g.rows)
             }
             h += "</section>"
         }
         if options.showTotals && !options.statementStyle && !printed.isEmpty {
-            h += totalsBlock(totals(printed, currency: currency), currency: currency, label: String(localized: "Summe"))
+            h += totalsBlock(totals(printed, currency: currency), currency: currency,
+                             label: String(localized: "Summe"), rows: printed)
         }
         h += "</div>"
         h += "<script>\(paginator(report: report, options: options, paper: paper))</script>"
@@ -569,12 +582,16 @@ enum PrintReportBuilder {
         return h
     }
 
-    private static func totalsBlock(_ t: Totals, currency: String, label: String) -> String {
-        """
+    private static func totalsBlock(_ t: Totals, currency: String, label: String, rows: [PrintRow]) -> String {
+        var extra = ""
+        for c in extraCurrencies(rows, primary: currency) {
+            extra += "<tr><td>\(esc(String(localized: "Zusätzlich: \(c.currency)")))</td><td class=\"amount\">\(esc(Money.format(c.netCents, currency: c.currency)))</td></tr>\n"
+        }
+        return """
         <table class="totals"><tbody>
         <tr><td>\(esc(String(localized: "Einnahmen")))</td><td class="amount">\(esc(Money.format(t.incomeCents, currency: currency)))</td></tr>
         <tr><td>\(esc(String(localized: "Ausgaben")))</td><td class="amount">\(esc(Money.format(t.expenseCents, currency: currency)))</td></tr>
-        <tr class="net"><td>\(esc(label))</td><td class="amount">\(esc(Money.format(t.netCents, currency: currency)))</td></tr>
+        \(extra)<tr class="net"><td>\(esc(label))</td><td class="amount">\(esc(Money.format(t.netCents, currency: currency)))</td></tr>
         </tbody></table>
         """
     }

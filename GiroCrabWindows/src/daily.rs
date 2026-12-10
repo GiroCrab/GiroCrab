@@ -145,8 +145,8 @@ pub struct Row {
     /// Attached documents (paperclip).
     pub documents: u32,
     /// What the booking adds to the income / expense tiles, by the core's classification
-    /// (ADR 0003: the role of the category decides, never the sign of the amount); expense is
-    /// zero or negative. Zero until `attach_kpi` read it.
+    /// (ADR 0003: the role of the category decides, never the sign of the amount); negative
+    /// for spending, positive for a refund. Zero until `attach_kpi` read it.
     pub kpi_income_cents: i64,
     pub kpi_expense_cents: i64,
 }

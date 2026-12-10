@@ -236,9 +236,8 @@ pub fn cashflow_from_rows(
             expense_cents: 0,
         })
         .collect();
-    // Spending per period and category, signed, by the core's classification (ADR 0003):
-    // a refund lowers its category's spending.
-    let mut spending: Vec<(String, String, i64)> = Vec::new();
+    // Spending per period, signed, by the core's classification (ADR 0003) like the tiles:
+    // a refund lowers the spending of its period, below zero if nothing stands against it.
     for r in rows {
         let Some((y, m, _)) = parse_iso(&r.booking_date) else {
             continue;
@@ -246,25 +245,7 @@ pub fn cashflow_from_rows(
         let k = key(y, m);
         if let Some(p) = out.iter_mut().find(|p| p.key == k) {
             p.income_cents += r.kpi_income_cents;
-        }
-        if r.kpi_expense_cents != 0 {
-            let name = if r.category_name.is_empty() {
-                "Ohne Kategorie"
-            } else {
-                &r.category_name
-            };
-            match spending.iter_mut().find(|s| s.0 == k && s.1 == name) {
-                Some(s) => s.2 -= r.kpi_expense_cents,
-                None => spending.push((k, name.to_string(), -r.kpi_expense_cents)),
-            }
-        }
-    }
-    // a category whose refunds exceed its purchases is no spending of the period
-    for (k, _, cents) in spending {
-        if cents > 0
-            && let Some(p) = out.iter_mut().find(|p| p.key == k)
-        {
-            p.expense_cents += cents;
+            p.expense_cents -= r.kpi_expense_cents;
         }
     }
     out
@@ -535,7 +516,7 @@ pub(crate) mod tests {
 
     /// Rows of a month: a purchase of 100 in "Essen" with a refund of 30, and "Reisen" with
     /// only a refund of 50. ADR 0003: a refund (positive amount, expense share) lowers the
-    /// spending of its category; what it exceeds is no spending, never a negative figure.
+    /// spending; `top_spending` leaves out a category it exceeds, the cashflow sums signed.
     fn rows_with_refunds() -> [Row; 3] {
         [
             row("2026-11-02", -100, "Essen"),
@@ -552,10 +533,11 @@ pub(crate) mod tests {
         ]
     }
 
+    /// ADR 0003: a refund lowers the spending of its period, like the expense tile (100 − 30 − 50).
     #[test]
     fn cashflow_refunds_lower_the_spending() {
         let m = cashflow_from_rows(&rows_with_refunds(), 0, (2026, 11), 1);
-        assert_eq!((m[0].income_cents, m[0].expense_cents), (0, 70));
+        assert_eq!((m[0].income_cents, m[0].expense_cents), (0, 20));
     }
 
     #[test]
