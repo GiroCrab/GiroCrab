@@ -3849,7 +3849,65 @@ async fn a_deka_depot_whose_upd_leaves_out_hkwpd_is_not_asked_for_its_holdings()
         r.hints
     );
     assert_eq!(r.accounts[0].kind, AccountKind::Brokerage);
-    // the HKSAL figure still does not stand in for the depot's value (#1743)
+}
+
+/// A Sparkasse's Deka depot: Kontoart 60, no IBAN, HKSAL but no HKWPD in its HIUPD (#2778).
+fn deka_depot(url: &str, allowed: &[&str]) -> FinTsConnector {
+    let mut c = depot_connector(url, true);
+    c.st.versions.insert("HKSAL".into(), vec![8]);
+    let mut deka = upd_acc("1234567890", "", "", "Deka-Depot", allowed);
+    deka.kind_code = 60;
+    c.upd = vec![deka];
+    c
+}
+
+#[tokio::test]
+async fn a_fonds_depot_without_hkwpd_takes_its_balance_as_its_value() {
+    // #2832: the Sparkasse's online banking shows a Deka depot's balance as its value
+    let (url, _) = mock_bank(vec![SAL_A]);
+    let r = deka_depot(&url, &["DKFDA", "HKSAL", "HKTAN"])
+        .fetch(&test_ctx())
+        .await
+        .unwrap();
+    assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+    // no positions: the hint stays
+    assert!(
+        r.hints
+            .iter()
+            .any(|h| h.contains("von der Bank nicht angeboten")),
+        "{:?}",
+        r.hints
+    );
+}
+
+#[tokio::test]
+async fn a_fonds_depot_takes_its_balance_also_when_asked_after_the_bookings() {
+    // #1828: the bank wanted a TAN for HKSAL before, so it is asked last (#2832)
+    let (url, seen) = mock_bank(vec![SAL_TAN_DEMANDED, SAL_A]);
+    let mut c = deka_depot(&url, &["HKSAL"]);
+    c.st.sca_seen.insert("HKSAL".into());
+    let (ctx, asked) = tan_prompt(crate::connectors::PromptAnswer::Code(SecretString::new(
+        "123456".into(),
+    )));
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert_eq!(asked.await.unwrap().len(), 1);
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKSAL"]);
+    assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+}
+
+#[tokio::test]
+async fn a_fonds_depot_without_hkwpd_does_not_take_the_closing_balance_of_its_bookings() {
+    // only its own HKSAL balance is a Fonds-Depot's value (#2832), not the bookings' (#1743)
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
+        :61:2501020102DR23,45NDDTNONREF\r\n:86:105?00FOLGELASTSCHRIFT?20Einkauf REWE?32REWE Markt GmbH\r\n\
+        :62F:C250103EUR3476,55\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let mut c = deka_depot(&url, &["HKKAZ"]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    let r = c.fetch(&test_ctx()).await.unwrap();
     assert_eq!(r.balances_unknown.len(), 1, "{:?}", r.balances_unknown);
 }
 
