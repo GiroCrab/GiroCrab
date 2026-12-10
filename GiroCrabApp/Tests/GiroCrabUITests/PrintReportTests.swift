@@ -75,7 +75,8 @@ final class PrintReportTests: XCTestCase {
     /// #569: the totals block names every other currency in its own „Zusätzlich“ line, with
     /// what it adds to the income less the expenses.
     func testTotalsBlockNamesOtherCurrencies() {
-        let usd = PrintRow(id: 4, accountId: 30, accountName: "Karte", date: "2025-03-04", amountCents: -900,
+        // The newest booking sets the primary currency. Keep the EUR rows ahead of this one.
+        let usd = PrintRow(id: 4, accountId: 30, accountName: "Karte", date: "2025-03-01", amountCents: -900,
                            currency: "USD", counterparty: "Shop", purpose: "", expenseCents: -900)
         var o = PrintOptions()
         o.groupByAccount = true
