@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Transforms behind scripts/sync-docs-and-website.sh (pure file edits, no git/network).
 
-  sync_docs.py readme  <repo-root> --version vX.Y.Z   # README.md + docs/assets/download-macos.svg
+  sync_docs.py readme  <repo-root> --version vX.Y.Z   # README.md, docs/connectors.md, docs/assets/download-macos.svg
   sync_docs.py site    <repo-root> <site-dir> --version vX.Y.Z
   sync_docs.py notes   <repo-root>                   # only the notices in docs/*-connector.md
 
 Only machine-derivable facts are rewritten; all prose stays untouched:
   * version strings (download button alt text / SVG, "Version vX", "Aktuelle Version", meta description)
   * the block between `<!-- sync:connectors:start -->` and `<!-- sync:connectors:end -->`
-    (README DE/EN, website FAQ): the bank & capability matrix derived from `BANK_MATRIX` in
-    girocrab-core/src/connectors/catalog.rs (interface, capabilities, test status) plus the
-    institute count of girocrab-core/data/fints_directory.tsv.
+    in README.md (DE/EN): a short overview of the banks per interface with a link to docs/connectors.md;
+    the block between `<!-- sync:connector-details:start -->` / `:end -->` in docs/connectors.md: the full
+    bank & capability matrix derived from `BANK_MATRIX` in girocrab-core/src/connectors/catalog.rs
+    (interface, capabilities, test status) plus the institute count of girocrab-core/data/fints_directory.tsv
   * the notice between `<!-- sync:connector-note:start -->` and `<!-- sync:connector-note:end -->`
     at the top of each docs/<key>-connector.md in CONNECTOR_DOCS (from the matrix fields `official`
     and `capabilities`: the notice, then a line with the capabilities of the row, plus those of
@@ -31,7 +32,16 @@ START, END = "<!-- sync:connectors:start -->", "<!-- sync:connectors:end -->"
 # The website uses its own markers (the filter input sits above them, outside the generated part).
 SITE_START, SITE_END = "<!-- BEGIN GENERATED BANKS TABLE -->", "<!-- END GENERATED BANKS TABLE -->"
 NEWS_START, NEWS_END = "<!-- sync:news:start -->", "<!-- sync:news:end -->"
+DETAILS_START, DETAILS_END = "<!-- sync:connector-details:start -->", "<!-- sync:connector-details:end -->"
+DETAILS_PATH = "docs/connectors.md"
+# Everything in docs/connectors.md outside the generated block.
+DETAILS_STATIC = (
+    "# Unterstützte Banken & Schnittstellen / Supported Banks & Interfaces\n\n"
+    "Aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.py`), bitte nicht von Hand ändern – "
+    "generated from the connector catalog, please do not edit by hand.\n\n"
+)
 REPO_URL = "https://github.com/GiroCrab/GiroCrab"
+
 
 CAPS = ["Transactions", "Balances", "Securities", "SecurityTransactions", "Transfers", "StandingOrders", "Documents"]
 INTERFACES = {
@@ -68,6 +78,8 @@ TEXT = {
         "more": ("Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und "
                  "FinTS-URL anbinden ({n} Institute im FinTS-Verzeichnis); europäische "
                  "PSD2-Banken über Enable Banking mit einer eigenen, kostenlosen Anwendung."),
+        "title": "🇩🇪 Deutsch",
+        "details": "Alle Funktionen und der Teststatus je Bank: [docs/connectors.md](docs/connectors.md).",
     },
     "en": {
         "heading": ["Bank", "Interface", "Transactions", "Balances", "Securities", "Securities activity", "Transfers",
@@ -83,6 +95,8 @@ TEXT = {
         "more": ("Further German banks with FinTS 3.0 (PIN/TAN) can be connected via bank code "
                  "and FinTS URL ({n} institutions in the FinTS directory); European PSD2 banks "
                  "via Enable Banking with your own free application."),
+        "title": "🇬🇧 English",
+        "details": "All features and the test status of every bank: [docs/connectors.md](docs/connectors.md).",
     },
 }
 
@@ -145,6 +159,11 @@ EXTRA_CAPABILITY_ROWS = {
     "consorsbank": ("Consorsbank (Online-Archiv, inoffiziell)",),
 }
 
+# BANK_MATRIX row name -> docs/<key>-connector.md that documents it.
+DOC_BY_ROW = {row: f"{key}-connector.md" for key, rows in CONNECTOR_DOCS.items()
+              for row in (rows[0], *EXTRA_CAPABILITY_ROWS.get(key, ()))}
+
+
 
 def doc_capabilities(key, by_name):
     """Capabilities shown on docs/<key>-connector.md: its row's, plus those of EXTRA_CAPABILITY_ROWS."""
@@ -188,31 +207,46 @@ def fints_count(tsv_text):
     return sum(1 for l in tsv_text.splitlines() if l.strip() and not l.startswith("#"))
 
 
-def _cells(lang, e, fmt):
-    esc = html.escape if fmt == "html" else (lambda s: s)
-    t = TEXT[lang]
+def _bank_name(lang, e, fmt, doc_base):
+    """Displayed bank name, linked to its connector page when it has one; `doc_base` is the path prefix."""
     name = NAMES[lang].get(e["name"], e["name"])
+    key = DOC_BY_ROW.get(e["name"])
+    if key and fmt == "html":
+        return f'<a href="{REPO_URL}/blob/main/docs/{key}">{html.escape(name)}</a>'
+    return f"[{name}]({doc_base}{key})" if key else name
+
+
+def _cells(lang, e, fmt, doc_base="docs/"):
+    t = TEXT[lang]
     status = t["status"][e["status"]]
     for i in e["issues"]:
         link = f"{REPO_URL}/issues/{i}"
         status += f' <a href="{link}">#{i}</a>' if fmt == "html" else f" [#{i}]({link})"
     caps = ["✓" if c in e["capabilities"] else "–" for c in CAPS]
-    return [esc(name), esc(INTERFACES[e["interface"]])] + caps + [status]
+    esc = html.escape if fmt == "html" else (lambda s: s)
+    return [_bank_name(lang, e, fmt, doc_base), esc(INTERFACES[e["interface"]])] + caps + [status]
+
+
+def _sorted(lang, matrix):
+    """Keep the catalog's interface groups, alphabetize their displayed names."""
+    groups = {interface: i for i, interface in enumerate(dict.fromkeys(e["interface"] for e in matrix))}
+    return sorted(matrix, key=lambda e: (
+        groups[e["interface"]], NAMES[lang].get(e["name"], e["name"]).casefold()))
+
+
+def _count(n_fints, lang):
+    return f"{n_fints:,}" if lang == "en" else f"{n_fints:,}".replace(",", ".")
 
 
 def matrix_text(lang, matrix, n_fints, fmt="md"):
-    """Matrix + note for one marker block. fmt: 'md' (README) or 'html' (website, no inline JS/CSS)."""
-    # Keep the catalog's interface groups, alphabetize their displayed names.
-    groups = {interface: i for i, interface in enumerate(dict.fromkeys(e["interface"] for e in matrix))}
-    matrix = sorted(matrix, key=lambda e: (
-        groups[e["interface"]], NAMES[lang].get(e["name"], e["name"]).casefold()))
+    """Matrix + note for one marker block. fmt: 'md' (docs/connectors.md) or 'html' (website, no inline JS/CSS)."""
+    matrix = _sorted(lang, matrix)
     t = TEXT[lang]
-    n = f"{n_fints:,}" if lang == "en" else f"{n_fints:,}".replace(",", ".")
-    more, legend = t["more"].format(n=n), t["legend"]
+    more, legend = t["more"].format(n=_count(n_fints, lang)), t["legend"]
     if fmt == "md":
         rows = ["| " + " | ".join(t["heading"]) + " |", "|" + "---|" * len(t["heading"])]
-        rows += ["| " + " | ".join(_cells(lang, e, fmt)) + " |" for e in matrix]
-        return "\n".join(rows) + f"\n\n{more}\n\n<sub>{legend}</sub>"
+        rows += ["| " + " | ".join(_cells(lang, e, fmt, "")) + " |" for e in matrix]
+        return "\n".join(rows) + f"\n\n{more}\n\n{legend}"
     head = "".join(f'<th scope="col">{html.escape(h)}</th>' for h in t["heading"])
     body = "".join(
         f'<tr class="status-{e["status"].lower()}">'
@@ -222,6 +256,25 @@ def matrix_text(lang, matrix, n_fints, fmt="md"):
             f"<tbody>{body}</tbody></table></div>"
             f'<p class="matrix-note">{html.escape(more)}</p>'
             f'<p class="matrix-note"><small>{html.escape(legend)}</small></p>')
+
+
+def overview_text(lang, matrix, n_fints):
+    """README overview: the banks per interface group, the FinTS/PSD2 note, a link to docs/connectors.md."""
+    lines = []
+    for e in _sorted(lang, matrix):
+        if not lines or lines[-1][0] != e["interface"]:
+            lines.append((e["interface"], []))
+        lines[-1][1].append(_bank_name(lang, e, "md", "docs/"))
+    paragraphs = [f"**{INTERFACES[iface]}:** " + ", ".join(names) for iface, names in lines]
+    paragraphs.append(TEXT[lang]["more"].format(n=_count(n_fints, lang)))
+    paragraphs.append(TEXT[lang]["details"])
+    return "\n\n".join(paragraphs)
+
+
+def details_text(matrix, n_fints):
+    """Content of the generated block in docs/connectors.md: the full matrix in German and English."""
+    return "\n\n".join(
+        f"## {TEXT[lang]['title']}\n\n" + matrix_text(lang, matrix, n_fints) for lang in ("de", "en"))
 
 
 def replace_block(text, new_inner, start=START, end=END):
@@ -298,12 +351,22 @@ def run_readme(root, version):
         text = replace_version(text, version)
         # Two blocks in README order: DE first, EN second.
         langs = iter(["de", "en"])
-        text, k = replace_block(text, lambda m: f"\n{matrix_text(next(langs, 'en'), matrix, n)}\n")
+        text, k = replace_block(text, lambda m: f"\n{overview_text(next(langs, 'en'), matrix, n)}\n")
         if k != 2:
             sys.exit(f"error: README.md needs exactly 2 sync:connectors blocks (DE, EN), found {k}")
         return text
 
     edit(root / "README.md", fix)
+    # Created on the first run; later runs only replace its generated block.
+    path, inner = root / DETAILS_PATH, f"\n{details_text(matrix, n)}\n"
+    replace = lambda t: replace_block(t, lambda m: inner, DETAILS_START, DETAILS_END)[0]
+    if not path.exists():
+        path.write_text(DETAILS_STATIC + DETAILS_START + inner + DETAILS_END + "\n", encoding="utf-8")
+        print(f"updated {path}")
+    elif DETAILS_START not in path.read_text(encoding="utf-8"):
+        sys.exit(f"error: {DETAILS_PATH} has no sync:connector-details block")
+    else:
+        edit(path, replace)
     edit(root / "docs/assets/download-macos.svg", lambda t: replace_version(t, version))
     run_notes(root, matrix)
 

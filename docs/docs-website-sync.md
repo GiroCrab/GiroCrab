@@ -7,13 +7,20 @@ stehen in `scripts/sync_docs.py` (Tests: `python3 -m unittest scripts/test_sync_
 ## Was synchronisiert wird
 - Versionsangaben: Download-Button (`docs/assets/download-macos.svg` bzw. `img/download-macos.svg` + Alt-Text),
   „✓ Version vX“, „Aktuelle Version / Current version“, Meta-Description der Website.
-- Der Block zwischen `<!-- sync:connectors:start -->` und `<!-- sync:connectors:end -->` (README DE + EN,
-  Website `#banken`): die Banken- und Funktionsmatrix aus `BANK_MATRIX` in `catalog.rs` (Schnittstelle, Funktionsumfang,
-  Teststatus ✅ verifiziert / 🧪 Test gesucht / ⚠️ mit Einschränkungen, Issue-Links) plus Anzahl der Institute in
-  `girocrab-core/data/fints_directory.tsv`. Neue oder geänderte Banken also in `BANK_MATRIX` pflegen (ein Test
-  erzwingt eine Zeile pro `ConnectorKind`); die Website-Tabelle braucht kein JS und keine Inline-Styles (CSP).
-  Die Schnittstellen-Gruppen behalten die Katalogreihenfolge; innerhalb jeder Gruppe werden die angezeigten
-  Banknamen alphabetisch sortiert (ohne Unterscheidung zwischen Groß- und Kleinschreibung).
+- Der Block zwischen `<!-- sync:connectors:start -->` und `<!-- sync:connectors:end -->` (README DE + EN):
+  eine kurze Übersicht der Banken je Schnittstelle (Namen alphabetisch, ohne Unterscheidung zwischen Groß- und
+  Kleinschreibung, verlinkt auf `docs/<key>-connector.md`, wo es eine Konnektor-Doku gibt), der FinTS/PSD2-Hinweis
+  mit der Anzahl der Institute in `girocrab-core/data/fints_directory.tsv` und ein Link auf `docs/connectors.md`.
+- Der Block zwischen `<!-- sync:connector-details:start -->` und `<!-- sync:connector-details:end -->` in
+  `docs/connectors.md` (DE + EN): die vollständige Banken- und Funktionsmatrix aus `BANK_MATRIX` in `catalog.rs`
+  (Schnittstelle, Funktionsumfang, Teststatus ✅ verifiziert / 🧪 Test gesucht / ⚠️ mit Einschränkungen,
+  Issue-Links, Legende), Banknamen verlinkt auf `<key>-connector.md`. Fehlt die Datei, legt der Generator sie an.
+- Dieselbe Matrix als Tabelle auf der Website (`#banken`, eigene Markierungen): die Website-Tabelle braucht kein JS
+  und keine Inline-Styles (CSP), ihre Banknamen verlinken auf die Konnektor-Dokus auf GitHub.
+  Neue oder geänderte Banken also in `BANK_MATRIX` pflegen (ein Test
+  erzwingt eine Zeile pro `ConnectorKind`, ein weiterer, dass die Blöcke in README und `docs/connectors.md` dem
+  Generator entsprechen). Die Schnittstellen-Gruppen behalten die Katalogreihenfolge; innerhalb jeder Gruppe
+  werden die angezeigten Banknamen alphabetisch sortiert.
 - Der Hinweis zwischen `<!-- sync:connector-note:start -->` und `<!-- sync:connector-note:end -->` oben in jedem
   `docs/<key>-connector.md` (Liste `CONNECTOR_DOCS` in `sync_docs.py`, alphabetisch): keine Verbindung zum Anbieter,
   Schnittstelle offiziell oder inoffiziell laut Feld `official` in `BANK_MATRIX`, danach eine Zeile mit den Funktionen

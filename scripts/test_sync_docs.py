@@ -8,6 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sync_docs as sd  # noqa: E402
+from unittest import mock
+
 
 CATALOG = '''
 pub const BANK_MATRIX: &[MatrixEntry] = &[
@@ -41,6 +43,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
 ];
 '''
 BLK = f"{sd.START}old{sd.END}"
+CONSORSBANK_ENTRY = '''    MatrixEntry {
+        name: "%s",
+        kind: None,
+        interface: Interface::Fints,
+        official: Some(true),
+        capabilities: &[Capability::Documents],
+        status: Status::Verified,
+        issues: &[],
+    },
+'''
+# CATALOG plus the two rows the Consorsbank page covers.
+CATALOG_LINKED = CATALOG.rstrip()[:-2] + (CONSORSBANK_ENTRY % "Consorsbank (Online-Archiv, inoffiziell)")
+CATALOG_LINKED += CONSORSBANK_ENTRY % "Consorsbank" + "];\n"
 
 
 class SyncDocs(unittest.TestCase):
@@ -94,8 +109,10 @@ class SyncDocs(unittest.TestCase):
 
     def test_matrix_html_is_inert(self):
         m = sd.parse_matrix(CATALOG.replace("Volksbank X", "A <b>&</b>"))
-        out = sd.matrix_text("de", m, 1, "html")
-        self.assertIn("A &lt;b&gt;&amp;&lt;/b&gt;", out)
+        with mock.patch.dict(sd.DOC_BY_ROW, {"A <b>&</b>": "x-connector.md"}):  # the linked name is escaped too
+            out = sd.matrix_text("de", m, 1, "html")
+        self.assertIn('<a href="https://github.com/GiroCrab/GiroCrab/blob/main/docs/x-connector.md">'
+                      "A &lt;b&gt;&amp;&lt;/b&gt;</a>", out)
         self.assertIn('<a href="https://github.com/GiroCrab/GiroCrab/issues/313">#313</a>', out)
         for banned in ("<script", " style=", " onclick=", "javascript:"):
             self.assertNotIn(banned, out)
@@ -113,6 +130,24 @@ class SyncDocs(unittest.TestCase):
                 offsets = [out.index(name) for name in names]
                 self.assertEqual(offsets, sorted(offsets))
         self.assertEqual([e["name"] for e in matrix], original_order)
+
+    def test_matrix_links_rows_with_a_connector_page(self):
+        m = sd.parse_matrix(CATALOG_LINKED)
+        md, html = (sd.matrix_text("de", m, 1, fmt) for fmt in ("md", "html"))
+        for row in ("Consorsbank", "Consorsbank (Online-Archiv, inoffiziell)"):
+            self.assertIn(f"| [{row}](consorsbank-connector.md) | FinTS 3.0 |", md)
+            self.assertIn(f'<a href="https://github.com/GiroCrab/GiroCrab/blob/main/docs/consorsbank-connector.md">'
+                          f"{row}</a>", html)
+        # rows without a page stay plain text
+        self.assertIn("| Volksbank X | FinTS 3.0 |", md)
+        self.assertIn("<td>Volksbank X</td>", html)
+        self.assertNotIn("| [ING]", md)
+        self.assertNotIn(">ING</a>", html)
+        # every other column is unchanged
+        self.assertIn("| [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | "
+                      "– | – | – | – | – | – | ✓ | ✅ Verifiziert |", md)
+        for banned in ("<script", " style=", " onclick=", "javascript:"):
+            self.assertNotIn(banned, html)
 
     def test_fints_count_ignores_comments(self):
         self.assertEqual(sd.fints_count("# c\n\n1\ta\tu\n2\tb\tu\n"), 2)
@@ -134,7 +169,7 @@ class SyncDocs(unittest.TestCase):
             (root / "girocrab-core/src/connectors").mkdir(parents=True)
             (root / "girocrab-core/data").mkdir()
             (root / "docs/assets").mkdir(parents=True)
-            (root / "girocrab-core/src/connectors/catalog.rs").write_text(CATALOG, encoding="utf-8")
+            (root / "girocrab-core/src/connectors/catalog.rs").write_text(CATALOG_LINKED, encoding="utf-8")
             (root / "girocrab-core/data/fints_directory.tsv").write_text("1\ta\tu\n", encoding="utf-8")
             (root / "docs/assets/download-macos.svg").write_text("v0.1.0 · Apple Silicon", encoding="utf-8")
             readme = root / "README.md"
@@ -143,9 +178,34 @@ class SyncDocs(unittest.TestCase):
             first = readme.read_text(encoding="utf-8")
             sd.run_readme(root, "v0.2.0")
             self.assertEqual(first, readme.read_text(encoding="utf-8"))
-            self.assertIn("v0.2.0", first)
-            self.assertIn("| Volksbank X | FinTS 3.0 |", first)
-            self.assertIn("| Amazon orders | Web-Portal |", first)
+            # README: overview per interface group, no capability columns
+            self.assertIn("**FinTS 3.0:** [Consorsbank](docs/consorsbank-connector.md), "
+                          "[Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), ING, Volksbank X\n\n"
+                          "**Web-Portal:** Amazon Bestellungen\n\n", first)
+            self.assertIn("**Web-Portal:** Amazon orders\n\n", first)
+            self.assertIn("(1 Institute im FinTS-Verzeichnis)", first)
+            self.assertIn("(1 institutions in the FinTS directory)", first)
+            self.assertIn("[docs/connectors.md](docs/connectors.md)", first)
+            self.assertNotIn("| Volksbank X |", first)
+            # docs/connectors.md: the full matrix, links relative to docs/
+            details = (root / sd.DETAILS_PATH).read_text(encoding="utf-8")
+            self.assertTrue(details.startswith(sd.DETAILS_STATIC + sd.DETAILS_START), details[:200])
+            self.assertIn("| [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | – | – | – | – | – | – | ✓ | ✅ Verifiziert |", details)
+            self.assertIn("| [Consorsbank (Online-Archiv, inoffiziell)](consorsbank-connector.md) |", details)
+            self.assertIn("| Volksbank X | FinTS 3.0 |", details)
+            self.assertIn("| Amazon orders | Web-Portal |", details)
+            self.assertNotIn("(docs/", details)
+            self.assertTrue(details.rstrip().endswith(sd.DETAILS_END))
+            sd.run_readme(root, "v0.2.0")
+            self.assertEqual(first, readme.read_text(encoding="utf-8"))
+            self.assertEqual(details, (root / sd.DETAILS_PATH).read_text(encoding="utf-8"))
+            # static text around the block is kept, a file without the block is an error
+            (root / sd.DETAILS_PATH).write_text("intro\n\n" + details, encoding="utf-8")
+            sd.run_readme(root, "v0.2.0")
+            self.assertTrue((root / sd.DETAILS_PATH).read_text(encoding="utf-8").startswith("intro\n\n" + sd.DETAILS_STATIC))
+            (root / sd.DETAILS_PATH).write_text("no block\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                sd.run_readme(root, "v0.2.0")
 
     NEWS_README = (
         "### ✨ Neu in v0.2.0\n\n"
@@ -171,7 +231,7 @@ class SyncDocs(unittest.TestCase):
             (root / "girocrab-core/src/connectors").mkdir(parents=True)
             (root / "girocrab-core/data").mkdir()
             (site / "img").mkdir(parents=True)
-            (root / "girocrab-core/src/connectors/catalog.rs").write_text(CATALOG, encoding="utf-8")
+            (root / "girocrab-core/src/connectors/catalog.rs").write_text(CATALOG_LINKED, encoding="utf-8")
             (root / "girocrab-core/data/fints_directory.tsv").write_text("1\ta\tu\n", encoding="utf-8")
             (root / "README.md").write_text(self.NEWS_README, encoding="utf-8")
             (site / "img/download-macos.svg").write_text("v0.1.0 · Apple Silicon", encoding="utf-8")
@@ -180,6 +240,9 @@ class SyncDocs(unittest.TestCase):
                              encoding="utf-8")
             sd.run_site(root, site, "v0.2.0")
             first = index.read_text(encoding="utf-8")
+            self.assertIn('<a href="https://github.com/GiroCrab/GiroCrab/blob/main/docs/consorsbank-connector.md">'
+                          "Consorsbank</a>", first)
+            self.assertIn("<td>Volksbank X</td>", first)
             sd.run_site(root, site, "v0.2.0")
             self.assertEqual(first, index.read_text(encoding="utf-8"))
             self.assertIn("<h2>Neu in v0.2.0</h2>", first)
@@ -192,6 +255,7 @@ class SyncDocs(unittest.TestCase):
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = "run: python3 scripts/sync_docs.py notes ."
+FIX_README = "run: python3 scripts/sync_docs.py readme . --version <version of the README>"
 
 
 class RealRepo(unittest.TestCase):
@@ -200,6 +264,21 @@ class RealRepo(unittest.TestCase):
     def setUp(self):
         self.catalog = (ROOT / "girocrab-core/src/connectors/catalog.rs").read_text(encoding="utf-8")
         self.matrix = {e["name"]: e for e in sd.parse_matrix(self.catalog)}
+
+    def test_generated_blocks_are_current(self):
+        """README overview and docs/connectors.md equal what the generator produces from catalog.rs."""
+        rows, n = sd.read_facts(ROOT)
+        inner = lambda text: [m.group(1) for m in re.finditer(
+            re.escape(sd.START) + r"(.*?)" + re.escape(sd.END), text, re.S)]
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        expected = [f"\n{sd.overview_text(lang, rows, n)}\n" for lang in ("de", "en")]
+        # assertTrue, not assertEqual: keep the whole overview out of the failure message.
+        self.assertTrue(inner(readme) == expected, "README.md: sync:connectors block stale; " + FIX_README)
+        details = (ROOT / sd.DETAILS_PATH).read_text(encoding="utf-8")
+        block = re.search(re.escape(sd.DETAILS_START) + r"(.*?)" + re.escape(sd.DETAILS_END), details, re.S)
+        self.assertIsNotNone(block, f"{sd.DETAILS_PATH}: no sync:connector-details block")
+        self.assertTrue(block.group(1) == f"\n{sd.details_text(rows, n)}\n",
+                        f"{sd.DETAILS_PATH}: sync:connector-details block stale; " + FIX_README)
 
     def test_parse_matrix_reads_every_entry(self):
         # parse_matrix() silently drops entries whose fields it does not recognise, so count
