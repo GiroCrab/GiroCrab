@@ -7,11 +7,13 @@ import XCTest
 final class PrintReportTests: XCTestCase {
     private let rows = [
         PrintRow(id: 1, accountId: 10, accountName: "Giro", date: "2025-03-01", amountCents: 250_000,
-                 counterparty: "Arbeitgeber", purpose: "Gehalt März\nPersonalnummer 42", category: "Einkommen"),
+                 counterparty: "Arbeitgeber", purpose: "Gehalt März\nPersonalnummer 42", category: "Einkommen",
+                 incomeCents: 250_000),
         PrintRow(id: 2, accountId: 10, accountName: "Giro", date: "2025-03-02", amountCents: -4_599,
-                 counterparty: "Supermarkt <Nord>", purpose: "Einkauf", category: "Lebensmittel", note: "Wocheneinkauf"),
+                 counterparty: "Supermarkt <Nord>", purpose: "Einkauf", category: "Lebensmittel", note: "Wocheneinkauf",
+                 expenseCents: -4_599),
         PrintRow(id: 3, accountId: 20, accountName: "Kreditkarte", date: "2025-03-02", amountCents: -1_200,
-                 counterparty: "Café", purpose: "Kartenzahlung"),
+                 counterparty: "Café", purpose: "Kartenzahlung", expenseCents: -1_200),
     ]
 
     private func report(_ rows: [PrintRow]? = nil) -> PrintReport {
@@ -34,10 +36,23 @@ final class PrintReportTests: XCTestCase {
     }
 
     func testTotals() {
-        let t = PrintReportBuilder.totals(rows)
+        let t = PrintReportBuilder.totals(rows, currency: "EUR")
         XCTAssertEqual(t.incomeCents, 250_000)
         XCTAssertEqual(t.expenseCents, -5_799)
         XCTAssertEqual(t.netCents, 244_201)
+    }
+
+    /// ADR 0003: the totals take the KPI share the core gives (role of the category), never
+    /// the sign of the amount; and never add currencies (#569).
+    func testTotalsFollowTheRoleNotTheSign() {
+        let refund = PrintRow(id: 9, accountId: 10, accountName: "Giro", date: "2025-03-03", amountCents: 300,
+                              counterparty: "Shop", purpose: "Gutschrift", category: "Lebensmittel",
+                              expenseCents: 300)
+        let t = PrintReportBuilder.totals([refund] + rows, currency: "EUR")
+        XCTAssertEqual(t.incomeCents, 250_000)
+        XCTAssertEqual(t.expenseCents, -5_499)
+        XCTAssertEqual(t.netCents, 244_501)
+        XCTAssertEqual(PrintReportBuilder.totals([refund] + rows, currency: "USD").netCents, 0)
     }
 
     func testHTMLEscapesAndHonoursOptions() {
@@ -159,6 +174,18 @@ final class PrintReportTests: XCTestCase {
         let (from, to) = model.periodRange
         let month = try XCTUnwrap(model.printSource())
         XCTAssertTrue(month.rows.allSatisfy { $0.date >= from! && $0.date <= to! })
+    }
+
+    /// ADR 0003: the printout's income and expenses are the KPI tiles' sums of the list (the
+    /// core's classification), not a sum split by the sign of the amounts.
+    func testPrintSourceTotalsAreTheTiles() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.period = .all
+        let source = try XCTUnwrap(model.printSource())
+        let page = try XCTUnwrap(model.page)
+        let totals = PrintReportBuilder.totals(source.rows, currency: "EUR")
+        XCTAssertEqual(totals.incomeCents, page.incomeCents)
+        XCTAssertEqual(totals.expenseCents, page.expenseCents)
     }
 
     func testOptionsRoundTrip() throws {

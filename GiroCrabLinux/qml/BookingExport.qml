@@ -246,7 +246,7 @@ QtObject {
             if (bookingIDs) rows = rows.filter(b => bookingIDs.indexOf(b.id) >= 0)
             const balances = {}
             for (const b of page.running_balances || []) balances[b.booking_id] = b.balance_cents
-            done(rows, balances, tagNote)
+            AppModel.withKpi(rows, generation, withKpi => done(withKpi, balances, tagNote), failed)
         }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 

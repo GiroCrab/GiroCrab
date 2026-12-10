@@ -2,7 +2,7 @@
 //! privacy masking and SEPA transfer input validation. Everything here is pure so it can be
 //! unit-tested; `main.rs` only wires it to the window.
 
-use girocrab_core::{Booking, SepaTransferRequest};
+use girocrab_core::{Booking, SepaTransferRequest, Vault};
 use std::collections::HashMap;
 
 mod last_fetch;
@@ -144,6 +144,29 @@ pub struct Row {
     pub transfer_cause: Option<girocrab_core::TransferReason>,
     /// Attached documents (paperclip).
     pub documents: u32,
+    /// What the booking adds to the income / expense tiles, by the core's classification
+    /// (ADR 0003: the role of the category decides, never the sign of the amount); expense is
+    /// zero or negative. Zero until `attach_kpi` read it.
+    pub kpi_income_cents: i64,
+    pub kpi_expense_cents: i64,
+}
+
+/// Reads the KPI share of these rows from the core (`Vault::booking_kpi_shares`), so every
+/// total the app shows of them follows the tiles.
+pub fn attach_kpi(vault: &Vault, rows: &mut [Row]) -> Result<(), String> {
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let shares: HashMap<i64, _> = vault
+        .booking_kpi_shares(ids)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|s| (s.booking_id, s))
+        .collect();
+    for r in rows {
+        if let Some(s) = shares.get(&r.id) {
+            (r.kpi_income_cents, r.kpi_expense_cents) = (s.income_cents, s.expense_cents);
+        }
+    }
+    Ok(())
 }
 
 impl From<&Booking> for Row {
@@ -200,6 +223,8 @@ impl From<&Booking> for Row {
             transfer: b.flow == girocrab_core::merchants::FlowKind::Transfer,
             transfer_cause: b.transfer_reason,
             documents: b.document_count,
+            kpi_income_cents: 0,
+            kpi_expense_cents: 0,
         }
     }
 }
@@ -262,11 +287,13 @@ pub struct CurrencySum {
     pub income: i64,
     /// Zero or negative.
     pub expense: i64,
+    /// Sum of the amounts: the movement of the account, whatever the classification.
+    pub movement: i64,
 }
 
 impl CurrencySum {
     pub fn balance(&self) -> i64 {
-        self.income + self.expense
+        self.movement
     }
 }
 
@@ -308,11 +335,9 @@ pub fn selection_summary<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Selecti
             let last = s.extra.len() - 1;
             &mut s.extra[last]
         };
-        if r.amount_cents >= 0 {
-            slot.income += r.amount_cents;
-        } else {
-            slot.expense += r.amount_cents;
-        }
+        slot.income += r.kpi_income_cents;
+        slot.expense += r.kpi_expense_cents;
+        slot.movement += r.amount_cents;
     }
     s.extra.sort_by(|a, b| a.currency.cmp(&b.currency));
     s
@@ -739,6 +764,8 @@ mod tests {
             transfer: false,
             transfer_cause: None,
             documents: 0,
+            kpi_income_cents: cents.max(0),
+            kpi_expense_cents: cents.min(0),
         }
     }
 
@@ -751,6 +778,30 @@ mod tests {
             HashMap::from([(1, 10_000), (2, 7_650)]),
             HashMap::from([("2026-11-01".to_string(), 7_650)]),
         )
+    }
+
+    /// ADR 0003: income and expenses come from the core's KPI share, the balance stays the movement.
+    #[test]
+    fn selection_summary_follows_the_role_not_the_sign() {
+        let rows = [
+            // a refund: positive amount, spending
+            Row {
+                kpi_income_cents: 0,
+                kpi_expense_cents: 300,
+                ..row(1, "X", "", 300, None, false)
+            },
+            // money out of an income category: lowers the income
+            Row {
+                kpi_income_cents: -700,
+                kpi_expense_cents: 0,
+                ..row(2, "Y", "", -700, None, false)
+            },
+        ];
+        let s = selection_summary(&rows);
+        assert_eq!(
+            (s.main.income, s.main.expense, s.main.balance()),
+            (-700, 300, -400)
+        );
     }
 
     #[test]

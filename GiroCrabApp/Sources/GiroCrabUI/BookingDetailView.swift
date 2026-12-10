@@ -1050,10 +1050,15 @@ struct MultiSelectionCard: View {
 
     private static func code(_ b: Booking) -> String { b.currency.isEmpty ? "EUR" : b.currency.uppercased() }
 
+    /// KPI share per booking id (`loadKpiShares`): income and expenses follow the core's
+    /// classification (ADR 0003), the role of the category, not the sign of the amount.
+    @State private var kpi: [Int64: BookingKpiShare] = [:]
+
     var body: some View {
         let many = model.selectedBookings
-        let income = many.filter { $0.amountCents > 0 }.reduce(Int64(0)) { $0 + $1.amountCents }
-        let expense = many.filter { $0.amountCents < 0 }.reduce(Int64(0)) { $0 + $1.amountCents }
+        let sum = many.reduce(Int64(0)) { $0 + $1.amountCents }
+        let income = many.reduce(Int64(0)) { $0 + (kpi[$1.id]?.incomeCents ?? 0) }
+        let expense = many.reduce(Int64(0)) { $0 + (kpi[$1.id]?.expenseCents ?? 0) }
         let currencies = Array(Set(many.map(Self.code))).sorted()
         let currency = currencies.first ?? "EUR"
         VStack(alignment: .leading, spacing: 8) {
@@ -1069,7 +1074,7 @@ struct MultiSelectionCard: View {
                         }
                     }
                 } else {
-                    LabeledContent("Summe") { Text(Money.format(income + expense, currency: currency)).sensitive(.amounts) }
+                    LabeledContent("Summe") { Text(Money.format(sum, currency: currency)).sensitive(.amounts) }
                     if income != 0 { LabeledContent("Einnahmen") { Text(Money.format(income, currency: currency)).sensitive(.amounts) } }
                     if expense != 0 { LabeledContent("Ausgaben") { Text(Money.format(expense, currency: currency)).sensitive(.amounts) } }
                 }
@@ -1101,6 +1106,9 @@ struct MultiSelectionCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatSection()
+        .task(id: Set(many.map(\.id))) {
+            kpi = (try? await model.loadKpiShares(many.map(\.id))) ?? [:]
+        }
     }
 }
 

@@ -242,11 +242,9 @@ pub fn cashflow_from_rows(
         };
         let k = key(y, m);
         if let Some(p) = out.iter_mut().find(|p| p.key == k) {
-            if r.amount_cents >= 0 {
-                p.income_cents += r.amount_cents;
-            } else {
-                p.expense_cents += -r.amount_cents;
-            }
+            // by the core's classification (ADR 0003), like the tiles: a refund is spending
+            p.income_cents += r.kpi_income_cents;
+            p.expense_cents += -r.kpi_expense_cents;
         }
     }
     out
@@ -328,7 +326,7 @@ pub fn budgets(status: &[CategoryBudgetStatus]) -> Vec<Budget> {
 /// of the loaded rows; bars are relative to the largest one.
 pub fn top_spending(rows: &[Row], year: i32, month: u32, n: usize) -> Vec<Budget> {
     let mut sums: Vec<(String, String, i64)> = Vec::new();
-    for r in rows.iter().filter(|r| r.amount_cents < 0) {
+    for r in rows.iter().filter(|r| r.kpi_expense_cents != 0) {
         if parse_iso(&r.booking_date).map(|(y, m, _)| (y, m)) != Some((year, month)) {
             continue;
         }
@@ -338,8 +336,8 @@ pub fn top_spending(rows: &[Row], year: i32, month: u32, n: usize) -> Vec<Budget
             r.category_name.clone()
         };
         match sums.iter_mut().find(|s| s.0 == name) {
-            Some(s) => s.2 += -r.amount_cents,
-            None => sums.push((name, r.category_color_hex.clone(), -r.amount_cents)),
+            Some(s) => s.2 += -r.kpi_expense_cents,
+            None => sums.push((name, r.category_color_hex.clone(), -r.kpi_expense_cents)),
         }
     }
     sums.sort_by_key(|s| std::cmp::Reverse(s.2));
@@ -394,6 +392,8 @@ pub(crate) mod tests {
             transfer: false,
             transfer_cause: None,
             documents: 0,
+            kpi_income_cents: cents.max(0),
+            kpi_expense_cents: cents.min(0),
         }
     }
 

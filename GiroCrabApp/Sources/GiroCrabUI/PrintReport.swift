@@ -113,23 +113,35 @@ struct PrintRow: Identifiable, Equatable {
     /// CSV only: counterparty IBAN and tag names.
     let counterpartyIban: String
     let tagNames: [String]
+    /// What the booking adds to the income / expense tiles, by the core's classification
+    /// (ADR 0003: the role of the category decides, never the sign of `amountCents`);
+    /// `expenseCents` is zero or negative.
+    let incomeCents: Int64
+    let expenseCents: Int64
 
     init(id: Int64, accountId: Int64, accountName: String, date: String, amountCents: Int64,
          currency: String = "EUR", counterparty: String, purpose: String, category: String = "", note: String = "",
-         counterpartyIban: String = "", tagNames: [String] = []) {
+         counterpartyIban: String = "", tagNames: [String] = [],
+         incomeCents: Int64 = 0, expenseCents: Int64 = 0) {
         self.id = id; self.accountId = accountId; self.accountName = accountName; self.date = date
         self.amountCents = amountCents; self.currency = currency; self.counterparty = counterparty
         self.purpose = purpose; self.category = category; self.note = note
         self.counterpartyIban = counterpartyIban; self.tagNames = tagNames
+        self.incomeCents = incomeCents; self.expenseCents = expenseCents
     }
 
-    init(_ b: Booking) {
+    /// `kpi`: the booking's `BookingKpiShare` from the core (`Vault.bookingKpiShares`).
+    init(_ b: Booking, kpi: BookingKpiShare?) {
+        self.init(b, incomeCents: kpi?.incomeCents ?? 0, expenseCents: kpi?.expenseCents ?? 0)
+    }
+
+    private init(_ b: Booking, incomeCents: Int64, expenseCents: Int64) {
         let name = b.merchant.name.isEmpty ? b.counterparty : b.merchant.name
         self.init(id: b.id, accountId: b.accountId, accountName: b.accountName, date: b.bookingDate,
                   amountCents: b.amountCents, currency: b.currency, counterparty: name,
                   purpose: b.cleanPurpose.isEmpty ? b.purpose : b.cleanPurpose,
                   category: b.categoryPath, note: b.note, counterpartyIban: b.counterpartyIban,
-                  tagNames: b.tags.map(\.name))
+                  tagNames: b.tags.map(\.name), incomeCents: incomeCents, expenseCents: expenseCents)
     }
 }
 
@@ -177,13 +189,17 @@ enum PrintReportBuilder {
     struct Totals: Equatable {
         var incomeCents: Int64 = 0
         var expenseCents: Int64 = 0
-        var netCents: Int64 { incomeCents + expenseCents }
+        /// The movement of the account: the sum of the amounts, whatever their classification.
+        var netCents: Int64 = 0
     }
 
-    static func totals(_ rows: [PrintRow]) -> Totals {
+    /// Income and expenses in `currency` only (#569), from the KPI share the core gives each row.
+    static func totals(_ rows: [PrintRow], currency: String) -> Totals {
         var t = Totals()
-        for r in rows {
-            if r.amountCents > 0 { t.incomeCents += r.amountCents } else { t.expenseCents += r.amountCents }
+        for r in rows where r.currency.isEmpty ? "EUR" : r.currency == currency {
+            t.incomeCents += r.incomeCents
+            t.expenseCents += r.expenseCents
+            t.netCents += r.amountCents
         }
         return t
     }
@@ -353,13 +369,14 @@ enum PrintReportBuilder {
             h += table(g.rows, options: options, showAccount: showAccountColumn, balances: balances,
                        combinedBalance: showAccountColumn)
             if options.showTotals && !options.statementStyle && options.groupByAccount && groups.count > 1 {
-                h += totalsBlock(totals(g.rows), currency: g.rows.first?.currency ?? currency,
+                let groupCurrency = g.rows.first?.currency ?? currency
+                h += totalsBlock(totals(g.rows, currency: groupCurrency), currency: groupCurrency,
                                  label: String(localized: "Summe Konto"))
             }
             h += "</section>"
         }
         if options.showTotals && !options.statementStyle && !printed.isEmpty {
-            h += totalsBlock(totals(printed), currency: currency, label: String(localized: "Summe"))
+            h += totalsBlock(totals(printed, currency: currency), currency: currency, label: String(localized: "Summe"))
         }
         h += "</div>"
         h += "<script>\(paginator(report: report, options: options, paper: paper))</script>"

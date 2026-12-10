@@ -2230,6 +2230,23 @@ QtObject {
         const missing = Object.keys(selectedBookingIDs).filter(k => !have[k]).map(Number)
         if (missing.length) listSource.requestBookings(missing)
     }
+    /// { booking id: BookingKpiShare } of the selected bookings: what each adds to the income and
+    /// expense tiles, by the core's classification (ADR 0003). Read off the GUI thread for the
+    /// selection card; empty until the answer is in and for a selection that no longer exists.
+    property var selectionKpi: ({})
+    property int selectionKpiRequest: 0
+    onSelectedBookingsChanged: Qt.callLater(requestSelectionKpi)
+    function requestSelectionKpi() {
+        const request = ++selectionKpiRequest, gen = vaultGeneration
+        selectionKpi = ({})
+        if (!isMultiSelection) return
+        coreAsync("booking_kpi_shares", { ids: selectedBookings.map(b => b.id) }, shares => {
+            if (request !== selectionKpiRequest || gen !== vaultGeneration) return
+            const k = {}
+            for (const s of shares) k[s.booking_id] = s
+            selectionKpi = k
+        }, () => {})
+    }
     /// A read that failed is tried again a few times; the selection stays incomplete meanwhile
     /// (`selectionComplete`), so nothing acts on a part of it.
     property int selectionReadAttempts: 0
@@ -4535,7 +4552,8 @@ QtObject {
         const gen = vaultGeneration
         coreAsync("list_transactions", { filter: filter }, page => {
             if (gen !== vaultGeneration) { done(null); return }
-            done(printReportOf(page, filter))
+            // with the KPI share of every row: the printout takes income and expenses from the core
+            withKpi(page.transactions, gen, bookings => done(printReportOf(bookings, filter)), () => done(null))
         }, err => {
             // a failure from a vault that is no longer shown must not raise (or replace) an error
             if (gen === vaultGeneration) {
@@ -4545,6 +4563,18 @@ QtObject {
             done(null)
         })
     }
+    /// `done(bookings)`: the bookings with their `kpi` (`BookingKpiShare`, ADR 0003), read off the
+    /// GUI thread; `failed("")` for a vault that is no longer shown.
+    function withKpi(bookings, gen, done, failed) {
+        coreAsync("booking_kpi_shares", { ids: bookings.map(b => b.id) }, shares => {
+            if (gen !== vaultGeneration) { failed(""); return }
+            const byId = {}
+            for (const s of shares) byId[s.booking_id] = s
+            for (const b of bookings) b.kpi = byId[b.id] || null
+            done(bookings)
+        }, e => failed(gen !== vaultGeneration ? "" : e))
+    }
+
     function printReportOf(page, filter) {
         const rows = page.transactions.map(b => PrintReport.rowFromBooking(b))
         const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,

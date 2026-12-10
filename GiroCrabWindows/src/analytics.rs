@@ -41,11 +41,17 @@ fn add(v: &mut Vec<Slice>, name: &str, color: &str, cents: i64) {
     }
 }
 
-/// Top categories of expenses (`expenses`) or income, internal transfers excluded.
+/// Top categories of expenses (`expenses`) or income by the core's classification (ADR 0003):
+/// what each booking adds to the KPI tiles; transfers add nothing.
 pub fn categories(rows: &[&Row], expenses: bool, n: usize) -> Vec<Slice> {
     let mut v = Vec::new();
-    for r in rows.iter().filter(|r| !r.transfer) {
-        if (r.amount_cents < 0) != expenses || r.amount_cents == 0 {
+    for r in rows {
+        let cents = if expenses {
+            r.kpi_expense_cents
+        } else {
+            r.kpi_income_cents
+        };
+        if cents == 0 {
             continue;
         }
         let name = if r.category_name.is_empty() {
@@ -53,7 +59,7 @@ pub fn categories(rows: &[&Row], expenses: bool, n: usize) -> Vec<Slice> {
         } else {
             &r.category_name
         };
-        add(&mut v, name, &r.category_color_hex, r.amount_cents.abs());
+        add(&mut v, name, &r.category_color_hex, cents.abs());
     }
     finish(v, n)
 }
@@ -79,18 +85,11 @@ pub fn tags(rows: &[&Row], n: usize) -> Vec<Slice> {
     v
 }
 
-/// (income, expenses, net) cents of the rows, transfers excluded.
+/// (income, expenses, net) cents of the rows by the core's classification (ADR 0003), the
+/// same figures as the KPI tiles; transfers add nothing.
 pub fn totals(rows: &[&Row]) -> (i64, i64, i64) {
-    let inc: i64 = rows
-        .iter()
-        .filter(|r| !r.transfer && r.amount_cents > 0)
-        .map(|r| r.amount_cents)
-        .sum();
-    let exp: i64 = rows
-        .iter()
-        .filter(|r| !r.transfer && r.amount_cents < 0)
-        .map(|r| -r.amount_cents)
-        .sum();
+    let inc: i64 = rows.iter().map(|r| r.kpi_income_cents).sum();
+    let exp: i64 = rows.iter().map(|r| -r.kpi_expense_cents).sum();
     (inc, exp, inc - exp)
 }
 
@@ -110,6 +109,29 @@ mod tests {
             })
             .collect();
         r
+    }
+
+    /// ADR 0003: the core's KPI share decides, not the sign of the amount – a refund in a
+    /// spending category is spending, money out of an income category is income.
+    #[test]
+    fn breakdown_follows_the_role_not_the_sign() {
+        let rows = [
+            Row {
+                kpi_income_cents: 0,
+                kpi_expense_cents: 300,
+                ..row(300, "A", &[])
+            },
+            Row {
+                kpi_income_cents: -700,
+                kpi_expense_cents: 0,
+                ..row(-700, "B", &[])
+            },
+        ];
+        let refs: Vec<&Row> = rows.iter().collect();
+        let c = categories(&refs, true, 5);
+        assert_eq!((c.len(), c[0].name.as_str(), c[0].cents), (1, "A", 300));
+        assert_eq!(categories(&refs, false, 5)[0].name, "B");
+        assert_eq!(totals(&refs), (-700, -300, -400));
     }
 
     #[test]

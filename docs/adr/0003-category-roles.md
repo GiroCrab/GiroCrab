@@ -104,6 +104,13 @@ totals and budgets followed it. Refund links and their netting
 ([ADR 0004](0004-refund-links.md)) stay as they are. In a split booking the rules apply to
 each part, once #1662 classifies the parts.
 
+The totals in the apps come from the core alone. A view that sums bookings it holds itself (a
+selection, a printout, a breakdown of the loaded rows) takes from `Vault::booking_kpi_shares`
+what each booking adds to the income and expense tiles, with the rules of the list's sums
+(flow by role, each split part with its own, linked refunds netted), and adds these per
+currency. No app splits a booking by the sign of its amount; the recurring month and the
+list over all accounts give the same figures for the same bookings.
+
 On the update, every `Consumption` category that has so far taken in more money than it
 paid out, in each currency it has bookings in, gets the role `Income`, unless the user chose
 its role. A category that took in more in one currency and paid out more in another, or that

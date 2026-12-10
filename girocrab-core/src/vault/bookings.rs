@@ -1525,6 +1525,42 @@ impl Vault {
         self.bookings_by_ids(&*self.db()?, &ids)
     }
 
+    /// The KPI share ([`BookingKpiShare`]) of each of these bookings, with the rules of the
+    /// list's sums (`list_page`: flow by role, each split part with its own, linked refunds
+    /// netted when the user chose so). Every currency is kept apart (#569), whatever the
+    /// number of accounts. An id whose booking is gone is left out; empty ids read nothing.
+    /// Apps use it for totals of bookings they hold (a selection, a printout).
+    pub fn booking_kpi_shares(&self, ids: Vec<i64>) -> Result<Vec<BookingKpiShare>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.db()?;
+        // no account or category filter: the share of a split booking is the sum of its
+        // parts, and refunds net over all accounts, like the list over all accounts
+        let filter = BookingFilter::default();
+        let mut f = self.filter_sql(&db, &filter)?;
+        f.where_sql
+            .push_str(&format!(" AND t.id IN ({})", sql_int_list(&ids)));
+        let mut out = Vec::new();
+        self.visit_bookings_matching(&db, &filter, &f, None, |parts, t| {
+            let mut sums = PageSums::default();
+            for &(flow, share) in parts {
+                sums.add(flow, share);
+            }
+            out.push(BookingKpiShare {
+                booking_id: t.id,
+                currency: if t.currency.is_empty() {
+                    "EUR".into()
+                } else {
+                    t.currency.to_uppercase()
+                },
+                income_cents: sums.income,
+                expense_cents: sums.expense,
+            });
+        })?;
+        Ok(out)
+    }
+
     /// Ids of the categories that hold bookings of the booking `scope`, matched like
     /// `category_match_sql`: an unsplit booking by its own category, a split booking only by
     /// the categories of its parts in the scope (its own category then holds none of it). The
@@ -3618,6 +3654,65 @@ mod own_transfer_tests {
         assert_eq!((page.income_cents, page.expense_cents), (50_00, -70_00));
         let f = v.selection_flow(vec![], None, None).unwrap();
         assert_eq!(f.income_cents, 50_00);
+    }
+
+    /// The KPI share of an explicit selection follows the tiles, not the sign (ADR 0003): a
+    /// refund in a `Consumption` category is spending, money out of an `Income` category
+    /// lowers the income, a salary in a `Consumption` category lowers the spending, and other
+    /// currencies are kept apart.
+    #[test]
+    fn kpi_shares_follow_the_role_not_the_sign() {
+        let (_d, v, ids) = vault_with(&[
+            ("Shop", -100_00, "Kauf", Some("Haushalt")),
+            ("Shop", 30_00, "Gutschrift", Some("Haushalt")),
+            ("Kunde", 1000_00, "Honorar", Some("Nebenjob")),
+            ("Kunde", -200_00, "Rückzahlung", Some("Nebenjob")),
+            ("Arbeitgeber", 3000_00, "Lohn und Gehalt", Some("Haushalt")),
+            ("Shop", -50_00, "Kauf", Some("Haushalt")),
+        ]);
+        set_role(&v, "Nebenjob", CategoryRole::Income);
+        for (id, sql) in [
+            (
+                ids[4],
+                "UPDATE transactions SET counterparty_iban = '' WHERE id = ?1",
+            ),
+            (
+                ids[5],
+                "UPDATE transactions SET currency = 'usd' WHERE id = ?1",
+            ),
+        ] {
+            v.db().unwrap().execute(sql, [id]).unwrap();
+        }
+        let salary = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions
+            .into_iter()
+            .find(|b| b.id == ids[4])
+            .unwrap();
+        assert!(salary.is_salary && salary.flow == FlowKind::Consumption);
+        // the same id twice and a gone id change nothing
+        let shares = v
+            .booking_kpi_shares(vec![
+                ids[0], ids[0], 99_999, ids[1], ids[2], ids[3], ids[4], ids[5],
+            ])
+            .unwrap();
+        assert_eq!(shares.len(), 6);
+        let share = |i: usize| {
+            let s = &shares.iter().find(|s| s.booking_id == ids[i]).unwrap();
+            (s.currency.as_str(), s.income_cents, s.expense_cents)
+        };
+        assert_eq!(share(0), ("EUR", 0, -100_00));
+        assert_eq!(share(1), ("EUR", 0, 30_00));
+        assert_eq!(share(2), ("EUR", 1000_00, 0));
+        assert_eq!(share(3), ("EUR", -200_00, 0));
+        // money into a `Consumption` category is a refund, whatever the text says (review of #2738)
+        assert_eq!(share(4), ("EUR", 0, 3000_00));
+        assert_eq!(share(5), ("USD", 0, -50_00));
+        // the EUR tiles over all accounts add up to the same
+        let page = v.list_transactions(BookingFilter::default()).unwrap();
+        assert_eq!((page.income_cents, page.expense_cents), (800_00, 2930_00));
+        assert!(v.booking_kpi_shares(vec![]).unwrap().is_empty());
     }
 
     /// ADR 0003 rule 2: money out of an Income or Salary category lowers the income;

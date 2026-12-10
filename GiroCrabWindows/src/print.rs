@@ -42,6 +42,9 @@ pub struct Row {
     pub purpose: String,
     pub amount_cents: i64,
     pub currency: String,
+    /// Income / expense tile share by the core's classification (ADR 0003); expense ≤ 0.
+    pub kpi_income_cents: i64,
+    pub kpi_expense_cents: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -58,11 +61,12 @@ pub struct Total {
     pub currency: String,
     pub income: i64,
     pub expense: i64,
+    /// Sum of the amounts: the movement of the account, whatever the classification.
+    pub movement: i64,
 }
-
 impl Total {
     pub fn net(&self) -> i64 {
-        self.income.saturating_add(self.expense)
+        self.movement
     }
 }
 
@@ -98,21 +102,20 @@ pub fn format_amount(cents: i64, currency: &str) -> String {
 
 /// Summen je Währung (#569): nie über Währungen hinweg addieren, EUR zuerst.
 pub fn totals(rows: &[Row]) -> Vec<Total> {
-    let mut map: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    let mut map: BTreeMap<&str, (i64, i64, i64)> = BTreeMap::new();
     for r in rows {
         let e = map.entry(r.currency.as_str()).or_default();
-        if r.amount_cents >= 0 {
-            e.0 = e.0.saturating_add(r.amount_cents);
-        } else {
-            e.1 = e.1.saturating_add(r.amount_cents);
-        }
+        e.0 = e.0.saturating_add(r.kpi_income_cents);
+        e.1 = e.1.saturating_add(r.kpi_expense_cents);
+        e.2 = e.2.saturating_add(r.amount_cents);
     }
     let mut out: Vec<Total> = map
         .into_iter()
-        .map(|(c, (income, expense))| Total {
+        .map(|(c, (income, expense, movement))| Total {
             currency: c.to_string(),
             income,
             expense,
+            movement,
         })
         .collect();
     out.sort_by_key(|t| t.currency != "EUR"); // stabil: EUR vorne, Rest alphabetisch
@@ -267,7 +270,28 @@ mod tests {
             purpose: "Rechnung \"42\"".into(),
             amount_cents: cents,
             currency: cur.into(),
+            kpi_income_cents: cents.max(0),
+            kpi_expense_cents: cents.min(0),
         }
+    }
+
+    /// ADR 0003: the totals follow the KPI share the core gives, not the sign of the amount.
+    #[test]
+    fn totals_follow_the_role_not_the_sign() {
+        let rows = [
+            Row {
+                kpi_income_cents: 0,
+                kpi_expense_cents: -500,
+                ..row(500, "EUR")
+            },
+            Row {
+                kpi_income_cents: -700,
+                kpi_expense_cents: 0,
+                ..row(-700, "EUR")
+            },
+        ];
+        let t = totals(&rows);
+        assert_eq!((t[0].income, t[0].expense, t[0].net()), (-700, -500, -200));
     }
 
     fn report(privacy: bool, paper: Paper, rows: Vec<Row>) -> Report {

@@ -515,7 +515,8 @@ struct ExportSheet: View {
     /// category and direction filters so its closing balance matches the bank's.
     /// `withBalances`: the CSV „Saldo“ column (#577); the preview count needs none.
     private func loadBookings(accountIDs: [Int64], bookingIDs: Set<Int64>?, options: ExportOptions,
-                              withBalances: Bool = false) async throws -> (bookings: [Booking], balances: [Int64: Int64])? {
+                              withBalances: Bool = false) async throws
+    -> (bookings: [Booking], balances: [Int64: Int64], kpi: [Int64: BookingKpiShare])? {
         try await model.loadExportPage(
             accountIDs: accountIDs.isEmpty ? nil : accountIDs,
             period: period(for: options),
@@ -599,7 +600,7 @@ struct ExportSheet: View {
         }
         guard !loaded.bookings.isEmpty else { return nil }
         var report = model.exportReport(bookings: loaded.bookings, accountIDs: accountIDs, period: period,
-                                        bookingIDs: bookingIDs, options: options)
+                                        bookingIDs: bookingIDs, options: options, kpi: loaded.kpi)
         report.runningBalances = loaded.balances
         report.generatedAt = Date()
         report.logoDataURI = nil

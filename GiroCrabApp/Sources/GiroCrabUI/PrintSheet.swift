@@ -147,12 +147,14 @@ struct PrintSheet: View {
     }
 
     private var selectionHeader: some View {
-        let totals = PrintReportBuilder.totals(selectedRows)
+        // in the currency of the first selected row only (#569)
+        let currency = selectedRows.first?.currency ?? "EUR"
+        let totals = PrintReportBuilder.totals(selectedRows, currency: currency)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(selectedRows.count) von \(visibleRows.count) ausgewählt")
                     .appFont(.headline)
-                Text("Einnahmen \(Money.format(totals.incomeCents)) · Ausgaben \(Money.format(totals.expenseCents))")
+                Text("Einnahmen \(Money.format(totals.incomeCents, currency: currency)) · Ausgaben \(Money.format(totals.expenseCents, currency: currency))")
                     .appFont(.caption).foregroundStyle(.secondary).monospacedDigit()
                     .sensitive(.amounts)
             }

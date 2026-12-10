@@ -19,7 +19,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::iban::normalize_iban;
 use crate::merchants::FlowKind;
-use crate::models::{Booking, BookingFilter};
+use crate::models::{Booking, BookingFilter, KpiSide, kpi_side};
 use crate::vault::Vault;
 
 pub(crate) const RECURRING_SCHEMA: &str = "
@@ -731,6 +731,17 @@ fn month_items(
         .iter()
         .map(|b| (b.id, b.currency.as_str()))
         .collect();
+    // Open due dates take the side of their series' bookings by the core's classification
+    // (ADR 0003), not the sign of the amount: a series of refunds is spending.
+    let open_side = |s: &RecurringSeries| {
+        let flow = match bookings.iter().find(|b| series_matches(s, b)) {
+            Some(b) => b.flow,
+            // a series without a booking: by the sign
+            None if s.amount_cents < 0 => FlowKind::Consumption,
+            None => FlowKind::Income,
+        };
+        kpi_side(flow, s.amount_cents)
+    };
     let in_month: Vec<&Booking> = bookings
         .iter()
         .filter(|b| b.booking_date.starts_with(&prefix))
@@ -763,7 +774,10 @@ fn month_items(
                     booking_id: Some(b.id),
                     amount_cents: b.amount_cents,
                 });
-                if b.amount_cents < 0 && crate::planning::counts_in_sums(account_count, &b.currency)
+                // Spending by the KPI side of the booking (a refund is spending with a
+                // positive amount), like the tiles
+                if kpi_side(b.flow, b.amount_cents) == KpiSide::Expense
+                    && crate::planning::counts_in_sums(account_count, &b.currency)
                 {
                     ov.booked_expense_cents = ov
                         .booked_expense_cents
@@ -795,12 +809,17 @@ fn month_items(
                     amount_cents: s.amount_cents,
                 });
                 if counts {
-                    if s.amount_cents < 0 {
-                        ov.open_expense_cents = ov
-                            .open_expense_cents
-                            .saturating_add(s.amount_cents.saturating_neg());
-                    } else {
-                        ov.open_income_cents = ov.open_income_cents.saturating_add(s.amount_cents);
+                    match open_side(s) {
+                        KpiSide::Income => {
+                            ov.open_income_cents =
+                                ov.open_income_cents.saturating_add(s.amount_cents)
+                        }
+                        KpiSide::Expense => {
+                            ov.open_expense_cents = ov
+                                .open_expense_cents
+                                .saturating_add(s.amount_cents.saturating_neg())
+                        }
+                        KpiSide::Neutral => {}
                     }
                 }
             }
@@ -1757,7 +1776,10 @@ mod tests {
             .iter()
             .enumerate()
         {
-            v.push(bk(20 + i as i64, d, 300_000, "DE77", "Arbeitgeber"));
+            // a salary has the flow `Income` (ADR 0003), whatever its amount
+            let mut b = bk(20 + i as i64, d, 300_000, "DE77", "Arbeitgeber");
+            b.flow = FlowKind::Income;
+            v.push(b);
         }
         let s = build_series(&v, &HashMap::new(), today());
         let ov = month_items(&s, &v, 2026, 11, 0);
@@ -1771,6 +1793,30 @@ mod tests {
         let dec = month_items(&s, &v, 2026, 12, 0);
         assert_eq!(dec.open_expense_cents, 96_299);
         assert!(dec.items.iter().all(|i| !i.booked));
+    }
+
+    /// The totals of a month follow the classification, not the sign (ADR 0003): a booked
+    /// refund lowers the booked spending and is no income, money out of an `Income`
+    /// category is open income with a negative amount.
+    #[test]
+    fn recurring_month_follows_the_flow_not_the_sign() {
+        let mut v = vec![
+            bk(1, "2026-09-10", 25_000, "", "RefundShop"),
+            bk(2, "2026-10-10", 25_000, "", "RefundShop"),
+            bk(3, "2026-11-10", 25_000, "", "RefundShop"),
+            bk(4, "2026-09-20", -80_000, "", "Nebenjob"),
+            bk(5, "2026-10-20", -80_000, "", "Nebenjob"),
+            bk(6, "2026-09-05", 40_000, "", "LaterRefund"),
+            bk(7, "2026-10-05", 40_000, "", "LaterRefund"),
+        ];
+        v[3].flow = FlowKind::Income;
+        v[4].flow = FlowKind::Income;
+        let s = build_series(&v, &HashMap::new(), today());
+        let m = month_items(&s, &v, 2026, 11, 0);
+        assert_eq!(m.booked_expense_cents, -25_000);
+        // the open due date of a refund series lowers the open spending, like a booked one
+        assert_eq!(m.open_expense_cents, -40_000);
+        assert_eq!(m.open_income_cents, -80_000);
     }
 
     #[test]
@@ -1796,6 +1842,7 @@ mod tests {
         for (i, d) in ["2026-09-25", "2026-10-25"].iter().enumerate() {
             let mut b = bk(30 + i as i64, d, 50_000, "", "PayrollUSD");
             b.currency = "USD".into();
+            b.flow = FlowKind::Income;
             v.push(b);
         }
         let s = build_series(&v, &HashMap::new(), today());
