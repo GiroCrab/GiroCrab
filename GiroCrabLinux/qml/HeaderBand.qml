@@ -52,9 +52,13 @@ QtObject {
     // accent, loan grey and red carry text too: moved like the band, just enough to reach 4.5:1 on it
     readonly property color accent: readable(Theme.shade("accent", dark), fillHex, dark)
     readonly property color border: Theme.shade("border", dark)
+    /// Divider() on the band: the text colour faded, so it shows on any band colour (a custom
+    /// band can match the theme's border exactly)
+    readonly property color rule: Theme.withAlpha(text, 0.18)
     readonly property color card: Theme.shade("card", dark)
     readonly property color negative: readable(Theme.shade("negative", dark), fillHex, dark)
-    readonly property color warning: Theme.shade("warning", dark)
+    /// the budget bar's yellow: no text, so 3:1 like other graphics (WCAG 1.4.11)
+    readonly property color warning: readable(Theme.shade("warning", dark), fillHex, dark, 3)
     readonly property color loan: readable(Theme.shade("loan", dark), fillHex, dark)
     readonly property color invest: Theme.shade("invest", dark)
     readonly property color neutralTile: Theme.shade("neutralTile", dark)

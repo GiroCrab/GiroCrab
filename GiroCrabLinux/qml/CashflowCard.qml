@@ -117,7 +117,7 @@ Card {
                            Sensitive { amounts: true } }   // chart axis values
                     Row {
                         x: 44; width: parent.width - 44; spacing: 3; clip: true
-                        Repeater { model: Math.max(0, Math.ceil(parent.width / 6)); Rectangle { width: 3; height: 0.5; color: HeaderBand.border } }
+                        Repeater { model: Math.max(0, Math.ceil(parent.width / 6)); Rectangle { width: 3; height: 0.5; color: HeaderBand.rule } }
                     }
                 }
             }

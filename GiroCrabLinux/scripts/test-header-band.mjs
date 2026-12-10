@@ -19,7 +19,7 @@ function bodyAfter(marker) {
 function fn(signature) { return `function ${signature} {${bodyAfter(`function ${signature}`)}}`; }
 // the `texts` table as written in the file
 const texts = source.match(/readonly property var texts: (\(\{[\s\S]*?\}\))/)[1];
-const shades = { headerBand: ["#F6F8FA", "#1D2636"], accent: ["#2563EB", "#60A5FA"], loan: ["#64748B", "#94A3B8"], negative: ["#B91C1C", "#F87171"] };
+const shades = { headerBand: ["#F6F8FA", "#1D2636"], accent: ["#2563EB", "#60A5FA"], loan: ["#64748B", "#94A3B8"], negative: ["#B91C1C", "#F87171"], warning: ["#B45309", "#F59E0B"] };
 const ctx = { Theme: { shade: (name, dark) => shades[name][dark ? 1 : 0] } };
 vm.createContext(ctx);
 vm.runInContext(`var texts = ${texts};
@@ -52,6 +52,17 @@ test("accent, loan grey and red reach 4.5:1 on every band they are drawn on", ()
             const c = ctx.readable(shades[name][dark ? 1 : 0], fill, dark);
             assert.ok(ctx.contrast(c, fill) >= 4.5, `${name} ${c} on ${fill} (${h || "Standard"})`);
         }
+    }
+});
+
+test("the budget bar's yellow reaches 3:1 and its red 4.5:1 on every band (CodeRabbit #2984)", () => {
+    const cases = [...presets.map(h => [h, false]), ...presets.map(h => [h, true]), ["", false], ["", true]];
+    for (const [h, appDark] of cases) {
+        const dark = ctx.isDark(h, appDark), fill = ctx.fill(h, appDark);
+        const warning = ctx.readable(shades.warning[dark ? 1 : 0], fill, dark, 3);
+        assert.ok(ctx.contrast(warning, fill) >= 3, `warning ${warning} on ${fill} (${h || "Standard"})`);
+        const negative = ctx.readable(shades.negative[dark ? 1 : 0], fill, dark);
+        assert.ok(ctx.contrast(negative, fill) >= 4.5, `negative ${negative} on ${fill}`);
     }
 });
 

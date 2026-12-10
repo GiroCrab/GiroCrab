@@ -299,7 +299,7 @@ Rectangle {
         width: parent.width
         height: headerColumn.height + headerColumn.Layout.topMargin + headerColumn.Layout.bottomMargin
         color: HeaderBand.color
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: HeaderBand.rule }
     }
 
     ColumnLayout {
@@ -449,7 +449,7 @@ Rectangle {
                             flat: true
                             Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                         }
-                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: HeaderBand.rule }
                         BudgetProgressCard {
                             id: budgets
                             visible: band.showsBudgets
@@ -457,7 +457,7 @@ Rectangle {
                             Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                         }
                     }
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: HeaderBand.rule }
                 }
                 ColumnLayout {
                     visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection

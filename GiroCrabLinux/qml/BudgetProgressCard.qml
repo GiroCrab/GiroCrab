@@ -17,7 +17,8 @@ Card {
     readonly property real totalBudget: AppModel.budgets.reduce((t, s) => t + s.budget_cents, 0)
     readonly property real totalPercent: totalBudget > 0 ? totalSpent / totalBudget * 100 : 0
     /// BudgetTone.color: green < 80 %, yellow 80–100 %, red > 100 %.
-    function tone(p) { return p > 100 ? Theme.negative : (p >= 80 ? Theme.warning : Theme.inflow) }
+    /// on the band: its readable red and yellow, so the bar keeps its status on any band colour
+    function tone(p) { return p > 100 ? HeaderBand.negative : (p >= 80 ? HeaderBand.warning : HeaderBand.inflow) }
     /// the amounts on the header band: yellow and red would not read there, the bar shows the status
     function textTone(p) { return p >= 80 ? HeaderBand.text : HeaderBand.inflow }
     ColumnLayout {
@@ -96,7 +97,7 @@ Card {
         Accessible.role: Accessible.ProgressBar
         Accessible.name: qsTr("Budgetverbrauch")
         Accessible.description: card.spokenValue(percent)
-        implicitHeight: 6; radius: 3; color: HeaderBand.border
+        implicitHeight: 6; radius: 3; color: HeaderBand.rule
         Rectangle { height: 6; radius: 3; color: card.tone(parent.percent); width: parent.width * Math.min(Math.max(parent.percent, 0), 100) / 100 }
     }
 }

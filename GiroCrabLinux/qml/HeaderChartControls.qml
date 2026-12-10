@@ -45,7 +45,7 @@ RowLayout {
                     width: 30; height: 16
                     radius: 4
                     color: selected ? HeaderBand.card : "transparent"
-                    border.color: selected ? HeaderBand.border : "transparent"
+                    border.color: selected ? HeaderBand.rule : "transparent"
                     SFIcon { anchors.centerIn: parent; symbol: segment.modelData.symbol; size: 12; color: segment.selected ? HeaderBand.text : HeaderBand.secondary }
                     MouseArea { id: segArea; anchors.fill: parent; hoverEnabled: true; onClicked: controls.choose(segment.modelData.id) }
                     ToolTip.visible: segArea.containsMouse; ToolTip.delay: 600; ToolTip.text: modelData.title
