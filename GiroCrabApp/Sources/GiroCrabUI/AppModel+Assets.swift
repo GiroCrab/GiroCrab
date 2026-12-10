@@ -91,6 +91,7 @@ extension AppModel {
     func changeAssets(_ body: (Vault) throws -> Void) throws {
         guard let vault else { throw CoreError.Database(message: "vault locked") }
         try body(vault)
+        assetStore.noteChange()
         reloadAccounts(); reloadHistory()
     }
 
@@ -117,7 +118,7 @@ extension AppModel {
             defer { self.assetStore.refreshing = false }
             do {
                 let r = try await vault.refreshAssetPrices(force: userInitiated)
-                if r.requested { self.reloadAccounts(); self.reloadHistory() }
+                if r.requested { self.assetStore.noteChange(); self.reloadAccounts(); self.reloadHistory() }
                 guard userInitiated else { return }
                 if let e = r.error {
                     self.toast = String(localized: "Metallkurse konnten nicht geladen werden: \(e)")

@@ -18,6 +18,10 @@ import GiroCrabCore
     var correctionRequest: BalanceCorrectionRequest?
     /// Waiting for the answer of "Buchung löschen …".
     var deleting: Booking?
+    /// Counts saved, deleted and mirrored manual bookings and balance corrections. A booking moved
+    /// to another day changes neither a balance nor a count: views that show a past day reload on it.
+    private(set) var changeRevision = 0
+    func noteChange() { changeRevision &+= 1 }
 }
 
 struct ManualBookingRequest: Identifiable {
@@ -91,6 +95,7 @@ extension AppModel {
 
     /// Everything a changed booking or balance shows up in.
     private func reloadAfterManualChange() {
+        offlineStore.noteChange()
         reloadAccounts(); reloadBookings(); reloadHistory(); reloadCategories()
     }
 

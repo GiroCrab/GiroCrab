@@ -3198,6 +3198,17 @@
         }
       }
     },
+    "12 Monate bis %@, aus den Wertpapierumsätzen der Depots." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "12 months up to %@, from the portfolios' security transactions."
+          }
+        }
+      }
+    },
     "15.03., 15.08." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13163,6 +13174,17 @@
         }
       }
     },
+    "Die Ansicht zeigt bis dahin den heutigen Stand." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Until then the view shows today's figures."
+          }
+        }
+      }
+    },
     "Die Anzahl muss größer als 0 sein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14309,6 +14331,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This month · %lld due"
+          }
+        }
+      }
+    },
+    "Diesen Tag als Stichtag wählen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select this day as reference date"
           }
         }
       }
@@ -18288,6 +18321,17 @@
         }
       }
     },
+    "Für %lld Depots liegen am %@ nur Gesamtwerte ohne Einzelpositionen vor:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only total values without individual positions are available for %lld portfolios on %@:"
+          }
+        }
+      }
+    },
     "Für %lld Depots sind derzeit nur Gesamtwerte und PDFs verfügbar." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18295,6 +18339,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Only totals and PDFs are currently available for %lld depots."
+          }
+        }
+      }
+    },
+    "Für %lld Depots sind die Positionsdaten am %@ unvollständig (Abweichung zum Gesamtwert):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position data for %lld portfolios on %@ is incomplete (differs from total value):"
+          }
+        }
+      }
+    },
+    "Für %lld Konten lagen am %@ keine historischen Daten vor (nicht in den Summen enthalten):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No historical data was available for %lld accounts on %@ (not included in totals):"
+          }
+        }
+      }
+    },
+    "Für %lld Sachwerte-Konten fehlt am %@ die Bewertung einzelner Sachwerte (ohne Wert in den Summen):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For %lld tangible assets accounts, some items have no valuation on %@ (counted without a value in the totals):"
+          }
+        }
+      }
+    },
+    "Für 1 Depot liegen am %@ nur Gesamtwerte ohne Einzelpositionen vor:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only total values without individual positions are available for 1 portfolio on %@:"
+          }
+        }
+      }
+    },
+    "Für 1 Depot sind die Positionsdaten am %@ unvollständig (Abweichung zum Gesamtwert):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position data for 1 portfolio on %@ is incomplete (differs from total value):"
+          }
+        }
+      }
+    },
+    "Für 1 Konto lagen am %@ keine historischen Daten vor (nicht in den Summen enthalten):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No historical data was available for 1 account on %@ (not included in totals):"
+          }
+        }
+      }
+    },
+    "Für 1 Sachwerte-Konto fehlt am %@ die Bewertung einzelner Sachwerte (ohne Wert in den Summen):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For 1 tangible assets account, some items have no valuation on %@ (counted without a value in the totals):"
           }
         }
       }
@@ -20662,6 +20783,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rebuilding history"
+          }
+        }
+      }
+    },
+    "Historischer Stand konnte nicht geladen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Historical state could not be loaded."
           }
         }
       }
@@ -23669,6 +23801,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No planned payments"
+          }
+        }
+      }
+    },
+    "Keine historischen Daten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No historical data"
           }
         }
       }
@@ -27746,6 +27889,17 @@
         }
       }
     },
+    "Nach oben oder unten streichen wählt einen Tag, die Aktion „Diesen Tag als Stichtag wählen“ setzt ihn als Stichtag." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swipe up or down to choose a day, the action “Select this day as reference date” pins it as the reference date."
+          }
+        }
+      }
+    },
     "Nach unten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31355,6 +31509,17 @@
         }
       }
     },
+    "Pfeiltasten wählen einen Tag, Eingabe setzt ihn als Stichtag." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrow keys choose a day, Return pins it as the reference date."
+          }
+        }
+      }
+    },
     "Pfeiltasten wählen einen Tag, Eingabe zeigt seine Buchungen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34783,6 +34948,28 @@
         }
       }
     },
+    "Stand am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As of %@"
+          }
+        }
+      }
+    },
+    "Stand am %@ wird geladen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading as of %@ …"
+          }
+        }
+      }
+    },
     "Stand neu setzen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36857,6 +37044,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Vault updated in iCloud"
+          }
+        }
+      }
+    },
+    "Tresor ist derzeit gesperrt oder nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vault is currently locked or unavailable."
           }
         }
       }
@@ -40711,6 +40909,17 @@
         }
       }
     },
+    "Zeigt noch Stand am %@ …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Still showing as of %@ …"
+          }
+        }
+      }
+    },
     "Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41338,6 +41547,17 @@
         }
       }
     },
+    "Zurück zu heute" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to today"
+          }
+        }
+      }
+    },
     "Zurück zum eigenen Tresor" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41345,6 +41565,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Back to Your Own Vault"
+          }
+        }
+      }
+    },
+    "Zurück zum heutigen Stand (Esc)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back to today's state (Esc)"
           }
         }
       }

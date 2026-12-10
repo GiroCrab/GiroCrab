@@ -24,6 +24,10 @@ struct DepotValueChart: View {
     var unit: ValueChartUnit = .amount
     /// The host shows the hovered day itself (`AssetValueChart`); nil: the chart's own readout box.
     var hover: Binding<String?>?
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, e.g. Wealth Stichtag).
+    var selectedDate: String? = nil
+    /// Optional tap/click callback with the selected ISO day (`YYYY-MM-DD`).
+    var onSelect: ((String) -> Void)? = nil
     @State private var ownHover: String?
     /// On a dark header band the line is white, like the booking list's balance chart.
     @Environment(\.onHeaderBand) private var onBand
@@ -105,6 +109,14 @@ struct DepotValueChart: View {
                     .symbolSize(24)
                     .foregroundStyle(ink)
             }
+            if let selected = selectedMark(marks) {
+                RuleMark(x: .value("Stichtag", selected.day))
+                    .foregroundStyle(ink.opacity(0.8))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                PointMark(x: .value("Stichtag", selected.day), y: .value("Wert", selected.y))
+                    .symbolSize(64)
+                    .foregroundStyle(ink)
+            }
             if let hovered = hoveredMark(marks) {
                 RuleMark(x: .value("Datum", hovered.day))
                     .foregroundStyle(BandText.tertiary)
@@ -160,10 +172,20 @@ struct DepotValueChart: View {
                         case .ended: setHover(nil)
                         }
                     }
+                    .onTapGesture { location in
+                        guard let onSelect, let picked = selectableDay(at: location, proxy: proxy, geo: geo) else { return }
+                        onSelect(picked)
+                    }
                     #else
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { setHover(day(at: $0.location, proxy: proxy, geo: geo)) }
-                        .onEnded { _ in setHover(nil) })
+                        .onEnded { value in
+                            let moved = hypot(value.translation.width, value.translation.height)
+                            if moved < 8, let onSelect, let picked = selectableDay(at: value.location, proxy: proxy, geo: geo) {
+                                onSelect(picked)
+                            }
+                            setHover(nil)
+                        })
                     #endif
             }
         }
@@ -176,6 +198,24 @@ struct DepotValueChart: View {
         guard let hoveredDay, let day = DateText.parseISODay(hoveredDay),
               let held = marks.last(where: { $0.day <= day }) else { return nil }
         return Mark(day: day, y: held.y, segment: held.segment, partial: held.partial)
+    }
+
+    /// The mark whose value holds on `selectedDate`, only when `selectedDate` lies inside the drawn series.
+    private func selectedMark(_ marks: [Mark]) -> Mark? {
+        guard let selectedDate, let first = points.first, let last = points.last,
+              selectedDate >= first.date, selectedDate <= last.date,
+              let day = DateText.parseISODay(selectedDate),
+              let held = marks.last(where: { $0.day <= day }) else { return nil }
+        return Mark(day: day, y: held.y, segment: held.segment, partial: held.partial)
+    }
+
+    /// Resolves a clicked location to a valid ISO day covered by the drawn series.
+    private func selectableDay(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) -> String? {
+        guard let iso = day(at: location, proxy: proxy, geo: geo),
+              let first = points.first, let last = points.last,
+              iso >= first.date else { return nil }
+        let clamped = min(iso, last.date)
+        return DepotValueHistory.value(on: clamped, in: points) != nil ? clamped : nil
     }
 
     /// Where another depot joins the sum inside the period (only in a sum over several depots).
