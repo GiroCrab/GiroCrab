@@ -5066,6 +5066,54 @@ fn import_keeps_same_name_subgroups_apart() {
     );
 }
 
+/// Review of #2795, point 1 (intended, #2627): a re-import looks for each group inside
+/// the one above it, as in MoneyMoney. A group the user moved since is not found again:
+/// a new account gets a new group in MoneyMoney's place, and the accounts already placed
+/// stay where the user put them. A lookup by name alone would bring back #2627.
+#[test]
+fn reimport_does_not_follow_a_moved_group() {
+    let v = vault();
+    let path = fake_db_with(false, VOLKSBANK_ACCOUNT);
+    // first import without the Volksbank account (MoneyMoney rowid 5, group "Privat")
+    import_with(&v, &path, |o| o.accounts.retain(|a| a.mm_id != 5));
+    let uuid = |name: &str| {
+        v.list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == name)
+            .unwrap()
+            .uuid
+    };
+    let family = v
+        .create_user_group("Familie".into(), "folder".into())
+        .unwrap();
+    v.set_user_group_parent(uuid("Privat"), Some(family))
+        .unwrap();
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.groups_created, 1);
+    let mut tree: Vec<(String, u32, Vec<String>)> = v
+        .list_user_groups()
+        .unwrap()
+        .into_iter()
+        .filter(|g| !g.is_ungrouped)
+        .map(|g| {
+            let mut names: Vec<String> = g.accounts.into_iter().map(|a| a.name).collect();
+            names.sort();
+            (g.name, g.depth, names)
+        })
+        .collect();
+    tree.sort();
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        tree,
+        vec![
+            ("Familie".to_string(), 0, vec![]),
+            ("Privat".to_string(), 0, s(&["Volksbank-Konto"])),
+            ("Privat".to_string(), 1, s(&["Girokonto", "Visa-Karte"])),
+        ]
+    );
+}
+
 #[test]
 fn imports_category_rules() {
     let v = vault();

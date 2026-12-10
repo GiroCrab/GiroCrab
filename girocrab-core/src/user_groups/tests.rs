@@ -3017,3 +3017,36 @@ fn move_that_opens_a_parent_loop_beside_a_namesake_is_refused() {
     assert_eq!(paths(&a), before);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Review of #2795, point 4: a name stored with spaces around it (from another device)
+/// counts as taken, as every merge would combine the two anyway.
+#[test]
+fn a_name_stored_with_spaces_is_taken() {
+    let dir = temp_dir("samename-spaces");
+    let v = open(&dir, "a.db");
+    let trips = v
+        .create_user_group("Reisen".into(), "folder".into())
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE user_groups SET name = ' Reisen ' WHERE uuid = ?1",
+            [&trips],
+        )
+        .unwrap();
+    assert!(
+        v.create_user_group("reisen".into(), "folder".into())
+            .is_err()
+    );
+    let other = v
+        .create_user_group("Urlaub".into(), "folder".into())
+        .unwrap();
+    assert!(
+        v.update_user_group(other, "Reisen".into(), "folder".into(), true)
+            .is_err()
+    );
+    // the group itself keeps its name
+    v.update_user_group(trips, "Reisen".into(), "folder".into(), true)
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

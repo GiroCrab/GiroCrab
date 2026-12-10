@@ -245,6 +245,17 @@ fn not_found(uuid: &str) -> CoreError {
     }
 }
 
+/// The trimmed name, refused when empty.
+fn non_empty(name: &str) -> CoreResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CoreError::invalid(tr(
+            "Der Gruppenname darf nicht leer sein",
+        )));
+    }
+    Ok(name.to_string())
+}
+
 /// Trimmed, non-empty name that no other live group directly inside `parent`
 /// uses (case-insensitive; `None` = top level).
 fn valid_name(
@@ -253,12 +264,7 @@ fn valid_name(
     except: Option<&str>,
     parent: Option<&str>,
 ) -> CoreResult<String> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err(CoreError::invalid(tr(
-            "Der Gruppenname darf nicht leer sein",
-        )));
-    }
+    let name = non_empty(name)?;
     if named_in(conn, &name, parent, except)?.is_some() {
         return Err(CoreError::invalid(trf(
             "Es gibt schon eine Gruppe „{0}“",
@@ -269,7 +275,8 @@ fn valid_name(
 }
 
 /// The live group other than `except` called `name` (trimmed, case-insensitive)
-/// directly inside `parent` (`None` = top level), as the tree is shown.
+/// directly inside `parent` (`None` = top level), as the tree is shown. Names
+/// compare like in [`same_name_sets`], so a name taken here is one a merge would combine.
 fn named_in(
     conn: &Connection,
     name: &str,
@@ -279,7 +286,7 @@ fn named_in(
     let parents = effective_parents(conn)?;
     let same: Vec<String> = conn
         .prepare(
-            "SELECT uuid FROM user_groups WHERE deleted_ms IS NULL AND lower(name) = lower(?1) AND uuid IS NOT ?2
+            "SELECT uuid FROM user_groups WHERE deleted_ms IS NULL AND lower(trim(name)) = lower(?1) AND uuid IS NOT ?2
              ORDER BY uuid",
         )?
         .query_map(params![name.trim(), except], |r| r.get(0))?
@@ -300,7 +307,8 @@ pub(crate) fn find_or_create(
     if let Some(uuid) = named_in(conn, name, parent, None)? {
         return Ok((uuid, false));
     }
-    let name = valid_name(conn, name, None, parent)?;
+    // `named_in` just found no clash
+    let name = non_empty(name)?;
     let uuid = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     // the parent goes in with the row, so a failure can't leave it at the top level
@@ -1303,7 +1311,7 @@ impl Vault {
             return Err(not_found(&uuid));
         }
         let same: bool = db.query_row(
-            "SELECT lower(name) = lower(trim(?2)) FROM user_groups WHERE uuid = ?1",
+            "SELECT lower(trim(name)) = lower(trim(?2)) FROM user_groups WHERE uuid = ?1",
             params![uuid, name],
             |r| r.get(0),
         )?;
@@ -1406,7 +1414,9 @@ impl Vault {
         for id in ids {
             assign(&tx, id, parent.as_deref(), now)?;
         }
-        // what every device's next merge would combine anyway
+        // what every device's next merge would combine anyway. Like the merge it
+        // looks at the whole vault, but only pairs this change made are left: creating,
+        // renaming and moving refuse a pair, and every merge combines the rest.
         combine_same_names(&tx)?;
         follow_merges(&tx)?;
         tx.commit()?;
@@ -1442,6 +1452,7 @@ impl Vault {
             set_parent(&tx, child, Some(&into_uuid), now)?;
         }
         retire_into(&tx, &from_uuid, &into_uuid, now)?;
+        // as in `delete_user_group`
         combine_same_names(&tx)?;
         follow_merges(&tx)?;
         tx.commit()?;
