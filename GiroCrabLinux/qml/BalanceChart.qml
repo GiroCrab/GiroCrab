@@ -12,6 +12,8 @@ import QtQuick.Controls
 Item {
     id: chart
     property var points: []
+    /// Currency of the points (AppModel.historyCurrency: one account its own, a sum EUR).
+    property string currency: "EUR"
     signal selectDay(string day)
     /// Emitted on click with the represented period (`startDay === endDay` in line mode,
     /// full bucket span in bar mode).
@@ -71,10 +73,10 @@ Item {
         const trim = (s) => s.indexOf(Fmt.locale.decimalPoint) >= 0 ? s.replace(new RegExp("\\" + Fmt.locale.decimalPoint + "?0+$"), "") : s
         if (Math.abs(e) < 1e6) {
             const r = sig(e)
-            return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + " €"
+            return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + " " + Fmt.currencySymbol(currency)
         }
         const r = sig(e / 1e6)
-        return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + (Fmt.english ? "M" : " Mio.") + " €"
+        return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + (Fmt.english ? "M" : " Mio.") + " " + Fmt.currencySymbol(currency)
     }
     FontMetrics { id: metrics; font.pixelSize: Theme.caption2; font.features: { "tnum": 1 } }
     /// Fixed minimum width (50 pt × text size), so changing values never shift the plot.
@@ -389,16 +391,22 @@ Item {
                    text: readout.visible ? chart.title(chart.active) : "" }
             Text { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                    color: readout.cents < 0 ? Theme.outflow : Theme.text
-                   text: readout.visible ? (chart.isBars ? "Ø " : "") + Fmt.money(readout.cents) : ""
+                   text: readout.visible ? (chart.isBars ? "Ø " : "") + Fmt.money(readout.cents, chart.currency) : ""
                    Sensitive { amounts: true } }
         }
+    }
+    function accessibleDescription(idx, isBarsMode, pts, barList, cur, redacted, label) {
+        const len = isBarsMode ? barList.length : pts.length
+        if (idx < 0 || idx >= len || redacted) return ""
+        return isBarsMode
+            ? qsTr("%1: Ø %2, Ende %3").arg(label).arg(Fmt.money(barList[idx].average, cur)).arg(Fmt.money(barList[idx].closing, cur))
+            : label + ": " + Fmt.money(pts[idx].balance_cents, cur)
     }
     Accessible.role: Accessible.Chart
     Accessible.name: qsTr("Saldoverlauf")
     // the readout's element: the hovered one, else the day the list follows
-    Accessible.description: active < 0 || active >= count || (AppModel.effectiveRedaction & AppModel.redactAmounts) !== 0 ? ""
-        : isBars ? qsTr("%1: Ø %2, Ende %3").arg(title(active)).arg(Fmt.money(bars[active].average)).arg(Fmt.money(bars[active].closing))
-                 : title(active) + ": " + Fmt.money(points[active].balance_cents)
+    Accessible.description: accessibleDescription(active, isBars, points, bars, currency,
+        (AppModel.effectiveRedaction & AppModel.redactAmounts) !== 0, title(active))
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
