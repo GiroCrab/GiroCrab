@@ -219,3 +219,29 @@ test("„Individueller Turnus“ saves nothing for a booking that is missing or 
     assert.deepEqual(s.marked, [[7, "Custom", ["03-15"]]]);
     assert.equal(s.closed, 1);
 });
+
+test("„Individueller Turnus“ keeps the typed dates when its booking is read again, and says when it is gone", () => {
+    const dates = readFileSync(new URL("../qml/CustomDatesSheet.qml", import.meta.url), "utf8");
+    // the typed text is written only when the sheet opens: a new read of the booking
+    // (a binding) or `gone` turning true leaves the draft alone
+    assert.equal(dates.match(/field\.text\s*=[^=]/g).length, 1);
+    const open = bodyAfter("onAboutToShow:", dates);
+    assert.match(open, /field\.text =/);
+    assert.doesNotMatch(dates, /on(Booking|Gone)Changed/);
+    const s = { field: { text: "", focused: 0, forceActiveFocus() { s.field.focused++ } },
+        AppModel: {
+            recurringSeries: b => b.series,
+            customDateShort: d => d.slice(8, 10) + "." + d.slice(5, 7) + ".",
+        } };
+    vm.createContext(s);
+    const run = () => vm.runInContext(`(function () {${open}})()`, s);
+    s.booking = { id: 7, series: { interval: "Custom", custom_dates: ["2026-03-15", "2026-08-15"] } };
+    run();
+    assert.equal(s.field.text, "15.03., 15.08.");
+    // opened again for a booking that is not known (any more): an empty draft, no throw
+    s.booking = null;
+    run();
+    assert.equal(s.field.text, "");
+    // the notice is bound to `gone` and reads as the other sheets
+    assert.match(dates, /Text \{ visible: sheet\.gone;[^}]*\n?[^}]*text: qsTr\("Die Buchung ist nicht mehr vorhanden\."\)/);
+});
