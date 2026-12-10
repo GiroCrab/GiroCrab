@@ -646,10 +646,13 @@ pub(crate) struct Stats {
     /// Split bookings in the account already whose parts stay out (`MmRow::whole`):
     /// their issue does not say "imported separately".
     pub(crate) held: Vec<Arc<MmRow>>,
+    /// The bookings ([`Existing::id`]) the whole of a `held` split booking took
+    /// (`without_held_parts`): no other row gets them.
+    pub(crate) held_ids: Vec<i64>,
 }
 
 pub(crate) struct Existing {
-    id: i64,
+    pub(crate) id: i64,
     /// Exact fingerprint (date, amount, counterparty, purpose).
     fp: String,
     /// Without the purpose: MoneyMoney's exports append the SEPA references
@@ -1043,42 +1046,56 @@ fn with_folds<'a>(
 /// ([`MmRow::whole`]): an earlier import took it whole (pending or unreadable parts),
 /// so parts that do not add up to it are not bookings of their own next to it. Only
 /// once they add up does that booking become the split booking. Beside the rows, the
-/// bookings that are here, one per split booking.
+/// bookings that are here, one per split booking, and the ids of the existing bookings
+/// they took: the matching of [`merge_rows`] and the check after the import leave
+/// those to the split booking.
 ///
 /// In the account already is what the import takes for the same booking, by its own
-/// matching ([`match_existing`]: every pass, a deleted booking too, each booking
+/// matching ([`match_unused`]: every pass, a deleted booking too, each booking
 /// once). First the old part bookings the import takes ([`fold_plan`],
 /// [`with_known_parts`]): a folded one is gone by the end of the import. Then the
 /// other rows and, where its first part stands, each split booking that came apart,
 /// in the order of `rows`: a plain row keeps the booking that is its by fingerprint,
 /// and one that is alike only by date, amount and counterparty does not take it
-/// from the split booking.
+/// from the split booking. A split booking that takes no booking that way is not
+/// here, and its parts are bookings of their own: they take theirs before it (#2740),
+/// so a booking imported as a part stays that part's, whatever is alike to it.
 pub(crate) fn without_held_parts<'a>(
     rows: &'a [MmRow],
     existing: &[Existing],
-) -> (Cow<'a, [MmRow]>, Vec<Arc<MmRow>>) {
+) -> (Cow<'a, [MmRow]>, Vec<Arc<MmRow>>, Vec<i64>) {
     if rows.iter().all(|r| r.whole.is_none()) {
-        return (Cow::Borrowed(rows), Vec::new());
+        return (Cow::Borrowed(rows), Vec::new(), Vec::new());
     }
     // what the import matches, in the order of `rows`: a plain row as it is, a split
-    // booking that came apart where the first of its parts stands. Told apart by the
-    // booking the parts share, not by its data: two alike in every field are two.
-    let mut seq: Vec<&MmRow> = Vec::with_capacity(rows.len());
-    let mut whole_of: Vec<Option<Arc<MmRow>>> = Vec::with_capacity(rows.len());
-    let mut seen: HashSet<*const MmRow> = HashSet::new();
-    for r in rows {
-        match &r.whole {
-            None => {
-                seq.push(r);
-                whole_of.push(None);
+    // booking that came apart where the first of its parts stands, then each of its
+    // parts (only for the split bookings in `apart`). Told apart by the booking the
+    // parts share, not by its data: two alike in every field are two.
+    let build = |apart: Option<&HashSet<*const MmRow>>| {
+        let mut seq: Vec<&MmRow> = Vec::with_capacity(rows.len());
+        let mut whole_of: Vec<Option<Arc<MmRow>>> = Vec::with_capacity(rows.len());
+        let mut seen: HashSet<*const MmRow> = HashSet::new();
+        for r in rows {
+            match &r.whole {
+                None => {
+                    seq.push(r);
+                    whole_of.push(None);
+                }
+                Some(w) => {
+                    if seen.insert(Arc::as_ptr(w)) {
+                        seq.push(w);
+                        whole_of.push(Some(w.clone()));
+                    }
+                    if apart.is_some_and(|a| a.contains(&Arc::as_ptr(w))) {
+                        seq.push(r);
+                        whole_of.push(None);
+                    }
+                }
             }
-            Some(w) if seen.insert(Arc::as_ptr(w)) => {
-                seq.push(w);
-                whole_of.push(Some(w.clone()));
-            }
-            Some(_) => {}
         }
-    }
+        (seq, whole_of)
+    };
+    let (seq, whole_of) = build(None);
     // the old part bookings the import takes too, each by itself
     let keys = KnownKeys::from_existing(existing, &seq);
     let old: Vec<&MmRow> = seq
@@ -1086,14 +1103,36 @@ pub(crate) fn without_held_parts<'a>(
         .filter(|r| !r.parts.is_empty())
         .flat_map(|r| r.parts.iter().filter(|p| keys.contains(p)))
         .collect();
-    let mut used = vec![false; existing.len()];
-    match_unused(&old, existing, &mut used);
-    let held: Vec<Arc<MmRow>> = match_unused(&seq, existing, &mut used)
-        .into_iter()
-        .zip(whole_of)
-        .filter_map(|(m, w)| w.filter(|_| m.is_some()))
-        .collect();
-    (held_back(rows, &held), held)
+    // one matching: the split bookings that are here and the bookings they took, and
+    // those that came apart and are not here
+    let run = |seq: &[&MmRow], whole_of: &[Option<Arc<MmRow>>]| {
+        let mut used = vec![false; existing.len()];
+        match_unused(&old, existing, &mut used);
+        let (mut held, mut ids, mut apart) = (Vec::new(), Vec::new(), HashSet::new());
+        for (m, w) in match_unused(seq, existing, &mut used)
+            .into_iter()
+            .zip(whole_of)
+        {
+            match (m, w) {
+                (Some(j), Some(w)) => {
+                    held.push(w.clone());
+                    ids.push(existing[j].id);
+                }
+                (None, Some(w)) => {
+                    apart.insert(Arc::as_ptr(w));
+                }
+                (_, None) => {}
+            }
+        }
+        (held, ids, apart)
+    };
+    let (mut held, mut ids, apart) = run(&seq, &whole_of);
+    if !apart.is_empty() {
+        let (seq, whole_of) = build(Some(&apart));
+        let (h, i, _) = run(&seq, &whole_of);
+        (held, ids) = (h, i);
+    }
+    (held_back(rows, &held), held, ids)
 }
 
 /// `rows` without the parts of the split bookings in `held` (each once, however many
@@ -1193,10 +1232,10 @@ fn join_notes(notes: impl IntoIterator<Item = String>) -> String {
         .join(" · ")
 }
 
-/// For each row the existing booking it duplicates (index into `existing`).
-/// All passes count as multisets – every existing booking is used once, so
-/// two identical coffees on one day stay two rows. A row and a booking whose
-/// end-to-end references differ never match ([`e2e_differs`]):
+/// For each row the existing booking it duplicates (index into `existing`), among
+/// the bookings not `used` so far; each one is used once (multiset – two identical
+/// coffees on one day stay two rows). A row and a booking whose end-to-end
+/// references differ never match ([`e2e_differs`]):
 /// 0. same date, amount and end-to-end reference (#1995),
 /// 1. exact fingerprint,
 /// 2. rows still unmatched: same date, amount and counterparty (purpose
@@ -1204,12 +1243,8 @@ fn join_notes(notes: impl IntoIterator<Item = String>) -> String {
 /// 3. rows without counterparty IBAN: same date, amount and name,
 /// 4. [`match_folded_name`],
 /// 5. [`match_bank_without_counterparty`].
-pub(crate) fn match_existing(rows: &[MmRow], existing: &[Existing]) -> Vec<Option<usize>> {
-    match_unused(rows, existing, &mut vec![false; existing.len()])
-}
-
-/// [`match_existing`] against the bookings not `used` so far, each once; marks the
-/// ones it takes.
+///
+/// Marks the bookings it takes.
 fn match_unused<R: Borrow<MmRow>>(
     rows: &[R],
     existing: &[Existing],
@@ -1269,14 +1304,14 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
     }
 }
 
-/// Pass 1 of [`match_existing`]: exact fingerprint, as a multiset. Returns
-/// the matches and which existing bookings they used.
+/// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
+/// not `used` already. Returns the matches and which existing bookings are used.
 pub(crate) fn match_by_fingerprint(
     rows: &[MmRow],
     existing: &[Existing],
+    mut used: Vec<bool>,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut out = vec![None; rows.len()];
-    let mut used = vec![false; existing.len()];
     match_by_key(
         rows,
         existing,
@@ -1826,8 +1861,9 @@ pub(crate) fn merge_rows(
     st: &mut Stats,
 ) -> CoreResult<()> {
     let existing = load_existing(conn, st.account_id)?;
-    let (rows, held) = without_held_parts(rows, &existing);
+    let (rows, held, held_ids) = without_held_parts(rows, &existing);
     st.held.extend(held);
+    st.held_ids.extend(held_ids);
     let rows = &*rows;
     // #877: split bookings whose parts an earlier import left as bookings of their own are
     // imported whole and the parts folded into them; the other rows as before
@@ -1835,7 +1871,11 @@ pub(crate) fn merge_rows(
     let original = rows;
     let (rows, fold_ids, match_of, cut) = loop {
         let (all, fold_ids, cut) = with_folds(original, &plan, &existing);
-        let match_of = match_existing(&all, &existing);
+        let mut used = vec![false; existing.len()];
+        used.iter_mut()
+            .zip(&existing)
+            .for_each(|(u, e)| *u = st.held_ids.contains(&e.id));
+        let match_of = match_unused(&all, &existing, &mut used);
         // A fold row stays with the old path when its booking here is deleted, split or
         // one of its parts, or when another row matches one of its parts (that part is
         // the other row's booking).
