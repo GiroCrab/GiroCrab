@@ -12,7 +12,9 @@ Only machine-derivable facts are rewritten; all prose stays untouched:
     girocrab-core/src/connectors/catalog.rs (interface, capabilities, test status) plus the
     institute count of girocrab-core/data/fints_directory.tsv.
   * the notice between `<!-- sync:connector-note:start -->` and `<!-- sync:connector-note:end -->`
-    at the top of each docs/<key>-connector.md in CONNECTOR_DOCS (from the matrix field `official`).
+    at the top of each docs/<key>-connector.md in CONNECTOR_DOCS (from the matrix fields `official`
+    and `capabilities`: the notice, then a line with the capabilities of the row, plus those of
+    EXTRA_CAPABILITY_ROWS for a page that covers more than one row).
   * website only: the block between `<!-- sync:news:start -->` and `<!-- sync:news:end -->`
     (section "Neu in vX"), built from the README section `### ✨ Neu in vX` of the synced version.
 Idempotent: a second run changes nothing.
@@ -86,18 +88,18 @@ TEXT = {
 
 
 def parse_matrix(text):
-    """-> [dict(name, interface, official, capabilities, status, issues)] from `BANK_MATRIX` in catalog.rs."""
+    """-> [dict(name, kind, interface, official, capabilities, status, issues)] from `BANK_MATRIX` in catalog.rs."""
     pat = re.compile(
-        r'MatrixEntry\s*\{\s*name:\s*"([^"]+)",\s*kind:\s*(?:Some\(ConnectorKind::\w+\)|None),\s*'
+        r'MatrixEntry\s*\{\s*name:\s*"([^"]+)",\s*kind:\s*(?:Some\(ConnectorKind::(\w+)\)|None),\s*'
         r"interface:\s*Interface::(\w+),\s*(?://[^\n]*\s*)?official:\s*(Some\((?:true|false)\)|None),\s*capabilities:\s*&\[([^\]]*)\],\s*"
         r"status:\s*Status::(\w+),\s*issues:\s*&\[([^\]]*)\],?\s*\}"
     )
     out = []
-    for name, iface, official, caps, status, issues in pat.findall(text):
+    for name, kind, iface, official, caps, status, issues in pat.findall(text):
         caps = re.findall(r"Capability::(\w+)", caps)
         if iface not in INTERFACES or status not in STATUSES or not set(caps) <= set(CAPS):
             sys.exit(f"error: unknown interface/status/capability in catalog.rs entry {name!r}")
-        out.append({"name": name, "interface": iface, "capabilities": caps,
+        out.append({"name": name, "kind": kind or None, "interface": iface, "capabilities": caps,
                     "official": None if official == "None" else official == "Some(true)", "status": status,
                     "issues": [int(i) for i in re.findall(r"\d+", issues)]})
     return out
@@ -137,8 +139,27 @@ CONNECTOR_DOCS = {
 }
 
 
-def connector_note(bank, official):
-    """Notice block for the top of a connector doc, from the matrix field `official`."""
+# A page that documents more than its own row: their capabilities are shown together.
+# Consorsbank: FinTS (transactions, balances, securities) plus the Online-Archiv for PDFs.
+EXTRA_CAPABILITY_ROWS = {
+    "consorsbank": ("Consorsbank (Online-Archiv, inoffiziell)",),
+}
+
+
+def doc_capabilities(key, by_name):
+    """Capabilities shown on docs/<key>-connector.md: its row's, plus those of EXTRA_CAPABILITY_ROWS."""
+    rows = (CONNECTOR_DOCS[key][0], *EXTRA_CAPABILITY_ROWS.get(key, ()))
+    return {cap for row in rows for cap in by_name[row]["capabilities"]}
+
+
+def capability_line(lang, capabilities):
+    """The capability columns of the README table, in its order and wording: `Umsätze ✓ · Salden ✓ · …`."""
+    marks = ("✓" if cap in capabilities else "–" for cap in CAPS)
+    return " · ".join(f"{label} {mark}" for label, mark in zip(TEXT[lang]["heading"][2:-1], marks))
+
+
+def connector_note(bank, official, capabilities):
+    """Notice block for the top of a connector doc, from the matrix fields `official` and `capabilities`."""
     de = {True: "offiziell", False: "inoffiziell", None: "noch zu klären"}[official]
     en = {True: "official", False: "unofficial", None: "to be confirmed"}[official]
     return (
@@ -148,6 +169,9 @@ def connector_note(bank, official):
         f"die Nutzungsbedingungen des Anbieters verstoßen.\n"
         f"> This connector is an independent community project and is not affiliated with {bank}. "
         f"Interface: {en}. Using unofficial interfaces may violate the provider's terms of service.\n"
+        f">\n"
+        f"> **Funktionen / Features:** {capability_line('de', capabilities)}\n"
+        f"> Features: {capability_line('en', capabilities)}\n"
         f"{NOTE_END}"
     )
 
@@ -291,7 +315,7 @@ def run_notes(root, matrix):
             continue
         if entry not in by_name:
             sys.exit(f"error: {entry!r} not in BANK_MATRIX (docs/{key}-connector.md)")
-        note = connector_note(shown, by_name[entry]["official"])
+        note = connector_note(shown, by_name[entry]["official"], doc_capabilities(key, by_name))
         edit(root / f"docs/{key}-connector.md", lambda t, note=note: replace_connector_note(t, note))
 
 

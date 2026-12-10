@@ -50,17 +50,28 @@ class SyncDocs(unittest.TestCase):
         self.assertEqual(m[0]["capabilities"], ["Transactions", "Balances", "Securities", "SecurityTransactions", "Transfers"])
         self.assertEqual((m[1]["status"], m[1]["issues"]), ("TestingWanted", [313]))
         self.assertEqual(m[2]["issues"], [1, 2])
+        self.assertEqual([e["kind"] for e in m], ["A", None, "C"])
 
     def test_official_and_connector_note(self):
         m = sd.parse_matrix(CATALOG)
         self.assertEqual([e["official"] for e in m], [True, True, False])
-        note = sd.connector_note("X", False)
+        note = sd.connector_note("X", False, [])
         self.assertIn("Schnittstelle: inoffiziell", note)
         self.assertIn("Interface: unofficial", note)
-        self.assertIn("Interface: to be confirmed", sd.connector_note("X", None))
+        self.assertIn("Interface: to be confirmed", sd.connector_note("X", None, []))
         doc = sd.replace_connector_note("# T\n\nbody\n", note)
         self.assertEqual(doc, sd.replace_connector_note(doc, note))  # idempotent
         self.assertTrue(doc.startswith("# T\n\n" + sd.NOTE_START))
+
+    def test_capabilities_in_connector_note(self):
+        note = sd.connector_note("X", None, ["Transactions", "Balances", "Documents"])
+        self.assertIn("> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot – · Depot-Aktivitäten – · "
+                      "Überweisung – · Dauerauftrag – · PDF/Postfach ✓\n"
+                      "> Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · "
+                      "Transfers – · Standing orders – · PDF/post box ✓\n", note)
+        # a row lists all seven columns of the README table, whatever it supports
+        self.assertEqual(sd.capability_line("de", []).count(" · "), len(sd.CAPS) - 1)
+        self.assertEqual(sd.capability_line("en", sd.CAPS).count("✓"), len(sd.CAPS))
 
     def test_parse_matrix_rejects_unknown_values(self):
         with self.assertRaises(SystemExit):
@@ -208,13 +219,19 @@ class RealRepo(unittest.TestCase):
         keys = list(sd.CONNECTOR_DOCS)
         self.assertEqual(keys, sorted(keys), "CONNECTOR_DOCS in sync_docs.py: keep the keys in alphabetical order")
 
+    def test_extra_capability_rows_exist(self):
+        for key, rows in sd.EXTRA_CAPABILITY_ROWS.items():
+            self.assertIn(key, sd.CONNECTOR_DOCS)
+            for row in rows:
+                self.assertTrue(row in self.matrix, f"EXTRA_CAPABILITY_ROWS[{key!r}]: {row!r} not in BANK_MATRIX")
+
     def test_every_connector_doc_has_current_note(self):
         for key, (entry, shown) in sd.CONNECTOR_DOCS.items():
             with self.subTest(key):
                 # assertTrue, not assertIn: keep the whole doc/matrix out of the failure message.
                 self.assertTrue(entry in self.matrix, f"CONNECTOR_DOCS[{key!r}]: {entry!r} not parsed from BANK_MATRIX")
                 text = (ROOT / f"docs/{key}-connector.md").read_text(encoding="utf-8")
-                note = sd.connector_note(shown, self.matrix[entry]["official"])
+                note = sd.connector_note(shown, self.matrix[entry]["official"], sd.doc_capabilities(key, self.matrix))
                 self.assertTrue(note in text, f"docs/{key}-connector.md: notice missing or outdated; {FIX}")
 
 

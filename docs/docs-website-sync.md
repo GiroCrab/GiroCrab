@@ -16,7 +16,8 @@ stehen in `scripts/sync_docs.py` (Tests: `python3 -m unittest scripts/test_sync_
   Banknamen alphabetisch sortiert (ohne Unterscheidung zwischen Groß- und Kleinschreibung).
 - Der Hinweis zwischen `<!-- sync:connector-note:start -->` und `<!-- sync:connector-note:end -->` oben in jedem
   `docs/<key>-connector.md` (Liste `CONNECTOR_DOCS` in `sync_docs.py`, alphabetisch): keine Verbindung zum Anbieter,
-  Schnittstelle offiziell oder inoffiziell laut Feld `official` in `BANK_MATRIX`. Nur diese Blöcke neu erzeugen:
+  Schnittstelle offiziell oder inoffiziell laut Feld `official` in `BANK_MATRIX`, danach eine Zeile mit den Funktionen
+  der Matrixzeile (`capabilities`, dieselben Spalten wie die README-Tabelle). Nur diese Blöcke neu erzeugen:
   `python3 scripts/sync_docs.py notes .`. Die Tests verlangen für jede Konnektor-Doku einen Eintrag und den aktuellen
   Hinweis, er gehört also schon in den PR des Konnektors.
 - Website: der Block zwischen `<!-- sync:news:start -->` und `<!-- sync:news:end -->` (Abschnitt „Neu in vX“) aus
