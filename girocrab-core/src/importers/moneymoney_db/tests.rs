@@ -8972,3 +8972,33 @@ fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
         assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
     }
 }
+
+/// #931: a category the import creates that took in more than it paid out starts as income
+/// (stamp 0); one that already existed in the vault keeps its role.
+#[test]
+fn created_earning_categories_start_as_income() {
+    for existing in [false, true] {
+        let v = vault();
+        if existing {
+            v.create_category("Gehalt".into(), None, "tag".into(), "".into())
+                .unwrap();
+        }
+        import_with(&v, &fake_db(), |_| {});
+        let cats = v.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        let salary = find("Gehalt");
+        let want = (!existing).then_some(crate::models::CategoryRole::Income);
+        assert_eq!(salary.role, want, "existing={existing}");
+        assert_eq!(find("Supermarkt").role, None);
+        let role_ms: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1",
+                [salary.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(role_ms, 0);
+    }
+}

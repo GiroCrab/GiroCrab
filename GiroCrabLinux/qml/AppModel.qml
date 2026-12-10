@@ -125,9 +125,18 @@ QtObject {
         // `period/customFrom`, `period/customTo` (the keys of the former separate Settings).
     }
 
-    /// `run { … }` in the Swift model: errors end up in the alert.
+    /// `run { … }` in the Swift model: errors end up in the alert. When `fn` wrote to the vault
+    /// (also when it failed half-way), the bookings the inspector holds are read again, before
+    /// the reloads the caller starts next (#2710). `thread_write_count` counts only what this
+    /// (the GUI) thread wrote and never waits for the vault lock; a call that switched vaults
+    /// reads nothing (the held ids belong to the vault before).
     function run(fn) {
+        const before = core("thread_write_count")
         try { return fn() } catch (e) { errorMessage = e.message; console.warn(e.message, e.stack); return undefined }
+        finally {
+            const after = core("thread_write_count")
+            if (after.count !== before.count && after.vault === before.vault) refreshHeldBookings()
+        }
     }
 
     // MARK: vault state ("starting", "locked", "unlocking", "open", "failed")
@@ -272,7 +281,8 @@ QtObject {
     }
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
-        if (stickyBooking !== null && stickyBooking.id !== selectedBookingID) stickyBooking = null
+        if (stickyBookingID !== null && stickyBookingID !== selectedBookingID) stickyBookingID = null
+        if (Object.keys(freshBookings).length) freshBookings = ({})
         if (lingeringBookingID !== null && lingeringBookingID !== selectedBookingID) {
             const gone = lingeringBookingID
             lingeringBookingID = null
@@ -286,8 +296,38 @@ QtObject {
     }
     /// A booking that left the filtered list because the user just edited it
     /// (e.g. "Geprüft" under "Neu", "kein Gehalt" in the salary period). It stays
-    /// selected and visible in the inspector until the user selects something else.
-    property var stickyBooking: null
+    /// selected and visible in the inspector until the user selects something else;
+    /// `freshBookings` holds it at the current state.
+    property var stickyBookingID: null
+    /// #2710: the bookings the inspector holds (`heldBookingIDs`), read by id at the vault's
+    /// current state: after every write through `run()` and with every list load. They come
+    /// before the list rows in `bookingByID`, so the inspector shows an edit at once.
+    property var freshBookings: ({})
+    function heldBookingIDs() { return selectedBookingID !== null ? [selectedBookingID] : [] }
+    /// Takes a read of `ids` (`list_bookings_by_ids`): only what is still held; a sticky booking
+    /// that was asked for and is gone (deleted, merged) is no longer kept.
+    function applyHeldBookings(ids, found) {
+        const fresh = {}
+        for (const b of found) if (b.id === selectedBookingID) fresh[b.id] = b
+        freshBookings = fresh
+        if (stickyBookingID !== null && ids.indexOf(stickyBookingID) >= 0 && !fresh[stickyBookingID]) stickyBookingID = null
+    }
+    /// Counts the reads after a write: a list load started before one carries an older read
+    /// and leaves `freshBookings` alone (`publish`).
+    property int heldReadGeneration: 0
+    function refreshHeldBookings() {
+        const ids = heldBookingIDs()
+        if (!ids.length || !isUnlocked) return
+        const found = coreOrNull("list_bookings_by_ids", { ids: ids })
+        if (found === null) return
+        heldReadGeneration++
+        applyHeldBookings(ids, found)
+    }
+    /// Keeps `b` (selected) in the inspector after it leaves the list.
+    function keepSticky(b) {
+        stickyBookingID = b.id
+        if (!freshBookings[b.id]) { const f = Object.assign({}, freshBookings); f[b.id] = b; freshBookings = f }
+    }
     /// The sticky booking was checked while selected in „Neue Umsätze“ or under "Neu": its row
     /// stays in place (shown as checked) until the user selects something else,
     /// instead of vanishing under the cursor (#470).
@@ -575,7 +615,7 @@ QtObject {
         groups = []; userGroups = []; accountsByID = ({}); accountMarkers = ({}); bookings = []; categories = []; categoryTree = []; uncategorizedFilteredCount = null
         connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []
         rules = []; settings = []; dashboard = null; budgets = []; recurring = []; recurringMonth = null; recurringHidden = []
-        selectedBookingID = null; stickyBooking = null; salaryCycle = null
+        selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); salaryCycle = null
         ++loanGeneration; loans = []; loanLinks = ({}); loanEditor = null; openingBalanceRequest = null
         tangibleAccountIDs = ({}); assetItemsByAccount = ({}); selectedAssetItemID = null; selectedAssetHistory = []
         assetEditor = null; assetAction = null
@@ -768,9 +808,11 @@ QtObject {
             const calls = [["list_transactions", { filter: f }]]
             const flowInPage = listHasFlow(f) || kpiFollowsList
             if (!flowInPage) calls.push(selectionFlowCall(f))
-            return { calls: calls, ctx: { flowInPage: flowInPage, filter: f } }
+            const held = heldBookingIDs()
+            if (held.length) calls.push(["list_bookings_by_ids", { ids: held }])
+            return { calls: calls, ctx: { flowInPage: flowInPage, filter: f, held: held, heldGen: heldReadGeneration } }
         }, (r, ctx) => {
-            publish(r[0], ctx.filter)
+            publish(r[0], ctx.filter, ctx.held.length ? { ids: ctx.held, found: r[r.length - 1], gen: ctx.heldGen } : null)
             applySelectionFlow(r[0], ctx.flowInPage ? null : r[1])
             // Every edit, sync and import ends up here: cached merchant histories may be stale.
             merchantStatsCache = ({})
@@ -784,9 +826,6 @@ QtObject {
     /// Run after the next published booking list (e.g. scroll to a day it had to load).
     property var afterBookingsQueue: []
     function afterListPublished(keepMerchantStats) {
-        // the sticky booking is not in the list: re-read it so the inspector shows the edit
-        if (stickyBooking !== null && !bookings.some(b => b.id === stickyBooking.id))
-            stickyBooking = freshBooking(stickyBooking) || stickyBooking
         loadMerchantStats(keepMerchantStats)
         // after the caller's own selection (selectFirstBookingOnLoad), which would cancel it (#1696)
         resumeSelectAll()
@@ -821,8 +860,10 @@ QtObject {
     }
     /// Shows a freshly loaded list page. A selected booking the page no longer
     /// contains falls back to the first row, unless it is sticky. `filter`: the one it was
-    /// loaded with, further pages continue with it (#1696).
-    function publish(p, filter) {
+    /// loaded with, further pages continue with it (#1696). `held`: the held bookings read
+    /// with it (`{ ids, found, gen }`, #2710), unless a write read them again since it started.
+    function publish(p, filter, held) {
+        if (held && held.gen === heldReadGeneration) applyHeldBookings(held.ids, held.found)
         shownListFilter = filter || null
         // taken first: the fallback selection below and the caller's own one would otherwise
         // cancel it; `afterListPublished` resumes it (#1696)
@@ -834,7 +875,7 @@ QtObject {
         page = p
         ListBalances.reset(p)   // running balances (#577)
         bookings = keepingLingeringRow(p.transactions)
-        const sticky = stickyBooking !== null && stickyBooking.id === selectedBookingID
+        const sticky = stickyBookingID !== null && stickyBookingID === selectedBookingID
         if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID)
                 && !(listSource && listSource.keeps(selectedBookingID)))
             // „Neue Umsätze“: no booking selected unasked, auto review would check it
@@ -846,7 +887,7 @@ QtObject {
     /// new page that no longer contains it: before the row that followed it.
     function keepingLingeringRow(rows) {
         lingeringRowOutsideFilter = false
-        const id = lingeringBookingID, kept = stickyBooking
+        const id = lingeringBookingID, kept = id !== null && id === stickyBookingID ? (freshBookings[id] || null) : null
         if (id === null || kept === null || kept.id !== id || rows.some(b => b.id === id)) return rows
         const old = bookings.findIndex(b => b.id === id)
         if (old < 0) return rows
@@ -1201,8 +1242,11 @@ QtObject {
             calls.push(["balance_history", { account_ids: h.ids, days: h.days }])
             const categoryChart = categoryHistoryCall()
             if (categoryChart) calls.push(categoryChart)
+            const held = heldBookingIDs()
+            if (held.length) calls.push(["list_bookings_by_ids", { ids: held }])
             return { calls: calls, ctx: { withCycle: withCycle, flowInPage: flowInPage, parts: parts, range: r, filter: f,
-                                          uncategorized: uncategorized !== null, categoryChart: categoryChart !== null } }
+                                          uncategorized: uncategorized !== null, categoryChart: categoryChart !== null,
+                                          held: held, heldGen: heldReadGeneration } }
         }, (res, ctx) => {
             let i = 0
             if (ctx.withCycle) salaryCycle = res[i++]
@@ -1213,8 +1257,9 @@ QtObject {
             const uncategorized = ctx.uncategorized ? res[i++] : null
             const pts = res[i++]
             const categorySums = ctx.categoryChart ? res[i++] : []
+            const held = ctx.held.length ? { ids: ctx.held, found: res[i++], gen: ctx.heldGen } : null
             endSelectionLoad()
-            publish(page, ctx.filter)
+            publish(page, ctx.filter, held)
             applySelectionFlow(page, flow)
             if (rec) { applyRecurring(rec); selectionNeeds.recurring = false }
             if (cats) { applyCategories(cats, uncategorized); selectionNeeds.categories = false }
@@ -1752,10 +1797,11 @@ QtObject {
     /// the selection stays; `selectionStarted()`: a new selection action drops one still
     /// waiting for its row.
     property var listSource: null
-    /// The listed booking with this id, or the sticky one (see stickyBooking).
+    /// The booking with this id: as read for the inspector (`freshBookings`, also the sticky
+    /// one), else the listed row.
     function bookingByID(id) {
         if (id === null || id === undefined) return null
-        return bookings.find(b => b.id === id) || (stickyBooking !== null && stickyBooking.id === id ? stickyBooking : null)
+        return freshBookings[id] || bookings.find(b => b.id === id)
             || (listSource ? listSource.booking(id) : null)
     }
     readonly property var selectedAccount: sidebarSelection.startsWith("account:") ? (accountsByID[Number(sidebarSelection.slice(8))] || null) : null
@@ -2054,7 +2100,7 @@ QtObject {
         // With "Neu" / "Geprüft" or in „Neue Umsätze“ the booking leaves the list: keep it in the
         // inspector, and a just checked row in place until the selection moves (#470).
         if ((statusFilter !== "all" || sidebarSelection === "newBookings") && selectedBookingID === b.id) {
-            stickyBooking = freshBooking(b)
+            keepSticky(b)
             lingeringBookingID = on ? b.id : null
         }
         // refreshAfterEdit: the sidebar sums and „Ohne Kategorie“ follow the status filter
@@ -2086,7 +2132,8 @@ QtObject {
             toast = qsTr("%1 Umsätze als gelesen markiert").arg(ids.length)
             // the selected booking leaves a "Neu" list: keep it in the inspector (like setChecked)
             const b = selectedBooking
-            if (statusFilter !== "all" && b && ids.indexOf(b.id) >= 0) stickyBooking = freshBooking(b)
+            // written off the GUI thread, outside `run()`: read it again here
+            if (statusFilter !== "all" && b && ids.indexOf(b.id) >= 0) { keepSticky(b); refreshHeldBookings() }
             reloadBookings(); reloadAccounts(); reloadCategories()
         })
     }
@@ -2108,7 +2155,7 @@ QtObject {
     function setSalaryFlag(b, flag) {
         run(() => core("set_booking_salary_flag", { booking_id: b.id, flag: flag }))
         // keep the edited booking selected even if it leaves the period
-        if (selectedBookingID === b.id) stickyBooking = freshBooking(b)
+        if (selectedBookingID === b.id) keepSticky(b)
         // „Seit Gehalt“ derives the period from the new cycle: everything that depends on it loads after it
         if (period === "sinceSalary") { reloadSelection(true, true); return }
         refreshSalaryCycle()
@@ -2137,7 +2184,7 @@ QtObject {
     readonly property var selectedBookings: {
         const byId = {}
         for (const b of bookings) if (selectedBookingIDs[b.id]) byId[b.id] = b
-        if (stickyBooking !== null && selectedBookingIDs[stickyBooking.id]) byId[stickyBooking.id] = stickyBooking
+        for (const k in freshBookings) if (selectedBookingIDs[k]) byId[k] = freshBookings[k]
         for (const k in selectionExtra) if (selectedBookingIDs[k] && !byId[k]) byId[k] = selectionExtra[k]
         return Object.keys(byId).map(k => byId[k])
     }
@@ -3328,13 +3375,11 @@ QtObject {
         const updated = Object.assign({}, part, { loan_account_id: loanId })
         UndoManager.register(qsTr("Darlehenszuordnung"), () => assignPartLoan(previous, updated, b))
         const loan = loanId !== null ? manualLoan(loanId) : null
-        // update the loaded row and the sticky inspector copy right away, as on macOS: a booking
-        // that left the list comes back from the sticky copy on the reload below
+        // update the loaded row right away, as on macOS (the inspector's booking was read again in `run()`)
         const patched = x => x && x.id === b.id ? Object.assign({}, x, {
             parts: x.parts.map(p => p.uuid !== part.uuid ? p
                 : Object.assign({}, p, { loan_account_id: loanId, loan_account_name: loan ? loan.setup.name : "" }))
         }) : x
-        if (stickyBooking !== null) stickyBooking = patched(stickyBooking)
         if (bookings.some(x => x.id === b.id)) { bookings = bookings.map(patched); rebuildStream() }
         const fallback = b.merchant.name === "" ? b.counterparty : b.merchant.name
         const name = part.category_name ? part.category_name : (part.note ? part.note : fallback)
@@ -5746,6 +5791,7 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
+        case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break
         case "rule-edit": reloadRules(); ruleDraft = rules.length ? rules[0] : null; showRuleEditor = true; break
         // a rule that only adds tags (#580)

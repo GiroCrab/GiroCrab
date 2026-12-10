@@ -209,6 +209,8 @@ impl Vault {
 
 /// Takes over the terms of an attached vault (`other`): per account the row with the newer
 /// `updated_ms` wins; equal stamps keep the own row. A cleared row (all `NULL`) travels too.
+/// An account that is a folded twin here (deleted, its bank account live) hands the row to the
+/// bank account, like the kind and owner do: on the twin it would be invisible.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     if !has_table(conn, "other", "loan_conditions")? {
         return Ok(());
@@ -238,7 +240,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         })?
         .collect::<Result<_, _>>()?;
     for (oid, rate, repay, payment, fixed, stamp) in rows {
-        if let Some(id) = acc_map.get(&oid) {
+        if let Some(&mapped) = acc_map.get(&oid) {
+            let id = crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped);
             conn.execute(
                 "INSERT INTO loan_conditions(account_id, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)

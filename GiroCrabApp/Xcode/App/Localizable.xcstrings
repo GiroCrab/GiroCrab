@@ -3742,6 +3742,16 @@
         }
       }
     },
+    "Abrufzeit" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch time"
+          }
+        }
+      }
+    },
     "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7885,6 +7895,16 @@
         }
       }
     },
+    "Bankname" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank name"
+          }
+        }
+      }
+    },
     "Bankseite ausblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11331,6 +11351,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sharing via iCloud Keychain requires a signed release build of GiroCrab and is not available in this version. The option stays off. Copy the vault key manually instead (“Copy vault key”) and paste it on the other device."
+          }
+        }
+      }
+    },
+    "Das erste eingeblendete Element steht ganz links." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first visible item appears at the far left."
           }
         }
       }
@@ -20675,6 +20705,16 @@
         }
       }
     },
+    "IBAN / Kontonummer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IBAN / account number"
+          }
+        }
+      }
+    },
     "IBAN Gegenkonto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22415,6 +22455,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Import categories (%lld)"
+          }
+        }
+      }
+    },
+    "Kategoriesummen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Category totals"
           }
         }
       }
@@ -24630,6 +24680,16 @@
         }
       }
     },
+    "Kontoinformationen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account information"
+          }
+        }
+      }
+    },
     "Kontoinhaber" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24659,6 +24719,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Account Name"
+          }
+        }
+      }
+    },
+    "Kontonotiz" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account note"
           }
         }
       }
@@ -24780,6 +24850,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Minimize Header"
+          }
+        }
+      }
+    },
+    "Kopfleiste anpassen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize booking header"
+          }
+        }
+      }
+    },
+    "Kopfleiste anpassen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Booking Header…"
           }
         }
       }
@@ -33091,6 +33181,16 @@
         }
       }
     },
+    "Schaltflächen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buttons"
+          }
+        }
+      }
+    },
     "Schiefer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36322,6 +36422,36 @@
         }
       }
     },
+    "Trennbalken" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separator"
+          }
+        }
+      }
+    },
+    "Trennbalken entfernen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Separator"
+          }
+        }
+      }
+    },
+    "Trennbalken hinzufügen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Separator"
+          }
+        }
+      }
+    },
     "Tresor" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37099,6 +37229,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Unused …"
+          }
+        }
+      }
+    },
+    "Ungeprüft" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecked"
           }
         }
       }
@@ -40181,6 +40321,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the balance after each transaction and at the end of the day. For multiple accounts, it totals euro accounts excluding investments and loans. Same-day transaction order can differ from the statement."
+          }
+        }
+      }
+    },
+    "Zeigt den in den Kontoeinstellungen hinterlegten Namen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the name entered in the account settings."
           }
         }
       }

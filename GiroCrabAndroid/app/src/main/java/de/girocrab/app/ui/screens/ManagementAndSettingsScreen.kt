@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -333,7 +335,14 @@ fun AddBankDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
-                            Text("FinTS-Registrierung: GiroCrab (integriert) – keine Produkt-ID nötig.", style = MaterialTheme.typography.bodySmall)
+                            if (state.fintsBuiltinAvailable) {
+                                Text("FinTS-Registrierung: GiroCrab (integriert) – keine Produkt-ID nötig.", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Text(
+                                    "Diese Version enthält keine FinTS-Produktregistrierung — trage deine eigene in den Einstellungen ein.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                     } else {
                         OutlinedTextField(
@@ -764,6 +773,8 @@ fun SettingsScreen(
     onTogglePrivacy: () -> Unit,
     onUseOwnFintsId: (Boolean) -> Unit,
     onFintsProductId: (String) -> Unit,
+    /** Nimmt den getippten Eintrag in den Tresor (iOS `OwnProductIDField.commit`). */
+    onCommitFintsProductId: () -> Unit = {},
     onExportBackup: (String) -> Unit,
     onRestoreBackup: () -> Unit,
     onOpenRules: () -> Unit,
@@ -1041,11 +1052,28 @@ fun SettingsScreen(
                     ) { Text(label) }
                 }
             }
+            if (state.fintsBuiltinAvailable) {
+                Text("Die offizielle FinTS-Produktregistrierung von GiroCrab ist aktiv.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                // iOS `SettingsView.swift`: Warnung, wenn der Bau keine Registrierung einbindet.
+                Text(
+                    "Diese Version enthält keine FinTS-Produktregistrierung. FinTS-Abrufe brauchen eine Registrierung " +
+                        "bei der Deutschen Kreditwirtschaft (Die DK nimmt für GiroCrab keine Einzelregistrierungen " +
+                        "mehr an — wer selbst baut, wendet sich an registrierung@hbci-zka.de, siehe #1126).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (state.useOwnFintsId) {
                 OutlinedTextField(
                     state.fintsProductId, onFintsProductId, label = { Text("Produkt-ID") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onCommitFintsProductId() }),
+                    // Ein leerer Eintrag ändert nichts: die gespeicherte Nummer wird nie angezeigt.
+                    supportingText = { Text("Wird beim Übernehmen im Tresor gespeichert (Modus „eigene Registrierung“).") },
                 )
+            } else if (!state.fintsBuiltinAvailable) {
+                Text("Ohne integrierte Registrierung brauchst du eine eigene — unten „Eigene ID“ wählen und eintragen.", style = MaterialTheme.typography.bodySmall)
             } else {
                 Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
             }

@@ -118,11 +118,9 @@ QtObject {
     /// name of the original step (`historyName`).
     function changeTag(tagID, bookingIDs, adding, historyName) {
         if (!AppModel.isUnlocked || !bookingIDs.length) return
-        let changed
-        try {
-            changed = AppModel.core(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID })
-        } catch (e) {
-            AppModel.errorMessage = e.message
+        // through `run()`: the inspector's booking is read again with the new tags (#2710)
+        const changed = AppModel.run(() => AppModel.core(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID }))
+        if (changed === undefined) {
             AppModel.reloadBookings(); reload()
             return
         }
@@ -130,8 +128,8 @@ QtObject {
         showTag(tagID, changed, adding)
         if (TagFilter.isActive && AppModel.sidebarSelection !== "newBookings") {
             if (AppModel.selectedBookingID !== null && changed.indexOf(AppModel.selectedBookingID) >= 0) {
-                const cur = AppModel.bookings.find(b => b.id === AppModel.selectedBookingID)
-                if (cur) AppModel.stickyBooking = cur
+                const cur = AppModel.bookingByID(AppModel.selectedBookingID)
+                if (cur) AppModel.keepSticky(cur)
             }
             AppModel.reloadBookings()
         }
@@ -139,7 +137,7 @@ QtObject {
         const name = historyName || (adding ? qsTr("Tag hinzufügen") : qsTr("Tag entfernen"))
         UndoManager.register(name, () => tm.changeTag(tagID, changed, !adding, name))
     }
-    /// Optimistic update of the loaded rows and a sticky inspector booking.
+    /// Optimistic update of the loaded rows (the inspector's booking was read again in `run()`).
     function showTag(tagID, ids, adding) {
         const t = tags.find(x => x.id === tagID)
         if (!t) { AppModel.reloadBookings(); return }
@@ -154,7 +152,6 @@ QtObject {
         }
         AppModel.bookings = AppModel.bookings.map(b => set[b.id] ? patched(b) : b)
         AppModel.rebuildStream()
-        if (AppModel.stickyBooking !== null && set[AppModel.stickyBooking.id]) AppModel.stickyBooking = patched(AppModel.stickyBooking)
     }
     /// Position in the tag list (the core's order), unknown tags last.
     function rank(t) {

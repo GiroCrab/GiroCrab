@@ -29,3 +29,11 @@ Ansicht › „Symbolleiste ausblenden/einblenden“ (⌥⌘T) blendet die Leist
 - Prüfen: `--demo-seed --demo-sheet toolbar --screenshot <png>`, auch mit `--text-size larger`.
 
 Gestaltungsregeln stehen in [DESIGN.md](../DESIGN.md).
+
+## Kopfleiste der Buchungsliste
+
+**Ansicht › Kopfleiste anpassen …** steht direkt unter **Symbolleiste anpassen …** und öffnet ein frei verschiebbares Fenster. Änderungen erscheinen sofort in der Buchungsliste. Unter **Schaltflächen** lassen sich die Elemente der unteren Zeile ein- und ausblenden und mit den Pfeilen sortieren. Das erste eingeblendete Element erscheint in der Kopfleiste ganz links. **Trennbalken hinzufügen** fügt einen eigenen Eintrag ein. Jeder Balken lässt sich einzeln verschieben oder entfernen. Die Symbole für Dokumente, Analyse und Kategoriesummen zeigen beim Überfahren mit der Maus ihre Beschriftung.
+
+Unter **Kontoinformationen** lassen sich **Bankname**, **IBAN / Kontonummer**, **Kontoinhaber**, **Kontonotiz** und **Abrufzeit** einzeln ein- und ausblenden. Der Kontotitel bleibt sichtbar. Der Kontoinhaber erscheint auch im minimierten Kopf, sofern in den Kontoeinstellungen ein Name hinterlegt ist. Senkrechte Balken trennen die eingeblendeten Angaben in derselben Zeile. Bei weniger Platz entfallen die Angaben samt Trennbalken von rechts nach links. Über einen Rechtsklick auf Kontotitel, Bankname oder IBAN lässt sich die Bankverbindung kopieren. Die Uhr zeigt Datum und Uhrzeit des letzten Einzel- oder Verbindungsabrufs, je nachdem, welcher neuer ist. Bei einem noch nie abgerufenen Online-Konto steht neben der Uhr „Noch nie“.
+
+Wenn die Suche eine Eingabe interpretiert hat, erscheint im Suchfeld die Aktion **Wörtlich suchen**. Sie behält die Eingabe bei und verwirft die Interpretation. Das **×** leert das Suchfeld. Ein weiterer Klick auf **Ungeprüft** hebt diesen Filter auf.
