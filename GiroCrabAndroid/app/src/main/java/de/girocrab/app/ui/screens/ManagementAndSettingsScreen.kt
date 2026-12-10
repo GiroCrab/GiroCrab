@@ -1,5 +1,13 @@
 package de.girocrab.app.ui.screens
 
+import de.girocrab.app.model.VaultState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import uniffi.girocrab_core.BankAccessMode
+import uniffi.girocrab_core.BankSearchResult
+import uniffi.girocrab_core.ConnectorKind as CoreConnectorKind
+import uniffi.girocrab_core.searchBanks
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
