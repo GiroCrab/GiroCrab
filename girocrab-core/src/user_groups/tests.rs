@@ -1485,14 +1485,15 @@ fn archived_account_keeps_group_and_history_but_leaves_total_and_rules() {
         db.execute("INSERT INTO categories(name) VALUES ('Essen')", [])
             .unwrap();
     }
-    let total = |v: &Vault| {
-        v.balance_history(vec![], 1)
+    let current_total = |v: &Vault| -> i64 {
+        v.list_accounts()
             .unwrap()
-            .last()
-            .unwrap()
-            .balance_cents
+            .into_iter()
+            .filter(|a| a.in_total && a.currency == "EUR")
+            .map(|a| a.balance_cents)
+            .sum()
     };
-    assert_eq!(total(&v), 5_050_00);
+    assert_eq!(current_total(&v), 5_050_00);
     assert!(v.set_account_archived(999, true).is_err());
 
     v.set_account_archived(ids[1], true).unwrap();
@@ -1504,11 +1505,21 @@ fn archived_account_keeps_group_and_history_but_leaves_total_and_rules() {
         .unwrap();
     let since = depot.archived_unix.expect("archived");
     assert!(!depot.in_total);
+    assert!(
+        depot.in_history,
+        "archived account stays eligible for history"
+    );
     assert_eq!(depot.transaction_count, 1, "bookings kept");
     assert_eq!(
-        total(&v),
+        current_total(&v),
         50_00,
-        "archived account leaves the overall total"
+        "archived account leaves the current overall total"
+    );
+    // leaves today's aggregate chart point immediately (#2781), while keeping pre-archive history
+    let agg = v.balance_history(vec![], 3).unwrap();
+    assert_eq!(
+        agg.iter().map(|p| p.balance_cents).collect::<Vec<_>>(),
+        vec![5_070_00, 5_050_00, 50_00]
     );
     // still a member of its group, but no longer in its sum (GiroCrab/GiroCrab#208);
     // an explicit selection keeps its history
@@ -1559,7 +1570,7 @@ fn archived_account_keeps_group_and_history_but_leaves_total_and_rules() {
     // reactivated: back in the total, rules apply again
     v.set_account_archived(ids[1], false).unwrap();
     assert_eq!(archived(&v, "Depot"), None);
-    assert_eq!(total(&v), 5_050_00);
+    assert_eq!(current_total(&v), 5_050_00);
     assert_eq!(v.apply_rules(false).unwrap(), 1);
     assert_eq!(cats(&v)[0].1, Some(cat));
     let _ = std::fs::remove_dir_all(dir);

@@ -9,6 +9,11 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
 
+/// The account's own switch for historical totals (`a`, its user group `g`),
+/// ignoring archive status (#2781); `excluded_from_total` adds the groups a
+/// parent group excludes.
+pub(crate) const IN_HISTORY_SQL: &str = "(a.include_in_total AND IFNULL(g.include_in_total, 1))";
+
 /// The account's own switch for the overall total (`a`, its user group `g`);
 /// `excluded_from_total` adds the groups a parent group excludes. Includes the
 /// per-account switch `a.include_in_total` (#337).
@@ -605,14 +610,15 @@ impl Vault {
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
                     o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
-                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0
+                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
              WHERE a.deleted_ms IS NULL
              ORDER BY a.sort_order, a.id",
             derived = crate::opening_balance::DERIVED_SQL,
-            in_total = IN_TOTAL_SQL
+            in_total = IN_TOTAL_SQL,
+            in_history = IN_HISTORY_SQL
         ))?;
         let mut color_hashes: HashMap<i64, u64> = HashMap::new();
         let rows = stmt.query_map([], |r| {
@@ -647,6 +653,7 @@ impl Vault {
                 credit_limit_cents: r.get::<_, Option<i64>>(35)?.filter(|c| *c > 0),
                 available_credit_cents: r.get(36)?,
                 in_total: r.get(20)?,
+                in_history: r.get(38)?,
                 // filled in below for accounts without a chosen colour
                 color_hex: match r.get::<_, Option<String>>(21)? {
                     Some(c) => c,
@@ -683,6 +690,7 @@ impl Vault {
                     .is_some_and(|u| excluded.contains(u))
                 {
                     a.in_total = false;
+                    a.in_history = false;
                 }
             }
         }
@@ -762,14 +770,68 @@ impl Vault {
             .collect())
     }
 
-    /// End-of-day balances for the last `days` days (oldest first), for the
-    /// header chart. Empty `account_ids` = all EUR accounts. Computed backwards
-    /// from the current balance, so it is exact in cents. `days == 0` = the whole
-    /// history: from the day before the oldest booking of the chosen accounts (#2685).
+    /// End-of-day balances for the last `days` days (oldest first). Empty
+    /// `account_ids` = aggregate over all `in_history` EUR accounts (with archive-day
+    /// cutoff, #2781). Non-empty `account_ids` = raw balances of those accounts without
+    /// archive cutoff (single-account detail and combined print/export statements; use
+    /// [`Self::balance_history_aggregate`] for group/overview charts). Computed
+    /// backwards from the current balance, so it is exact in cents. `days == 0` = the
+    /// whole history: from the day before the oldest booking of the chosen accounts (#2685).
     pub fn balance_history(
         &self,
         account_ids: Vec<i64>,
         days: u32,
+    ) -> Result<Vec<DailyBalance>, CoreError> {
+        let aggregate = account_ids.is_empty();
+        self.balance_history_inner(account_ids, days, aggregate)
+    }
+
+    /// Aggregate variant of [`Self::balance_history`]: always applies the archive-day
+    /// cutoff (`BeforeArchiveDay`) even when a group or overview contains only one
+    /// remaining archived account (#2781).
+    pub fn balance_history_aggregate(
+        &self,
+        account_ids: Vec<i64>,
+        days: u32,
+    ) -> Result<Vec<DailyBalance>, CoreError> {
+        self.balance_history_inner(account_ids, days, true)
+    }
+
+    /// Value history of securities depots for the last `days` days, from the first day any of
+    /// them has a value. `account_ids` empty = all depots counted in the total (including
+    /// archived depots up to the day before their archive date, #2781). Each day says how many
+    /// of the depots active on that day were covered (see [`crate::models::DepotValuePoint`]);
+    /// a depot's first value starts a new coverage, so the chart can break the line there. Empty
+    /// when no depot has a value.
+    pub fn depot_value_history(
+        &self,
+        account_ids: Vec<i64>,
+        days: u32,
+    ) -> Result<Vec<DepotValuePoint>, CoreError> {
+        let aggregate = account_ids.len() != 1;
+        self.depot_value_history_inner(account_ids, days, aggregate)
+    }
+
+    /// Aggregate variant of [`Self::depot_value_history`]: always applies the aggregate
+    /// `BeforeArchiveDay` cutoff and omits `0/N` gap days even when only one archived
+    /// depot remains (#2781).
+    pub fn depot_value_history_aggregate(
+        &self,
+        account_ids: Vec<i64>,
+        days: u32,
+    ) -> Result<Vec<DepotValuePoint>, CoreError> {
+        self.depot_value_history_inner(account_ids, days, true)
+    }
+}
+
+// Outside the exported block: UniFFI exports every method of an exported impl, also a private
+// one, and these take the raw `aggregate` flag.
+impl Vault {
+    fn balance_history_inner(
+        &self,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
     ) -> Result<Vec<DailyBalance>, CoreError> {
         let accounts = self.list_accounts()?;
         let single_account = account_ids.len() == 1;
@@ -778,13 +840,12 @@ impl Vault {
             .filter(|a| {
                 (single_account || a.currency == "EUR")
                     && if account_ids.is_empty() {
-                        a.in_total
+                        a.in_history
                     } else {
                         account_ids.contains(&a.id)
                     }
             })
             .collect();
-        let mut balance: i64 = chosen.iter().map(|a| a.balance_cents).sum();
         let ids: Vec<i64> = chosen.iter().map(|a| a.id).collect();
         let today = crate::dates::today();
         let days = if days == 0 {
@@ -813,55 +874,80 @@ impl Vault {
             days
         };
         let start = today - crate::dates::days(days as i64 - 1);
+        let apply_archive_cutoff = aggregate;
         // Securities depots with a valuation history (`depot_values`) take their course from it;
         // the walk back over bookings is only for the other accounts, so nothing counts twice.
-        let depot_series = crate::depot_values::series(&*self.db()?, &ids, start, today, true)?;
+        let depot_cutoff = if apply_archive_cutoff {
+            crate::depot_values::ArchiveCutoff::BeforeArchiveDay
+        } else {
+            crate::depot_values::ArchiveCutoff::None
+        };
+        let depot_series =
+            crate::depot_values::series(&*self.db()?, &ids, start, today, true, depot_cutoff)?;
         // a crypto holding (#1836) has no bookings: its course is its value history only, and
         // without one its balance (maybe a partial sum) is no value of the days before
-        let crypto: Vec<i64> = {
+        // A securities depot without bookings has nothing to walk back over either: its course is
+        // its value history only, also when `series` took no point from it (a reported balance
+        // dated on or after the archive day is no value of the days before, #2781).
+        let (crypto, tangible, bookless): (Vec<i64>, Vec<i64>, Vec<i64>) = {
             let db = self.db()?;
-            let mut out = Vec::new();
+            let mut crypto = Vec::new();
+            let mut bookless = Vec::new();
             for id in &ids {
                 if crate::crypto::is_crypto(&db, *id)? {
-                    out.push(*id);
+                    crypto.push(*id);
+                } else if crate::depot_values::depot_row(&db, *id)?.is_some()
+                    && !crate::depot_values::has_bookings(&db, *id)?
+                {
+                    bookless.push(*id);
                 }
             }
-            out
+            let tangible = crate::assets::tangible_account_ids(&db)?;
+            (crypto, tangible, bookless)
         };
         let book_ids: Vec<i64> = ids
             .iter()
             .copied()
             .filter(|id| {
                 !crypto.contains(id)
+                    && !tangible.contains(id)
+                    && !bookless.contains(id)
                     && depot_series
                         .as_ref()
                         .is_none_or(|s| s.firsts.iter().all(|f| f.0 != *id))
             })
             .collect();
-        // the depots with a history enter with their values of each day, not with today's balance
-        if depot_series.is_some() || !crypto.is_empty() {
-            balance = chosen
-                .iter()
-                .filter(|a| book_ids.contains(&a.id))
-                .map(|a| a.balance_cents)
-                .sum();
+        let mut active_book = Vec::new();
+        let mut cutoff_book = Vec::new();
+        for a in chosen.iter().copied().filter(|a| book_ids.contains(&a.id)) {
+            if !apply_archive_cutoff {
+                active_book.push(a);
+                continue;
+            }
+            match crate::dates::archive_last_day(a.archived_unix, today) {
+                Some(last) if last < start => {}
+                Some(last) => cutoff_book.push((a, last)),
+                None => active_book.push(a),
+            }
         }
+        let active_book_ids: Vec<i64> = active_book.iter().map(|a| a.id).collect();
+        let mut balance: i64 = active_book.iter().map(|a| a.balance_cents).sum();
         let from = crate::dates::iso(start);
         let per_day = {
             let db = self.db()?;
-            for a in chosen.iter().filter(|a| book_ids.contains(&a.id)) {
+            for a in &active_book {
                 if !a.balance_derived {
                     balance += super::balances::booked_after(&db, a.id, &a.balance_date)?;
                 }
             }
-            super::balances::booked_per_day(&db, &book_ids, &from, None)?
+            super::balances::booked_per_day(&db, &active_book_ids, &from, None)?
         };
-        // Sachwerte (#87): no bookings, their value moves with prices – the walk
-        // back keeps today's value, the daily valuation replaces it per day
+        // Sachwerte (#87): no bookings, their value moves with prices – excluded from `book_ids`
+        // above and added directly from their daily valuation (which cuts off in aggregates).
         let valuation = if ids.is_empty() {
             None
         } else {
-            crate::assets::value_series(&*self.db()?, &ids, start, today)?
+            crate::assets::value_series(&*self.db()?, &ids, start, today, apply_archive_cutoff)?
         };
         let mut out = Vec::with_capacity(days as usize);
         let mut day = today;
@@ -876,6 +962,28 @@ impl Vault {
             day = prev;
         }
         out.reverse();
+        if !cutoff_book.is_empty() {
+            let db = self.db()?;
+            for (a, last_day) in &cutoff_book {
+                let mut b = a.balance_cents;
+                if !a.balance_derived {
+                    b += super::balances::booked_after(&db, a.id, &a.balance_date)?;
+                }
+                let per_day_a = super::balances::booked_per_day(&db, &[a.id], &from, None)?;
+                let last_iso = crate::dates::iso(*last_day);
+                let after_last: i64 = per_day_a
+                    .iter()
+                    .filter(|(d, _)| d.as_str() > last_iso.as_str())
+                    .map(|(_, v)| *v)
+                    .sum();
+                b -= after_last;
+                let last_idx = crate::dates::days_between(start, *last_day) as usize;
+                for i in (0..=last_idx).rev() {
+                    out[i].balance_cents += b;
+                    b -= per_day_a.get(&out[i].date).copied().unwrap_or(0);
+                }
+            }
+        }
         // Depot values enter directly. Before its first point a depot walks back over its own
         // bookings from that first value (none: it stays at it), so it never jumps into a chart
         // that cannot say "partial sum" (that is `depot_value_history`'s job). Without other
@@ -904,28 +1012,23 @@ impl Vault {
                     out[i].balance_cents += value;
                 }
             }
-            if book_ids.is_empty() && valuation.is_none() {
+            if active_book.is_empty() && cutoff_book.is_empty() && valuation.is_none() {
                 out.drain(..first_known);
             }
         }
         if let Some(values) = valuation {
-            let now = values.last().copied().unwrap_or(0);
             for (p, v) in out.iter_mut().zip(values) {
-                p.balance_cents += v - now;
+                p.balance_cents += v;
             }
         }
         Ok(out)
     }
 
-    /// Value history of securities depots for the last `days` days, from the first day any of
-    /// them has a value. `account_ids` empty = all depots counted in the total. Each day says
-    /// how many of the depots were covered (see [`crate::models::DepotValuePoint`]); a depot's
-    /// first value starts a new coverage, so the chart can break the line there. Empty when no
-    /// depot has a value.
-    pub fn depot_value_history(
+    fn depot_value_history_inner(
         &self,
         account_ids: Vec<i64>,
         days: u32,
+        aggregate: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
         let accounts = self.list_accounts()?;
         let single = account_ids.len() == 1;
@@ -935,7 +1038,7 @@ impl Vault {
                 a.kind == AccountKind::Brokerage
                     && (single || a.currency == "EUR")
                     && if account_ids.is_empty() {
-                        a.in_total
+                        a.in_history
                     } else {
                         account_ids.contains(&a.id)
                     }
@@ -944,23 +1047,49 @@ impl Vault {
             .collect();
         let today = crate::dates::today();
         let start = today - crate::dates::days(days.max(1) as i64 - 1);
-        let Some(series) = crate::depot_values::series(&*self.db()?, &ids, start, today, false)?
+        let cutoff = if aggregate {
+            crate::depot_values::ArchiveCutoff::BeforeArchiveDay
+        } else {
+            crate::depot_values::ArchiveCutoff::ThroughArchiveDay
+        };
+        let Some(series) =
+            crate::depot_values::series(&*self.db()?, &ids, start, today, false, cutoff)?
         else {
             return Ok(vec![]);
         };
         let Some(first) = series.covered.iter().position(|&c| c > 0) else {
             return Ok(vec![]);
         };
-        Ok((first..series.values.len())
-            .map(|i| DepotValuePoint {
-                date: crate::dates::iso(start + crate::dates::days(i as i64)),
-                value_cents: series.values[i],
-                covered_depots: series.covered[i],
-                total_depots: series.total_depots,
+        let last = series
+            .total_depots
+            .iter()
+            .rposition(|&t| t > 0)
+            .unwrap_or(first);
+        let full =
+            |i: usize| series.total_depots[i] > 0 && series.covered[i] == series.total_depots[i];
+        // the day of the point before, to tell whether the same depots stand behind both sums
+        let mut before: Option<usize> = None;
+        Ok((first..=last)
+            .filter(|&i| !aggregate || series.covered[i] > 0)
+            .map(|i| {
+                let coverage_changed = before.is_some_and(|b| {
+                    series.contributors[b] != series.contributors[i] && !(full(b) && full(i))
+                });
+                before = Some(i);
+                DepotValuePoint {
+                    date: crate::dates::iso(start + crate::dates::days(i as i64)),
+                    value_cents: series.values[i],
+                    covered_depots: series.covered[i],
+                    total_depots: series.total_depots[i],
+                    coverage_changed,
+                }
             })
             .collect())
     }
+}
 
+#[uniffi::export]
+impl Vault {
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
             "UPDATE accounts SET name = ?1, name_ms = ?3 WHERE id = ?2",
@@ -1499,5 +1628,332 @@ mod bank_code_tests {
         );
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod archived_history_tests {
+    use super::*;
+
+    fn open(name: &str) -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
+        let dir = crate::test_support::TempDir::new(name);
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        (dir, v)
+    }
+
+    fn noon_unix(d: jiff::civil::Date) -> i64 {
+        jiff::tz::TimeZone::system()
+            .to_ambiguous_timestamp(d.at(12, 0, 0, 0))
+            .compatible()
+            .unwrap()
+            .as_second()
+    }
+
+    fn add_cash(
+        v: &Vault,
+        ext: &str,
+        balance: i64,
+        balance_date: &str,
+        conn_id: Option<i64>,
+    ) -> i64 {
+        let db = v.db().unwrap();
+        let (g, s, o) = crate::connectors::group_for(AccountKind::Checking);
+        let gid = Vault::ensure_group(&db, g, s, o).unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency, balance_cents, balance_date)
+             VALUES (?1, ?2, ?3, ?3, 'checking', 'EUR', ?4, ?5)",
+            params![conn_id, gid, ext, balance, balance_date],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
+    fn book(v: &Vault, account_id: i64, ext: &str, date: &str, amount: i64) {
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency)
+                 VALUES (?1, ?2, ?3, ?3, ?4, 'EUR')",
+                params![account_id, ext, date, amount],
+            )
+            .unwrap();
+    }
+
+    fn archive_on(v: &Vault, account_id: i64, d: jiff::civil::Date) {
+        let ts = noon_unix(d);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts, ts * 1000, account_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn archived_cash_bank_switch_and_leftover_cutoff_in_balance_history() {
+        let (_dir, v) = open("archived-cash-history");
+        let today = crate::dates::today();
+        let d = |n: i64| today - crate::dates::days(n);
+        let f = |n: i64| crate::dates::iso(d(n));
+        let conn = v
+            .add_bank_connection(ConnectorKind::FinTsGeneric, "Bank".into(), "u".into())
+            .unwrap();
+
+        // Emptied old account (bank switch on d(2)): balance 0 on d(2), transferred -1_000_00 out.
+        let old_zero = add_cash(&v, "old-zero", 0, &f(2), Some(conn));
+        book(&v, old_zero, "t1", &f(2), -1_000_00);
+        archive_on(&v, old_zero, d(2));
+
+        // Active new account receives +1_000_00 on d(2).
+        let active = add_cash(&v, "active", 1_000_00, &f(0), Some(conn));
+        book(&v, active, "t2", &f(2), 1_000_00);
+
+        // Archived account with non-zero leftover balance (500_00 as of d(4), booked -100_00 on d(3),
+        // and a post-archive booking -50_00 on d(1)). Archived on d(2): included through d(3) (400_00),
+        // cut off to 0 from d(2) onward in aggregates.
+        let old_leftover = add_cash(&v, "old-leftover", 500_00, &f(4), Some(conn));
+        book(&v, old_leftover, "t3", &f(3), -100_00);
+        book(&v, old_leftover, "t4", &f(1), -50_00);
+        archive_on(&v, old_leftover, d(2));
+
+        // Archived offline account (`balance_derived = true`): opening 300_00, booking -100_00 on d(3) -> 200_00.
+        let old_derived = v
+            .create_offline_account("Offline".into(), AccountKind::Cash, "EUR".into(), 300_00)
+            .unwrap();
+        book(&v, old_derived, "t5", &f(3), -100_00);
+        v.set_account_opening_balance(old_derived, Some(300_00), f(4))
+            .unwrap();
+        archive_on(&v, old_derived, d(2));
+
+        // Excluded archived account must stay out of both current totals and history.
+        let old_excluded = add_cash(&v, "old-excluded", 9_999_00, &f(2), Some(conn));
+        archive_on(&v, old_excluded, d(2));
+        v.set_account_include_in_total(old_excluded, false).unwrap();
+
+        let accs = v.list_accounts().unwrap();
+        let active_total: i64 = accs
+            .iter()
+            .filter(|a| a.in_total)
+            .map(|a| a.balance_cents)
+            .sum();
+        assert_eq!(
+            active_total, 1_000_00,
+            "current total excludes all archived accounts"
+        );
+        assert!(accs.iter().find(|a| a.id == old_zero).unwrap().in_history);
+        assert!(
+            accs.iter()
+                .find(|a| a.id == old_leftover)
+                .unwrap()
+                .in_history
+        );
+        assert!(
+            accs.iter()
+                .find(|a| a.id == old_derived)
+                .unwrap()
+                .in_history
+        );
+        assert!(
+            !accs
+                .iter()
+                .find(|a| a.id == old_excluded)
+                .unwrap()
+                .in_history
+        );
+
+        // Expected per day (cutoff starts on archive day d(2)):
+        // d(4): old_zero=1000 + active=0 + old_leftover=500 + old_derived=300 = 1800
+        // d(3): old_zero=1000 + active=0 + old_leftover=400 + old_derived=200 = 1600
+        // d(2): active=1000 (archived accounts cut off on archive day d(2))
+        // d(1): active=1000
+        // d(0): active=1000
+        let hist = v.balance_history(vec![], 5).unwrap();
+        let vals: Vec<(String, i64)> = hist
+            .into_iter()
+            .map(|p| (p.date, p.balance_cents))
+            .collect();
+        assert_eq!(
+            vals,
+            vec![
+                (f(4), 1_800_00),
+                (f(3), 1_600_00),
+                (f(2), 1_000_00),
+                (f(1), 1_000_00),
+                (f(0), 1_000_00),
+            ]
+        );
+
+        // M1: Single-account selection of an archived cash account preserves its real balance history without zeroing out.
+        let single = v.balance_history(vec![old_leftover], 5).unwrap();
+        let single_vals: Vec<i64> = single.into_iter().map(|p| p.balance_cents).collect();
+        assert_eq!(single_vals, vec![500_00, 400_00, 400_00, 350_00, 350_00]);
+
+        // Archived account in a subgroup of an excluded parent group stays excluded from history.
+        let parent = v
+            .create_user_group("Extern".into(), "folder".into())
+            .unwrap();
+        let child = v
+            .create_user_group("Archiv".into(), "folder".into())
+            .unwrap();
+        v.set_user_group_parent(child.clone(), Some(parent.clone()))
+            .unwrap();
+        v.move_account_to_group(old_leftover, Some(child), None)
+            .unwrap();
+        v.update_user_group(parent, "Extern".into(), "folder".into(), false)
+            .unwrap();
+        let acc = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == old_leftover)
+            .unwrap();
+        assert!(!acc.in_total && !acc.in_history);
+        let hist_excl = v.balance_history(vec![], 5).unwrap();
+        assert_eq!(
+            hist_excl[0].balance_cents, 1_300_00,
+            "excluded parent group removes archived account from history"
+        );
+
+        // An account archived strictly before `start` contributes 0 across the requested window.
+        let ancient = add_cash(&v, "ancient", 777_00, &f(20), Some(conn));
+        book(&v, ancient, "t6", &f(20), 777_00);
+        archive_on(&v, ancient, d(15));
+        let window = v.balance_history(vec![], 5).unwrap();
+        assert_eq!(window.last().unwrap().balance_cents, 1_000_00);
+        assert_eq!(window[0].balance_cents, 1_300_00);
+
+        // Whole history (`days == 0`) reaches back to the archived account's oldest booking.
+        let full = v.balance_history(vec![], 0).unwrap();
+        assert_eq!(full.first().unwrap().date, f(21));
+        assert_eq!(
+            full.iter().find(|p| p.date == f(20)).unwrap().balance_cents,
+            2_077_00
+        );
+        assert_eq!(
+            full.iter().find(|p| p.date == f(15)).unwrap().balance_cents,
+            1_300_00
+        );
+    }
+
+    #[test]
+    fn archived_today_future_late_balance_date_and_no_fabricated_depot_lead_in() {
+        let (_dir, v) = open("archived-edge-cases");
+        let today = crate::dates::today();
+        let d = |n: i64| today - crate::dates::days(n);
+        let f = |n: i64| crate::dates::iso(d(n));
+        let conn = v
+            .add_bank_connection(ConnectorKind::FinTsGeneric, "Bank".into(), "u".into())
+            .unwrap();
+
+        // m1: account archived today and account archived with future timestamp both leave today's aggregate immediately.
+        let active = add_cash(&v, "active", 100_00, &f(0), Some(conn));
+        let arch_today = add_cash(&v, "arch-today", 200_00, &f(0), Some(conn));
+        archive_on(&v, arch_today, d(0));
+        let arch_future = add_cash(&v, "arch-future", 300_00, &f(0), Some(conn));
+        archive_on(&v, arch_future, today + crate::dates::days(5));
+
+        // balance_date > archive_date: balance 400_00 as of d(1), booking -100_00 on d(2), archived on d(3).
+        // Before archive day d(3) (i.e. d(4)): balance was 400_00 - (-100_00) = 500_00; from d(3) onward: 0.
+        let late_bal = add_cash(&v, "late-bal", 400_00, &f(1), Some(conn));
+        book(&v, late_bal, "late1", &f(2), -100_00);
+        archive_on(&v, late_bal, d(3));
+
+        let hist = v.balance_history(vec![], 5).unwrap();
+        let vals: Vec<(String, i64)> = hist
+            .into_iter()
+            .map(|p| (p.date, p.balance_cents))
+            .collect();
+        assert_eq!(
+            vals,
+            vec![
+                (f(4), 1_100_00), // 100 + 200 + 300 + 500
+                (f(3), 600_00),   // late_bal cut off on d(3)
+                (f(2), 600_00),
+                (f(1), 600_00),
+                (f(0), 100_00), // arch_today & arch_future cut off on today
+            ]
+        );
+        // Single-account query on `late_bal` keeps full balance walk without zeroing out,
+        // while `balance_history_aggregate` applies the archive-day cutoff even for a lone account.
+        let single_late = v.balance_history(vec![late_bal], 5).unwrap();
+        assert_eq!(
+            single_late
+                .iter()
+                .map(|p| p.balance_cents)
+                .collect::<Vec<_>>(),
+            vec![500_00, 500_00, 400_00, 400_00, 400_00]
+        );
+        let lone_agg = v.balance_history_aggregate(vec![late_bal], 5).unwrap();
+        assert_eq!(
+            lone_agg.iter().map(|p| p.balance_cents).collect::<Vec<_>>(),
+            vec![500_00, 0, 0, 0, 0]
+        );
+        let _ = active;
+
+        // m3: a depot-only window with an ancient archived cash account (last_day < start)
+        // must trim the lead-in before the depot's first observation instead of fabricating days.
+        let (_dir2, v2) = open("archived-no-leadin");
+        let conn2 = v2
+            .add_bank_connection(ConnectorKind::FinTsGeneric, "Bank".into(), "u".into())
+            .unwrap();
+        let ancient = add_cash(&v2, "ancient", 500_00, &f(30), Some(conn2));
+        archive_on(&v2, ancient, d(20));
+        let depot_id = {
+            let db = v2.db().unwrap();
+            let (g, s, o) = crate::connectors::group_for(AccountKind::Brokerage);
+            let gid = Vault::ensure_group(&db, g, s, o).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency, balance_cents, balance_date)
+                 VALUES (?1, ?2, 'dep', 'Depot', 'brokerage', 'EUR', 100_00, ?3)",
+                params![conn2, gid, f(0)],
+            )
+            .unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO depot_values(account_id, value_date, source, quality, value_cents, observed_ms)
+                 VALUES (?1, ?2, 'fetch', 'observed', 100_00, 1)",
+                params![id, f(1)],
+            )
+            .unwrap();
+            id
+        };
+        let _ = depot_id;
+        let dep_only = v2.balance_history(vec![], 5).unwrap();
+        assert_eq!(
+            dep_only.iter().map(|p| p.date.clone()).collect::<Vec<_>>(),
+            vec![f(1), f(0)],
+            "ancient archived cash account must not prevent draining depot lead-in"
+        );
+
+        // Explicit multi-account `balance_history` (used by combined print/export statements)
+        // keeps archived balances intact and carries depots back before their first observation
+        // without jumping from 0; `balance_history_aggregate` applies the archive-day cutoff.
+        let print_combined = v2.balance_history(vec![ancient, depot_id], 5).unwrap();
+        assert_eq!(
+            print_combined
+                .iter()
+                .map(|p| (p.date.clone(), p.balance_cents))
+                .collect::<Vec<_>>(),
+            vec![
+                (f(4), 600_00),
+                (f(3), 600_00),
+                (f(2), 600_00),
+                (f(1), 600_00),
+                (f(0), 600_00),
+            ],
+            "explicit multi-account balance_history keeps archived balances and depot carry-back"
+        );
+        let agg_explicit = v2
+            .balance_history_aggregate(vec![ancient, depot_id], 5)
+            .unwrap();
+        assert_eq!(
+            agg_explicit
+                .iter()
+                .map(|p| (p.date.clone(), p.balance_cents))
+                .collect::<Vec<_>>(),
+            vec![(f(1), 100_00), (f(0), 100_00)],
+            "balance_history_aggregate applies archive cutoff to explicit multi-account queries"
+        );
     }
 }

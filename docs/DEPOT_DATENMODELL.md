@@ -172,10 +172,17 @@ depot_values(
 - Ein **bestätigter Nullwert** (Depot vollständig verkauft) ist ein Punkt und zählt als abgedeckt. Eine 0 ohne
   Bestätigung (die Bank hat den Bestand nicht geliefert) hinterlässt keinen Punkt.
 - Bekannte Werte gelten vorwärts weiter, es wird nicht interpoliert.
-- Je Tag liefert die Abfrage `covered_depots` und `total_depots` (`DepotValuePoint`). Die Abdeckung wird berechnet,
-  nicht gespeichert. Die Reihe beginnt am ersten Tag, an dem mindestens ein Depot einen Wert hat. Eine Summe über mehrere
-  Depots ist eine Teilsumme, solange nicht alle abgedeckt sind („2 von 3 Depots“); wo ein weiteres Depot erstmals
-  hinzukommt, darf der Sprung nicht als Wertzuwachs gezeigt werden. Summiert werden nur Depots in EUR.
+- Je Tag liefert die Abfrage `covered_depots` und `total_depots` (`DepotValuePoint`). Die Abdeckung wird je Tag
+  berechnet, nicht gespeichert: archivierte Depots (sofern nicht über den Kontoschalter oder eine Gruppe aus den
+  Gesamtsummen ausgeschlossen, `Account.in_history`) zählen bis zum Vortag ihres Archivierungsdatums mit und fallen ab
+  dem Archivierungsdatum aus Summe und `total_depots` heraus (#2781), damit heute kein falscher Teilsummen-Hinweis
+  entsteht. Die Reihe beginnt am ersten Tag, an dem mindestens ein Depot einen Wert hat; Tage ohne abgedecktes Depot
+  (`covered_depots == 0`) werden in Mehr-Depot-Summen ausgelassen. Eine Summe über mehrere Depots ist eine Teilsumme,
+  solange nicht alle an diesem Tag aktiven Depots abgedeckt sind („2 von 3 Depots“); wo sich die Depotzahl ändert
+  oder Tage ausgelassen sind, bricht die Linie ab und es wird kein Wertzuwachs über die Grenze berechnet. Dasselbe
+  gilt bei gleicher Zahl, wenn andere Depots hinter der Summe stehen als am Punkt davor (ein Depot verliert seinen
+  Wert, ein anderes bekommt seinen ersten): `coverage_changed` am Punkt zeigt das an, außer beide Tage sind voll
+  abgedeckt (ein archiviertes Depot scheidet aus). Summiert werden nur Depots in EUR.
 - Der Wert ist der gemeldete Depotwert und **keine Rendite**: Käufe, Verkäufe und Übertragungen verändern ihn.
 
 **Wer liest**
