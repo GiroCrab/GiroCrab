@@ -432,6 +432,29 @@ extension AppModel {
         return ids
     }
 
+    /// Accounts behind the group's balance history chart (#2781): like
+    /// `userGroupBalanceAccountIDs`, returning both active and history-eligible
+    /// accounts so mixed-currency single-account groups keep their currency.
+    func userGroupHistoryAccounts(_ uuid: String) -> (active: [Account], eligible: [Account]) {
+        var skipBelow: UInt32?
+        var active: [Account] = []
+        var eligible: [Account] = []
+        let ownSum = userGroups.first(where: { $0.uuid == uuid })?.inTotal == false
+        for (n, g) in userGroupSubtree(uuid).enumerated() {
+            if let d = skipBelow {
+                if g.depth > d { continue }
+                skipBelow = nil
+            }
+            if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
+            let members = ownSum
+                ? g.accounts.filter(\.includeInTotal)
+                : g.accounts.filter(\.inHistory)
+            eligible += members
+            active += members.filter { !$0.isArchived }
+        }
+        return (active, eligible)
+    }
+
     /// Groups `g` can be moved into: all but itself and its own subgroups.
     func parentCandidates(for g: UserGroup) -> [UserGroup] {
         let own = Set(userGroupSubtree(g.uuid).map(\.uuid))

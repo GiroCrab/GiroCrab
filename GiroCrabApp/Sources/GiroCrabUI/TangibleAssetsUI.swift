@@ -44,6 +44,11 @@ enum PreciousMetal: String, CaseIterable, Identifiable {
     /// The item whose own value chart the header shows.
     var selected: Int64?
     var selectedHistory: [DailyBalance] = []
+    /// Counts changes of items, their dated values and quantities, and stored prices. An older
+    /// valuation changed beneath a newer one leaves today's value as it is: views that show a
+    /// past day reload on it.
+    private(set) var changeRevision = 0
+    func noteChange() { changeRevision &+= 1 }
 }
 
 struct AssetActionRequest: Identifiable {
