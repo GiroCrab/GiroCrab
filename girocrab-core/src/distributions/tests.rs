@@ -196,3 +196,34 @@ fn vault_reads_only_live_dividends_of_the_chosen_depots() {
         .unwrap();
     assert_eq!(one[0].amounts.net_cents, 81_28);
 }
+
+#[test]
+fn a_bound_that_is_no_date_is_rejected_and_an_open_one_is_not() {
+    let dir = crate::test_support::TempDir::new("girocrab-distributions-bounds");
+    let v = Vault::open(
+        dir.join("d.db").to_string_lossy().to_string(),
+        vec![7u8; 32],
+    )
+    .unwrap();
+    for (from, to) in [
+        ("2026-02-30", ""),
+        ("", "2026-13-01"),
+        ("gestern", ""),
+        ("2026-2-3", ""),
+    ] {
+        let err = v
+            .distribution_summary(vec![], from.into(), to.into())
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "{from} {to}");
+    }
+    assert!(
+        v.distribution_summary(vec![], String::new(), String::new())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        v.distribution_summary(vec![], "2026-02-28".into(), "2026-12-31".into())
+            .unwrap()
+            .is_empty()
+    );
+}

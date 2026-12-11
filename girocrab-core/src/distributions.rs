@@ -248,6 +248,15 @@ impl Vault {
         from: String,
         to: String,
     ) -> Result<Vec<DistributionCurrency>, CoreError> {
+        for (name, bound) in [("from", &from), ("to", &to)] {
+            if !bound.is_empty()
+                && crate::dates::parse_iso(bound).is_none_or(|d| crate::dates::iso(d) != *bound)
+            {
+                return Err(CoreError::InvalidInput {
+                    message: format!("{name}: kein Datum (JJJJ-MM-TT): {bound}"),
+                });
+            }
+        }
         let db = self.db()?;
         let mut q = db.prepare(
             "SELECT s.account_id, s.booking_date, s.isin, s.wkn, s.name, s.currency,
