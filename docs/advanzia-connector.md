@@ -3,36 +3,54 @@
 <!-- sync:connector-note:start -->
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Advanzia Bank. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with Advanzia Bank. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot – · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
-Der Konnektor unterstützt Kreditkarten mit Zugang über `https://mein.advanzia.com/`.
-Die Unterstützung richtet sich nach dem verwendeten Portal, nicht nach dem Namen
-auf der Karte. Andere Advanzia-Portale sind nicht abgedeckt.
+Der Konnektor unterstützt zwei getrennte Advanzia-Portale:
+
+- Kreditkarten über `https://mein.advanzia.com/`
+- Tagesgeldkonto über `https://mein.advanziakonto.com/`
+
+Das Portal wird bei der Einrichtung ausdrücklich gewählt und bleibt an den Zugang
+gebunden. Die Unterstützung richtet sich nach dem verwendeten Portal, nicht nach
+dem Namen auf der Karte. Andere Advanzia-Portale sind nicht abgedeckt.
 
 ## Funktionsumfang
 
-- Ersteinrichtung mit Benutzername, Passwort und Auswahl SMS oder Advanzia-App.
+- Ersteinrichtung mit Benutzername, Passwort, Portalauswahl (Kreditkarte oder
+  Tagesgeld) und Auswahl SMS oder Advanzia-App.
 - Optionale lokale Passwortspeicherung im Apple-Schlüsselbund.
 - Derselbe Hintergrundablauf bei Einrichtung und späteren Abrufen.
 - Native Eingabe eines SMS-Codes beziehungsweise Hinweis auf die App-Freigabe.
-- Explizit zugeordnetes Kreditkartenkonto, Bankkontostand und Kartenumsätze.
+- Explizit zugeordnetes Kreditkarten- oder Tagesgeldkonto, Bankkontostand und
+  Umsätze.
+- Beim Tagesgeldkonto ist die IBAN die stabile Kontokennung; Umsätze der letzten
+  24 Monate werden aus dem Deposit-Portal geladen.
 - Stabile Buchungskennungen und konservative Behandlung von Vormerkungen.
 
 - PDF-Monatsabrechnungen beim regulären Abruf und manuell unter
   „Dokumente / Kontoauszüge“ auf macOS, iOS und Linux.
 
-Der Zugang unterstützt eine Karte pro Login. macOS und iOS nutzen WebKit,
-Linux das sichtbare Qt-WebEngine-Fenster mit manueller Bank-Anmeldung.
-Der Konnektor bleibt in der Bankmatrix als `TestingWanted` gekennzeichnet.
+Der Kreditkartenzugang unterstützt eine Karte pro Login; der Tagesgeldzugang
+ein Konto pro Login. macOS und iOS nutzen WebKit, Linux das sichtbare
+Qt-WebEngine-Fenster mit manueller Bank-Anmeldung; das Tagesgeldportal ist
+derzeit in der macOS-/iOS-App verfügbar, die Linux-Oberfläche führt weiterhin
+nur das Kreditkartenportal. Der Konnektor bleibt in der Bankmatrix als
+`TestingWanted` gekennzeichnet.
 
 ## Architektur und Sicherheitsgrenzen
 
 `connectors/advanzia.rs` stellt einen Browseradapter für `BankConnector` bereit.
 Der normale Rust-Anmeldepfad signalisiert `BrowserLoginRequired`. Die Swift-Oberfläche
-führt die WebKit-Anmeldung aus und importiert anschließend über
-`Vault.import_advanzia_capture` ausschließlich ausgewählte Umsatzfelder und einen
-geprüften skalaren Bankkontostand. Ein fehlender Kontostand wird nicht geschätzt.
-Ein gemeldeter Nullsaldo ist ein gültiger Bankkontostand.
+führt die WebKit-Anmeldung aus und importiert Kreditkartendaten über
+`Vault.import_advanzia_capture` sowie Tagesgelddaten über
+`Vault.import_advanzia_tagesgeld_capture` – jeweils ausschließlich ausgewählte
+Felder und einen geprüften skalaren Bankkontostand. Ein fehlender Kontostand wird
+nicht geschätzt. Ein gemeldeter Nullsaldo ist ein gültiger Bankkontostand.
+Die Tagesgeld-API liefert Beträge als Euro-Dezimalzahlen; der Core wandelt sie
+streng in Cent um. Datum, Währung, IBAN und Buchungsreferenz werden validiert.
 
 `AdvanziaWorkflow` besitzt den Ablauf unabhängig vom sichtbaren Dialog. Die
 WebKit-Ansicht bleibt im Hintergrund eingebettet. Die vollständige Bankseite
@@ -47,11 +65,13 @@ Passwörter bleiben lokal, sind nicht synchronisierbar und werden nicht in den
 Rust-Konnektor, Umsatzdaten oder Protokolle übernommen. Tests verwenden einen
 injizierten Schlüsselbund im Arbeitsspeicher.
 
-Die Automatisierung prüft die exakten HTTPS-Ursprünge `id.advanzia.com` für die
-Anmeldung und `mein.advanzia.com` für Umsätze. Ein SMS-Code wird ausschließlich
-nach manueller Eingabe an ein eindeutig erkanntes Formular übergeben. Er wird
-nicht ausgelesen, gespeichert oder protokolliert. Der zusätzliche Abruf innerhalb
-der angemeldeten Sitzung verwendet GET und folgt keinen Weiterleitungen.
+Die Automatisierung prüft die exakten HTTPS-Ursprünge des gewählten Portals:
+`id.advanzia.com`/`mein.advanzia.com` für Kreditkarten und
+`id.advanziakonto.com`/`mein.advanziakonto.com` für Tagesgeld. Ein SMS-Code wird
+ausschließlich nach manueller Eingabe an ein eindeutig erkanntes Formular
+übergeben. Er wird nicht ausgelesen, gespeichert oder protokolliert. Der
+zusätzliche Abruf innerhalb der angemeldeten Sitzung verwendet GET und folgt
+keinen Weiterleitungen.
 
 Neue Zugriffe sind die WebKit-Verbindung zu diesen Bankdiensten, ein lokaler
 WebKit-Datenspeicher und der lokale Apple-Schlüsselbund. Neue Prozesse und neue
@@ -60,7 +80,7 @@ Paketabhängigkeiten werden dafür nicht eingeführt.
 ## Kontozuordnung, Duplikate und Vormerkungen
 
 Das erste Bankkonto wird ausdrücklich einem neuen oder geeigneten vorhandenen
-Kreditkartenkonto zugeordnet. Unterschiedliche Bankkennungen dürfen nicht
+Kreditkarten- beziehungsweise Tagesgeldkonto zugeordnet. Unterschiedliche Bankkennungen dürfen nicht
 unbemerkt auf dasselbe Konto zeigen. Bekannte Konto- und Buchungskennungen aus
 früheren experimentellen Versionen werden bei eindeutig bestätigter Zuordnung
 erhalten. Gelöschte Buchungen und widersprüchliche Kennungen werden berücksichtigt.
@@ -93,8 +113,10 @@ und „Alle Kontoauszüge laden“ zur Auswahl. Die Historie endet beim älteste
 vom Portal gelieferten Dokument. Die Einstellung zum Dokumentenabruf des
 Bankzugangs gilt auch für Advanzia.
 
-Die Abrechnungsliste kommt aus `/api/accounts/{accountId}/statements`.
-Einzelne PDFs kommen aus demselben Pfad mit angehängter `statementId`.
+Beim Kreditkartenportal kommt die Abrechnungsliste aus
+`/api/accounts/{accountId}/statements`; beim Tagesgeldportal aus
+`/api/deposit/statements`. Einzelne PDFs kommen jeweils aus demselben Pfad mit
+angehängter `statementId`.
 Beide Anfragen laufen in der vorhandenen Sitzung als Same-Origin-GET ohne
 Redirects. Die Browser-Bridge begrenzt die Liste auf 512 KiB bzw. 600 Einträge,
 und jedes PDF auf 8 MiB. Sie prüft HTTP-Status, MIME-Typ und PDF-Signatur.
@@ -133,7 +155,9 @@ lokale Testseiten. Abgedeckt sind unter anderem Ursprungskontrolle,
 Anmeldezustände, manuelle SMS-Übergabe, App-Auswahl, automatische Übernahme,
 Schlüsselbundfehler, Profiltrennung, explizite Kontozuordnung, Nullsaldo,
 Kennungskompatibilität, Tombstones, vollständigen Vormerkungsbestand, freigegebene Reservierungen und
-gebuchte Umsätze mit abweichendem Betrag.
+gebuchte Umsätze mit abweichendem Betrag. Für das Tagesgeldportal kommen
+IBAN-Erkennung, Euro-Beträge, Portalwechsel-Schutz und der Deposit-Auszugspfad
+hinzu.
 
 Die Offline-Tests beweisen keine dauerhafte Kompatibilität mit dem Bankportal.
 Änderungen am Portal können Anpassungen an Erkennung und Skripten erfordern.

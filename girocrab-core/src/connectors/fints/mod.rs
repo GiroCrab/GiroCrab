@@ -120,6 +120,10 @@ struct FinTsState {
     /// camt descriptors from HICAZS, best first.
     #[serde(default)]
     camt_formats: Vec<String>,
+    /// Statement formats HIEKAS offers per HKEKA version ("1" MT940, "2" ISO 8583, "3" PDF).
+    /// Sparkassen offer only MT940 there and PDF through HKEKP (#2575). Replaced by a new BPD version.
+    #[serde(default)]
+    hkeka_formats: HashMap<u32, Vec<String>>,
     /// Receipt codes (hex) of statements stored with this state; acknowledged
     /// with HKQTG at the next statements fetch, so the bank stops re-sending
     /// them. Saved in the same transaction as the PDFs (`store_fetch`).
@@ -609,7 +613,7 @@ impl BankConnector for FinTsConnector {
                     what: trf("Konto {0}", &[wanted]),
                 });
             };
-            // HKEKA, or HKEKP when the bank offers only that (DKB, #449)
+            // HKEKA when it offers PDF, else HKEKP (DKB #449, Sparkassen #2575)
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
             self.log_statement_support(upd_allows);
@@ -699,10 +703,10 @@ impl BankConnector for FinTsConnector {
                 );
             }
 
-            // --- Depot value (HKWPD / MT535), only for depots that allow it
-            // Some banks omit HKWPD from HIUPD although HIWPDS is in the BPD: try it
-            // anyway for depots; a 9xxx rejection just lands in the error list.
-            if kind == AccountKind::Brokerage && self.bank_supports("HKWPD") {
+            // --- Depot value (HKWPD / MT535), only for depots that allow it. A Sparkasse
+            // lists HKWPD in its BPD but leaves it out of the HIUPD of a Deka depot, and
+            // answers it there with 9010 "Konto nicht zugeordnet" (#2778).
+            if kind == AccountKind::Brokerage && self.bank_supports("HKWPD") && allowed("HKWPD") {
                 match self.holdings(ctx, acc).await {
                     Ok(st) => {
                         crate::depot_debug::log(&format!(
@@ -867,6 +871,7 @@ impl BankConnector for FinTsConnector {
                         Ok((t, closing)) => {
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
+                                result.mt940_accounts.push(label.clone());
                             }
                             if balance.is_none()
                                 && let Some(c) = closing

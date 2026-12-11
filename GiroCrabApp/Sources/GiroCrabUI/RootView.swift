@@ -75,7 +75,7 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            MainToolbarCommands(model: model)
+            MainToolbarCommands(model: model, openWindow: openWindow)
             ViewCommands(model: model)
         }
         #endif
@@ -89,6 +89,16 @@ public struct GiroCrabScenes: Scene {
         }
         .defaultSize(width: 920, height: 660)
         .windowResizability(.contentMinSize)
+        .commandsRemoved()
+
+        Window("Kopfleiste anpassen", id: BookingHeaderCustomizeWindow.id) {
+            BookingHeaderCustomizeWindow()
+                .environment(model)
+                .appTextSize(textSize.effective)
+                .preferredColorScheme(appearance.colorScheme)
+        }
+        .windowResizability(.contentSize)
+        .restorationBehavior(.disabled)
         .commandsRemoved()
 
         Window("Mitteilungen", id: "announcements") {
@@ -1119,6 +1129,8 @@ enum ToolbarSearch {
 /// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
 struct ToolbarSearchField: View {
     @Binding var text: String
+    let showsLiteralSearch: Bool
+    let searchLiterally: () -> Void
     @FocusState private var focused: Bool
     @Environment(\.textScale) private var textScale
 
@@ -1135,6 +1147,15 @@ struct ToolbarSearchField: View {
                     focused = false
                 }
                 .sensitive()
+            if showsLiteralSearch {
+                Button(action: searchLiterally) {
+                    Label("Wörtlich suchen", systemImage: "text.magnifyingglass")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .help("Wörtlich suchen")
+            }
             if !text.isEmpty {
                 Button {
                     text = ""

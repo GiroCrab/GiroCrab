@@ -256,6 +256,95 @@ class VaultUnlockerTest {
         assertFalse("no vault may be created", vaultFile.exists())
     }
 
+    // -------------------------------------------------------------------------------------------
+    // Tresor anlegen (Review zum Setup-Weg, iOS-Nachbau): erster Unlock mit leerer Datei erzeugt
+    // Schlüssel und Tresor. Die allowCreate-Regel: anlegen nur, wenn nichts zu zerstören ist.
+    // -------------------------------------------------------------------------------------------
+
+    /** Erfolgsfall: Schlüssel im Keystore, Tresordatei angelegt, geöffnet mit 0 Konten. */
+    @Test
+    fun setupCreatesKeyAndVault() {
+        var result: UnlockResult? = null
+        val unlocker = unlocker { cipher, _, _, onResult -> onResult(PromptResult.Succeeded(cipher)) }
+        unlocker.setup { result = it }
+
+        val opened = result as? UnlockResult.Opened
+        assertTrue("expected a created vault, was $result", opened != null)
+        try {
+            assertEquals(0, opened!!.vault.accountCount)
+        } finally {
+            opened!!.vault.close()
+        }
+        assertTrue("the vault file has to exist now", vaultFile.length() > 0)
+        assertEquals("the wrapped key has to be stored", VaultKeyStore.State.Ready, keyStore().state())
+        // Und der so angelegte Tresor öffnet wieder: dieselbe Regel, mit der iOS fortbesteht.
+        var again: UnlockResult? = null
+        unlocker.unlock { again = it }
+        val reopened = again as? UnlockResult.Opened
+        assertTrue("expected the vault to reopen, was $again", reopened != null)
+        reopened!!.vault.close()
+    }
+
+    /** Ohne bestätigten Prompt entsteht nichts — auch kein Schlüssel im Keystore. */
+    @Test
+    fun cancelledSetupCreatesNothing() {
+        val unlocker = unlocker { _, _, _, onResult -> onResult(PromptResult.Cancelled) }
+
+        var result: UnlockResult? = null
+        unlocker.setup { result = it }
+
+        assertTrue("a cancelled setup is a refusal, was $result", result is UnlockResult.Refused)
+        assertFalse("no vault file", vaultFile.exists())
+        assertEquals("no wrapped key either", VaultKeyStore.State.NotSetUp, keyStore().state())
+    }
+
+    /** Die allowCreate-Regel: eine existierende Tresordatei wird nie von einem neuen Schlüssel überlagert. */
+    @Test
+    fun setupRefusesWhenAVaultFileExists() {
+        val key = storeWrappedKey(createVault = true)
+        var result: UnlockResult? = null
+        val unlocker = unlocker { cipher, _, _, onResult -> onResult(PromptResult.Succeeded(cipher)) }
+        unlocker.setup { result = it }
+
+        assertTrue("an existing vault must be refused, was $result", result is UnlockResult.Refused)
+        assertEquals("the stored data stays intact", vaultBytes(), vaultFile.length())
+        val round = keyStore().readWrapped(keyStore().unlockCipher())
+        assertArrayEquals("the key is untouched", key, round)
+        round.fill(0)
+    }
+
+    /** Auch ein vorhandener Geräteschlüssel ohne Tresordatei wird nicht überschrieben. */
+    @Test
+    fun setupRefusesWhenAKeyExistsWithoutVault() {
+        storeWrappedKey(createVault = false)
+        val unlocker = unlocker { cipher, _, _, onResult -> onResult(PromptResult.Succeeded(cipher)) }
+
+        var result: UnlockResult? = null
+        unlocker.setup { result = it }
+
+        assertTrue("a stored key must be refused, was $result", result is UnlockResult.Refused)
+        assertFalse("no vault may appear", vaultFile.exists())
+    }
+
+    /** Eine neu erzeugte Biometrie (ungültiger Schlüssel) ist kein Freibrief für ein neues Anlegen. */
+    @Test
+    fun setupReportsAnInvalidatedKeyInsteadOfOverwriting() {
+        storeWrappedKey(createVault = true)
+        val vaultBytesBefore = vaultBytes()
+        deleteAlias()
+        val unlocker = unlocker { cipher, _, _, onResult -> onResult(PromptResult.Succeeded(cipher)) }
+
+        var result: UnlockResult? = null
+        unlocker.setup { result = it }
+
+        assertEquals("the vault waits behind a backup, was $result", UnlockResult.KeyInvalidated, result)
+        assertEquals(
+            "nothing may be changed behind the invalidation",
+            vaultBytesBefore,
+            vaultBytes(),
+        )
+    }
+
     // --- helpers ---------------------------------------------------------------------------
 
     /**

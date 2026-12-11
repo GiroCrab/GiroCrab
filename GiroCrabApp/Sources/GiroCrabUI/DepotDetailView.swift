@@ -108,6 +108,7 @@ struct DepotDetailView: View {
     @State private var historyRequest: PositionHistoryRequest?
     @State private var purchaseRequest: PurchasePriceRequest?
     @State private var demoSheetShown = false
+    @State private var coverageShown = false
     @State private var csvDocument = CSVFileDocument(data: Data())
     @State private var csvFilename = "GiroCrab-Depot"
     @State private var showCSVExporter = false
@@ -146,6 +147,9 @@ struct DepotDetailView: View {
             content: { wide in content(wide: wide) }
         )
         .capturableSheet(item: $editingClassification) { AssetClassificationSheet(request: $0).environment(model) }
+        #if os(macOS)
+        .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: [account.id]).environment(model) }
+        #endif
         .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
         .capturableSheet(item: $purchaseRequest) { PurchasePriceSheet(request: $0) { reloadToken += 1 }.environment(model) }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
@@ -268,6 +272,11 @@ extension DepotDetailView {
             load = .loaded(data)
             // paged or resized while this load ran: its plans are of the page it started with
             if page != planPage || months != planPageSize { Task { await reloadPlans() } }
+            // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
+            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
+                demoSheetShown = true
+                coverageShown = true
+            }
             // (developer) `--demo-sheet position-history`: once, the first position that has a history
             if model.options.demoSheetName == "position-history", !demoSheetShown,
                let p = DepotPosition.make(data.assets).lazy.compactMap({ data.valuePosition($0) }).first {
@@ -306,7 +315,7 @@ extension DepotDetailView {
                         .appFont(.callout)
                     if progress.total > 0 {
                         ProgressView(value: progress.fraction).tint(Theme.warning)
-                        Text(progress.text).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                        Text(progress.text).appFont(.caption, monospacedDigit: true).foregroundStyle(BandText.secondary)
                     }
                 }
                 Spacer(minLength: 8)
@@ -342,11 +351,11 @@ extension DepotDetailView {
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
             subtitle: {
                 if !account.bankName.isEmpty {
-                    Text(account.bankName).appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(account.bankName).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
                 statusLine
                 if !positionCountText.isEmpty {
-                    Text(positionCountText).appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(positionCountText).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
             },
             valueNote: {
@@ -362,7 +371,15 @@ extension DepotDetailView {
                 AssetValueChart(content: valuationHistory, currency: currency,
                                 footnote: DepotValueHistory.footnote)
             },
-            actions: { EmptyView() }
+            actions: {
+                #if os(macOS)
+                Button { coverageShown = true } label: {
+                    Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.borderless)
+                .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
+                #endif
+            }
         )
     }
 
@@ -379,7 +396,7 @@ extension DepotDetailView {
             syncStamp > 0 ? String(localized: "Abruf \(DepotFormat.relative(syncStamp))") : nil,
         ].compactMap { $0 }
         Text(parts.isEmpty ? String(localized: "Noch kein Abruf") : parts.joined(separator: " · "))
-            .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(2)
+            .appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2)
     }
 
     // MARK: four figures
@@ -435,7 +452,7 @@ extension DepotDetailView {
             } else {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
-                                    copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
+                                    copyAll: { model.copyHoldings(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
                     .valueHistory(available: { data.valuePosition($0) != nil },
                                   open: { p in
                                       guard let v = data.valuePosition(p) else { return }
@@ -461,7 +478,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func analysisSection(_ data: DepotData) -> some View {
         Text("Aktueller Bestand · unabhängig vom gewählten Zeitraum")
-            .appFont(.caption).foregroundStyle(Theme.secondary)
+            .appFont(.caption).foregroundStyle(BandText.secondary)
             .padding(.horizontal, 4)
         analysis(data)
     }
@@ -495,7 +512,7 @@ extension DepotDetailView {
                 .accessibilityLabel(Text("Frühere Monate"))
             if let first = months.first, let last = months.last {
                 Text("\(DateText.monthLabel(first)) – \(DateText.monthLabel(last))")
-                    .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    .appFont(.caption, monospacedDigit: true).foregroundStyle(BandText.secondary)
             }
             Button { planPage -= 1 } label: { Image(systemName: "chevron.right") }
                 .disabled(planPage == 0)

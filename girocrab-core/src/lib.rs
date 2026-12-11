@@ -26,6 +26,7 @@ uniffi::setup_scaffolding!();
 pub mod asset_classification;
 pub mod asset_counterbooking;
 pub mod assets;
+mod bank_balance;
 pub mod banking_gate;
 pub mod batch_csv;
 pub mod connectors;
@@ -88,6 +89,7 @@ pub mod user_groups;
 pub mod vault;
 pub mod vault_manager;
 pub mod wealth_optimizer;
+pub mod wealth_snapshot;
 
 #[cfg(test)]
 pub(crate) mod test_support;

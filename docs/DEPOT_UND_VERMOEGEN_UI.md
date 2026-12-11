@@ -52,6 +52,16 @@ gleich anfühlen:
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
 
+**Farbgebung (macOS, wie die Buchungsliste, `docs/BUCHUNGSLISTE_UI.md` › Kopfbereich):** Kopf, Kennzahlen und
+Zusammensetzung von Depot und Sachwerte-Konto liegen auf dem farbigen Kopfband (`.headerBand()`, Farbstil bzw. die
+Farbe aus dem Paletten-Symbol rechts in der Fußzeile des Kopfs; dieselbe Einstellung wie in der Buchungsliste). Der
+Kopf liegt flach auf dem Band; Kennzahlen und Zusammensetzung sind ein leichter Schleier im Ton des Bands
+(`bandCardSurface`), keine deckenden Karten. Texte auf dem Band nehmen die kontrastreichen Band-Farben (`BandText`),
+der Wertverlauf ist auf dunklem Band weiß. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der
+Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+(`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
+
 ## Rechenlogik (rein, getestet)
 
 Alle Zahlen kommen aus `DepotMetrics.swift` und werden in `DepotMetricsTests` geprüft; Views rechnen nicht selbst.
@@ -134,6 +144,19 @@ Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Deskto
 Regel für plattformübergreifende Änderungen: iOS-Anpassungen dürfen auf macOS weder Spalten verdrängen noch
 Funktionen verstecken noch Touch-Abstände einführen. Entscheidungen laufen über die **verfügbare Breite**
 (`wide`-Schwellen mal `textScale`), nur Interaktionen (Hover vs. Tippen, Menü vs. Segment) über `#if os(...)`.
+
+## Datenlage (`DepotHistoryCoverageSheet`)
+
+Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
+Titelbereich von Vermögen › Wertpapiere (`WealthView`, alle Depots). Es zeigt je Depot (aufklappbar, bei einem Depot
+offen): den Depotwert je Quelle (Abruf, Import, zusammen) als Mini-Zeitstrahl, Lücken als Liste, die Positionen im
+Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
+teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
+Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
+die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über
+`model.vaultOffMain` (`DepotHistoryCoverageModel`). Bei einem Krypto-Depot mit Lücken bietet der Depotabschnitt „Fehlende Kurse nachladen“ (lädt die echten Tageskurse der Lücken nach; der Depotwert dieser Tage ist
+Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
+`--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
 
 ## Regeln für Änderungen
 

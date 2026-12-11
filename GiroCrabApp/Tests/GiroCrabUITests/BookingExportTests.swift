@@ -284,7 +284,7 @@ final class BookingExportTests: XCTestCase {
         o.showCategory = false
         o.showNote = true
         o.showDailyBalance = false
-        let suite = "BookingExportTests.\(UUID().uuidString)"
+        let suite = testDefaultsSuite("BookingExportTests")
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -339,6 +339,32 @@ final class BookingExportTests: XCTestCase {
         XCTAssertTrue(model.showExportSheet)
         XCTAssertTrue(model.exportPreferSelection)
         XCTAssertEqual(model.exportBookingIDs, Set(ids))
+    }
+
+    /// Copying holdings (depot positions, Sachwerte) follows `exportAllowed`: nothing reaches the
+    /// clipboard in privacy mode or with a locked vault.
+    func testHoldingsAreNotCopiedInPrivacyModeOrWithALockedVault() {
+        let model = demoModel()
+        defer { AppDefaults.store.removeObject(forKey: PrivacyMode.enabledKey) }
+        var copied: [String] = []
+        var built = 0
+        func line() -> String { built += 1; return "World ETF · IE00B4L5Y983 · 800,00 €" }
+
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        XCTAssertFalse(model.copyHoldings(line(), to: { copied.append($0) }))
+        XCTAssertTrue(copied.isEmpty, "privacy mode: nothing may reach the clipboard")
+        XCTAssertEqual(built, 0, "the text is not even built")
+
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        XCTAssertTrue(model.copyHoldings(line(), to: { copied.append($0) }))
+        XCTAssertEqual(copied, ["World ETF · IE00B4L5Y983 · 800,00 €"])
+
+        // (the demo vault is not locked by `lock()`: drop it the way a lock does)
+        model.releaseVaultState()
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertFalse(model.exportAllowed)
+        XCTAssertFalse(model.copyHoldings(line(), to: { copied.append($0) }))
+        XCTAssertEqual(copied.count, 1, "locked vault: nothing more is copied")
     }
 
     /// Privacy mode: no export dialog, and `exportAllowed` (checked again before the file is handed over) is false.

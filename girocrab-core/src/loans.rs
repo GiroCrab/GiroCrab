@@ -24,6 +24,7 @@ use crate::schema::has_table;
 use crate::search_expr::SearchExpr;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
+mod account_plan;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -374,6 +375,31 @@ pub(crate) fn is_manual_loan(conn: &Connection, account_id: i64) -> CoreResult<b
     Ok(load_setup(conn, account_id)?.is_some())
 }
 
+/// Historical balance of a manual loan as of end-of-day `date` (`YYYY-MM-DD`):
+/// `None` if `account_id` is not a manual loan, `Some(None)` before its anchor date,
+/// else `Some(Some((negative_remaining_cents, as_of_date)))`.
+pub(crate) fn manual_loan_balance_on(
+    conn: &Connection,
+    account_id: i64,
+    date: &str,
+) -> CoreResult<Option<Option<(i64, String)>>> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(None);
+    }
+    let Some(setup) = load_setup(conn, account_id)? else {
+        return Ok(None);
+    };
+    if date < setup.anchor_date.as_str() {
+        return Ok(Some(None));
+    }
+    let bookings: Vec<(String, i64)> = linked_bookings(conn, account_id)?
+        .into_iter()
+        .filter(|(d, _)| d.as_str() <= date)
+        .collect();
+    let st = compute_status(&setup, &bookings);
+    Ok(Some(Some((-st.remaining_cents, st.as_of_date))))
+}
+
 /// A manual loan whose kind the user changed (e.g. to cash) is an ordinary
 /// account afterwards: its terms stay (for a change back), but it neither
 /// links bookings nor gets its balance from them.
@@ -501,9 +527,10 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
     Ok(linked)
 }
 
-/// Takes over manual loans and their hand-made links from an attached vault
+/// Takes over loan conditions (`loan_conditions`), manual loans and their hand-made links from an attached vault
 /// (`other`). Rule links are re-derived afterwards.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
+    conditions::merge_attached(conn, acc_map)?;
     if !has_table(conn, "other", "loan_terms")? || !has_table(conn, "other", "loan_links")? {
         return Ok(());
     }

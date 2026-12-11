@@ -145,9 +145,11 @@ struct AccountsSectionHeader: View {
             .foregroundStyle(Theme.secondary)
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
-            PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
-                .sensitive() // typed owner names / IBANs (#301)
-                .accessibilityLabel("Konten suchen")
+            if open || model.isSidebarAccountSearching {
+                PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
+                    .sensitive() // typed owner names / IBANs (#301)
+                    .accessibilityLabel("Konten suchen")
+            }
         }
         .padding(.top, 12)
     }

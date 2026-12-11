@@ -30,7 +30,8 @@ Sheet {
     function search(q, limit) { return AppModel.core("search_banks", { query: q, live_psd2: [], per_group_limit: limit || 12 }) }
     readonly property bool searching: query.trim() !== ""
     readonly property var results: searching ? search(query) : []
-    function key(s) { return s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") }
+    /// AddBankAssistant.swift › key: letters and digits only (QJSEngine has no `\p{L}`, #2855).
+    function key(s) { return BookingDetails.normalized(s) }
     function loadPopular() {
         popular = popularNames.map(name => {
             const k = key(name)

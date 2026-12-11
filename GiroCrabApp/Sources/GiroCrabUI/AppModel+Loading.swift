@@ -86,12 +86,14 @@ extension AppModel {
         Task { [weak self] in
             guard let self,
                   let r = try? await self.vaultOffMain({ v in
-                      (Int(try v.countPlannedPayments()), Int(try v.countActiveMandates()), Int(try v.unseenDocumentCount()))
+                      (Int(try v.countPlannedPayments()), Int(try v.countActiveMandates()), Int(try v.unseenDocumentCount()),
+                       Set(try v.documentAccountIds()))
                   }) else { return }
             guard self.sidebarCountsGeneration == generation else { return }
             if self.plannedCount != r.0 { self.plannedCount = r.0 }
             if self.mandateCount != r.1 { self.mandateCount = r.1 }
             if self.unseenDocumentCount != r.2 { self.unseenDocumentCount = r.2 }
+            if self.documentAccountIDs != r.3 { self.documentAccountIDs = r.3 }
         }
     }
 
@@ -750,7 +752,11 @@ extension AppModel {
         // the selection change that follows reloads with the period of the set
         suspendsPeriodReload = true
         if let from = next.customFrom, let to = next.customTo { customPeriodFrom = from; customPeriodTo = to }
-        period = next.period
+        // A caller that keeps the period (the natural reading without a date, the
+        // budget drilldown) must not get the set's period instead.
+        if !keepsPeriodOnCategorySelection {
+            period = next.period
+        }
         suspendsPeriodReload = false
     }
 
@@ -907,6 +913,16 @@ extension AppModel {
     /// before the file is handed to the save panel or share sheet (CWE-200).
     var exportAllowed: Bool {
         !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) && isUnlocked
+    }
+
+    /// Puts holdings (positions of a depot, Sachwerte) on the clipboard under the rule of an export
+    /// (`exportAllowed`): what privacy mode hides on screen must not leave the app as text either.
+    /// False when nothing was copied.
+    @discardableResult
+    func copyHoldings(_ text: @autoclosure () -> String, to write: (String) -> Void = copyToPasteboard) -> Bool {
+        guard exportAllowed else { return false }
+        write(text())
+        return true
     }
 
     /// Opens the compact export dialog (PDF / CSV / XML).
@@ -1636,14 +1652,15 @@ extension AppModel {
     /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
     /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
     /// says so. `nil` for offline accounts (they are never fetched).
-    func lastFetchText(for account: Account) -> (text: String, help: String?)? {
+    func lastFetchText(for account: Account, absolute: Bool = false) -> (text: String, help: String?)? {
         guard !isOffline(account.id) else { return nil }
         let connection = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix
         guard let latest = [connection, account.lastFetchUnix].compactMap({ $0 }).max() else {
-            return (String(localized: "Noch nie abgerufen"), nil)
+            return (absolute ? String(localized: "Noch nie") : String(localized: "Noch nie abgerufen"), nil)
         }
-        let relative = Self.relativeSyncText(latest)
-        var help = Date(timeIntervalSince1970: TimeInterval(latest)).formatted(date: .long, time: .shortened)
+        let date = Date(timeIntervalSince1970: TimeInterval(latest))
+        let time = absolute ? date.formatted(date: .numeric, time: .shortened) : Self.relativeSyncText(latest)
+        var help = date.formatted(date: .long, time: .shortened)
         if let own = account.lastFetchUnix, own > (connection ?? .min) {
             if let connection {
                 let whole = Self.relativeSyncText(connection)
@@ -1652,7 +1669,7 @@ extension AppModel {
                 help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung noch nie.")
             }
         }
-        return (String(localized: "Abgerufen \(relative)"), help)
+        return (absolute ? time : String(localized: "Abgerufen \(time)"), help)
     }
 
     private static func relativeSyncText(_ unix: Int64) -> String {

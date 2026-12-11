@@ -1,7 +1,7 @@
 //! Schema step 50 (#1715, #2114): bookings that a FinTS account stored twice
 //! because it switched between MT940 and camt before such a switch was
 //! recognised. The fetch then stored the same booking under both ids.
-//! Schema step 62 (#2404) brings back what step 50 as it shipped took for such
+//! Schema step 65 (#2404) brings back what step 50 as it shipped took for such
 //! a copy although a camt document had delivered it as a booking of its own.
 
 use std::cmp::Reverse;
@@ -76,7 +76,7 @@ const MERGED_BY_HAND: &str = "EXISTS (SELECT 1 FROM transactions k
        AND min(k.text_ms, k.category_ms, k.note_ms, k.checked_ms)
            BETWEEN transactions.deleted_ms - 10000 AND transactions.deleted_ms)";
 
-/// Schema step 62 (#2404): step 50 as it shipped compared without the proof of
+/// Schema step 65 (#2404): step 50 as it shipped compared without the proof of
 /// [`units`] and without end-to-end ids. Where a camt document gave the bank
 /// reference to one of several bookings (ING reuses it, #445), it took the
 /// others for MT940 copies and deleted them. This replays step 50 as it is now
@@ -248,7 +248,7 @@ fn candidate_lists(
         };
         let mut ids = Vec::new();
         for (id, _) in
-            switched_source_candidates(conn, *account_id, t, &HashSet::new(), deleted_since)?
+            switched_source_candidates(conn, *account_id, t, &HashSet::new(), false, deleted_since)?
         {
             // step 58: only a row that matched by removing the code, and
             // by the counterparty, not by the fallback for nameless MT940 rows
@@ -528,7 +528,7 @@ fn sort_by_proof(subset: &mut [&Member], unit: &[Member]) {
 /// Whether the MT940 row `id` carries data that [`merge_into`] does not move:
 /// links, split parts, or a newer split edit that removed the parts the camt
 /// row `camt` still has (a sync merge would take that empty list).
-/// Steps 58 and 62 (`receipts`) also keep an MT940 row with a linked receipt,
+/// Steps 58 and 65 (`receipts`) also keep an MT940 row with a linked receipt,
 /// which [`merge_into`] does not move; step 50 checks it as it shipped.
 fn fixed_data(conn: &Connection, id: i64, camt: i64, receipts: bool) -> CoreResult<bool> {
     // step 50 runs before step 51 creates `document_links`: name it only later
@@ -1118,7 +1118,8 @@ mod tests {
             purpose: "EREF+E2 SVWZ+Abo 11/2026".into(),
             ..Default::default()
         };
-        let rows = switched_source_candidates(&conn, 1, &new, &HashSet::new(), None).unwrap();
+        let rows =
+            switched_source_candidates(&conn, 1, &new, &HashSet::new(), false, None).unwrap();
         assert!(rows.is_empty(), "{rows:?}");
     }
 
@@ -1162,8 +1163,8 @@ mod tests {
     }
 
     /// Builds the state step 50 as shipped left (`removed`: the rows it
-    /// deleted), runs step 62 and checks which rows are deleted then.
-    fn after_step_62(build: impl FnOnce(&Connection) -> (Vec<i64>, Vec<i64>)) -> Connection {
+    /// deleted), runs step 65 and checks which rows are deleted then.
+    fn after_step_65(build: impl FnOnce(&Connection) -> (Vec<i64>, Vec<i64>)) -> Connection {
         let conn = vault();
         let (removed, expected) = build(&conn);
         for id in removed {
@@ -1187,15 +1188,15 @@ mod tests {
 
     /// Bookings a camt document delivered more than once come back (#2404).
     #[test]
-    fn step_62_brings_back_separate_bookings() {
+    fn step_65_brings_back_separate_bookings() {
         // two identical, the second under occurrence 1
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             (vec![parsed(c, 18, Err(1), "")], vec![])
         });
         // end-to-end ids A, A, B: either removed one comes back
         for removed in [1, 2] {
-            after_step_62(|c| {
+            after_step_65(|c| {
                 let rows = [
                     parsed(c, 18, Ok("P"), "LOS-A"),
                     parsed(c, 18, Err(1), "LOS-A"),
@@ -1205,19 +1206,19 @@ mod tests {
             });
         }
         // counted over value dates: the third on the 18th is occurrence 2
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             parsed(c, 17, Err(1), "");
             (vec![parsed(c, 18, Err(2), "")], vec![])
         });
         // one with an end-to-end id, two without: the two count on top
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("P"), "LOS-A");
             parsed(c, 18, Err(1), "");
             (vec![parsed(c, 18, Err(0), "")], vec![])
         });
         // 65 identical
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             let last = (1..=64).map(|n| parsed(c, 18, Err(n), "")).last();
             (last.into_iter().collect(), vec![])
@@ -1244,9 +1245,9 @@ mod tests {
     /// Step 50 took booking B (another end-to-end id) for the copy and left
     /// the MT940 copy of A. B comes back with its note, the copy goes.
     #[test]
-    fn step_62_swaps_a_removed_booking_for_the_copy_left_in_its_place() {
+    fn step_65_swaps_a_removed_booking_for_the_copy_left_in_its_place() {
         let (mut b, mut copy) = (0, 0);
-        let conn = after_step_62(|c| {
+        let conn = after_step_65(|c| {
             parsed(c, 18, Ok("R"), "E-A");
             b = parsed(c, 18, Err(0), "E-B");
             copy = parsed(c, 18, Err(0), "");
@@ -1268,7 +1269,7 @@ mod tests {
     /// Copies step 50 rightly removed stay removed, and so does a row deleted
     /// before step 50 shipped.
     #[test]
-    fn step_62_leaves_copies_and_older_deletions() {
+    fn step_65_leaves_copies_and_older_deletions() {
         // the iCloud merge's mark on what stays deleted: -1 since step 50 shipped
         let marks = |c: &Connection| -> Vec<i64> {
             c.prepare("SELECT restored_ms FROM transactions WHERE deleted_ms IS NOT NULL")
@@ -1279,14 +1280,14 @@ mod tests {
                 .collect()
         };
         // a camt booking stored a second time under occurrence 0
-        let c = after_step_62(|c| {
+        let c = after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             let copy = parsed(c, 18, Err(0), "");
             (vec![copy], vec![copy])
         });
         assert_eq!(marks(&c), [-1]);
         // two identical MT940 bookings beside their two camt bookings
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("R1"), "E1");
             parsed(c, 18, Ok("R2"), "E2");
             let copies = vec![parsed(c, 18, Err(0), ""), parsed(c, 18, Err(1), "")];
@@ -1294,7 +1295,7 @@ mod tests {
         });
         // no evidence: the copy keeps its pair, which only its linked receipt
         // stops from going now
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             let copy = parsed(c, 18, Err(0), "");
             c.execute(
@@ -1306,7 +1307,7 @@ mod tests {
         });
         // a card hold an older version stored as a booking (#2113), with an
         // edited text (#2622, matched by day and amount) and occurrence 1
-        after_step_62(|c| {
+        after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             let hold = RemoteTransaction {
                 booking_date: "2026-11-18".into(),
@@ -1327,7 +1328,7 @@ mod tests {
             let hold = c.last_insert_rowid();
             (vec![hold], vec![hold])
         });
-        let c = after_step_62(|c| {
+        let c = after_step_65(|c| {
             parsed(c, 18, Ok("P"), "");
             let older = parsed(c, 18, Err(1), "");
             c.execute(

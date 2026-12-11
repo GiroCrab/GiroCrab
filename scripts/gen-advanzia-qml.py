@@ -50,15 +50,31 @@ def plain(file, pattern, what):
     return m.group(1)
 
 
+def portal_script(name):
+    """A one-line `AdvanziaScripts.<name>(_:)` body, with the card origin filled in.
+
+    The Linux flow only covers the card portal, so the selected portal's origin
+    becomes the literal `https://mein.advanzia.com` the Swift card path passes.
+    """
+    src = (UI / "AdvanziaScripts.swift").read_text()
+    m = re.search(r'static func ' + name + r'\(_ portal: AdvanziaPortal\) -> String \{\n\s*"(.*)"\n\s*\}', src)
+    if not m:
+        raise SystemExit(f"AdvanziaScripts.swift: {name} not found")
+    script = m.group(1).replace("\\(portal.origin)", "https://mein.advanzia.com")
+    if "\\" in script:
+        raise SystemExit(f"AdvanziaScripts.swift: {name} has escapes; extend the generator")
+    return script
+
+
 def swift_scripts():
     session = "AdvanziaBrowserSession.swift"
     return {
         "hook": raw("AdvanziaScripts.swift", "hook"),
         "inspect": raw("AdvanziaAuthentication.swift", "inspect"),
-        "discover": plain(session, r'let script = "([^"\n]*discover\(\)[^"\n]*)"', "discover"),
-        "openTransactions": plain(session, r'callAsyncJavaScript\("([^"\n]*openTransactions\(\)[^"\n]*)"', "openTransactions"),
-        "collect": plain(session, r'let script = "([^"\n]*\.collect\(account\);)"', "collect"),
-        "statementScript": plain(session, r'static let statementScript = "([^"\n]*)"', "statement"),
+        "discover": portal_script("discover"),
+        "openTransactions": portal_script("openTransactions"),
+        "collect": portal_script("collect"),
+        "statementScript": portal_script("statement"),
         "cancelScript": plain(session, r'evaluateJavaScript\("([^"\n]*cancel\(\))"', "cancel"),
     }
 

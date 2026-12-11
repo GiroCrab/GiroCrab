@@ -257,8 +257,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kontostand und Kartenumsätze. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Eine Karte je Zugang; getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: balance and card transactions. Enter the SMS code in the bank window or approve in the Advanzia app. One card per connection; separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."
@@ -301,6 +301,21 @@ fn english(de: &str) -> Option<&'static str> {
         "Nur ein unverbundenes aktives EUR-Kreditkartenkonto darf zugeordnet werden." => {
             "Only an unconnected active EUR credit card account can be linked."
         }
+        "Ungültiges Portal." => "Invalid portal.",
+        "Das Portal lässt sich nicht mehr ändern, solange ein Konto zugeordnet ist." => {
+            "The portal cannot be changed while an account is linked."
+        }
+        "Nur ein unverbundenes aktives EUR-Tagesgeldkonto darf zugeordnet werden." => {
+            "Only an unconnected active EUR overnight savings account can be linked."
+        }
+        "Das Advanzia-Tagesgeldkonto ist einem anderen Bankkonto zugeordnet. Bitte die Kontozuordnung prüfen; es wurden keine Daten verändert." => {
+            "The Advanzia overnight savings account is linked to another bank account. Please check the account mapping; no data was changed."
+        }
+        "Ungültige IBAN." => "Invalid IBAN.",
+        "Ungültige Tagesgeld-Buchung." => "Invalid overnight savings transaction.",
+        "Ungültige Tagesgeld-Kontodaten." => "Invalid overnight savings account data.",
+        "Ungültiger Tagesgeld-Kontostand." => "Invalid overnight savings balance.",
+        "Ungültige Tagesgeld-Umsatzdaten." => "Invalid overnight savings transaction data.",
         "Dieser Zugang ist bereits einer anderen Karte zugeordnet." => {
             "This connection is already linked to another card."
         }
@@ -1881,6 +1896,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Opel Direktbank: Tagesgeld- und Festgeldkonten mit Saldo und Umsätzen. Die Anmeldung wird in der TwoVerify-App bestätigt. Kontoauszüge und weitere Dokumente aus der Postbox lassen sich abrufen; ungelesene Dokumente gelten danach bei der Bank als gelesen. Inoffiziell: liest die Seiten des Online-Bankings, Änderungen sind möglich." => {
             "Opel Direktbank: instant-access and fixed-term savings accounts with balance and transactions. The login is approved in the TwoVerify app. Statements and other Postbox documents can be fetched; unread documents then count as read at the bank. Unofficial: reads the pages of the online banking, changes are possible."
         }
+        "Opel Direktbank: Postbox wird geladen" => "Opel Direktbank: loading the Postbox",
+        "Opel Direktbank: Die Umsätze von Konto {0} konnten nicht gelesen werden, übernommen wurde nur der Kontostand." => {
+            "Opel Direktbank: The transactions of account {0} could not be read, only the balance was imported."
+        }
         "Opel Direktbank: Seite nicht erkannt (Online-Banking geändert?)." => {
             "Opel Direktbank: page not recognised (online banking changed?)."
         }
@@ -2014,6 +2033,15 @@ fn english(de: &str) -> Option<&'static str> {
         "easybank: Der Kontoauszug ist kein PDF." => "easybank: The statement is not a PDF.",
         "easybank: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "easybank: Incomplete or invalid portal response. No data was imported."
+        }
+        "easybank: Ein Konto vom Typ „{0}“ wurde nicht übernommen, weil die Portalantwort unvollständig oder ungültig ist (Feld {1})." => {
+            "easybank: An account of type “{0}” was not imported because the portal response is incomplete or invalid (field {1})."
+        }
+        "easybank: Die Umsatzliste eines Kontos vom Typ „{0}“ endet nach 60 Seiten (3000 Umsätze) nicht; das Konto wurde nicht übernommen." => {
+            "easybank: The booking list of an account of type “{0}” does not end after 60 pages (3,000 bookings); the account was not imported."
+        }
+        "easybank: Ratenkredite ruft GiroCrab noch nicht ab, nur die Kreditkarten." => {
+            "easybank: GiroCrab does not fetch installment loans yet, only the credit cards."
         }
         "Demo: Es wird keine echte Seite geöffnet. Beliebigen Text einfügen (z. B. https://localhost/cb?code=demo)." => {
             "Demo: no real page is opened. Paste any text (e.g. https://localhost/cb?code=demo)."
@@ -2159,6 +2187,17 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Der Kurs muss größer als 0 sein." => "The price must be greater than 0.",
         "Kurs-API antwortet mit HTTP {0}" => "The price API answered with HTTP {0}",
+        "Fehlende Kurse lassen sich nur für Depots in Euro nachladen." => {
+            "Missing prices can only be reloaded for depots in euros."
+        }
+        "Nicht jede Position des Depots hat ein Kürzel mit Tageskurs; fehlende Kurse lassen sich nicht nachladen." => {
+            "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
+        }
+        "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
+            "Crypto history: prices for {0} days reloaded"
+        }
+        "Depot" => "Depot",
         "Unerwartete Antwort der Kurs-API: {0}" => "Unexpected answer from the price API: {0}",
         "Vor dem neuen Kaufdatum liegen noch Bestands- oder Wertänderungen. Bitte diese zuerst entfernen." => {
             "There are still quantity or value changes before the new purchase date. Please remove them first."
@@ -2172,6 +2211,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Buchung {0}" => "transaction {0}",
         "Beleg bereits vorhanden" => "Receipt already exists",
         "Dokument bereits vorhanden" => "Document already exists",
+        "Dokument bereits vorhanden: „{0}“ bei {1}" => "Document already exists: “{0}” in {1}",
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {
             "Statements cannot be fetched for this bank."
         }

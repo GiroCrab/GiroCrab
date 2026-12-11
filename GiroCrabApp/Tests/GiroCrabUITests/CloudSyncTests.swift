@@ -10,12 +10,11 @@ final class CloudSyncTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUp() {
-        suiteName = "CloudSyncTests-\(UUID().uuidString)"
+        suiteName = testDefaultsSuite("CloudSyncTests")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
     }
 

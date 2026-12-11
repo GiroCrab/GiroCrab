@@ -12,6 +12,14 @@ Item {
     implicitHeight: AppModel.allAccounts.length ? col.implicitHeight + 22 : 0
     height: implicitHeight
     visible: AppModel.allAccounts.length > 0
+    function toggleAccounts(recursive) {
+        const shouldCollapse = !SidebarModel.accountsCollapsed
+        SidebarModel.accountsCollapsed = shouldCollapse
+        if (recursive) {
+            AppModel.allAccountsCollapsed = shouldCollapse
+            AppModel.setAllCurrentAccountGroupsCollapsed(shouldCollapse)
+        }
+    }
     ColumnLayout {
         id: col
         anchors.left: parent.left; anchors.right: parent.right
@@ -25,11 +33,11 @@ Item {
                 open: !SidebarModel.accountsCollapsed
                 Layout.rightMargin: SidebarModel.gap - 2
                 accessibleName: open ? qsTr("Konten einklappen") : qsTr("Konten ausklappen")
-                onToggled: SidebarModel.accountsCollapsed = !SidebarModel.accountsCollapsed
+                onToggled: recursive => header.toggleAccounts(recursive)
             }
             Text { text: qsTr("Konten"); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary
                    Accessible.role: Accessible.Heading
-                   TapHandler { onTapped: SidebarModel.accountsCollapsed = !SidebarModel.accountsCollapsed } }
+                   TapHandler { id: accountsCaptionTap; onTapped: header.toggleAccounts(!!(accountsCaptionTap.point.modifiers & Qt.AltModifier)) } }
             Item { Layout.fillWidth: true }
             IconButton {
                 readonly property string label: AppModel.showArchivedAccounts ? qsTr("Archivierte Konten ausblenden") : qsTr("Archivierte Konten einblenden")
@@ -55,6 +63,7 @@ Item {
             onActivated: id => AppModel.setAccountView(id)
         }
         Rectangle {
+            visible: !SidebarModel.accountsCollapsed || AppModel.isSidebarAccountSearching
             Layout.fillWidth: true
             Layout.topMargin: 6
             implicitHeight: searchRow.implicitHeight + 10

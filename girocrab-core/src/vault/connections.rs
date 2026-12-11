@@ -272,6 +272,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_terms SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
+    conn.execute(
+        "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
+        params![keep, dup],
+    )?;
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -1268,6 +1272,11 @@ mod tests {
                 [dup_acc],
             )
             .unwrap();
+            db.execute(
+                "INSERT INTO loan_conditions(account_id, payment_cents, updated_ms) VALUES (?1, 90000, 5)",
+                [dup_acc],
+            )
+            .unwrap();
         }
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
         let db = v.db().unwrap();
@@ -1299,6 +1308,66 @@ mod tests {
             ),
             1
         );
+        assert_eq!(
+            one(
+                "SELECT payment_cents FROM loan_conditions WHERE account_id = ?1",
+                left
+            ),
+            90000
+        );
+    }
+
+    /// The kept account already has loan conditions: they stay as they are,
+    /// the duplicate's row is gone.
+    #[test]
+    fn dedup_keeps_existing_loan_conditions_of_the_kept_account() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-loan");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let (keep_acc, dup_acc) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut ids = Vec::new();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', ?3)",
+                    params![c, g, format!("Darlehen {n}")],
+                )
+                .unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            for (acc, cents, ms) in [(ids[0], 70000, 9), (ids[1], 90000, 5)] {
+                db.execute(
+                    "INSERT INTO loan_conditions(account_id, payment_cents, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, cents, ms],
+                )
+                .unwrap();
+            }
+            (ids[0], ids[1])
+        };
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let rows: Vec<(i64, i64, i64)> = db
+            .prepare("SELECT account_id, payment_cents, updated_ms FROM loan_conditions")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(keep_acc, 70000, 9)]);
+        assert!(!rows.iter().any(|r| r.0 == dup_acc));
     }
 
     #[test]
@@ -1568,11 +1637,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(
-            page.transactions.len(),
-            3,
-            "2 own + 1 matching giro booking"
-        );
+        // the loan has bookings of its own, so the matching giro debit stays out (#1783)
+        assert_eq!(page.transactions.len(), 2, "only the 2 own bookings");
+        assert!(page.transactions.iter().all(|b| b.account_id == loan));
         let _ = std::fs::remove_file(p);
     }
 

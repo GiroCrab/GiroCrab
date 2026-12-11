@@ -34,7 +34,7 @@ struct BookingFields {
     tags_ms: i64,
     deleted_ms: Option<i64>,
     advanzia_hold_ms: i64,
-    /// step 62 (#2404): > 0 the deletion it brought the booking back from,
+    /// step 65 (#2404): > 0 the deletion it brought the booking back from,
     /// -1 a deletion from before it (possibly step 50's)
     restored_ms: i64,
 }
@@ -140,8 +140,8 @@ impl BookingFields {
             Clone::clone,
         );
         // A bank snapshot can supersede a previous snapshot, never a permanent deletion.
-        // A booking step 62 brought back on any device outranks the deletions a
-        // vault held before step 62 (possibly step 50's); one made since always
+        // A booking step 65 brought back on any device outranks the deletions a
+        // vault held before step 65 (possibly step 50's); one made since always
         // wins (#2404).
         let deletion = |f: &Self, before: bool| {
             f.permanent_deletion()

@@ -10,12 +10,11 @@ final class ToolbarLayoutTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        suiteName = "ToolbarLayoutTests-\(UUID().uuidString)"
+        suiteName = testDefaultsSuite("ToolbarLayoutTests")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         super.tearDown()
     }
 

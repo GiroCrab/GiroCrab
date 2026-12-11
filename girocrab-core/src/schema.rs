@@ -117,7 +117,14 @@
 //!   `accounts.available_credit_cents`, device-local.
 //! - 61: sync stamp for an IBAN the user entered (#2607): `accounts.iban_ms`; 0 = the IBAN
 //!   came from the bank or import (or there is none), so only a typed one travels.
-//! - 62: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
+//!
+//! - 62: last bank-reported account balance and its retrieval time (#2602).
+//! - 63: income roles (#931): the topmost categories that nobody gave a role and that took in
+//!   more than they paid out, per currency, get `role = 'income'` with stamp 0
+//!   ([`income_roles`], `Vault::seed_income_roles`).
+//! - 64: explicit marker for a credit card balance derived from open bookings in `store_fetch`:
+//!   `accounts.card_balance_derived` (0 = bank/import/unknown, 1 = derived), device-local.
+//! - 65: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
 //!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
 //!   more than once come back, and the MT940 copy left in their place goes. A row the user
 //!   merged away by hand (`merge_possible_duplicate`, #2576) stays deleted while the booking
@@ -202,7 +209,10 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
     Step::Hook(account_available_credit), // 60 (#2626)
     Step::Hook(account_iban_stamp), // 61 (#2607)
-    Step::Hook(restored_stamp), // 62: repair of step 50 (#2404)
+    Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
+    Step::Hook(income_roles), // 63 (#931)
+    Step::Hook(account_card_balance_derived), // 64
+    Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -210,6 +220,14 @@ DROP INDEX IF EXISTS categories_unique_name;
 CREATE INDEX IF NOT EXISTS categories_sibling_name
     ON categories(parent_id, name COLLATE NOCASE) WHERE deleted_ms IS NULL;
 ";
+
+/// Step 63 (#931, ADR 0003): categories that took in more than they paid out start as income
+/// (`Vault::seed_income_roles`), so the role works from the start once it has an effect. Stamp 0:
+/// any choice on another device wins on sync.
+fn income_roles(conn: &Connection) -> CoreResult<()> {
+    crate::vault::Vault::seed_income_roles(conn, None)?;
+    Ok(())
+}
 
 /// Step 48 (#931): user-editable financial role on categories (`categories.role`, NULL = inherit
 /// from parent) and its sync stamp `role_ms`. Seeded from `builtin_role` with stamp 0 so any
@@ -1154,7 +1172,7 @@ fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Step 62 (#2404): the stamp a repaired booking carries, then the repair.
+/// Step 65 (#2404): the stamp a repaired booking carries, then the repair.
 fn restored_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "transactions", "restored_ms")? {
         conn.execute_batch(
@@ -1232,6 +1250,18 @@ fn account_available_credit(conn: &Connection) -> CoreResult<()> {
 fn account_iban_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "iban_ms")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN iban_ms INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
+/// Step 64: marks a credit card's stored balance as derived from its open bookings
+/// (`store_fetch`), rather than reported by the bank, so a later sync without a balance
+/// refreshes only derived values and never overwrites a bank-reported balance. Device-local.
+fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "card_balance_derived")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN card_balance_derived INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
     Ok(())
 }
@@ -1497,7 +1527,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 62);
+        assert_eq!(SCHEMA_VERSION, 65);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -1713,6 +1743,50 @@ pub(crate) mod tests {
         category_roles(&conn).unwrap();
         assert_eq!(read(4), (Some("consumption".into()), 500));
         assert_eq!(read(1), (None, 600));
+    }
+
+    /// #931 step 63: on the update, an earning category nobody gave a role starts as income
+    /// (stamp 0); a seeded role, a user's choice, a deleted category and the booking of a
+    /// deleted booking do not change.
+    #[test]
+    fn income_roles_seed_earning_categories() {
+        let mut conn = schema_at(62);
+        conn.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A', 'K');
+             INSERT INTO categories(id, parent_id, name, role, role_ms, deleted_ms) VALUES
+               (1, NULL, 'Nebenjob', NULL, 0, NULL),
+               (2, NULL, 'Gewählt', 'consumption', 9, NULL),
+               (3, NULL, 'Umbuchungen', 'neutral', 0, NULL),
+               (4, NULL, 'Gelöscht', NULL, 0, 5),
+               (5, NULL, 'Supermarkt', NULL, 0, NULL),
+               (6, NULL, 'Nur gelöscht', NULL, 0, NULL);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, category_id, deleted_ms) VALUES
+               (1, 'a', '2026-01-01', 1000, 1, NULL),
+               (1, 'b', '2026-01-01', 1000, 2, NULL),
+               (1, 'c', '2026-01-01', 1000, 3, NULL),
+               (1, 'd', '2026-01-01', 1000, 4, NULL),
+               (1, 'e', '2026-01-01', -1000, 5, NULL),
+               (1, 'f', '2026-01-01', 900, 5, NULL),
+               (1, 'g', '2026-01-01', -1000, 6, NULL),
+               (1, 'h', '2026-01-01', 2000, 6, 7);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let read = |id: i64| -> (Option<String>, i64) {
+            conn.query_row(
+                "SELECT role, role_ms FROM categories WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(read(1), (Some("income".into()), 0));
+        assert_eq!(read(2), (Some("consumption".into()), 9));
+        assert_eq!(read(3), (Some("neutral".into()), 0));
+        assert_eq!(read(4), (None, 0));
+        assert_eq!(read(5), (None, 0));
+        assert_eq!(read(6), (None, 0));
     }
 
     /// #998: what the MoneyMoney import archived from `cancel_tsp` is active again and noted for

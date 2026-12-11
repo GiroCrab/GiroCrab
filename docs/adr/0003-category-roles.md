@@ -111,6 +111,14 @@ came out even, keeps its role. Both imports, of a database and of exported files
 for the categories they create. Otherwise their income would count as refunds, so the rules
 and the update come in the same release.
 
+Sub-categories inherit the role, so a category gets `Income` only if every sub-category that
+inherits from it and has bookings also took in more than it paid out, in each currency. A
+sub-category with a role of its own (also a chosen `Consumption`), and everything that inherits
+from it, does not count and keeps its role. Only the topmost category that qualifies gets the
+role; its sub-categories keep inheriting. The parts of a split booking count toward the
+category of their part. Example: `Nebeneinkünfte` with `Vermietung` (takes in more) and
+`Material` (pays out more) keeps its role; `Vermietung` gets `Income` on its own.
+
 ### Who set a role, and which one wins
 
 - `categories.role_ms` stamps the last change of the role, like the other `*_ms` columns.
@@ -165,7 +173,7 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 - How a role ranks against merchant, account-kind and text signals (a later step of #931).
 - Transfer pairing between own accounts (`transfer_flag`, `transfer_group`; #931).
 - Split bookings: one category per part and its role per part (#1662).
-- The role editor in the Windows and Android apps.
+- The role editor in the Android app.
 - The general rules for sync stamps (`*_ms`), such as whether an import counts as a user
   choice (#1840). This ADR only applies them to `role_ms`.
 

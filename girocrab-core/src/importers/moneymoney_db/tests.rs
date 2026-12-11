@@ -666,46 +666,538 @@ fn split_booking_goes_onto_a_bank_booking_already_there() {
     assert!(split_lines(&v, whole.id).is_empty());
 }
 
+/// An account imported before #877: the split booking's parts as bookings of their own
+/// (`counterparty`, `purpose` per part) instead of the whole booking. Returns their ids.
+fn pre_877_parts(v: &Vault, giro: i64, parts: &[(&str, i64, &str, &str)]) -> Vec<i64> {
+    let whole = bookings(v, giro)
+        .into_iter()
+        .find(|b| b.amount_cents == -10_000 && b.split_count > 0)
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
+        .unwrap();
+    parts
+        .iter()
+        .map(|(ext, cents, name, purpose)| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, ?2, '2026-03-07', ?3, ?4, ?5)",
+                params![giro, ext, cents, name, purpose],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        })
+        .collect()
+}
+
+const OLD_PARTS: &[(&str, i64, &str, &str)] = &[
+    ("mm-a-0", -6000, "Kaufhaus Muster", "Einkauf Lebensmittel"),
+    ("mm-b-0", -4000, "Kaufhaus Muster", "Einkauf Lampe"),
+];
+
+/// #877: a new import of the database folds the parts an earlier import brought over as
+/// bookings into the split booking, with what the user set on them since.
 #[test]
-fn reimport_keeps_the_parts_of_an_earlier_import() {
+fn reimport_folds_the_parts_of_an_earlier_import() {
     let v = vault();
     let path = fake_db();
     let giro = import_giro(&v, &path, true);
-    // an account imported before #877: the split booking's parts as bookings
-    let whole = one_booking(&v, giro, -10_000);
-    {
-        let db = v.db().unwrap();
-        db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
-            .unwrap();
-        for (ext, cents, purpose) in [
-            ("mm-a-0", -6000, "Einkauf Lebensmittel"),
-            ("mm-b-0", -4000, "Einkauf Lampe"),
-        ] {
-            db.execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
-                 VALUES (?1, ?2, '2026-03-07', ?3, 'Kaufhaus Muster', ?4)",
-                params![giro, ext, cents, purpose],
-            )
-            .unwrap();
-        }
-    }
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let own = v
+        .create_category("Geschenke".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_transaction_category(ids[1], Some(own)).unwrap();
+    v.update_transaction_note(ids[0], "Wocheneinkauf".into())
+        .unwrap();
     let reimport = || import_with(&v, &path, |_| {});
     let r = reimport();
-    assert_eq!(r.bookings_new, 0);
-    assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
+    assert_eq!(r.bookings_new, 1);
+    let whole = one_booking(&v, giro, -10_000);
+    // checked only when every part was
+    assert!(!whole.checked);
+    assert_eq!(
+        split_lines(&v, whole.id),
+        vec![
+            (
+                -6000,
+                String::new(),
+                "Wocheneinkauf · Einkauf Lebensmittel".into()
+            ),
+            (-4000, "Geschenke".into(), "Einkauf Lampe".into()),
+        ]
+    );
+    let left = bookings(&v, giro);
+    assert!(!left.iter().any(|b| ids.contains(&b.id)));
     let check = r
         .account_checks
         .iter()
         .find(|c| c.name == "Girokonto")
         .unwrap();
     assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
-    // also when the user deleted the parts
+    // a further import changes nothing
+    assert_eq!(reimport().bookings_new, 0);
+    assert_eq!(bookings(&v, giro).len(), left.len());
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
+}
+
+/// #877: the split booking an import adds for old parts is checked when every part was.
+#[test]
+fn reimport_checks_the_folded_booking_when_every_part_was() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    for id in pre_877_parts(&v, giro, OLD_PARTS) {
+        v.set_transaction_checked(id, true).unwrap();
+    }
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert!(one_booking(&v, giro, -10_000).checked);
+}
+
+/// Only some parts checked: the folded booking stays unchecked; the parts' check
+/// marks are not handed over one by one.
+#[test]
+fn reimport_leaves_the_folded_booking_unchecked_when_one_part_was_not() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.set_transaction_checked(ids[0], true).unwrap();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert!(!one_booking(&v, giro, -10_000).checked);
+}
+
+/// #877: the bank already delivered the whole booking next to the old parts (the
+/// duplicate): it becomes the split booking and the parts go.
+#[test]
+fn reimport_folds_old_parts_into_the_bank_booking() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    bank_duplicate(&v, giro);
+    let reimport = || import_with(&v, &path, |_| {});
+    assert_eq!(reimport().bookings_new, 0);
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(whole.external_id, "bank-2");
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    // the next import finds the split booking itself
+    let r = reimport();
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(one_booking(&v, giro, -10_000).id, whole.id);
+    let check = r
+        .account_checks
+        .iter()
+        .find(|c| c.name == "Girokonto")
+        .unwrap();
+    assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
+}
+
+/// The whole booking as the bank delivered it next to the old parts. Returns its id.
+fn bank_duplicate(v: &Vault, giro: i64) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+         VALUES (?1, 'bank-2', '2026-03-07', -10000, 'Kaufhaus Muster', 'Einkauf')",
+        [giro],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+/// #877: tags, linked receipts and check marks of the old parts go to the split booking.
+#[test]
+fn reimport_carries_tags_receipts_and_checkmarks_of_old_parts() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let bank = bank_duplicate(&v, giro);
+    let tag = v.create_tag("Urlaub".into(), String::new()).unwrap();
+    v.set_booking_tags(ids[0], vec![tag.id]).unwrap();
+    v.attach_document_link(ids[1], "https://archiv.example/7".into(), "Bon".into())
+        .unwrap();
+    for &id in &ids {
+        v.set_transaction_checked(id, true).unwrap();
+    }
+    import_with(&v, &path, |_| {});
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(whole.id, bank);
+    assert!(whole.checked);
+    let db = v.db().unwrap();
+    let tags: Vec<i64> = db
+        .prepare("SELECT tag_id FROM transaction_tags WHERE transaction_id = ?1")
+        .unwrap()
+        .query_map([bank], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tags, vec![tag.id]);
+    let links: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM document_links WHERE booking_id = ?1 AND deleted_ms IS NULL",
+            [bank],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(links, 1);
+}
+
+/// #877: without MoneyMoney's categories and notes the fold still keeps what is in
+/// GiroCrab already: the old parts' categories and notes become the splits.
+#[test]
+fn reimport_folds_old_parts_without_categories_and_notes() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let own = v
+        .create_category("Geschenke".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_transaction_category(ids[1], Some(own)).unwrap();
+    v.update_transaction_note(ids[0], "Wocheneinkauf".into())
+        .unwrap();
+    let r = import_with(&v, &path, |o| {
+        o.import_categories = false;
+        o.import_notes = false;
+    });
+    assert_eq!(r.bookings_new, 1);
+    let whole = one_booking(&v, giro, -10_000);
+    let lines = split_lines(&v, whole.id);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|l| (l.0, l.1.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(-6000, ""), (-4000, "Geschenke")]
+    );
+    assert!(lines[0].2.starts_with("Wocheneinkauf"), "{lines:?}");
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    let check = r
+        .account_checks
+        .iter()
+        .find(|c| c.name == "Girokonto")
+        .unwrap();
+    assert_eq!(check.found_bookings, check.mm_bookings, "{check:?}");
+}
+
+/// #877: a category the user set on the bank's booking gives way to the parts, as in
+/// the card portal repair (#1662): a split booking shows its parts.
+#[test]
+fn reimport_folds_into_a_bank_booking_categorised_by_hand() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    let bank = bank_duplicate(&v, giro);
+    let own = v
+        .create_category("Kaufhaus".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_transaction_category(bank, Some(own)).unwrap();
+    import_with(&v, &path, |_| {});
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(whole.id, bank);
+    assert_eq!(whole.category_id, None);
+    assert_eq!(split_lines(&v, bank).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+}
+
+/// #877: next to a bank booking the user deleted or split, the old parts stay what
+/// they were: rows of the import, found again by the account check.
+#[test]
+fn reimport_keeps_old_parts_next_to_a_deleted_or_split_bank_booking() {
+    let cases: [(&str, fn(&Vault, i64)); 2] = [
+        ("deleted", |v, id| {
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET deleted_ms = 1 WHERE id = ?1", [id])
+                .unwrap();
+        }),
+        ("split", |v, id| {
+            let part = |amount_cents| crate::models::TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents,
+                note: String::new(),
+            };
+            v.set_transaction_splits(id, vec![part(-1000), part(-9000)])
+                .unwrap();
+        }),
+    ];
+    for (case, change) in cases {
+        let v = vault();
+        let path = fake_db();
+        let giro = import_giro(&v, &path, true);
+        let ids = pre_877_parts(&v, giro, OLD_PARTS);
+        let bank = bank_duplicate(&v, giro);
+        change(&v, bank);
+        let r = import_with(&v, &path, |_| {});
+        assert_eq!(r.bookings_new, 0, "{case}");
+        let live = bookings(&v, giro);
+        assert!(
+            ids.iter().all(|id| live.iter().any(|b| b.id == *id)),
+            "{case}"
+        );
+        let check = r
+            .account_checks
+            .iter()
+            .find(|c| c.name == "Girokonto")
+            .unwrap();
+        assert_eq!(check.found_bookings, check.mm_bookings, "{case}: {check:?}");
+        if case == "split" {
+            let lines: Vec<i64> = split_lines(&v, bank).iter().map(|l| l.0).collect();
+            assert_eq!(lines, vec![-1000, -9000]);
+        }
+    }
+}
+
+/// A booking of its own in MoneyMoney with the first part's date, amount and name, but
+/// with an IBAN (#877).
+const NAMESAKE: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (43, 1, 'DE02120300000000202051', '', -60.0, 'EUR', 1772884800, 0, '', 1, 'LASTSCHRIFT', 'Kundenkarte', 'Kaufhaus Muster', 0, 0, 0, 1);
+"#;
+
+/// #877: an old part that another row of the import takes for its booking (by name,
+/// one side without an IBAN) is that row's: it is not folded away.
+#[test]
+fn reimport_leaves_a_part_another_row_takes() {
+    let path = fake_db_with(false, NAMESAKE);
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let namesake = bookings(&v, giro)
+        .into_iter()
+        .find(|b| b.purpose.contains("Kundenkarte"))
+        .unwrap();
     v.db()
         .unwrap()
-        .execute("UPDATE transactions SET deleted_ms = 1 WHERE external_id LIKE 'mm-%-0' AND account_id = ?1 AND amount_cents IN (-6000, -4000)", [giro])
+        .execute("DELETE FROM transactions WHERE id = ?1", [namesake.id])
         .unwrap();
-    assert_eq!(reimport().bookings_new, 0);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    import_with(&v, &path, |_| {});
+    let live = bookings(&v, giro);
+    assert!(live.iter().any(|b| b.id == ids[0]));
+    assert!(!live.iter().any(|b| b.amount_cents == -10_000));
+}
+
+/// Bookings of their own in MoneyMoney with a part's date and amount (#877).
+const LOOKALIKES: &str = r#"
+INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, currency, timestamp, value_timestamp, comment, booked, unformatted_type, unformatted_purpose, name, checkmark, splitted, split_key, category_key) VALUES
+  (40, 1, '', '', -60.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Brot', 'Markt X', 0, 0, 0, 1),
+  (41, 1, '', '', -40.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Milch', 'Markt Y', 0, 0, 0, 1),
+  (42, 1, '', '', -100.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Gutschein', 'Kaufhaus Muster', 0, 0, 0, 1);
+"#;
+
+/// #877: bank bookings a switch of the fetch way marked (`mm-switch-…`) are never taken
+/// for the parts of a split booking, and neither are bookings MoneyMoney no longer has
+/// once the split booking itself is here.
+#[test]
+fn reimport_takes_no_stranger_for_a_part() {
+    // marked by a switch, with a part's date and amount: the split booking comes whole
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let whole = one_booking(&v, giro, -10_000);
+    let db = v.db().unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
+        .unwrap();
+    // one named like the split booking's parts
+    for (ext, cents, name) in [
+        ("mm-switch-k1", -6000, "Kaufhaus Muster"),
+        ("mm-switch-k2", -4000, "Karte 2"),
+    ] {
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, ?2, '2026-03-07', ?3, ?4, 'Kartenzahlung')",
+            params![giro, ext, cents, name],
+        )
+        .unwrap();
+    }
+    drop(db);
+    import_with(&v, &path, |_| {});
+    let live = bookings(&v, giro);
+    assert_eq!(
+        live.iter()
+            .filter(|b| b.external_id.starts_with("mm-switch-k"))
+            .count(),
+        2
+    );
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+
+    // the split booking imported before (without its splits), bookings with the parts'
+    // date and amount gone from MoneyMoney since: they stay
+    let v = vault();
+    import_with(&v, &fake_db_with(false, LOOKALIKES), |o| {
+        o.import_categories = false
+    });
+    let giro = account_by_name(&v, "Girokonto").id;
+    let strangers: Vec<i64> = bookings(&v, giro)
+        .iter()
+        .filter(|b| b.counterparty.starts_with("Markt "))
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(strangers.len(), 2);
+    import_with(&v, &path, |_| {});
+    let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
+    assert!(strangers.iter().all(|id| live.contains(id)));
+}
+
+/// #877: a booking that is a row of the import itself is never taken for a part: not
+/// when the split booking's own parts were never imported (added in MoneyMoney later;
+/// the split booking comes back whole),
+/// and a look-alike of the whole booking does not stop old parts from being kept.
+#[test]
+fn reimport_never_takes_an_imported_booking_for_a_part() {
+    let path = fake_db_with(false, LOOKALIKES);
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let strangers: Vec<i64> = bookings(&v, giro)
+        .iter()
+        .filter(|b| b.counterparty.starts_with("Markt "))
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(strangers.len(), 2);
+    // the split booking is missing and has no parts: the look-alikes stay
+    let whole = bookings(&v, giro)
+        .into_iter()
+        .find(|b| b.amount_cents == -10_000 && b.split_count > 0)
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
+        .unwrap();
+    import_with(&v, &path, |_| {});
+    // the split booking comes back whole
+    let wholes: Vec<_> = bookings(&v, giro)
+        .into_iter()
+        .filter(|b| b.amount_cents == -10_000 && b.split_count == 2)
+        .collect();
+    assert_eq!(wholes.len(), 1);
+    let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
+    assert!(strangers.iter().all(|id| live.contains(id)));
+
+    // old parts that cannot be folded, and a look-alike of the whole booking
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.attach_document_to_booking(
+        ids[0],
+        "bon.pdf".into(),
+        crate::documents::simple_pdf(&["Kassenbon".into()]),
+    )
+    .unwrap();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    let wholes: Vec<_> = bookings(&v, giro)
+        .into_iter()
+        .filter(|b| b.amount_cents == -10_000)
+        .collect();
+    assert_eq!(wholes.len(), 1, "only the look-alike");
+    assert!(split_lines(&v, wholes[0].id).is_empty());
+}
+
+/// #877: old parts stay as they are (and the whole booking is not imported next to them)
+/// when one has a stored document or a loan link, the user deleted or split one.
+#[test]
+fn reimport_keeps_old_parts_it_cannot_fold() {
+    let cases: [(&str, fn(&Vault, i64)); 4] = [
+        ("loan", |v, id| {
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+                     SELECT ?1, account_id, 'manual' FROM transactions WHERE id = ?1",
+                    [id],
+                )
+                .unwrap();
+        }),
+        ("document", |v, id| {
+            v.attach_document_to_booking(
+                id,
+                "bon.pdf".into(),
+                crate::documents::simple_pdf(&["Kassenbon".into()]),
+            )
+            .unwrap();
+        }),
+        ("deleted", |v, id| {
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET deleted_ms = 1 WHERE id = ?1", [id])
+                .unwrap();
+        }),
+        ("split", |v, id| {
+            let part = |amount_cents| crate::models::TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents,
+                note: String::new(),
+            };
+            v.set_transaction_splits(id, vec![part(-1000), part(-5000)])
+                .unwrap();
+        }),
+    ];
+    for (case, change) in cases {
+        let v = vault();
+        let path = fake_db();
+        let giro = import_giro(&v, &path, true);
+        let ids = pre_877_parts(&v, giro, OLD_PARTS);
+        change(&v, ids[0]);
+        let live = |v: &Vault| {
+            bookings(v, giro)
+                .iter()
+                .filter(|b| ids.contains(&b.id))
+                .count()
+        };
+        let before = live(&v);
+        assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0, "{case}");
+        assert!(
+            !bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000),
+            "{case}"
+        );
+        assert_eq!(live(&v), before, "{case}");
+    }
+}
+
+/// #877: a looser text match takes a booking for a part only when no other MoneyMoney
+/// booking has its date and amount; the exact text finds it next to such a stranger.
+#[test]
+fn reimport_folds_only_parts_it_can_tell_apart() {
+    let stranger = ("mm-c-0", -4000, "Bäckerei Schmidt", "Brot");
+    // changed texts and a stranger with the same date and amount: nothing is folded
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(
+        &v,
+        giro,
+        &[
+            ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+            ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+            stranger,
+        ],
+    );
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
     assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
+    assert_eq!(
+        bookings(&v, giro)
+            .iter()
+            .filter(|b| ids.contains(&b.id))
+            .count(),
+        3
+    );
+    // the parts' own texts: folded, the stranger stays
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let mut parts = OLD_PARTS.to_vec();
+    parts.push(stranger);
+    let ids = pre_877_parts(&v, giro, &parts);
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+    let left: Vec<i64> = bookings(&v, giro)
+        .iter()
+        .map(|b| b.id)
+        .filter(|id| ids.contains(id))
+        .collect();
+    assert_eq!(left, vec![ids[2]]);
 }
 
 #[test]
@@ -741,28 +1233,62 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
     assert_eq!(bookings(&v, giro).len(), n);
 }
 
+/// #877: parts of an earlier import whose texts were cleaned differently back then are
+/// found by date and amount and folded too.
 #[test]
-fn reimport_keeps_parts_whose_texts_changed() {
+fn reimport_folds_parts_whose_texts_changed() {
     let v = vault();
     let path = fake_db();
     let giro = import_giro(&v, &path, true);
-    // parts of an earlier import whose texts were cleaned differently back then
-    let whole = one_booking(&v, giro, -10_000);
-    {
-        let db = v.db().unwrap();
-        db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
-            .unwrap();
-        for (ext, cents) in [("mm-a-0", -6000), ("mm-b-0", -4000)] {
-            db.execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
-                 VALUES (?1, ?2, '2026-03-07', ?3, 'KAUFHAUS MUSTER GMBH', 'alt')",
-                params![giro, ext, cents],
-            )
-            .unwrap();
-        }
-    }
+    let ids = pre_877_parts(
+        &v,
+        giro,
+        &[
+            ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+            ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+        ],
+    );
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+
+    // next to the bank's booking with the same texts as the split booking: folded into it
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let renamed = [
+        ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+        ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+    ];
+    let ids = pre_877_parts(&v, giro, &renamed);
+    let bank = bank_duplicate(&v, giro);
     assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
-    assert!(!bookings(&v, giro).iter().any(|b| b.amount_cents == -10_000));
+    assert_eq!(split_lines(&v, bank).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+
+    // the same bank booking, marked by a switch of the fetch way (with its fingerprint)
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, &renamed);
+    let fp = crate::importers::moneymoney_import::fingerprint(
+        "2026-03-07",
+        -10_000,
+        "",
+        "Kaufhaus Muster",
+        "Einkauf",
+    );
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, import_fp)
+             VALUES (?1, 'mm-switch-bank-2', '2026-03-07', -10000, 'Kaufhaus Muster', 'Einkauf', ?2)",
+            params![giro, fp],
+        )
+        .unwrap();
+    import_with(&v, &path, |_| {});
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(whole.external_id, "mm-switch-bank-2");
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
 }
 
 #[test]
@@ -2786,6 +3312,97 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
             "{name}"
         );
     }
+}
+
+/// Banks without FinTS that GiroCrab reaches through their own login (#2695):
+/// by the bank code the bank search routes, else by a brand name of the bank
+/// search (no bank code, or one shared with other brands).
+#[test]
+fn own_logins_are_recognised_by_bank_code_or_brand_name() {
+    for (code, name, kind) in [
+        ("20120700", "Hanseatic Bank", ConnectorKind::HanseaticBank),
+        ("50025000", "Stellantis Bank", ConnectorKind::OpelDirektbank),
+        ("37021548", "Ford Bank", ConnectorKind::FordMoney),
+        ("25410200", "BHW Bausparkasse", ConnectorKind::Bhw),
+        ("50021120", "FIL Fondsbank", ConnectorKind::Ffb),
+        ("50012800", "Alte Leipziger", ConnectorKind::AlteLeipziger),
+        (
+            "62220000",
+            "Schwäbisch Hall",
+            ConnectorKind::SchwaebischHall,
+        ),
+        // Solaris holds the accounts of many brands
+        ("11010100", "Kontist", ConnectorKind::Kontist),
+        ("", "finpension", ConnectorKind::Finpension),
+        ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
+        ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "Advanzia Bank", ConnectorKind::Advanzia),
+        ("", "Opel Bank", ConnectorKind::OpelDirektbank),
+        ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
+        ("", "Go & Grow", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for(code, name), Some(kind), "{code} {name}");
+    }
+}
+
+/// A product word or a namesake is no brand: such a login stays without a
+/// connector rather than getting a wrong one (#2695).
+#[test]
+fn product_words_and_namesakes_get_no_own_login() {
+    for (code, name) in [
+        ("", "Tagesgeld"),
+        ("", "Mastercard"),
+        ("", "Geschäftskonto"),
+        ("", "Bausparen"),
+        ("11010100", "Solaris"),
+        // the Austrian easybank is another bank (#2256)
+        ("", "easybank"),
+        ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
+        ("", "Bitcoin"),
+    ] {
+        assert_eq!(connector_for(code, name), None, "{code} {name}");
+    }
+}
+
+/// Punctuation in the login name does not count: brackets, commas and `&`
+/// neither hide a brand nor make one up (#2834).
+#[test]
+fn own_login_names_with_punctuation_find_their_bank() {
+    for (name, kind) in [
+        ("BHW (Bausparen)", ConnectorKind::Bhw),
+        ("Alte Leipziger, Bausparen", ConnectorKind::AlteLeipziger),
+        ("Ford Money,", ConnectorKind::FordMoney),
+        ("FFB (FIL Fondsbank)", ConnectorKind::Ffb),
+        ("Bondora (Go & Grow)", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for("", name), Some(kind), "{name}");
+    }
+    for name in ["(Bausparen)", " & "] {
+        assert_eq!(connector_for("", name), None, "{name}");
+    }
+}
+
+/// The preview offers such a login instead of "Nicht verfügbar" (#2695);
+/// PSD2 stays the alternative where the catalogue has the bank.
+#[test]
+fn own_logins_without_fints_are_offered_in_the_preview() {
+    let extra = "
+INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
+  (10, 'DE', '20120700', 'kunde', '', 'GEHEIM-10', 'Hanseatic Bank', 'SYS', 'LS'),
+  (11, 'DE', '11010100', 'max@example.com', '', 'GEHEIM-11', 'Kontist', 'SYS', 'LS');
+INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, bic, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+  (10, 10, '', '', 0, '', '', 'EUR', 'GenialCard', 'Max Mustermann', 0, 0, 10, 0, 1, 'GEHEIM'),
+  (11, 11, '', '', 0, '', '', 'EUR', 'Geschäftskonto', 'Max Mustermann', 0, 0, 11, 0, 1, 'GEHEIM');
+";
+    let p = vault()
+        .preview_moneymoney_database(fake_db_with(false, extra), PW.into(), None)
+        .unwrap();
+    let keys = |id: i64| -> Vec<String> {
+        let b = p.banks.iter().find(|b| b.mm_id == id).unwrap();
+        b.connection_options.iter().map(|o| o.key.clone()).collect()
+    };
+    assert_eq!(keys(10), ["hanseatic", "enablebanking:DE:Hanseatic Bank"]);
+    assert_eq!(keys(11), ["kontist"]);
 }
 
 /// A quirion login gets the quirion connector, and its first fetch takes over
@@ -6346,6 +6963,55 @@ fn external_refs_never_change() {
 }
 
 #[test]
+fn own_api_banks_without_fints_entry_map_by_name() {
+    let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (4, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-4', 'Alte Leipziger Bauspar', '', 'SYS', 'LS');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (5, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-5', 'Ford Money Tagesgeld', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (5, 4, 'A4', '', 0, '', 'EUR', 'AlteLeipziger-Konto', 'Max', 1, 0, 5, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (6, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-6', 'Opel Direktbank', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (6, 5, 'A5', '', 0, '', 'EUR', 'Ford-Konto', 'Max', 0, 0, 6, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (8, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-8', 'Advanzia Bank', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (9, 8, 'A9', '', 0, '', 'EUR', 'Advanzia-Karte', 'Max', 0, 0, 9, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (7, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-7', 'Opel Direktbank Tagesgeld', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (7, 6, 'A6', '', 0, '', 'EUR', 'Opel-Konto', 'Max', 0, 0, 7, 0, 1, 'GEHEIM');";
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    let kind_of = |name: &str| p.banks.iter().find(|b| b.name == name).unwrap().connector;
+    assert_eq!(
+        kind_of("Alte Leipziger Bauspar"),
+        Some(ConnectorKind::AlteLeipziger)
+    );
+    assert_eq!(
+        kind_of("Ford Money Tagesgeld"),
+        Some(ConnectorKind::FordMoney)
+    );
+    assert_eq!(
+        kind_of("Opel Direktbank"),
+        Some(ConnectorKind::OpelDirektbank)
+    );
+    assert_eq!(
+        kind_of("Opel Direktbank Tagesgeld"),
+        Some(ConnectorKind::OpelDirektbank)
+    );
+    assert_eq!(kind_of("Advanzia Bank"), Some(ConnectorKind::Advanzia));
+    // ohne Treffer bleibt None (PSD2-Vorschlag), wie die Muster-Sparkasse
+    // ohne Verbindungsdaten
+    let sparkasse = p.banks.iter().find(|b| b.mm_id == 3).unwrap();
+    assert_eq!(sparkasse.connector, None);
+}
+
+#[test]
 fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() {
     let _p_dir = crate::test_support::TempDir::new("girocrab-tr-1114");
     let v = Vault::open(
@@ -8304,5 +8970,35 @@ fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
             .to_string();
         assert!(err.contains(expected), "{err}");
         assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
+    }
+}
+
+/// #931: a category the import creates that took in more than it paid out starts as income
+/// (stamp 0); one that already existed in the vault keeps its role.
+#[test]
+fn created_earning_categories_start_as_income() {
+    for existing in [false, true] {
+        let v = vault();
+        if existing {
+            v.create_category("Gehalt".into(), None, "tag".into(), "".into())
+                .unwrap();
+        }
+        import_with(&v, &fake_db(), |_| {});
+        let cats = v.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        let salary = find("Gehalt");
+        let want = (!existing).then_some(crate::models::CategoryRole::Income);
+        assert_eq!(salary.role, want, "existing={existing}");
+        assert_eq!(find("Supermarkt").role, None);
+        let role_ms: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1",
+                [salary.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(role_ms, 0);
     }
 }

@@ -37,8 +37,8 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`rust_decimal`** | `1.43.0` | `MIT` | [https://github.com/paupino/rust-decimal](https://github.com/paupino/rust-decimal) |
 | **`rustls`** | `0.23.46` | `Apache-2.0 OR ISC OR MIT` | [https://github.com/rustls/rustls](https://github.com/rustls/rustls) |
 | **`rustls-platform-verifier`** | `0.7.1` | `MIT OR Apache-2.0` | [https://github.com/rustls/rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) |
-| **`serde`** | `1.0.229` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
-| **`serde_json`** | `1.0.154` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/json](https://github.com/serde-rs/json) |
+| **`serde`** | `1.0.230` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
+| **`serde_json`** | `1.0.157` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/json](https://github.com/serde-rs/json) |
 | **`sha1`** | `0.11.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`sha2`** | `0.11.1` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`simpleicons-rs`** | `16.37.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
@@ -193,7 +193,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `displaydoc` | `0.2.7` | `MIT OR Apache-2.0` | [Repo](https://github.com/yaahc/displaydoc) (Jane Lusby <jlusby@yaah.dev>) |
 | `document-features` | `0.2.12` | `MIT OR Apache-2.0` | [Repo](https://github.com/slint-ui/document-features) (Slint Developers <info@slint.dev>) |
 | `dunce` | `1.0.5` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | [Repo](https://gitlab.com/kornelski/dunce) (Kornel <kornel@geekhood.net>) |
-| `ecdsa` | `0.17.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/signatures) (RustCrypto Developers) |
+| `ecdsa` | `0.17.1` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/signatures) (RustCrypto Developers) |
 | `ed25519` | `3.0.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/signatures) (RustCrypto Developers) |
 | `ed25519-dalek` | `3.0.0` | `BSD-3-Clause` | [Repo](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) (isis lovecruft <isis@patternsinthevoid.net>, Tony Arcieri <b) |
 | `elliptic-curve` | `0.14.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/traits) (RustCrypto Developers) |
@@ -348,10 +348,10 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `security-framework` | `3.7.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/kornelski/rust-security-framework) (Steven Fackler <sfackler@gmail.com>, Kornel <kornel@geekhood) |
 | `security-framework-sys` | `2.17.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/kornelski/rust-security-framework) (Steven Fackler <sfackler@gmail.com>, Kornel <kornel@geekhood) |
 | `semver` | `1.0.28` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/semver) (David Tolnay <dtolnay@gmail.com>) |
-| `serde` | `1.0.229` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
-| `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
-| `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
-| `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/json) |
+| `serde` | `1.0.230` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
+| `serde_core` | `1.0.230` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
+| `serde_derive` | `1.0.230` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/serde) (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <d) |
+| `serde_json` | `1.0.157` | `MIT OR Apache-2.0` | [Repo](https://github.com/serde-rs/json) |
 | `serde_spanned` | `1.1.3` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
 | `serde_urlencoded` | `0.7.1` | `MIT/Apache-2.0` | [Repo](https://github.com/nox/serde_urlencoded) (Anthony Ramine <n.oxyde@gmail.com>) |
 | `serdect` | `0.4.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |

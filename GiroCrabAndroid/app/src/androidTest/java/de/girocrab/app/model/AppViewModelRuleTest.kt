@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import org.junit.Assert.assertEquals
@@ -43,6 +44,14 @@ class AppViewModelRuleTest {
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
+
+        override fun setSetting(key: String, value: String) {
+            throw UnsupportedOperationException("setSetting not wired in this test")
+        }
+
+        override fun setFintsProductIdMode(mode: String) {
+            throw UnsupportedOperationException("setFintsProductIdMode not wired in this test")
+        }
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
@@ -55,8 +64,19 @@ class AppViewModelRuleTest {
 
         override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
 
         override fun checkpoint() = Unit
+
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
         override fun close() = Unit
         override fun seedDemoData(): Int = 0
 

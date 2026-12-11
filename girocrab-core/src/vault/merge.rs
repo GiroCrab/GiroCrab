@@ -73,6 +73,7 @@ impl Vault {
         crate::depot_values::merge_attached(&tx, &acc_map)?;
         // kind, owner, original amount (#2164) – after the values a new kind recomputes
         st.groups_updated += crate::sync_merge::merge_kind_owner_amount(&tx, &acc_map)?;
+        st.groups_updated += crate::bank_balance::merge_attached(&tx, &acc_map)?;
         crate::planned::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;
@@ -342,9 +343,9 @@ mod merge_tests {
     }
 
     /// Two devices after step 50 as shipped (#2404). Device a ran it at
-    /// [`A_STEP_50`], then step 62, which brought the twin back. Device b ran it
+    /// [`A_STEP_50`], then step 65, which brought the twin back. Device b ran it
     /// at `b_step_50`; with `b_edits` the camt booking's purpose was edited
-    /// there, so step 62, which runs next on b, no longer finds the twin.
+    /// there, so step 65, which runs next on b, no longer finds the twin.
     /// Returns the twin's id.
     fn two_devices(
         dir: &std::path::Path,
@@ -380,11 +381,11 @@ mod merge_tests {
     }
 
     /// #2404: a attached receipts to the twin it brought back; b still holds
-    /// step 50's deletion, from the same time or later, and its step 62 does
+    /// step 50's deletion, from the same time or later, and its step 65 does
     /// not find the twin (edited purpose). Whichever side merges first, both
     /// keep the twin after the second merge, and a still reaches its receipts.
     #[test]
-    fn merge_keeps_a_booking_step_62_brought_back() {
+    fn merge_keeps_a_booking_step_65_brought_back() {
         for b_step_50 in [A_STEP_50, A_STEP_50 + 86_400_000] {
             for a_first in [true, false] {
                 let case = format!("b's step 50 {b_step_50}, a first: {a_first}");
@@ -419,10 +420,10 @@ mod merge_tests {
         }
     }
 
-    /// #2404: a deletion after step 62 brought the twin back wins against b's
-    /// later step 50 and step 62, whether or not that finds the twin.
+    /// #2404: a deletion after step 65 brought the twin back wins against b's
+    /// later step 50 and step 65, whether or not that finds the twin.
     #[test]
-    fn merge_keeps_a_deletion_made_after_step_62() {
+    fn merge_keeps_a_deletion_made_after_step_65() {
         for b_edits in [false, true] {
             for a_first in [true, false] {
                 let case = format!("b edits: {b_edits}, a first: {a_first}");
@@ -441,15 +442,15 @@ mod merge_tests {
         }
     }
 
-    /// #2404: before step 62, the user merged the twins by hand on b
+    /// #2404: before step 65, the user merged the twins by hand on b
     /// (`merge_possible_duplicate`) and then edited category, note and check
     /// mark (`marks`) or the purpose (`text`) of the booking kept; a brought
-    /// the twin back. While the booking kept has the twin's text, step 62 on b
+    /// the twin back. While the booking kept has the twin's text, step 65 on b
     /// leaves the merge alone and it wins against a, whichever side merges
     /// first. With its text edited, the merge is no longer told apart from
     /// another booking of that day: in doubt the twin comes back on both.
     #[test]
-    fn step_62_and_a_merge_by_hand_from_before_it() {
+    fn step_65_and_a_merge_by_hand_from_before_it() {
         for (marks, text, live) in [
             (false, false, 1),
             (true, false, 1),
@@ -488,7 +489,7 @@ mod merge_tests {
                     )
                     .unwrap();
                 }
-                // the upgrade to step 62 on b, which does not undo the merge
+                // the upgrade to step 65 on b, which does not undo the merge
                 crate::connectors::restore_separate_bookings(&b.db().unwrap()).unwrap();
                 assert_eq!(count(&b, LIVE_750), 1, "{case}");
                 merge_both_ways(&a, &b, a_first);
@@ -503,7 +504,7 @@ mod merge_tests {
 
     /// #2404: another payment of the same day and amount on b, its text edited
     /// just before b's step 50 and category, note and check mark after, is no
-    /// sign of a merge by hand: step 62 brings the twin back on b too, and both
+    /// sign of a merge by hand: step 65 brings the twin back on b too, and both
     /// devices keep it with the receipt a linked, whichever side merges first.
     #[test]
     fn another_booking_edited_at_step_50_does_not_hide_the_twin() {

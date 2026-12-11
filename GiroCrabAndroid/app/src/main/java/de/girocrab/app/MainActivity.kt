@@ -8,13 +8,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
 
 import android.app.LocaleManager
-import android.net.Uri
+import android.content.ActivityNotFoundException
 import android.os.Build
 import android.os.Bundle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
-import android.provider.OpenableColumns
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -24,11 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import de.girocrab.app.ui.screens.BankAccess
 import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
 import de.girocrab.app.ui.screens.AddBankDialog
+import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
@@ -66,6 +67,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,48 +132,39 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             GiroCrabTheme {
+              val backup by vm.backup.collectAsStateWithLifecycle()
               Box(Modifier.fillMaxSize()) {
                 GiroCrabRoot(
                     vm,
                     setSecure = ::setSecure,
                     onLanguage = ::applyLanguage,
                     onExportBackup = { password ->
-                        exportPassword = password
-                        exportLauncher.launch("GiroCrab-Sicherung.girocrab-backup")
+                        if (vm.prepareBackupExport(password)) {
+                            launchBackupPicker { exportLauncher.launch("GiroCrab-Sicherung.girocrab-backup") }
+                        }
                     },
-                    onRestoreBackup = { restoreLauncher.launch(arrayOf("*/*")) },
-                    backupBusy = backupBusy,
+                    onRestoreBackup = {
+                        if (vm.prepareBackupRestore()) {
+                            launchBackupPicker { restoreLauncher.launch(arrayOf("*/*")) }
+                        }
+                    },
+                    backupBusy = backup.busy,
                 )
                 GiroCrabIntro(skip = intent?.getBooleanExtra("skip_intro", false) == true)
-                // The chosen file is on disk by now, so the password can be asked for before the
-                // core touches the vault — a wrong password must leave the open vault alone.
-                pendingRestore?.let { (file, name) ->
+                backup.restoreFileName?.let { name ->
                     ImportPasswordDialog(
                         fileName = name,
-                        onSubmit = { password ->
-                            pendingRestore = null
-                            backupBusy = true
-                            vm.restoreBackup(file.path, password) { problem ->
-                                file.delete()
-                                backupBusy = false
-                                // Gesperrt wird im ViewModel, für jedes Ergebnis (siehe dort) — auch
-                                // ein Fehlschlag kann die Datenbank schon verändert haben.
-                                if (problem != null) backupProblem = problem
-                            }
-                        },
-                        onDismiss = {
-                            pendingRestore?.first?.delete()
-                            pendingRestore = null
-                        },
+                        onSubmit = { vm.restoreBackup(it) },
+                        onDismiss = vm::cancelBackupRestore,
                     )
                 }
-                backupProblem?.let { message ->
+                backup.problem?.let { message ->
                     androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { backupProblem = null },
+                        onDismissRequest = vm::clearBackupProblem,
                         title = { Text("Sicherung") },
                         text = { Text(message) },
                         confirmButton = {
-                            androidx.compose.material3.TextButton(onClick = { backupProblem = null }) { Text("OK") }
+                            androidx.compose.material3.TextButton(onClick = vm::clearBackupProblem) { Text("OK") }
                         },
                     )
                 }
@@ -180,104 +173,20 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private companion object {
-        /** Same floor as the core's `write_backup` and the other clients' dialogs. */
-        const val BACKUP_PASSWORD_MIN = 8
-    }
-
-    /** Typed in the settings section, handed over once the user picked the destination. */
-    private var exportPassword by mutableStateOf("")
-
-    /** Picked backup file plus its display name, waiting for the password dialog. */
-    private var pendingRestore by mutableStateOf<Pair<File, String>?>(null)
-
-    /** True while the core writes or reads a backup; the settings section shows it. */
-    private var backupBusy by mutableStateOf(false)
-
-    /** Message for the "Sicherung" dialog. Failures only — a fake success would hide the next bug. */
-    private var backupProblem by mutableStateOf<String?>(null)
-
-    /**
-     * Writes the backup through the core, not as a copy of the vault file (#2687).
-     *
-     * A copy stays encrypted with the Keystore-wrapped vault key, so it only opens on this device
-     * and is worthless exactly when a backup is needed. `Vault::write_backup` encrypts it with the
-     * password instead — the format the desktop clients read.
-     */
     private val exportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val password = exportPassword
-        exportPassword = ""
-        if (uri == null) return@registerForActivityResult
-        if (password.length < BACKUP_PASSWORD_MIN) {
-            backupProblem = "Das Passwort muss mindestens $BACKUP_PASSWORD_MIN Zeichen lang sein."
-            return@registerForActivityResult
-        }
-        // The vault handle stays open for the session (#1880), so committed frames can still sit in
-        // the WAL file: flush them first and write only on a clean checkpoint. Without this the
-        // backup would look fine and silently miss whatever was committed since the vault opened.
-        val checkpoint = vm.checkpointVault()
-        if (checkpoint != null) {
-            backupProblem = checkpoint
-            return@registerForActivityResult
-        }
-        // The core writes to a path, the picker hands out a stream: write once into the cache and
-        // copy that file over, so a provider that fails does not leave a half-written backup behind.
-        val staged = File(cacheDir, "girocrab-backup.girocrab-backup")
-        backupBusy = true
-        vm.writeBackup(staged.path, password) { problem ->
-            if (problem != null) {
-                staged.delete()
-                backupBusy = false
-                backupProblem = problem
-                return@writeBackup
-            }
-            val copyProblem = runCatching {
-                contentResolver.openOutputStream(uri)?.use { out -> staged.inputStream().use { it.copyTo(out) } }
-                    ?: error("no stream")
-            }.exceptionOrNull()?.let {
-                "Sicherung nicht geschrieben (${it.javaClass.simpleName}: ${it.message})."
-            }
-            staged.delete()
-            backupBusy = false
-            backupProblem = copyProblem
-        }
+        vm.finishBackupExport(uri, applicationContext)
     }
 
-    /**
-     * Restore replaces the vault's contents through the core (#2687) — the same `restore_backup`
-     * the desktop clients call, so a wrong password changes nothing. The old raw copy would have
-     * replaced a working vault with a file nobody can open.
-     */
     private val restoreLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val staged = File(cacheDir, "girocrab-restore.incoming")
-        backupBusy = true
-        val problem = runCatching {
-            staged.parentFile?.mkdirs()
-            contentResolver.openInputStream(uri)?.use { input -> staged.outputStream().use { input.copyTo(it) } }
-                ?: error("no stream")
-            require(staged.length() > 0L) { "Sicherung ist leer" }
-            null
-        }.getOrElse {
-            "Sicherung nicht gelesen (${it.javaClass.simpleName}: ${it.message})."
-        }
-        backupBusy = false
-        if (problem != null) {
-            staged.delete()
-            backupProblem = problem
-        } else {
-            pendingRestore = staged to displayName(uri)
-        }
+        vm.stageBackupRestore(uri, applicationContext)
     }
 
-    /** The picked document's name, so the password dialog names the file it asks for. */
-    private fun displayName(uri: Uri): String {
-        val queried = runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull()
-        return queried ?: uri.lastPathSegment ?: "Sicherung"
+    private fun launchBackupPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.backupPickerUnavailable()
+        }
     }
 
     private fun applyLanguage(code: String) {
@@ -335,6 +244,9 @@ fun GiroCrabRoot(
     var unlockMessage by remember { mutableStateOf<String?>(null) }
     // Only offered after a vault really opened: a labelled way out, not a silent demo fallback.
     var demoEscape by remember { mutableStateOf(false) }
+    // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
+    // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
+    var offerSetup by remember { mutableStateOf(false) }
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
@@ -429,6 +341,8 @@ fun GiroCrabRoot(
                                 describe(result)
                             }
                             demoEscape = false
+                            // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
+                            offerSetup = result is UnlockResult.NoVaultOnDevice
                         }
                     }
                 }
@@ -437,6 +351,22 @@ fun GiroCrabRoot(
             demoEscape = demoEscape,
             onImportRequest = if (lockPreview || state.backgroundLocked) null else {{
                 pickBackup.launch(arrayOf("*/*"))
+            }},
+            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup) null else {{
+                val request = unlocker
+                if (request == null) {
+                    unlockMessage = "Einrichten ist auf diesem Gerät nicht verfügbar."
+                } else {
+                    unlockMessage = null
+                    request.setup { result ->
+                        unlockMessage = if (result is UnlockResult.Opened) {
+                            offerSetup = false
+                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                        } else {
+                            describe(result)
+                        }
+                    }
+                }
             }},
         )
         pendingBackup?.let { file ->
@@ -479,7 +409,9 @@ fun GiroCrabRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.error) {
         val message = state.error ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message, withDismissAction = true)
+        // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
+        // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
+        snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
     Scaffold(
@@ -573,6 +505,7 @@ fun GiroCrabRoot(
                             onTogglePrivacy = vm::togglePrivacy,
                             onUseOwnFintsId = vm::setOwnFintsId,
                             onFintsProductId = vm::setFintsProductId,
+                            onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             backupBusy = backupBusy,
@@ -580,6 +513,16 @@ fun GiroCrabRoot(
                             onOpenTags = { dialog = ManagementDialog.Tags },
                             onOpenCategories = { dialog = ManagementDialog.Categories },
                             onAddBank = { dialog = ManagementDialog.AddBank },
+                            onDeleteBank = vm::deleteBankConnection,
+                            onSyncBank = vm::requestSync,
+                            onStartSync = vm::startSync,
+                            onSyncCode = vm::submitSyncCode,
+                            onSkipSyncOrder = vm::skipSyncOrder,
+                            onCancelSync = vm::cancelSync,
+                            onDismissSync = {
+                                vm.dismissSyncPrompt()
+                                vm.dismissSyncNotice()
+                            },
                             onOpenPortfolio = { tab = MainTab.Portfolio },
                         )
                     }
@@ -594,14 +537,30 @@ fun GiroCrabRoot(
         ManagementDialog.AddBank -> AddBankDialog(
             state = state,
             onDismiss = { dialog = null },
-            // Real connection setup is performed by the core bridge once it exposes FinTS sessions.
-            onConnect = { },
+            // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
+            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
+            // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
+            // und findet die FinTS-URL dieses Instituts (#2660 review).
+            onConnect = { req ->
+                when {
+                    // PSD2 mit Verzeichnis-Eintrag: der Zugang braucht Land und ASPSP, sonst ist
+                    // er anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review).
+                    req.access == BankAccess.Psd2 && req.aspsp.isNotBlank() ->
+                        vm.addEnableBankingConnection(req.aspsp, req.country, req.bank.name, req.userId)
+                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+                }
+            },
             onTryDemo = { vm.showDemo(); dialog = null },
         )
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
         ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
         ManagementDialog.Categories -> CategoryManagerDialog(
-            state, onAdd = { n, p -> vm.addCategory(n, parentId = p) }, onDelete = vm::deleteCategory, onDismiss = { dialog = null },
+            state,
+            onAdd = { n, p -> vm.addCategory(n, parentId = p) },
+            onDelete = vm::deleteCategory,
+            onRoles = vm::categoryRoleChoices,
+            onSetRole = vm::setCategoryRole,
+            onDismiss = { dialog = null },
         )
         null -> Unit
     }
@@ -784,7 +743,7 @@ private fun describe(result: UnlockResult): String? = when (result) {
         }
     }
     UnlockResult.NoVaultOnDevice ->
-        "Auf diesem Gerät liegt noch kein Tresor. Spiele eine Sicherung vom Desktop ein — dort über „Tresor sichern“ erzeugt."
+        "Auf diesem Gerät liegt noch kein Tresor. Lege ihn hier an — oder spiele eine Sicherung vom Desktop ein (dort über „Tresor sichern“ erzeugt)."
     UnlockResult.KeyInvalidated ->
         "Der Geräteschlüssel ist ungültig: neue Biometrie oder zurückgesetzte Gerätesperre. " +
             "Ohne ihn sind die Daten nicht lesbar — spiele eine Sicherung vom Desktop ein."
