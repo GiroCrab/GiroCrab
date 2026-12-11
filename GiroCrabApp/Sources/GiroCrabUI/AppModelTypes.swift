@@ -212,6 +212,14 @@ enum Period: Hashable, Identifiable {
     }
 }
 
+/// The held bookings a list load reads along with its page (#2710): their ids and the
+/// `heldReadGeneration` when the load started; `found` nil = not read.
+struct HeldRead: Sendable {
+    let ids: [Int64]
+    let generation: Int
+    var found: [Booking]?
+}
+
 /// One query of the sidebar sums: a period range and the filters.
 struct CategorySumQuery: Equatable {
     var from: String?

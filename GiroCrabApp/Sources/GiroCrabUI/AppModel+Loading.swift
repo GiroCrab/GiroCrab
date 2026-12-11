@@ -959,8 +959,10 @@ extension AppModel {
         guard let vault else { return }
         runCore {
             let filter = listFilter
+            let held = heldReadRequest
             let p = try Perf.interval("listTransactions") { try vault.listTransactions(filter: filter) }
-            Perf.interval("publishBookings") { publish(p, filter: filter) }
+            let read = Self.readHeld(held, in: vault)
+            Perf.interval("publishBookings") { publish(p, filter: filter, held: read) }
         }
         // a failed reload ends a ⌘A waiting for it (#1696); on success `publish` has taken it
         selectAllAfterReload = false
@@ -993,9 +995,15 @@ extension AppModel {
 
     /// Shows a freshly loaded list page. A selected booking the page no longer
     /// contains falls back to the first row, unless it is sticky (kept in the
-    /// inspector after an edit moved it out of the filter).
-    func publish(_ p: BookingPage, filter: BookingFilter) {
+    /// inspector after an edit moved it out of the filter). `held`: the held bookings
+    /// read in the same load; a read taken since the load started stays (#2710).
+    func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
         shownListFilter = filter
+        if let found = held.found, held.generation == heldReadGeneration {
+            applyHeldBookings(ids: held.ids, found: found)
+            // a background read that started before a write this load already shows is older
+            heldReadGeneration &+= 1
+        }
         // taken first: the fallback selection below would otherwise cancel it
         let selectAll = selectAllAfterReload
         selectAllAfterReload = false
@@ -1005,18 +1013,18 @@ extension AppModel {
             // view neither shows nor selects it (#1808)
             let shown = Set(p.transactions.map(\.id))
             if let id = lingeringBookingID, !shown.contains(id) { lingeringBookingID = nil }
-            if let sticky = stickyBooking, !shown.contains(sticky.id) { stickyBooking = nil }
+            if let sticky = stickyBookingID, !shown.contains(sticky) { stickyBookingID = nil }
         }
         if filter.excludeArchivedAccounts, let sticky = stickyBooking, account(for: sticky.accountId)?.isArchived == true {
             // A row kept after an edit still has to respect archived account visibility.
             if lingeringBookingID == sticky.id { lingeringBookingID = nil }
-            stickyBooking = nil
+            stickyBookingID = nil
         }
         var balances = ListBalances(currency: balanceCurrency)
         balances.merge(p)
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
-        if let id = selectedBookingID, booking(withID: id) == nil, stickyBooking?.id != id {
+        if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
             if viewSwitchPending {
                 // a switch keeps what the new list still shows and otherwise selects nothing: a booking
                 // chosen unasked would start the auto review (#1808)
@@ -1121,16 +1129,17 @@ extension AppModel {
         dropPendingPage()
         guard let vault else { return }
         let filter = listFilter
+        let held = heldReadRequest
         scopeLoadTask = Task { [weak self] in
             // a newer request cancels this one first: not cancelled = still the current task
             defer { if !Task.isCancelled { self?.scopeLoadTask = nil } }
             guard !Task.isCancelled else { return }
             let load = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
-                return try vault.listTransactions(filter: filter)
+                return (try vault.listTransactions(filter: filter), Self.readHeld(held, in: vault))
             }
             do {
-                let p = try await withTaskCancellationHandler {
+                let (p, read) = try await withTaskCancellationHandler {
                     try await load.value
                 } onCancel: {
                     load.cancel()
@@ -1141,7 +1150,7 @@ extension AppModel {
                 // a page requested while this scope was loading belongs to no list
                 self.dropPendingPage()
                 self.scopeLoadTask = nil // done: a ⌘A taken over by `publish` may load the rest
-                self.publish(p, filter: filter)
+                self.publish(p, filter: filter, held: read)
                 // selectionFlow always uses scope .all and is unchanged here.
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -1382,9 +1391,98 @@ extension AppModel {
         bookingIndexByID[id].map { bookings[$0] }
     }
 
+    /// The read of the selected booking by its id is newer than its row (#2710): it comes after
+    /// every write in `runCore` and with every list load, and takes the rows' optimistic patches
+    /// (`patchLoadedRows`), so both show an edit whose write still runs. The copy stands in for
+    /// the row or for a booking kept in the inspector; without either the booking left the list
+    /// (placeholder of a selection load, failed period change) and is not shown, as before.
     var selectedBooking: Booking? {
         guard let id = selectedBookingID else { return nil }
-        return booking(withID: id) ?? (stickyBooking?.id == id ? stickyBooking : nil)
+        let row = booking(withID: id)
+        guard row != nil || stickyBookingID == id else { return nil }
+        return heldBookings[id] ?? row
+    }
+
+    /// The booking kept in the inspector after it left the list; setting it holds its id (#2710).
+    var stickyBooking: Booking? {
+        get { stickyBookingID.flatMap { heldBookings[$0] } }
+        set {
+            stickyBookingID = newValue?.id
+            if let b = newValue { heldBookings[b.id] = b }
+        }
+    }
+
+    /// Keeps the selected booking `b` in the inspector after it leaves the list. Its read after
+    /// the write stays; without one (the read failed), `b` stands in until the next read.
+    func keepSticky(_ b: Booking) {
+        stickyBookingID = b.id
+        if heldBookings[b.id] == nil { heldBookings[b.id] = b }
+    }
+
+    /// The bookings read again by their id (#2710): the selected one; the sticky one is always selected too.
+    var heldBookingIDs: [Booking.ID] { selectedBookingID.map { [$0] } ?? [] }
+
+    /// What a list load reads of the held bookings, taken on the main thread when it starts.
+    var heldReadRequest: HeldRead { HeldRead(ids: heldBookingIDs, generation: heldReadGeneration) }
+
+    /// Reads the held bookings of `request` in a list load; a failed read leaves the shown ones.
+    nonisolated static func readHeld(_ request: HeldRead, in vault: Vault) -> HeldRead {
+        var read = request
+        if request.ids.isEmpty { read.found = [] } else { read.found = try? vault.listBookingsByIds(ids: request.ids) }
+        return read
+    }
+
+    /// Runs `body` (synchronous core calls); when they wrote, reads the held bookings again right
+    /// away, also when `body` throws (a loop may have written part of its changes). The core
+    /// counts only this thread's writes: a sync in the background does not count (#2710).
+    func rereadingHeld<T>(_ body: () throws -> T) rethrows -> T {
+        let before = threadWriteCount()
+        let vaultBefore = vault
+        // a body that swapped the vault leaves the held ids of the one before: nothing to read
+        defer {
+            if threadWriteCount() != before, let vaultBefore, vault === vaultBefore { refreshHeldBookings() }
+        }
+        return try body()
+    }
+
+    /// Reads the held bookings again: after a write in `runCore` or `rereadingHeld`, and after
+    /// writes that run off the main thread. One row while the data is unchanged (#2712); right
+    /// after a write it rebuilds what the next list read would rebuild anyway (the finisher,
+    /// with refund links in the vault their projection over every booking), so it runs off the
+    /// main thread: the edit shows at once through the optimistic patches (`patchLoadedRows`),
+    /// the derived fields follow from the read. A read of a vault that was locked or swapped
+    /// meanwhile, or that a later write's read superseded, is dropped (`publishHeldRead`).
+    func refreshHeldBookings() {
+        let ids = heldBookingIDs
+        guard !ids.isEmpty else { return }
+        heldReadGeneration &+= 1
+        let read = HeldRead(ids: ids, generation: heldReadGeneration)
+        heldReadTask?.cancel()   // superseded: its result would be dropped anyway
+        heldReadTask = Task { [weak self] in
+            guard let self, !Task.isCancelled,
+                  let found = try? await self.vaultOffMain({ try $0.listBookingsByIds(ids: ids) }) else { return }
+            self.publishHeldRead(HeldRead(ids: read.ids, generation: read.generation, found: found))
+        }
+    }
+
+    /// Takes a read of the held bookings started by `refreshHeldBookings`: only the latest one
+    /// (a later write's read supersedes it) of the open vault is shown.
+    func publishHeldRead(_ read: HeldRead) {
+        guard read.generation == heldReadGeneration, let found = read.found else { return }
+        let merchant = selectedBooking?.merchant.key
+        applyHeldBookings(ids: read.ids, found: found)
+        // an edited text can move the booking to another merchant: its history follows
+        if selectedBooking?.merchant.key != merchant { loadMerchantStats(keepShown: true) }
+    }
+
+    /// Takes a read of the held bookings `ids`. One it did not find (deleted, merged on sync) is no
+    /// longer held, and no longer kept in the inspector; held bookings it did not ask for keep their read.
+    func applyHeldBookings(ids: [Booking.ID], found: [Booking]) {
+        let heldIDs = Set(heldBookingIDs)
+        var held = heldBookings.filter { heldIDs.contains($0.key) && !ids.contains($0.key) }
+        for b in found where heldIDs.contains(b.id) { held[b.id] = b }
+        heldBookings = held
+        if let id = stickyBookingID, held[id] == nil { stickyBookingID = nil }
     }
 
     var allAccounts: [Account] { groups.flatMap(\.accounts) }

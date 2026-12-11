@@ -197,9 +197,11 @@ extension AppModel {
         guard let vault, !bookingIDs.isEmpty else { return }
         let changed: [Int64]
         do {
-            changed = adding
-                ? try vault.addTagToBookings(bookingIds: bookingIDs, tagId: tagID)
-                : try vault.removeTagFromBookings(bookingIds: bookingIDs, tagId: tagID)
+            changed = try rereadingHeld {
+                adding
+                    ? try vault.addTagToBookings(bookingIds: bookingIDs, tagId: tagID)
+                    : try vault.removeTagFromBookings(bookingIds: bookingIDs, tagId: tagID)
+            }
         } catch {
             errorMessage = describe(error)
             reloadBookings(); reloadTags()
@@ -214,7 +216,8 @@ extension AppModel {
         }
     }
 
-    /// Optimistic update of the loaded rows and a sticky inspector booking.
+    /// Optimistic update of the loaded rows and of the inspector's booking, whose read after the
+    /// write runs off the main thread (#2710).
     private func showTag(_ tagID: Int64, on ids: Set<Booking.ID>, adding: Bool) {
         guard let t = tags.first(where: { $0.id == tagID }) else { reloadBookings(); return }
         let tag = BookingTag(id: t.id, name: t.name, colorHex: t.colorHex)
@@ -225,10 +228,7 @@ extension AppModel {
                 b.tags.sort { tagRank($0) < tagRank($1) }
             }
         }
-        var rows = bookings
-        for i in rows.indices where ids.contains(rows[i].id) { patch(&rows[i]) }
-        bookings = rows
-        if var s = stickyBooking, ids.contains(s.id) { patch(&s); stickyBooking = s }
+        patchLoadedRows(ids, patch)
     }
 
     // MARK: Tag management window (#228, part 2b)
@@ -403,11 +403,11 @@ extension AppModel {
         deleteTags(Set(unusedTags.map(\.id)))
     }
 
-    /// Names, colours and order show in the rows and the inspector: reload them.
+    /// Names, colours and order show in the rows and the inspector: reload them (`reloadBookings`
+    /// reads the inspector's booking too).
     private func afterTagEdit() {
         reloadTags()
         reloadBookings()
-        if let s = stickyBooking { stickyBooking = freshBooking(s) ?? s }
     }
 
     /// Position in the tag list (the core's order), unknown tags last.
