@@ -1,48 +1,48 @@
-name: Feature request
-description: Suggest an idea or improvement for GiroCrab
-title: "[Feature] <short summary>"
+name: Feature-Wunsch
+description: Eine Idee oder Verbesserung für GiroCrab vorschlagen
+title: "[Feature] <kurze Zusammenfassung>"
 labels: ["enhancement", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        > ⚠️ Do **not** attach real bank data, screenshots with real bookings or credentials.
+        > ⚠️ Keine echten Bankdaten, Screenshots mit echten Umsätzen oder Zugangsdaten anhängen.
 
-        Tip: search existing issues first — your idea may already be tracked.
+        Tipp: zuerst nach bestehenden Issues suchen — die Idee könnte schon erfasst sein.
   - type: dropdown
     id: client
     attributes:
-      label: Client(s) concerned
+      label: Betroffene Client(s)
       options:
         - iOS
         - macOS
         - Windows
         - Linux
         - Android
-        - All platforms / core
-        - Not sure
+        - Alle Plattformen / Kern
+        - Nicht sicher
     validations:
       required: true
   - type: textarea
     id: problem
     attributes:
-      label: Problem / use case
-      description: What are you trying to do, and what is missing or awkward today?
+      label: Problem / Anwendungsfall
+      description: Was versuchst du zu tun, und was fehlt oder ist umständlich?
     validations:
       required: true
   - type: textarea
     id: solution
     attributes:
-      label: Proposed solution
+      label: Vorgeschlagene Lösung
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: Alternatives / workarounds you use today
+      label: Alternativen / Workarounds, die du heute nutzt
   - type: checkboxes
     id: contribute
     attributes:
-      label: Contribution
+      label: Mitarbeit
       options:
-        - label: I would like to (help) implement this (see CONTRIBUTING.md)
+        - label: Ich möchte das (mit-)umsetzen (siehe CONTRIBUTING.md)
