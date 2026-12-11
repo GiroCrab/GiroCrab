@@ -259,18 +259,6 @@ fn plans(today: Date) -> Vec<(usize, i64, i64)> {
     out
 }
 
-/// The executions of the savings plan of `pos` (0 iShares, 1 Vanguard), most recent first: the
-/// Giro's "Sparplan" bookings fall on these days.
-pub(super) fn plan_days(today: Date, pos: usize) -> Vec<i64> {
-    let mut days: Vec<i64> = plans(today)
-        .into_iter()
-        .filter(|p| p.0 == pos)
-        .map(|p| p.1)
-        .collect();
-    days.sort_unstable();
-    days
-}
-
 /// All buys and sales of the demo depots, oldest first. `prices` are the price series of the
 /// positions (`Position::series`).
 pub(super) fn trades(today: Date, prices: &[Vec<f64>]) -> Vec<Trade> {

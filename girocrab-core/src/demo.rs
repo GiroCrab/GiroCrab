@@ -1283,30 +1283,6 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
     ),
     (
         0,
-        53,
-        -25000,
-        "iShares Core MSCI World ETF",
-        "Sparplan",
-        "SPARPLAN",
-    ),
-    (
-        0,
-        23,
-        -25000,
-        "iShares Core MSCI World ETF",
-        "Sparplan",
-        "SPARPLAN",
-    ),
-    (
-        0,
-        24,
-        -25000,
-        "Vanguard FTSE All-World ETF",
-        "Sparplan",
-        "SPARPLAN",
-    ),
-    (
-        0,
         54,
         -30000,
         "Tagesgeld Übertrag",
@@ -1736,20 +1712,11 @@ struct Tx {
 }
 
 fn generate(today: Date) -> Vec<Tx> {
-    // the savings plans are debited on the days the depot carries them out (`depots`), the latest
-    // first; their `ago` in `BOOKINGS` only orders them
-    let mut plans = [depots::plan_days(today, 0), depots::plan_days(today, 1)].map(Vec::into_iter);
     BOOKINGS
         .iter()
         .map(|(acc, ago, cents, cp, purpose, bt)| Tx {
             account: DEMO_ACCOUNTS[*acc].external_ref,
-            date: today
-                - crate::dates::days(match *purpose {
-                    "Sparplan" => plans[usize::from(cp.starts_with("Vanguard"))]
-                        .next()
-                        .unwrap_or(*ago),
-                    _ => *ago,
-                }),
+            date: today - crate::dates::days(*ago),
             cents: *cents,
             counterparty: cp.to_string(),
             purpose: purpose.to_string(),
@@ -2194,56 +2161,32 @@ impl Vault {
         // The fixture explicitly models direct BTC/ETH custody; do not infer this from
         // an arbitrary WKN in real accounts.
         tx.execute("INSERT OR REPLACE INTO holding_classifications(holding_id,direct_crypto) SELECT id,1 FROM holdings WHERE account_id=?1", [acc_ids["demo-krypto"]])?;
-        // Securities transactions of the depot (#314): two distributions and one custody fee.
-        {
-            use crate::models::{SecurityDirection, SecurityTransaction};
-            let depot = acc_ids["demo-depot"];
-            let mut n = 0;
-            for (months_ago, direction, value, text) in [
-                (
-                    2_i64,
-                    SecurityDirection::Dividend,
-                    38_40_i64,
-                    "Ausschüttung",
-                ),
-                (8, SecurityDirection::Dividend, 41_10, "Ausschüttung"),
-                (5, SecurityDirection::Fee, 12_50, "Depotentgelt"),
-            ] {
-                n += 1;
-                crate::security_transactions::upsert(
-                    &tx,
-                    depot,
-                    &SecurityTransaction {
-                        external_id: format!("demo-st-{n}"),
-                        booking_date: crate::dates::iso(
-                            today - crate::dates::days(months_ago * 30 + 10),
-                        ),
-                        isin: "IE00B4L5Y983".into(),
-                        name: "iShares Core MSCI World UCITS ETF USD (Acc)".into(),
-                        direction,
-                        currency: "EUR".into(),
-                        value_cents: value,
-                        booking_text: text.into(),
-                        ..Default::default()
-                    },
-                )?;
-            }
-        }
+        // Securities transactions of the depot (#314): one custody fee (the world ETFs accumulate).
+        crate::security_transactions::upsert(
+            &tx,
+            acc_ids["demo-depot"],
+            &crate::models::SecurityTransaction {
+                external_id: "demo-st-1".into(),
+                booking_date: crate::dates::iso(today - crate::dates::days(160)),
+                isin: "IE00B4L5Y983".into(),
+                name: "iShares Core MSCI World UCITS ETF USD (Acc)".into(),
+                direction: crate::models::SecurityDirection::Fee,
+                currency: "EUR".into(),
+                value_cents: 12_50,
+                booking_text: "Depotentgelt".into(),
+                ..Default::default()
+            },
+        )?;
         // More securities activities for the demo (#314): the two depots show buys with fees,
         // sells, distributions with withholding tax, own fee/tax lines, a foreign-currency
-        // distribution and an other-kind line. The buys and sales come from `depots`; the latest
-        // savings-plan buys meet the Giro's "Sparplan" bookings and are linked to them below.
+        // distribution and an other-kind line. The buys and sales come from `depots`; the Giro
+        // bookings that settle them are made below.
         {
             use crate::models::{SecurityDirection as D, SecurityTransaction};
             const ISHARES: (&str, &str, &str) = (
                 "IE00B4L5Y983",
                 "A0RPWH",
                 "iShares Core MSCI World UCITS ETF USD (Acc)",
-            );
-            const VANGUARD: (&str, &str, &str) = (
-                "IE00B3RBWM25",
-                "A1JX52",
-                "Vanguard FTSE All-World UCITS ETF USD (Dist)",
             );
             const SIEMENS: (&str, &str, &str) = ("DE0007236101", "723610", "Siemens AG");
             const APPLE: (&str, &str, &str) = ("US0378331005", "865985", "Apple Inc.");
@@ -2294,22 +2237,6 @@ impl Vault {
             let w = "demo-depot";
             let e = "demo-einzeltitel";
             let mut rows = vec![
-                // world depot: a distribution with withholding tax, the annual advance lump-sum tax
-                // and an unlinked fee line (its buys and sales come from `depots`)
-                row(
-                    w,
-                    62,
-                    0,
-                    D::Dividend,
-                    VANGUARD,
-                    0.0,
-                    0,
-                    62_00,
-                    0,
-                    16_35,
-                    0,
-                    "Ausschüttung",
-                ),
                 row(
                     w,
                     120,
@@ -2757,18 +2684,85 @@ impl Vault {
             .find(|s| s.external_ref == "demo-visa")
             .map_or(0, |s| s.opening_cents);
         crate::opening_balance::calibrate_in(&tx, visa, card)?;
-        // The latest savings-plan buys above meet the Giro's three "Sparplan" bookings (same amount
-        // and day). The depot sits on its own login, which the automatic matching does not cross, so
-        // the demo sets the link the way a connector with a cash reference does.
-        tx.execute(
-            "UPDATE security_transactions SET cash_transaction_id = (
-                 SELECT t.id FROM transactions t
-                  WHERE t.account_id = ?1 AND t.booking_date = security_transactions.booking_date
-                    AND t.amount_cents = -(security_transactions.value_cents + security_transactions.fees_cents)
-                    AND t.purpose = 'Sparplan' LIMIT 1)
-             WHERE account_id = ?2 AND booking_text = 'Sparplan'",
-            params![acc_ids["demo-giro"], acc_ids["demo-depot"]],
-        )?;
+        // The depots are settled against the Giro: each buy, sale, distribution, fee and tax line
+        // of the three depots has its booking there (the day it was settled, its amount with fees
+        // and tax, in euros), linked to it. The depot sits on its own login, which the automatic
+        // matching does not cross, so the demo sets the link the way a connector with a cash
+        // reference does.
+        {
+            use crate::models::SecurityDirection as D;
+            let giro = acc_ids["demo-giro"];
+            let mut ins = tx.prepare(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
+                                          counterparty, counterparty_iban, purpose, booking_text, checked)
+                 VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, '', ?6, ?7, 1)",
+            )?;
+            for depot in ["demo-depot", "demo-einzeltitel", "demo-krypto"] {
+                for t in crate::security_transactions::list(&tx, acc_ids[depot])? {
+                    let eur = |cents: i64| match t.fx_rate {
+                        Some(fx) if t.currency != "EUR" => (cents as f64 / fx).round() as i64,
+                        _ => cents,
+                    };
+                    let cents = match t.direction {
+                        D::Buy => -(t.value_cents + t.fees_cents + t.accrued_interest_cents),
+                        D::Sell => t.value_cents - t.fees_cents - t.taxes_cents,
+                        D::Dividend => eur(t.value_cents) - t.taxes_cents,
+                        D::Fee => -(t.value_cents + t.fees_cents),
+                        D::Tax => -(t.value_cents + t.taxes_cents),
+                        _ => 0,
+                    };
+                    if cents == 0 {
+                        continue;
+                    }
+                    let code = if t.isin.is_empty() { &t.wkn } else { &t.isin };
+                    let qty = format!("{} Stk", t.quantity);
+                    let (counterparty, purpose, text) = match t.direction {
+                        D::Buy if t.booking_text == "Sparplan" => {
+                            (t.name.clone(), "Sparplan".to_string(), "SPARPLAN")
+                        }
+                        D::Buy => (
+                            t.name.clone(),
+                            format!("Wertpapierkauf {code} {qty}"),
+                            "WERTPAPIERE",
+                        ),
+                        D::Sell => (
+                            t.name.clone(),
+                            format!("Wertpapierverkauf {code} {qty}"),
+                            "WERTPAPIERE",
+                        ),
+                        D::Dividend => (
+                            t.name.clone(),
+                            format!("{} {code} {qty}", t.booking_text),
+                            "ERTRAG",
+                        ),
+                        _ => (
+                            "Musterbank Depot".to_string(),
+                            format!("{} {}", t.booking_text, t.name),
+                            "ENTGELT",
+                        ),
+                    };
+                    let date = if t.settlement_date.is_empty() {
+                        &t.booking_date
+                    } else {
+                        &t.settlement_date
+                    };
+                    ins.execute(params![
+                        giro,
+                        format!("demo-depot-{}", t.id),
+                        date,
+                        cents,
+                        counterparty,
+                        purpose,
+                        text
+                    ])?;
+                    n += 1;
+                    tx.execute(
+                        "UPDATE security_transactions SET cash_transaction_id = ?1 WHERE id = ?2",
+                        params![tx.last_insert_rowid(), t.id],
+                    )?;
+                }
+            }
+        }
         // Offline account (#679, #81): cash kept by hand, no bank connection. Its balance is the
         // Startsaldo plus the bookings below.
         let cash = crate::offline::create_in(&tx, "Bargeld", AccountKind::Cash, "EUR", 120_00)?;
@@ -3289,22 +3283,135 @@ mod tests {
         let singles = v
             .list_security_transactions(id("Einzeltitel-Depot"))
             .unwrap();
-        for list in [&world, &singles] {
-            for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
-                assert!(list.iter().any(|t| t.direction == d), "{d:?}");
-            }
+        // the world ETFs accumulate: no distributions there (yet), the stocks pay dividends
+        for d in [D::Buy, D::Sell, D::Fee, D::Tax] {
+            assert!(world.iter().any(|t| t.direction == d), "{d:?}");
+        }
+        assert!(world.iter().all(|t| t.direction != D::Dividend));
+        for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
+            assert!(singles.iter().any(|t| t.direction == d), "{d:?}");
         }
         assert!(singles.iter().any(|t| t.currency == "USD"));
         assert!(singles.iter().any(|t| t.direction == D::Other));
-        // exactly the three matching savings-plan buys point to a Giro booking
-        assert_eq!(
+        // everything the depots settle points to its Giro booking (checked in detail below)
+        assert!(
             world
                 .iter()
-                .filter(|t| t.cash_transaction_id.is_some())
-                .count(),
-            3
+                .filter(|t| matches!(
+                    t.direction,
+                    D::Buy | D::Sell | D::Dividend | D::Fee | D::Tax
+                ))
+                .all(|t| t.cash_transaction_id.is_some())
         );
-        assert!(singles.iter().all(|t| t.cash_transaction_id.is_none()));
+        assert!(
+            singles.iter().any(|t| t.cash_transaction_id.is_none()),
+            "the zero line"
+        );
+    }
+
+    /// The depots are settled against the Giro: one booking for each buy, sale, distribution, fee
+    /// and tax line, and none without such a line.
+    #[test]
+    fn demo_depot_activities_have_their_booking_on_the_giro() {
+        use crate::models::SecurityDirection as D;
+        let dir = crate::test_support::TempDir::new("demo-giro-settlement");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let accounts = v.list_accounts().unwrap();
+        let giro = accounts
+            .iter()
+            .find(|a| a.name.starts_with("Giro"))
+            .map(|a| a.id);
+        let lists: Vec<(&str, Vec<crate::models::SecurityTransaction>)> =
+            ["Welt-Depot ETF", "Einzeltitel-Depot", "Krypto-Depot"]
+                .into_iter()
+                .map(|name| {
+                    let acc = accounts.iter().find(|a| a.name == name).unwrap();
+                    (name, v.list_security_transactions(acc.id).unwrap())
+                })
+                .collect();
+        let db = v.db().unwrap();
+        let giro = giro.unwrap_or_else(|| {
+            db.query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'demo-giro'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        let booking = |id: i64| -> (String, i64, String, String, String) {
+            db.query_row(
+                "SELECT booking_date, amount_cents, purpose, booking_text, counterparty FROM transactions
+                 WHERE id = ?1 AND account_id = ?2",
+                [id, giro],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+        };
+        let mut linked = std::collections::HashSet::new();
+        for (name, list) in lists {
+            for t in list {
+                let fx = |cents: i64| match t.fx_rate {
+                    Some(fx) if t.currency != "EUR" => (cents as f64 / fx).round() as i64,
+                    _ => cents,
+                };
+                // sign and amount: what was paid or credited in euros, with fees and tax
+                let expected = match t.direction {
+                    D::Buy => -(t.value_cents + t.fees_cents),
+                    D::Sell => t.value_cents - t.fees_cents - t.taxes_cents,
+                    D::Dividend => fx(t.value_cents) - t.taxes_cents,
+                    D::Fee => -(t.value_cents + t.fees_cents),
+                    D::Tax => -(t.value_cents + t.taxes_cents),
+                    _ => 0,
+                };
+                let Some(id) = t.cash_transaction_id else {
+                    assert_eq!(expected, 0, "{name} {} {:?}", t.booking_date, t.direction);
+                    continue;
+                };
+                let (date, cents, purpose, text, who) = booking(id);
+                assert!(linked.insert(id), "one booking for two activities");
+                assert_eq!(
+                    cents, expected,
+                    "{name} {} {:?}",
+                    t.booking_date, t.direction
+                );
+                // booked on the settlement day, else the trading day
+                let day = if t.settlement_date.is_empty() {
+                    &t.booking_date
+                } else {
+                    &t.settlement_date
+                };
+                assert_eq!(&date, day, "{name} {:?}", t.direction);
+                assert!(who == t.name || who == "Musterbank Depot");
+                match (t.direction, t.booking_text.as_str()) {
+                    (D::Buy, "Sparplan") => assert!(purpose == "Sparplan" && text == "SPARPLAN"),
+                    (D::Buy, _) | (D::Sell, _) => {
+                        let code = if t.isin.is_empty() { &t.wkn } else { &t.isin };
+                        assert!(purpose.contains(code.as_str()), "{purpose}");
+                        assert!(
+                            purpose.contains(&format!("{} Stk", t.quantity)),
+                            "{purpose}"
+                        );
+                        assert!(purpose.starts_with(if t.direction == D::Buy {
+                            "Wertpapierkauf"
+                        } else {
+                            "Wertpapierverkauf"
+                        }));
+                    }
+                    _ => assert!(purpose.contains(&t.booking_text), "{purpose}"),
+                }
+            }
+        }
+        // no securities booking on the Giro without an activity
+        let all: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transactions WHERE account_id = ?1
+                   AND booking_text IN ('SPARPLAN', 'WERTPAPIERE', 'ERTRAG', 'ENTGELT')",
+                [giro],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(all as usize, linked.len());
     }
 
     #[test]
