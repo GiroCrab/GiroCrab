@@ -2079,6 +2079,46 @@ fn english(de: &str) -> Option<&'static str> {
         "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt" => {
             "Data import: {0} new transactions, {1} accounts created, {2} merged"
         }
+        "Eine Buchung weicht von den importierten Daten ab: {0}" => {
+            "One booking differs from the imported data: {0}"
+        }
+        "{0} Buchungen weichen von den importierten Daten ab: {1}" => {
+            "{0} bookings differ from the imported data: {1}"
+        }
+        "(und {0} weitere)" => "(and {0} more)",
+        "ohne Datum" => "no date",
+        "Ohne Namen" => "Unnamed",
+        "Ohne Datum oder Betrag, nicht übernommen" => "No date or amount, not imported",
+        "Teile ergeben nicht den Betrag, einzeln übernommen" => {
+            "Parts don't add up to the amount, imported separately"
+        }
+        "Ein Teil in anderer Währung, einzeln übernommen" => {
+            "A part in another currency, imported separately"
+        }
+        "Splitbuchung nicht gebucht, Teile einzeln übernommen" => {
+            "Split booking not posted, parts imported separately"
+        }
+        "Splitbuchung schon übernommen, Teile nicht zusätzlich importiert" => {
+            "Split booking already imported, parts not imported in addition"
+        }
+        "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln" => {
+            "Earlier part bookings ambiguous, kept separate"
+        }
+        "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln" => {
+            "An earlier part booking was deleted or split, parts kept separate"
+        }
+        "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln" => {
+            "An earlier part booking has a receipt or loan, parts kept separate"
+        }
+        "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln" => {
+            "The bank's booking was deleted or split, parts kept separate"
+        }
+        "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln" => {
+            "An earlier part booking belongs to another booking, parts kept separate"
+        }
+        "Frühere Teilbuchungen nur zum Teil da, bitte prüfen" => {
+            "Earlier part bookings only partly there, please check"
+        }
         "Import abgebrochen – es wurde nichts übernommen." => {
             "Import cancelled – nothing was imported."
         }
