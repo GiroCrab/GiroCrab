@@ -557,6 +557,33 @@ extension AppModel {
         }
     }
 
+    /// TAN methods the bank allowed FinTS login `id` at its last sync (#2047); empty before it.
+    func finTsTanFunctions(_ id: Int64) -> [FinTsTanFunction] {
+        (try? vault?.fintsTanFunctions(connectionId: id)) ?? []
+    }
+
+    static func finTsTanChoiceKey(_ id: Int64) -> String { "fints.tan_function.\(id)" }
+
+    /// The TAN method chosen for FinTS login `id` among `offered`, "" = automatic: also when the
+    /// bank no longer offers the stored one, as the core then picks automatically (#2047).
+    func finTsTanChoice(_ id: Int64, offered: [FinTsTanFunction]) -> String {
+        let chosen = revealSetting(Self.finTsTanChoiceKey(id))
+        return offered.contains { $0.code == chosen } ? chosen : ""
+    }
+
+    /// Stores the TAN method for FinTS login `id` ("" = automatic). False when it was not
+    /// stored (the error is shown).
+    func setFinTsTanChoice(_ id: Int64, _ code: String) -> Bool {
+        guard let vault else { return false }
+        do {
+            try vault.setSetting(key: Self.finTsTanChoiceKey(id), value: code)
+            return true
+        } catch {
+            errorMessage = describe(error)
+            return false
+        }
+    }
+
     /// The connection's bank delivers documents (the switch is offered only then).
     func documentsFetchSupported(_ id: Int64) -> Bool {
         (try? vault?.documentsFetchSupported(connectionId: id)) ?? false
