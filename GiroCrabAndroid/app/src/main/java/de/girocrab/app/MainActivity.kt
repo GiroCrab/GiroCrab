@@ -227,6 +227,7 @@ fun GiroCrabRoot(
     // state (steps, query) is kept by the holder below, not by the process.
     var dialog by rememberSaveable { mutableStateOf<ManagementDialog?>(null) }
     val dialogStateHolder = rememberSaveableStateHolder()
+    val scaffoldStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
@@ -334,6 +335,11 @@ fun GiroCrabRoot(
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
+
+    // While locked the lock overlay must not end up below a window-based dialog: the whole
+    // scaffold leaves the composition and the saved state restores it on unlock.
+    if (!locked) {
+        scaffoldStateHolder.SaveableStateProvider("scaffold") {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -453,6 +459,8 @@ fun GiroCrabRoot(
                     }
                 }
             }
+        }
+    }
         }
     }
 
