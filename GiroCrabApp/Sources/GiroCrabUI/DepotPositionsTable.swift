@@ -9,6 +9,7 @@ import GiroCrabCore
 /// selected or opened passes `onSelect` / `onOpen` and its own menu items; the pencil in each row
 /// edits the classification wherever the position has one.
 struct DepotPositionsTable<RowMenu: View>: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let positions: [DepotPosition]
     /// Positions of the whole inventory (the rows shown may be a search result).
@@ -498,8 +499,15 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Wertverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
         }
         rowMenu(p)
-        Button("Position kopieren", systemImage: "doc.on.doc") { copyToPasteboard(HoldingFigures.clipboardLine(p.holding)) }
-        Button("Alle Positionen kopieren", systemImage: "doc.on.doc.fill", action: copyAll)
+        // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
+        Button("Position kopieren", systemImage: "doc.on.doc") {
+            model.copyHoldings(HoldingFigures.clipboardLine(p.holding))
+        }
+        .disabled(!model.exportAllowed)
+        Button("Alle Positionen kopieren", systemImage: "doc.on.doc.fill") {
+            if model.exportAllowed { copyAll() }
+        }
+        .disabled(!model.exportAllowed)
     }
 
     // MARK: footer
