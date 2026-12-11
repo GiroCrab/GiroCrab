@@ -631,7 +631,8 @@ class AppViewModelWriteTest {
         assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
     }
 
-    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld. */
+    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld: der
+     *  Commit schreibt Nummer und Modus zusammen (`commitFintsProductId`, #1430). */
     @Test
     fun theFintsChoiceGoesToTheCoreAsMode() {
         val vm = AppViewModel()
@@ -639,9 +640,14 @@ class AppViewModelWriteTest {
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
 
         vm.setOwnFintsId(true)
+        vm.setFintsProductId("0987654321")
+        vm.commitFintsProductId()
         await(vm)
 
-        assertEquals(listOf("setFintsProductIdMode(own)"), vault.calls)
+        assertEquals(
+            listOf("setSetting(fints.product_id, 0987654321)", "setFintsProductIdMode(own)"),
+            vault.calls,
+        )
         assertEquals("own", vault.fintsMode)
         assertTrue(vm.state.value.useOwnFintsId)
     }
