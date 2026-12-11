@@ -389,9 +389,9 @@ struct AssetValueChart: View {
         }
     }
 
-    /// A line to draw: at least two values.
+    /// A line to draw: at least two valued days.
     private var drawnPoints: [DepotValuePoint]? {
-        if case .depot(let points, _, _) = content, points.count > 1 { return points }
+        if case .depot(let points, _, _) = content, DepotValueHistory.valued(points).count > 1 { return points }
         return nil
     }
 
@@ -437,15 +437,15 @@ struct AssetValueChart: View {
     /// The amount change only between days with the same coverage (a joining depot is no gain); the
     /// percentage continues across a join (`DepotValueHistory.percentChange`).
     private func changeLine(_ points: [DepotValuePoint], fixed: Bool = true) -> some View {
-        let first = points[0]
-        let percents = DepotValueHistory.percentChange(points)
-        // a hovered day before the first value has no value: it never borrows the last one
-        let hovered = hoveredDay.flatMap { day in points.lastIndex { $0.date <= day } }
+        let valued = DepotValueHistory.valued(points)
+        let first = valued[0]
+        // a hovered day before the first value, past the last value or in a gap has no value
+        let hovered = hoveredDay.flatMap { DepotValueHistory.hoveredPoint(on: $0, in: points) }
         let unknown = hoveredDay != nil && hovered == nil
-        let index = hovered ?? points.count - 1
-        let point = points[index]
+        let point = hovered ?? valued[valued.count - 1]
+        let index = points.lastIndex { $0.date == point.date } ?? points.count - 1
         let change = unknown ? nil : DepotValueHistory.periodChange(points, upTo: index)
-        let percent = unknown ? nil : percents?[index]
+        let percent = unknown ? nil : DepotValueHistory.percentChange(of: [point], in: points)?.first
         let tint = DepotFormat.tint(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
         let parts = [change.map { Money.signed($0.cents, currency: currency) },
                      percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
@@ -486,9 +486,10 @@ struct AssetValueChart: View {
 
     @ViewBuilder
     private func depotChart(_ points: [DepotValuePoint], from: String?, to: String?) -> some View {
-        if points.isEmpty {
+        let valued = DepotValueHistory.valued(points)
+        if valued.isEmpty {
             note(String(localized: "Keine Bewertungen im gewählten Zeitraum"))
-        } else if points.count == 1, let only = points.first {
+        } else if valued.count == 1, let only = valued.first {
             Text("Nur eine Bewertung: \(DateText.medium(only.date)) · \(Money.format(only.valueCents, currency: currency))")
                 .sensitive(.amounts)
                 .appFont(.caption).foregroundStyle(BandText.secondary)
