@@ -119,6 +119,22 @@ fn legacy_candidates(
     Ok(rows)
 }
 
+/// `source_url != ''` repeats the condition of the partial index
+/// `booking_documents_source`, so the row is found through that index and not
+/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`).
+pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
+                      WHERE source_url = ?2 AND source_url != '' AND booking_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM settings
+                              WHERE key = 'doc.unlinked.' || booking_documents.id)
+                        AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                        AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
+                              AND deleted_ms IS NULL AND archived_unix IS NULL)";
+
+/// Same index term as `LINK_RECEIPT_BOOKING_SQL`.
+pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
+                              WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
+                              RETURNING id";
+
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
 const CAMT_ID_PREFIX: &str = "camt:";
 
@@ -2253,13 +2269,7 @@ pub(crate) fn store_fetch(
                 && let Some(booking_id) = booking_id
             {
                 tx.execute(
-                    "UPDATE booking_documents SET booking_id = ?1
-                      WHERE source_url = ?2 AND booking_id IS NULL
-                        AND NOT EXISTS (SELECT 1 FROM settings
-                              WHERE key = 'doc.unlinked.' || booking_documents.id)
-                        AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
-                        AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
-                              AND deleted_ms IS NULL AND archived_unix IS NULL)",
+                    LINK_RECEIPT_BOOKING_SQL,
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
@@ -2298,9 +2308,7 @@ pub(crate) fn store_fetch(
                 (Ok(None), Some(acc_id)) if !d.source_url.is_empty() => {
                     let assigned: Option<i64> = tx
                         .query_row(
-                            "UPDATE booking_documents SET account_id = ?1
-                              WHERE source_url = ?2 AND account_id IS NULL AND booking_id IS NULL
-                              RETURNING id",
+                            ASSIGN_DOCUMENT_ACCOUNT_SQL,
                             params![acc_id, d.source_url],
                             |row| row.get(0),
                         )
