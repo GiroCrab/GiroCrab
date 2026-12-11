@@ -325,21 +325,34 @@ Rectangle {
     /// A filter whose class no longer exists (last position reassigned) shows everything.
     readonly property string activeFilter: classRows.some(r => groupOf(r).key === classFilter) ? classFilter : "all"
 
+    /// EUR accounts eligible for historical charts of `wantBucket` (#2781): active accounts and
+    /// archived accounts whose own switch and group hierarchy keep them in totals (`in_history`).
+    function historyAccounts(accounts, wantBucket) {
+        return accounts.filter(a => a.in_history && a.currency === "EUR" && bucket(a) === wantBucket)
+    }
+    readonly property var ownerHistoryCash: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "cash") }
+    readonly property var ownerHistorySecurities: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "securities") }
+    readonly property var cashHistoryAccounts: (scope === "all" || scope === "cash") ? ownerHistoryCash : []
+    readonly property var depotHistoryAccounts: scope === "securities"
+        ? liveSummary.securities.concat(ownerHistorySecurities.filter(a => a.archived_unix !== null))
+        : []
+
     // MARK: loading (.task(id:))
     readonly property string syncStamp: AppModel.connections.map(c => c.id + ":" + (c.last_sync_unix || 0)).join(",")
     /// Positions and transactions can change while the depot total stays the same; loaded for all
     /// owners (switching the owner filters what is already there).
     readonly property string positionsKey: allSummary.securities.concat(allSummary.tangibles).map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date).join(",")
                                            + "|" + syncStamp + "|" + AssetClassification.version
-    /// Late bookings can change the history while today's balance stays the same.
+    /// Late bookings, archive changes or exclusion switches reload the history.
     /// (With the opening balance and its date: the chart starts where a computed balance is known.)
-    readonly property string historyKey: accountsFingerprint(liveSummary.cash)
-                                         + "|" + historyDays + "|" + OfflineAccounts.changeRevision + "|" + syncStamp
+    readonly property string historyKey: accountsFingerprint(cashHistoryAccounts)
+                                         + "|" + cashHistoryAccounts.map(a => a.in_history).join(",")
+                                         + "|" + historyDays + "|" + OfflineAccounts.changeRevision + "|" + AppModel.vaultGeneration + "|" + syncStamp
     onPositionsKeyChanged: Qt.callLater(loadPositions)
     onHistoryKeyChanged: Qt.callLater(loadHistory)
     /// depotHistoryKey: a new value, a sync, an import or another vault reloads the history; the
     /// period only cuts what is shown.
-    readonly property string depotHistoryKey: liveSummary.securities.map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date).join(",")
+    readonly property string depotHistoryKey: depotHistoryAccounts.map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date + ":" + (a.archived_unix || 0) + ":" + a.in_history).join(",")
                                               + "|" + AssetClassification.version + "|" + AppModel.vaultGeneration + "|" + syncStamp
     onDepotHistoryKeyChanged: Qt.callLater(loadDepotHistory)
     /// WealthSnapshotViewData.accountsFingerprint: balances, booking counts and valuation dates, and
@@ -364,11 +377,11 @@ Rectangle {
     /// The depots `depotHistory` belongs to: another selection never shows the previous one's line.
     property string depotHistoryIDs: ""
     function loadDepotHistory() {
-        const ids = liveSummary.securities.map(a => a.id)
+        const ids = depotHistoryAccounts.map(a => a.id)
         const gen = ++depotHistoryGeneration
         if (ids.join(",") !== depotHistoryIDs) { depotHistory = []; depotHistoryIDs = ids.join(",") }
         if (!ids.length) return
-        AppModel.coreAsync("depot_value_history", { account_ids: ids, days: DepotValueHistory.lookbackDays }, pts => {
+        AppModel.coreAsync("depot_value_history_aggregate", { account_ids: ids, days: DepotValueHistory.lookbackDays }, pts => {
             if (gen === depotHistoryGeneration) depotHistory = pts
         }, () => { if (gen === depotHistoryGeneration) depotHistory = [] })
     }
@@ -523,10 +536,10 @@ Rectangle {
     property bool demoQueueShown: false
 
     function loadHistory() {
-        const ids = liveSummary.cash.map(a => a.id)
+        const ids = cashHistoryAccounts.map(a => a.id)
         const gen = ++historyGeneration
         if (!ids.length) { history = []; return }
-        AppModel.coreAsync("balance_history", { account_ids: ids, days: historyDays }, pts => {
+        AppModel.coreAsync("balance_history_aggregate", { account_ids: ids, days: historyDays }, pts => {
             if (gen === historyGeneration) history = pts
         }, () => {})
     }
@@ -850,7 +863,7 @@ Rectangle {
             // Keep SummaryCard (when securities chart is present) and CashHistoryCard mounted as single
             // instances so clicking a point updates figures smoothly in place without unmounting charts.
             SummaryCard {
-                visible: wv.showMainContent || (wv.scope === "securities" && wv.liveFullSummary.securities.length > 0)
+                visible: wv.showMainContent || (wv.scope === "securities" && wv.depotHistoryAccounts.length > 0)
                 opacity: wv.showMainContent && wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
                 Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
@@ -903,7 +916,7 @@ Rectangle {
 
             // MARK: by account — single persistent CashHistoryCard stays mounted during snapshot loading/error
             CashHistoryCard {
-                visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.liveSummary.cash.length > 0
+                visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
                 Layout.fillWidth: true
             }
 
@@ -1285,8 +1298,8 @@ Rectangle {
             // under the title and the total over the full width, as in the depot header (735f8de)
             AssetValueChart {
                 // the excluded depots count too, so the note can name them
-                readonly property var currencies: wv.liveFullSummary.securities.map(a => a.currency).concat(wv.foreignDepotCurrencies)
-                visible: wv.scope === "securities" && wv.liveFullSummary.securities.length > 0
+                readonly property var currencies: wv.depotHistoryAccounts.map(a => a.currency).concat(wv.foreignDepotCurrencies)
+                visible: wv.scope === "securities" && wv.depotHistoryAccounts.length > 0
                 Layout.fillWidth: true
                 content: DepotValueHistory.chartContent(wv.depotHistory, DepotState.depotPeriodRange)
                 currency: DepotValueHistory.chartCurrency(currencies)

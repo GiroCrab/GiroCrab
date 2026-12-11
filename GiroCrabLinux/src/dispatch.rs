@@ -2161,6 +2161,7 @@ vault_methods! {
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
+    balance_history_aggregate(account_ids, days)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
@@ -2309,7 +2310,8 @@ vault_methods! {
     // --- Anlageklassen (AssetClassificationUI, DepotMetrics) ---
     classified_assets(account_id)
     // --- Depot-Wertverlauf (DepotValueHistory.swift, PositionHistorySheet.swift, #578/#761) ---
-    depot_value_history(account_ids, days) depot_value_positions(account_id)
+    depot_value_history(account_ids, days) depot_value_history_aggregate(account_ids, days)
+    depot_value_positions(account_id)
     position_value_history(account_id, position)
     wealth_snapshot_on(date, account_ids)
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)

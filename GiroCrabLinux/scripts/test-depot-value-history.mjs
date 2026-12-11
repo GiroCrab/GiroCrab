@@ -1,5 +1,5 @@
-// Depot value history (#578, #761): the pure QML functions of DepotValueHistory.qml and the
-// merged positions of DepotMetrics.qml, run in node.
+// Depot value history (#578, #761): the pure QML functions of DepotValueHistory.qml, the
+// merged positions of DepotMetrics.qml and the history accounts of AppModel.qml (#2781), run in node.
 // Run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -26,7 +26,8 @@ function load(file, names, globals = {}) {
     return context.f;
 }
 
-const history = load("DepotValueHistory.qml", ["drawn", "segments"]);
+const history = load("DepotValueHistory.qml", ["sameCoverage", "isBreak", "drawn", "segments", "drawnSegments", "valued", "valueOn", "hoveredOn",
+                                               "change", "changeIn"]);
 /// Dates of points from the other context, as an array of this one.
 const dates = (points) => Array.from(points, p => p.date);
 const point = (date, value, covered, total = 2) => ({ date, value_cents: value, covered_depots: covered, total_depots: total });
@@ -34,7 +35,7 @@ const point = (date, value, covered, total = 2) => ({ date, value_cents: value, 
 test("an unchanged partial stretch keeps its last day before full coverage starts", () => {
     const january = Array.from({ length: 31 }, (_, i) => point(`2026-01-${String(i + 1).padStart(2, "0")}`, 1000, 1));
     const february = [point("2026-02-01", 2500, 2), point("2026-02-02", 2600, 2)];
-    const segments = history.segments(history.drawn([...january, ...february]));
+    const segments = history.drawnSegments([...january, ...february]);
     assert.equal(segments.length, 2);
     assert.deepEqual(dates(segments[0]), ["2026-01-01", "2026-01-31"], "the dashed stretch spans January");
     assert.deepEqual(dates(segments[1]), ["2026-02-01", "2026-02-02"]);
@@ -52,6 +53,109 @@ test("thinning keeps both ends of every coverage run", () => {
     assert.ok(thinned.length < 120, `thinned to ${thinned.length}`);
     for (const date of ["d0000", "d0200", "d0201", "d0399"])
         assert.ok(thinned.some(p => p.date === date), date);
+});
+
+test("archived depot full-coverage transition stays continuous without false loss delta or gap hover", () => {
+    const pts = [
+        point("2026-03-01", 80000, 2, 2),
+        point("2026-03-02", 81000, 2, 2),
+        point("2026-03-03", 50000, 1, 1),
+        point("2026-03-04", 55000, 1, 1),
+    ];
+    assert.equal(history.segments(pts).length, 1);
+    assert.equal(history.change(pts[2], pts[0]), null);
+    assert.equal(history.change(pts[3], pts[2]).cents, 5000);
+    assert.equal(history.hoveredOn("2026-03-04", pts).value_cents, 55000);
+    assert.equal(history.hoveredOn("2026-03-05", pts), null);
+
+    // Omitted equal-coverage 0/2 interior gap hides stale hover readout.
+    const gap = [point("2026-03-01", 50000, 1, 2), point("2026-03-03", 60000, 1, 2)];
+    assert.equal(history.hoveredOn("2026-03-01", gap).value_cents, 50000);
+    assert.equal(history.hoveredOn("2026-03-02", gap), null);
+    assert.equal(history.hoveredOn("2026-03-03", gap).value_cents, 60000);
+});
+
+test("days without a value break the line and the change", () => {
+    // 1/2 on March 1, nothing on March 2 (0/2, left out by the core), 1/2 again on March 3
+    const gap = [point("2026-03-01", 50000, 1, 2), point("2026-03-03", 60000, 1, 2)];
+    assert.deepEqual(Array.from(history.segments(gap), dates), [["2026-03-01"], ["2026-03-03"]]);
+    assert.equal(history.hoveredOn("2026-03-02", gap), null);
+    assert.equal(history.changeIn(gap[1], gap), null, "no gain across days without a value");
+    assert.equal(history.segments([gap[0], point("2026-03-04", 60000, 1, 1)]).length, 2);
+
+    // day after day the same partial sum is one stretch, with its change
+    const daily = [point("2026-03-01", 10000, 1, 2), point("2026-03-02", 10500, 1, 2)];
+    assert.equal(history.segments(daily).length, 1);
+    assert.equal(history.changeIn(daily[1], daily).cents, 500);
+
+    // a position's history is sparse and fully covered: one line, the change since its first value
+    const sparse = [point("2026-03-01", 100, 1, 1), point("2026-03-05", 120, 1, 1), point("2026-03-12", 130, 1, 1)];
+    assert.equal(history.segments(sparse).length, 1);
+    assert.equal(history.changeIn(sparse[2], sparse).cents, 30);
+    // an archived depot leaving on the next day (2/2 -> 1/1) is no break
+    assert.equal(history.segments([point("2026-03-02", 81000, 2, 2), point("2026-03-03", 50000, 1, 1)]).length, 1);
+});
+
+test("a sum handed from one depot to another breaks the line at the same count", () => {
+    // Monday: depot A alone (1/2). Tuesday: A has no value any more, depot B its first (1/2 again).
+    const handoff = [point("2026-03-02", 50000, 1, 2), { ...point("2026-03-03", 60000, 1, 2), coverage_changed: true },
+                     point("2026-03-04", 63000, 1, 2)];
+    assert.deepEqual(Array.from(history.drawnSegments(handoff), dates), [["2026-03-02"], ["2026-03-03", "2026-03-04"]]);
+    assert.equal(history.changeIn(handoff[1], handoff), null, "another depot's value is no gain");
+    assert.equal(history.changeIn(handoff[2], handoff), null);
+    assert.equal(history.hoveredOn("2026-03-03", handoff).value_cents, 60000);
+    // the same days without the flag (the same depot behind both): one line and its change
+    const same = handoff.map(p => point(p.date, p.value_cents, 1, 2));
+    assert.equal(history.segments(same).length, 1);
+    assert.equal(history.changeIn(same[1], same).percent, 20);
+});
+
+test("a day without any covered depot is unknown, not zero", () => {
+    // an unpriced crypto holding: a total yesterday (1/1), no value today (0/1)
+    const unknown = [point("2026-03-01", 80000, 1, 1), point("2026-03-02", 0, 0, 1)];
+    assert.deepEqual(Array.from(history.drawnSegments(unknown), dates), [["2026-03-01"]]);
+    assert.deepEqual(dates(history.valued(unknown)), ["2026-03-01"], "what the value axis spans");
+    assert.equal(history.hoveredOn("2026-03-01", unknown).value_cents, 80000);
+    assert.equal(history.hoveredOn("2026-03-02", unknown), null);
+    // the unknown day still ends the line: the totals before and after it are not joined
+    const between = [...unknown, point("2026-03-03", 90000, 1, 1), point("2026-03-04", 91000, 1, 1)];
+    assert.deepEqual(Array.from(history.drawnSegments(between), dates), [["2026-03-01"], ["2026-03-03", "2026-03-04"]]);
+    assert.equal(history.changeIn(between[3], between), null);
+
+    // a covered 0 (everything sold) is a value: drawn and read out
+    const sold = [point("2026-03-01", 80000, 1, 1), point("2026-03-02", 0, 1, 1)];
+    assert.deepEqual(Array.from(history.drawnSegments(sold), dates), [["2026-03-01", "2026-03-02"]]);
+    assert.equal(history.valued(sold).length, 2);
+    assert.equal(history.hoveredOn("2026-03-02", sold).value_cents, 0);
+});
+
+test("thinning comes after the split, so it neither hides nor invents a break", () => {
+    // five unchanged days of a partial sum, two days without a value, then the partial sum again
+    const before = [1, 2, 3, 4, 5].map(d => point(`2026-03-0${d}`, 50000, 1, 2));
+    const after = [point("2026-03-08", 60000, 1, 2), point("2026-03-09", 61000, 1, 2)];
+    assert.deepEqual(Array.from(history.drawnSegments([...before, ...after]), dates),
+                     [["2026-03-01", "2026-03-05"], ["2026-03-08", "2026-03-09"]]);
+    // the collapsed unchanged days are not taken for missing ones
+    assert.equal(history.drawnSegments([...before, point("2026-03-06", 60000, 1, 2)]).length, 1);
+});
+
+const model = load("AppModel.qml", ["historySelectionIDs"]);
+const account = (id, currency, archived = false) => ({ id, currency, archived_unix: archived ? 1700000000 : null });
+
+test("the EUR overview history never takes another currency", () => {
+    const usd = account(901, "USD"), usd2 = account(904, "USD"), eur = account(902, "EUR"), archivedEur = account(903, "EUR", true);
+    const overview = (active, eligible) => Array.from(model.historySelectionIDs(active, eligible, false));
+    assert.deepEqual(overview([usd], [usd, archivedEur]), [903]);
+    assert.deepEqual(overview([usd, usd2], [usd, usd2, archivedEur]), [903]);
+    assert.deepEqual(overview([usd], [usd]), []);
+    assert.deepEqual(overview([usd, eur], [usd, eur, archivedEur]), [902, 903]);
+    // a group keeps its one dollar account (the chart is then labelled in dollars, historyCurrency)
+    assert.deepEqual(Array.from(model.historySelectionIDs([usd], [usd, archivedEur])), [901]);
+    // but not two accounts in other currencies: the core would drop both and with them the archived EUR history
+    const gbp = account(905, "GBP");
+    assert.deepEqual(Array.from(model.historySelectionIDs([usd, gbp], [usd, gbp, archivedEur])), [903]);
+    assert.deepEqual(Array.from(model.historySelectionIDs([usd, gbp], [usd, gbp])), []);
+    assert.deepEqual(Array.from(model.historySelectionIDs([usd, eur], [usd, eur])), [902]);
 });
 
 const metrics = load("DepotMetrics.qml", ["has", "makeGain", "displayName", "compositionKey", "mergedPositions"]);
@@ -273,4 +377,154 @@ test("copyHoldings blocks clipboard writes in privacy mode or with a locked vaul
             assert.ok(!h.includes("copyToClipboard("), `${qml} must not bypass copyHoldings: ${h}`);
         }
     }
+});
+
+// Helper emulating Qt's qsTr("...%1...").arg(x) chain in Node VM tests.
+function qtTr(s) {
+    let idx = 1;
+    const wrap = (str) => Object.assign(new String(str), {
+        arg(v) { return wrap(str.replace(`%${idx++}`, String(v))); },
+        toString() { return str; },
+        valueOf() { return str; },
+    });
+    return wrap(s);
+}
+
+test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistory preserve currency, Order accounts and selection", () => {
+    const eurCheck = { id: 1, currency: "EUR", kind: "Checking", in_total: true, in_history: true, archived_unix: null };
+    const eurOrder = { id: 2, currency: "EUR", kind: "Order", in_total: false, in_history: false, archived_unix: null };
+    const archOrder = { id: 3, currency: "EUR", kind: "Order", in_total: false, in_history: false, archived_unix: 1700000000 };
+    const usdCheck = { id: 4, currency: "USD", kind: "Checking", in_total: true, in_history: true, archived_unix: null };
+    const exclEur = { id: 5, currency: "EUR", kind: "Checking", in_total: false, in_history: false, archived_unix: null };
+    const archEur = { id: 6, currency: "EUR", kind: "Checking", in_total: false, in_history: true, archived_unix: 1700000000 };
+    const byId = Object.fromEntries([eurCheck, eurOrder, archOrder, usdCheck, exclEur, archEur].map(a => [a.id, a]));
+    const bankMap = {
+        mixed: { id: "mixed", accounts: [eurCheck, eurOrder, archOrder, archEur] },
+        orderOnly: { id: "orderOnly", accounts: [eurOrder, archOrder] },
+        usdOnly: { id: "usdOnly", accounts: [usdCheck, exclEur] },
+    };
+    const state = {
+        sidebarSelection: "bank:mixed",
+        groups: [{ id: 10, accounts: [eurCheck, eurOrder, archOrder, exclEur] }],
+        allAccounts: Object.values(byId),
+        liquidAccounts: [eurCheck],
+        accountsByID: byId,
+        history: [],
+        historyCurrency: "EUR",
+        historySelection: "",
+        bankGroup: (k) => bankMap[k] || null,
+        userGroupHistoryAccounts: () => ({ active: [usdCheck], eligible: [usdCheck, archEur] }),
+        periodRange: () => ["2026-01-01", "2026-03-01"],
+        Fmt: { date: (s) => new Date(`${s}T00:00:00`) },
+    };
+    const ctx = {
+        get sidebarSelection() { return state.sidebarSelection; },
+        get history() { return state.history; },
+        set history(v) { state.history = v; },
+        get historyCurrency() { return state.historyCurrency; },
+        set historyCurrency(v) { state.historyCurrency = v; },
+        get historySelection() { return state.historySelection; },
+        set historySelection(v) { state.historySelection = v; },
+        groups: state.groups,
+        allAccounts: state.allAccounts,
+        liquidAccounts: state.liquidAccounts,
+        accountsByID: state.accountsByID,
+        bankGroup: state.bankGroup,
+        userGroupHistoryAccounts: state.userGroupHistoryAccounts,
+        periodRange: state.periodRange,
+        Fmt: state.Fmt,
+    };
+    const appSource = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
+    const extractFn = (name) => {
+        const marker = `function ${name}(`;
+        const start = appSource.indexOf("{", appSource.indexOf(marker));
+        let depth = 1, end = start + 1;
+        for (; depth && end < appSource.length; end++) {
+            if (appSource[end] === "{") depth++;
+            if (appSource[end] === "}") depth--;
+        }
+        return appSource.slice(appSource.indexOf(marker), end);
+    };
+    const fnNames = ["activeInHeader", "chartAccountIDs", "historySelectionIDs", "historyRequest", "trimHistory", "publishHistory"];
+    vm.runInNewContext(fnNames.map(extractFn).join("\n") + `\nthis.f = { ${fnNames.join(", ")} }`, ctx);
+    const app = ctx.f;
+
+    // Active Order accounts stay included in bank and kind group header/pie accounts; archived Order accounts stay out.
+    assert.equal(app.activeInHeader(eurOrder), true);
+    assert.equal(app.activeInHeader(archOrder), false);
+    assert.equal(app.activeInHeader(exclEur), false);
+    assert.deepEqual(Array.from(app.chartAccountIDs()), [1, 2]);
+    state.sidebarSelection = "bank:orderOnly";
+    assert.deepEqual(Array.from(app.chartAccountIDs()), [2]);
+    state.sidebarSelection = "group:10";
+    assert.deepEqual(Array.from(app.chartAccountIDs()), [1, 2]);
+    state.sidebarSelection = "bank:usdOnly";
+    assert.deepEqual(Array.from(app.chartAccountIDs()), [4]);
+
+    // historyRequest selects aggregate=false only for single accounts and preserves USD currency on single-account/single-USD groups.
+    state.sidebarSelection = "account:4";
+    const singleReq = app.historyRequest();
+    assert.equal(singleReq.aggregate, false);
+    assert.equal(singleReq.currency, "USD");
+    assert.equal(singleReq.selection, "account:4");
+
+    state.sidebarSelection = "bank:mixed";
+    const bankReq = app.historyRequest();
+    assert.equal(bankReq.aggregate, true);
+    assert.deepEqual(Array.from(bankReq.ids), [1, 6]);
+    assert.equal(bankReq.currency, "EUR");
+    assert.equal(bankReq.selection, "bank:mixed");
+
+    // publishHistory keeps the request's currency & selection even after sidebarSelection moved elsewhere.
+    state.sidebarSelection = "bank:mixed";
+    app.publishHistory([{ date: "2026-02-01", balance_cents: 12300 }], ["2026-01-01", "2026-03-01"], singleReq);
+    assert.equal(state.historyCurrency, "USD");
+    assert.equal(state.historySelection, "account:4");
+    assert.equal(state.history.length, 1);
+});
+
+test("DepotValueChart accessibleSummary handles unknown-only, covered zero and amount redaction toggles", () => {
+    const chart = load("DepotValueChart.qml", ["accessibleSummary"], {
+        DepotValueHistory: history,
+        Fmt: { money },
+        qsTr: qtTr,
+    });
+    const unknownOnly = [point("2026-03-01", 0, 0, 1)];
+    assert.equal(String(chart.accessibleSummary(unknownOnly, "EUR", false)), "");
+
+    const coveredZero = [point("2026-03-01", 80000, 1, 1), point("2026-03-02", 0, 1, 1)];
+    const announced = String(chart.accessibleSummary(coveredZero, "EUR", false));
+    assert.ok(announced.includes("800.00 EUR") && announced.includes("0.00 EUR"), announced);
+    assert.equal(String(chart.accessibleSummary(coveredZero, "EUR", true)), "");
+    // Toggling redaction back off restores the announcement for the same points.
+    assert.equal(String(chart.accessibleSummary(coveredZero, "EUR", false)), announced);
+});
+
+test("BalanceChart accessibleDescription formats EUR and USD points and suppresses on amount redaction", () => {
+    const bc = load("BalanceChart.qml", ["accessibleDescription"], { Fmt: { money }, qsTr: qtTr });
+    const pts = [{ date: "2026-03-01", balance_cents: 125000 }];
+    const bars = [{ average: 120000, closing: 125000 }];
+    assert.equal(String(bc.accessibleDescription(0, false, pts, bars, "EUR", false, "1. März")), "1. März: 1250.00 EUR");
+    assert.equal(String(bc.accessibleDescription(0, false, pts, bars, "USD", false, "1. März")), "1. März: 1250.00 USD");
+    assert.equal(String(bc.accessibleDescription(0, true, pts, bars, "USD", false, "März")), "März: Ø 1200.00 USD, Ende 1250.00 USD");
+    assert.equal(String(bc.accessibleDescription(0, false, pts, bars, "USD", true, "1. März")), "");
+    assert.equal(String(bc.accessibleDescription(0, true, pts, bars, "EUR", true, "März")), "");
+});
+
+test("HeaderPieChart queryCurrency and entryDescription preserve single-account currency and redaction", () => {
+    let redacted = false;
+    const pie = load("HeaderPieChart.qml", ["queryCurrency", "entryDescription"], {
+        Fmt: { money },
+        AppModel: { masking: (text, flag) => (redacted && flag ? "•••" : text) },
+    });
+    const byId = { 1: { id: 1, currency: "EUR" }, 4: { id: 4, currency: "USD" } };
+    assert.equal(pie.queryCurrency([4], byId), "USD");
+    assert.equal(pie.queryCurrency([1, 4], byId), "EUR");
+    assert.equal(pie.queryCurrency([-1], byId), "EUR");
+
+    redacted = false;
+    assert.equal(pie.entryDescription(4500, "USD", "50,0 %", 1), "45.00 USD · 50,0 %");
+    assert.equal(pie.entryDescription(4500, "EUR", "50,0 %", 1), "45.00 EUR · 50,0 %");
+    redacted = true;
+    assert.equal(pie.entryDescription(4500, "USD", "50,0 %", 1), "•••");
 });
