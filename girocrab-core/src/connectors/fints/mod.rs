@@ -705,6 +705,9 @@ impl BankConnector for FinTsConnector {
             // Holdings asked for and not read, or none offered: no other figure (HKSAL, the
             // closing balance of the bookings) stands in for the value of a depot (#1743).
             let mut depot_value_unknown = false;
+            // ... except the HKSAL balance of a Fonds-Depot the bank serves without HKWPD (#2832)
+            let mut balance_is_value = false;
+            let mut hksal_balance = None;
             // the 0 set here for a debit card (#967) is not the bank's figure
             let mut debit_card = false;
 
@@ -722,6 +725,7 @@ impl BankConnector for FinTsConnector {
                     &mut ok_any,
                     &mut errors,
                 );
+                hksal_balance = balance;
             }
 
             // --- Depot value (HKWPD / MT535), only for depots that allow it. A Sparkasse
@@ -783,6 +787,11 @@ impl BankConnector for FinTsConnector {
                 // A hint, not a warning: there is nothing to fix, and a login with only this
                 // depot must not fail at every sync.
                 depot_value_unknown = true;
+                // A Sparkasse's Deka depot (Kontoart 60) allows HKSAL, not HKWPD, and its
+                // online banking shows that balance as the depot's value (#2832).
+                balance_is_value = upd
+                    .as_ref()
+                    .is_some_and(|u| (60..=69).contains(&u.kind_code));
                 not_offered.push(trf(
                     "{0}: Depotbestand (HKWPD) – von der Bank nicht angeboten",
                     &[&label],
@@ -937,6 +946,7 @@ impl BankConnector for FinTsConnector {
                     &mut ok_any,
                     &mut errors,
                 );
+                hksal_balance = balance;
             }
 
             // --- Standing orders (HKCDB), read-only. Sent right after the statements,
@@ -990,7 +1000,7 @@ impl BankConnector for FinTsConnector {
                 }
             }
             if depot_value_unknown {
-                balance = None;
+                balance = hksal_balance.filter(|_| balance_is_value);
             }
             // Not read this time (#1083): the stored balance stays instead of
             // becoming 0. Cards without one get theirs derived when storing.
