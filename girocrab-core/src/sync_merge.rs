@@ -8,7 +8,7 @@
 //!
 //! Sync keys:
 //! - category, rule: `uuid`
-//! - connection: `connector|normalized login|bank_code`
+//! - connection: `connector|normalized login|bank_code` at creation, kept across edits
 //! - account: `<connection key>|external_ref` (`|external_ref` without connection)
 //! - booking: `<account key>|external_id`
 //!
@@ -32,6 +32,7 @@ use crate::schema::{has_column, has_table};
 mod accounts;
 mod bookings;
 mod categories;
+pub(crate) mod connection_ids;
 mod rules;
 pub(crate) mod twins;
 
@@ -523,6 +524,20 @@ pub(crate) fn revive_account_if_deleted(conn: &Connection, id: i64) -> CoreResul
 }
 
 pub(crate) fn connection_key(conn: &Connection, id: i64) -> CoreResult<String> {
+    // Older schema steps also call this when deriving rule and split identities.
+    match conn.prepare_cached("SELECT sync_key FROM bank_connections WHERE id = ?1") {
+        Ok(mut st) => {
+            if let Some(key) = st
+                .query_row([id], |r| r.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten()
+            {
+                return Ok(key);
+            }
+        }
+        Err(_) if !has_column(conn, "main", "bank_connections", "sync_key")? => {}
+        Err(e) => return Err(e.into()),
+    }
     let (connector, login, bank): (String, String, String) = conn
         .query_row(
             // includes soft-deleted rows
@@ -549,7 +564,9 @@ pub(crate) fn key_of_connection(connector: &str, login: &str, bank: &str) -> Str
     format!("{connector}|{login}|{bank}")
 }
 
-/// Reusing an edited connection's original login creates a separate access.
+/// An old login can be added as a separate connection after a rename. Both
+/// devices derive the same successor if the original key is already taken by
+/// the renamed connection (even if it has since been deleted).
 pub(crate) fn new_connection_key(
     conn: &Connection,
     connector: &str,
@@ -557,15 +574,18 @@ pub(crate) fn new_connection_key(
     bank: &str,
 ) -> CoreResult<String> {
     let mut key = key_of_connection(connector, login, bank);
-    // includes soft-deleted rows: their identities also travel with snapshots
+    // includes soft-deleted rows: a peer may still send their tombstones
     let mut occupied = conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE sync_key = ?1 AND login_ms > 0 AND login_name <> ?2)",
     )?;
     while occupied.query_row(params![key, login], |r| r.get::<_, bool>(0))? {
-        key =
-            Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string();
+        key = successor_connection_key(&key);
     }
     Ok(key)
+}
+
+fn successor_connection_key(key: &str) -> String {
+    Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string()
 }
 
 fn is_comdirect_route(connector: &str) -> bool {
@@ -814,7 +834,7 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     section(
         "connection",
         keyed(
-            "SELECT id, created_ms, deleted_ms FROM bank_connections",
+            "SELECT id, created_ms, deleted_ms, login_name, login_ms FROM bank_connections",
             &|id| connection_key(&db, id).unwrap(),
         ),
     );
