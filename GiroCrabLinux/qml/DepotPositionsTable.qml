@@ -379,9 +379,11 @@ Rectangle {
         AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
                       visible: table.editsPurchasePrice(rowMenu.position); height: visible ? implicitHeight : 0
                       onTriggered: table.purchasePriceEdit(rowMenu.position) }
-        AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc")
-                      onTriggered: AppModel.copyToClipboard(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency)) }
-        AppMenuItem { text: qsTr("Alle Positionen kopieren"); icon.name: SF.icon("doc.on.doc"); onTriggered: table.copyAll() }
+        // figures leave the app only while privacy mode is off and the vault is open (AppModel.exportAllowed)
+        AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.exportAllowed
+                      onTriggered: AppModel.copyHoldings(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency)) }
+        AppMenuItem { text: qsTr("Alle Positionen kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.exportAllowed
+                      onTriggered: if (AppModel.exportAllowed) table.copyAll() }
     }
 
     // MARK: parts

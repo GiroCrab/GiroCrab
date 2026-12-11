@@ -35,6 +35,15 @@ pub struct ConnectionStatus {
     pub revoked_account_count: u32,
 }
 
+/// A TAN method the user can choose for a FinTS login (#2047): its code as stored in
+/// `fints.tan_function.<connection id>` and the bank's name for it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FinTsTanFunction {
+    pub code: String,
+    pub name: String,
+}
+
 /// Login names are compared normalised (phone numbers in E.164).
 pub(crate) fn normalize_login(kind: ConnectorKind, login: &str) -> String {
     match kind {
@@ -611,6 +620,21 @@ impl Vault {
             consent_valid_until,
             revoked_account_count: revoked as u32,
         })
+    }
+
+    /// The TAN methods the bank allowed a FinTS login at its last sync, for the choice stored
+    /// as `fints.tan_function.<id>` (empty = automatic, #2047). Methods GiroCrab cannot show
+    /// (chipTAN optical, USB) are left out. Empty before the first sync and for other connectors.
+    pub fn fints_tan_functions(
+        &self,
+        connection_id: i64,
+    ) -> Result<Vec<FinTsTanFunction>, CoreError> {
+        let db = self.db()?;
+        let state = connection_state(&db, connection_id)?;
+        Ok(crate::connectors::fints::offered_tan_functions(&state)
+            .into_iter()
+            .map(|(code, name)| FinTsTanFunction { code, name })
+            .collect())
     }
 
     /// Merges duplicate logins; returns how many were merged.

@@ -2064,3 +2064,39 @@ fn switching_to_camt_pairs_two_equal_rows_one_edited() {
     ids.sort();
     assert_eq!(ids, ["camt:REF1", "camt:REF2"]);
 }
+
+/// Two real, identical bookings stored via camt (two bank references), then
+/// both again via MT940 (#2549): each MT940 booking pairs with one camt row,
+/// so neither is lost nor stored twice.
+fn two_camt_then_mt940(mt940_count: usize) -> (Arc<Vault>, u32) {
+    let (v, conn) = setup();
+    let purpose = "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026";
+    let camt = ["camt:REF1", "camt:REF2"].map(|id| loan_payment(purpose, "OTHR", id));
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(camt.to_vec())).unwrap();
+    let mut ids = ContentIds::default();
+    let mt940 = (0..mt940_count)
+        .map(|_| {
+            let mut t = loan_payment("OTHR Baufinanzierung, Leistungen zum 30.11.2026", "", "");
+            t.external_id = ids.next(&t);
+            t
+        })
+        .collect();
+    let mut f = fetch(mt940);
+    f.mt940_accounts = vec!["ACC".into()];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, f).unwrap();
+    (v, s.transactions_imported)
+}
+
+#[test]
+fn mt940_after_camt_keeps_two_identical_bookings_two_rows() {
+    let (v, imported) = two_camt_then_mt940(2);
+    assert_eq!(imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1", "camt:REF2"]);
+}
+
+#[test]
+fn mt940_after_camt_adds_a_third_identical_booking() {
+    let (v, imported) = two_camt_then_mt940(3);
+    assert_eq!(imported, 1);
+    assert_eq!(ext_ids(&v).len(), 3);
+}
