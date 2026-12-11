@@ -1,0 +1,96 @@
+name: Bug report
+description: Report a bug or unexpected behaviour in GiroCrab
+title: "[BUG] <short summary, one line>"
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please fill in **every** section — without client, platform and version we can usually not reproduce anything. If the issue is about a specific bank connection, include the bank name (never credentials).
+
+        > ⚠️ Do **not** attach real bank data, IBANs, bookings, credentials or statements. Use invented data and redact screenshots.
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      description: Which GiroCrab app are you using?
+      options:
+        - iOS (TestFlight / App Store)
+        - macOS
+        - Windows
+        - Linux (Flatpak / .deb)
+        - Android (alpha / CI build)
+        - Other / unknown
+    validations:
+      required: true
+  - type: input
+    id: client-version
+    attributes:
+      label: GiroCrab version / build
+      description: "Exact version (e.g. 0.9.2 or CI run ID / artifact name). macOS: GiroCrab › About; iOS: Settings › About; Windows: Werkzeuge › Info; Linux: package version."
+    validations:
+      required: true
+  - type: input
+    id: install-source
+    attributes:
+      label: Where did you get the build?
+      description: "Release page, TestFlight, CI artifact (give the run URL), self-built from commit <sha> …"
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      description: "e.g. macOS 15.1, iOS 26.1 (iPhone 15), Windows 11 24H2, Debian 13"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: What part of the app is affected?
+      options:
+        - Bank connection (FinTS)
+        - Bank connection (PSD2 / Enable Banking)
+        - Sync / fetching bookings
+        - Transfers (SEPA)
+        - Rules / categorisation
+        - Import / backup / vault
+        - UI / usability
+        - Performance
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / connector
+      description: "Name of the bank or connector involved (only if relevant), e.g. DKB via FinTS"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered list, starting from the app's main screen. Note exact error codes/messages (e.g. FinTS 9078).
+    validations:
+      required: true
+  - type: dropdown
+    id: reproducibility
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Once
+        - Unknown
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / screenshots
+      description: "If available (from Hilfe › Problem melden / Einstellungen › Problem melden, or dev logs). Redact personal data."
