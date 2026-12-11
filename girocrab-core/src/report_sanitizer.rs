@@ -28,6 +28,14 @@ const MIN_TERM_CHARS: usize = 3;
 /// Terms per compiled pattern: keeps each one far below the regex size limit.
 const TERMS_PER_PATTERN: usize = 300;
 
+/// Where the Abrufprotokoll line of the database import begins to name accounts and
+/// bookings in «…» (`importers::moneymoney_db::issues_note`), in both languages. From
+/// there on a line's «…» are names; elsewhere they quote a word of an error text.
+const ISSUE_NOTE_LEAD: [&str; 2] = [
+    "von den importierten Daten ab: ",
+    "from the imported data: ",
+];
+
 /// Cleans `text` line by line for a public bug report. `known_terms` are
 /// replaced case-insensitively by `[REDACTED]` where they stand as whole words
 /// (longest first; terms under three characters are ignored). Fails closed:
@@ -153,7 +161,26 @@ fn sanitize_line(line: &str, terms: &[Regex]) -> String {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}").unwrap()
     });
-    let mut s = EMAIL.replace_all(line, "[E-Mail]").into_owned();
+    // The Abrufprotokoll line of the database import puts an account's or a booking's
+    // name in «…» after its lead-in: it may be a purpose or a payee the vault never
+    // stored, so no known term covers it. First, before a rule below can eat the closing
+    // », and without one (a name cut by the log's `scrub`) up to the end of the line.
+    // Only after the lead-in: elsewhere a « quotes a word of an error text, which stays
+    // visible.
+    static MARKED_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"«[^»]*(?:»|$)").unwrap());
+    let from = ISSUE_NOTE_LEAD
+        .iter()
+        .filter_map(|lead| line.find(lead).map(|at| at + lead.len()))
+        .min();
+    let mut s = match from {
+        Some(from) => format!(
+            "{}{}",
+            &line[..from],
+            MARKED_NAME.replace_all(&line[from..], REDACTED)
+        ),
+        None => line.to_string(),
+    };
+    s = EMAIL.replace_all(&s, "[E-Mail]").into_owned();
     // Paths name customers and accounts too ("/customers/<name>/…").
     static URL_PATH: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(https?://[^\s/?#]+)[/?#]\S*").unwrap());
@@ -206,6 +233,58 @@ mod tests {
 
     fn clean(text: &str) -> String {
         sanitize_report_text(text.into(), vec![])
+    }
+
+    #[test]
+    fn masks_marked_booking_names_and_their_amounts() {
+        let lead = "Datenimport: 5 neue Buchungen, 2 Konten neu, 1 zusammengeführt. Eine Buchung weicht von den importierten Daten ab: ";
+        let s = clean(&format!(
+            "{lead}«Girokonto», 2026-03-07, -1.234,50 EUR, «Kinderfrau Anna Muster März»: Teile ergeben nicht den Betrag; ohne Datum, 12,00 EUR, «Kiosk»: Ohne Datum"
+        ));
+        assert_eq!(
+            s,
+            format!(
+                "{lead}[REDACTED], 2026-03-07, [Betrag] EUR, [REDACTED]: Teile ergeben nicht den Betrag; ohne Datum, [Betrag] EUR, [REDACTED]: Ohne Datum"
+            )
+        );
+        // English, several bookings
+        let lead = "Data import: 5 new transactions, 2 accounts created, 1 merged. 2 bookings differ from the imported data: ";
+        let s = clean(&format!(
+            "{lead}«Girokonto», 2026-03-07, -50,00 EUR, «Markt A»: Parts don't add up; «Kiosk»: No date"
+        ));
+        assert_eq!(
+            s,
+            format!(
+                "{lead}[REDACTED], 2026-03-07, [Betrag] EUR, [REDACTED]: Parts don't add up; [REDACTED]: No date"
+            )
+        );
+
+        // a URL in the name, or a name whose » the log's scrub took: masked to the end
+        let lead = "… weicht von den importierten Daten ab: ";
+        assert_eq!(
+            clean(&format!("{lead}«Anna Muster https://x.de/y», Grund")),
+            format!("{lead}[REDACTED], Grund")
+        );
+        assert_eq!(
+            clean("… weicht von den importierten Daten ab: «Kiosk Muster Tan: •••"),
+            "… weicht von den importierten Daten ab: [REDACTED]"
+        );
+    }
+
+    /// Only the import's note marks names: a « in another log line quotes a word of
+    /// the bank's error text, which stays visible for support.
+    #[test]
+    fn a_guillemet_in_an_error_line_stays_visible() {
+        let error = "Comdirect: Fehler 9010, «Virement» abgelehnt, Saldo -12,30 EUR";
+        let masked = "Comdirect: Fehler 9010, «Virement» abgelehnt, Saldo [Betrag] EUR";
+        assert_eq!(clean(error), masked);
+        // the import's line before and after it: its names are masked, the error's not
+        let note = "Datenimport: 5 neue Buchungen, 0 Konten neu, 0 zusammengeführt. Eine Buchung weicht von den importierten Daten ab: «Girokonto», 2026-03-07, -50,00 EUR, «Markt A»: Teile ergeben nicht den Betrag";
+        let s = clean(&format!("{error}\n{note}\n{error}"));
+        assert_eq!(
+            s,
+            "Comdirect: Fehler 9010, «Virement» abgelehnt, Saldo [Betrag] EUR\nDatenimport: 5 neue Buchungen, 0 Konten neu, 0 zusammengeführt. Eine Buchung weicht von den importierten Daten ab: [REDACTED], 2026-03-07, [Betrag] EUR, [REDACTED]: Teile ergeben nicht den Betrag\nComdirect: Fehler 9010, «Virement» abgelehnt, Saldo [Betrag] EUR"
+        );
     }
 
     #[test]

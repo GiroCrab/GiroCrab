@@ -104,6 +104,34 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncBatchProgress?.current, 2)
     }
 
+    func testFNZCanBeOptedIntoSyncAllWithoutChangingItsManualSyncPath() throws {
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        let vault = try XCTUnwrap(model.vault)
+        let fnzID = try vault.addBankConnection(connector: .fnz, displayName: "FNZ Test", loginName: "fnz-test-user")
+        model.reloadAccounts()
+        let fnz = try XCTUnwrap(model.connections.first { $0.id == fnzID })
+        XCTAssertFalse(model.usesPortal(fnz), "FNZ must keep its direct/PIN sync path")
+        XCTAssertTrue(model.supportsAccountSync(fnz), "manual account sync stays supported")
+        XCTAssertTrue(model.offersSyncAllPortal(fnz), "a regular FNZ login offers the optional setting")
+        XCTAssertFalse(model.syncAllIncludesPortal(fnz.id), "the option is off by default")
+
+        // Existing scheduled FNZ connections remain in unattended sync-all when the
+        // optional setting is off.
+        XCTAssertTrue(model.setSyncSchedule(fnz.id, 0))
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == fnz.id },
+                      "a scheduled FNZ connection stays in unattended sync-all")
+
+        // With scheduling disabled, the explicit opt-in adds it exactly once.
+        XCTAssertTrue(model.setSyncSchedule(fnz.id, AutoSync.never))
+        XCTAssertTrue(model.setSyncAllIncludesPortal(fnz.id, true))
+        XCTAssertTrue(model.syncAllIncludesPortal(fnz.id))
+        XCTAssertEqual(try vault.getSetting(key: AppModel.syncAllPortalKey(fnz.id)), "1")
+        XCTAssertEqual(model.syncAllConnections().filter { $0.id == fnz.id }.count, 1,
+                       "opted-in FNZ is added exactly once")
+    }
+
     func testSyncAllIncludesManualAndScheduledLoginsAndSkipsNever() async throws {
         model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
                                             fetcher: nil, bundled: nil, distribution: .developerID,
