@@ -188,6 +188,12 @@ QtObject {
     property var page: null
     property var selectionFlow: null
     property var history: []
+    /// AppModel.swift › historyCurrency: the currency of `history`, set with it. The chart's
+    /// accounts are not always the list's, and a selection still loading has not changed the points.
+    property string historyCurrency: "EUR"
+    /// The selection `history` was loaded for (publishHistory): until its load has published, a
+    /// newly selected account still sees the points of the selection before it.
+    property string historySelection: ""
     /// AppModel.swift › categoryHistory: monthly sums of the selected category incl.
     /// subcategories (chart above its bookings, #502).
     property var categoryHistory: []
@@ -960,9 +966,11 @@ QtObject {
                 sec.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === sec.bookings.length - 1, key: "b" + b.id }))
             }
         } else {
+            // `row` counts the bookings over the whole list: odd ones get the alternate tint
+            let row = 0
             for (const d of days) {
                 items.push({ type: "header", day: d, key: "d" + d.date })
-                d.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === d.bookings.length - 1, key: "b" + b.id }))
+                d.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === d.bookings.length - 1, row: row++, key: "b" + b.id }))
             }
         }
         streamItems = items
@@ -1061,8 +1069,16 @@ QtObject {
         reloadCategoryHistory()
         loadOffMain("history", () => {
             const req = historyRequest()
-            return { calls: [["balance_history", { account_ids: req.ids, days: req.days }]], ctx: periodRange() }
-        }, (r, range) => { history = trimHistory(r[0], range) }, () => {})
+            return { calls: [[req.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: req.ids, days: req.days }]],
+                     ctx: { range: periodRange(), request: req } }
+        }, (r, ctx) => publishHistory(r[0], ctx.range, ctx.request), () => {})
+    }
+    /// AppModel+Loading.swift › publishHistory: the chart's points change together with their
+    /// currency and the selection they belong to, both taken from the request that loaded them.
+    function publishHistory(points, range, request) {
+        history = trimHistory(points, range)
+        historyCurrency = request.currency
+        historySelection = request.selection
     }
     /// AppModel+Loading.swift › categoryHistoryRequest: null unless a category is selected.
     function categoryHistoryCall() {
@@ -1092,24 +1108,69 @@ QtObject {
         }
         return pts
     }
+    /// AppModel+Loading.swift › historySelectionIDs (#2781): the active EUR accounts as in the group
+    /// sum plus the archived EUR accounts. The core plots another currency only for exactly one
+    /// account, so only a group with one active account, in another currency, keeps that account;
+    /// several of them would all be dropped and take the archived EUR history with them. The EUR
+    /// overview (`allowForeignFallback` false) takes EUR accounts only: no other currency is drawn
+    /// under its EUR label.
+    function historySelectionIDs(active, historyEligible, allowForeignFallback) {
+        if (allowForeignFallback === undefined) allowForeignFallback = true
+        if (allowForeignFallback && active.length === 1 && active[0].currency !== "EUR") return [active[0].id]
+        const activeIDs = active.filter(a => a.currency === "EUR").map(a => a.id)
+        const archivedEUR = historyEligible.filter(a => a.archived_unix !== null && a.currency === "EUR").map(a => a.id)
+        if (!activeIDs.length && !archivedEUR.length)
+            return allowForeignFallback && historyEligible.length === 1 ? [historyEligible[0].id] : []
+        return activeIDs.concat(archivedEUR)
+    }
     function historyRequest() {
         let ids = []
         const sel = sidebarSelection
+        const aggregate = !sel.startsWith("account:")
         if (sel.startsWith("account:")) ids = [Number(sel.slice(8))]
         else if (sel.startsWith("group:")) {
             const g = groups.find(g => "group:" + g.id === sel)
-            ids = g ? g.accounts.filter(a => a.archived_unix === null).map(a => a.id) : []
+            ids = g ? historySelectionIDs(g.accounts.filter(a => a.in_total), g.accounts.filter(a => a.in_history), true) : []
         } else if (sel.startsWith("bank:")) {
             const g = bankGroup(sel.slice(5))
-            ids = g ? g.accounts.filter(a => a.archived_unix === null).map(a => a.id) : []
-        } else if (sel.startsWith("userGroup:")) ids = userGroupBalanceAccountIDs(sel.slice(10))
-        else ids = liquidAccounts.map(a => a.id)
+            ids = g ? historySelectionIDs(g.accounts.filter(a => a.in_total), g.accounts.filter(a => a.in_history), true) : []
+        } else if (sel.startsWith("userGroup:")) {
+            const u = userGroupHistoryAccounts(sel.slice(10))
+            ids = historySelectionIDs(u.active, u.eligible, true)
+        } else {
+            ids = historySelectionIDs(
+                liquidAccounts,
+                allAccounts.filter(a => a.in_history && ["Checking", "Savings", "PaymentService", "CreditCard", "Cash"].indexOf(a.kind) >= 0),
+                false
+            )
+        }
         if (!ids.length) ids = [-1]
         const today = new Date(); today.setHours(0, 0, 0, 0)
         const from = periodRange()[0]
         const start = from ? Fmt.date(from) : new Date(today.getFullYear() - 15, today.getMonth(), today.getDate())
         const days = Math.max(2, Math.round((today - start) / 86400000) + 1)
-        return { ids: ids, days: days }
+        // sumCurrency(forAccounts:): the core returns one account's series in its own currency, a sum in EUR
+        const one = ids.length === 1 ? accountsByID[ids[0]] : null
+        return { ids: ids, days: days, aggregate: aggregate, currency: one ? (one.currency || "EUR") : "EUR", selection: sel }
+    }
+    /// Accounts counted in a bank or kind group's header total and expense pie: active accounts
+    /// included in totals, plus active Order accounts (whose `in_total` defaults to false).
+    function activeInHeader(a) { return a.in_total || (a.kind === "Order" && a.archived_unix === null) }
+    /// AppModel+Loading.swift › chartAccountIDs: accounts behind the header's expense pie (#634),
+    /// those of the sum in the header: no archived accounts, unlike the balance history.
+    function chartAccountIDs() {
+        let ids = []
+        const sel = sidebarSelection
+        if (sel.startsWith("account:")) ids = [Number(sel.slice(8))]
+        else if (sel.startsWith("group:")) {
+            const g = groups.find(g => "group:" + g.id === sel)
+            ids = g ? g.accounts.filter(activeInHeader).map(a => a.id) : []
+        } else if (sel.startsWith("bank:")) {
+            const g = bankGroup(sel.slice(5))
+            ids = g ? g.accounts.filter(activeInHeader).map(a => a.id) : []
+        } else if (sel.startsWith("userGroup:")) ids = userGroupHistoryAccounts(sel.slice(10)).active.map(a => a.id)
+        else ids = liquidAccounts.map(a => a.id)
+        return ids.length ? ids : [-1]
     }
     /// Series, hidden series and this month's overview from one `recurring_snapshot` call.
     function refreshRecurring() {
@@ -1259,12 +1320,12 @@ QtObject {
             if (parts.categories) calls.push(categoriesCall(r))
             const uncategorized = parts.categories ? uncategorizedCountCall() : null
             if (uncategorized) calls.push(uncategorized)
-            calls.push(["balance_history", { account_ids: h.ids, days: h.days }])
+            calls.push([h.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: h.ids, days: h.days }])
             const categoryChart = categoryHistoryCall()
             if (categoryChart) calls.push(categoryChart)
             const held = heldBookingIDs()
             if (held.length) calls.push(["list_bookings_by_ids", { ids: held }])
-            return { calls: calls, ctx: { withCycle: withCycle, flowInPage: flowInPage, parts: parts, range: r, filter: f,
+            return { calls: calls, ctx: { withCycle: withCycle, flowInPage: flowInPage, parts: parts, range: r, filter: f, historyRequest: h,
                                           uncategorized: uncategorized !== null, categoryChart: categoryChart !== null,
                                           held: held, heldGen: heldReadGeneration } }
         }, (res, ctx) => {
@@ -1283,7 +1344,7 @@ QtObject {
             applySelectionFlow(page, flow)
             if (rec) { applyRecurring(rec); selectionNeeds.recurring = false }
             if (cats) { applyCategories(cats, uncategorized); selectionNeeds.categories = false }
-            history = trimHistory(pts, ctx.range)
+            publishHistory(pts, ctx.range, ctx.historyRequest)
             categoryHistory = categorySums
             if (selectFirstBookingOnLoad) {
                 selectFirstBookingOnLoad = false
@@ -1308,6 +1369,7 @@ QtObject {
         isLoadingSelection = true
         ListBalances.clear()
         history = []
+        historySelection = ""
         categoryHistory = []
     }
     function endSelectionLoad() {
@@ -1533,14 +1595,18 @@ QtObject {
         return out
     }
     function userGroupAccountIDs(uuid) { return [].concat(...userGroupSubtree(uuid).map(g => g.accounts.map(a => a.id))) }
-    function userGroupBalanceAccountIDs(uuid) {
-        let skipBelow = null, ids = []
-        userGroupSubtree(uuid).forEach((g, n) => {
+    function userGroupHistoryAccounts(uuid) {
+        let skipBelow = null, active = [], eligible = []
+        const tree = userGroupSubtree(uuid)
+        const ownSum = tree.length > 0 && !tree[0].in_total
+        tree.forEach((g, n) => {
             if (skipBelow !== null) { if (g.depth > skipBelow) return; skipBelow = null }
             if (n > 0 && !g.include_in_total) { skipBelow = g.depth; return }
-            ids = ids.concat(g.accounts.filter(a => a.archived_unix === null).map(a => a.id))
+            const members = g.accounts.filter(a => ownSum ? a.include_in_total : a.in_history)
+            eligible = eligible.concat(members)
+            active = active.concat(members.filter(a => a.archived_unix === null))
         })
-        return ids
+        return { active: active, eligible: eligible }
     }
     function isUserGroupVisible(g) {
         let parent = g.parent_uuid
@@ -1669,7 +1735,7 @@ QtObject {
             const conn = accounts[0].connection_id !== null ? connections.find(c => c.id === accounts[0].connection_id) : null
             return { id: key, name: key === "" ? qsTr("Ohne Bank") : key,
                      sf_symbol: conn ? conn.sf_symbol : (accounts[0].sf_symbol || "building.columns"),
-                     balance_cents: accounts.filter(a => a.currency === "EUR" && a.archived_unix === null).reduce((s, a) => s + a.balance_cents, 0),
+                     balance_cents: accounts.filter(a => a.currency === "EUR" && activeInHeader(a)).reduce((s, a) => s + a.balance_cents, 0),
                      accounts: accounts }
         })
     }
@@ -1841,23 +1907,32 @@ QtObject {
         return ""
     }
     /// AppModel+Loading.swift › headerTotalAccounts: accounts behind the header total of the
-    /// current selection (null: single account / not a total).
+    /// current selection (null: single account, a user group – its sums come from the core, see
+    /// headerTotalSplit – or not a total).
     readonly property var headerTotalAccounts: {
         const sel = sidebarSelection
         if (sel === "all") return liquidAccounts
-        if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts : null }
-        if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts : null }
-        if (sel.startsWith("userGroup:")) { const ids = userGroupAccountIDs(sel.slice(10)); return allAccounts.filter(a => ids.indexOf(a.id) >= 0) }
+        if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts.filter(activeInHeader) : null }
+        if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts.filter(activeInHeader) : null }
         return null
     }
     /// headerTotalSplit (#569, AllAccountsRoot.swift › HeaderTotal.split): the header total in the
     /// base currency (EUR, or the single shared currency when no EUR account is there) plus every
     /// further currency (alphabetical) – never mixed into one number. null: one currency only.
+    /// A user group takes the core's sums per currency (`UserGroup.balances`): they follow the rules
+    /// of its EUR sum (order accounts, an excluded group's own sum), so the split shows no other total.
     readonly property var headerTotalSplit: {
-        const accounts = headerTotalAccounts
-        if (!accounts) return null
+        const sel = sidebarSelection
         const sums = {}
-        for (const a of accounts) { const c = a.currency ? a.currency.toUpperCase() : "EUR"; sums[c] = (sums[c] || 0) + a.balance_cents }
+        if (sel.startsWith("userGroup:")) {
+            const g = userGroups.find(g => "userGroup:" + g.uuid === sel)
+            if (!g) return null
+            for (const b of g.balances || []) sums[b.currency] = b.cents
+        } else {
+            const accounts = headerTotalAccounts
+            if (!accounts) return null
+            for (const a of accounts) { const c = a.currency ? a.currency.toUpperCase() : "EUR"; sums[c] = (sums[c] || 0) + a.balance_cents }
+        }
         const codes = Object.keys(sums)
         const primary = sums["EUR"] !== undefined || codes.length !== 1 ? "EUR" : codes[0]
         const others = codes.filter(c => c !== primary).sort().map(c => ({ currency: c, cents: sums[c] }))
@@ -3284,9 +3359,14 @@ QtObject {
         reloadAccounts()
         sidebarSelection = "account:" + id
     }
+    /// AssetStore.changeRevision: counts changes of items, their dated values and quantities, and
+    /// stored prices. An older valuation changed beneath a newer one leaves today's value as it is:
+    /// views that show a past day reload on it.
+    property int assetsRevision: 0
     /// Runs a Sachwerte change (throws on a core error) and refreshes everything that shows its value.
     function changeAssets(method, args) {
         core(method, args)
+        assetsRevision++
         reloadAccounts(); reloadHistory()
     }
     /// Price (EUR per troy ounce) of `symbol` on `date` or the last day before.
@@ -3304,7 +3384,7 @@ QtObject {
         assetRefreshing = true
         coreAsync("refresh_asset_prices", { force: !!userInitiated }, r => {
             assetRefreshing = false
-            if (r.requested) { reloadAccounts(); reloadHistory() }
+            if (r.requested) { assetsRevision++; reloadAccounts(); reloadHistory() }
             if (!userInitiated) return
             if (r.error !== null) toast = qsTr("Metallkurse konnten nicht geladen werden: %1").arg(r.error)
             else if (r.requested) toast = qsTr("Metallkurse aktualisiert")

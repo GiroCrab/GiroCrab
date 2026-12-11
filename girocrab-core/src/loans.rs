@@ -1028,11 +1028,7 @@ impl Vault {
                     )));
                 }
                 // a split booking counts by its parts, not as one loan payment (#1662)
-                let split: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-                    [transaction_id],
-                    |r| r.get(0),
-                )?;
+                let split = crate::planning::is_split(&tx, transaction_id)?;
                 if split {
                     return Err(CoreError::invalid(tr(
                         "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",

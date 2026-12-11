@@ -12,10 +12,10 @@ enum ValueChartUnit: String, CaseIterable, Identifiable {
 
 /// The value line of one or more securities depots. A value holds until the next known one (a step
 /// line, never a smoothed curve: nothing is suggested between two valuations), a partial sum is
-/// dashed, and the line breaks where another depot joins (a small mark at the axis says so).
-/// Amounts use the depots' currency. A dotted rule marks the start value, a capsule at the axis
-/// the last one. Hover (or a touch) names the day, its value and the change since the start of
-/// the period: in the host's line above the chart (`hover`), else in a small box of its own.
+/// dashed, and the line breaks where another depot joins or days have no value (a small mark at the
+/// axis says so). Amounts use the depots' currency. A dotted rule marks the start value, a capsule
+/// at the axis the last one. Hover (or a touch) names the day, its value and the change since the
+/// start of the period: in the host's line above the chart (`hover`), else in a small box of its own.
 struct DepotValueChart: View {
     let points: [DepotValuePoint]
     var currency = "EUR"
@@ -24,6 +24,10 @@ struct DepotValueChart: View {
     var unit: ValueChartUnit = .amount
     /// The host shows the hovered day itself (`AssetValueChart`); nil: the chart's own readout box.
     var hover: Binding<String?>?
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, e.g. Wealth Stichtag).
+    var selectedDate: String? = nil
+    /// Optional tap/click callback with the selected ISO day (`YYYY-MM-DD`).
+    var onSelect: ((String) -> Void)? = nil
     @State private var ownHover: String?
     /// On a dark header band the line is white, like the booking list's balance chart.
     @Environment(\.onHeaderBand) private var onBand
@@ -41,23 +45,25 @@ struct DepotValueChart: View {
         let y: Double
         let segment: Int
         let partial: Bool
+        let singleDay: Bool
     }
 
+    private var drawnSegments: [DepotValueSegment] { DepotValueHistory.drawnSegments(points) }
+    private var drawnPoints: [DepotValuePoint] { drawnSegments.flatMap(\.points) }
     /// Percent needs a positive start of every stretch; otherwise the chart stays in amounts.
     private var percentValues: [Double]? { unit == .percent ? DepotValueHistory.percentChange(of: drawnPoints, in: points) : nil }
-    private var drawnPoints: [DepotValuePoint] { DepotValueHistory.drawn(points) }
 
     private var marks: [Mark] {
-        let drawn = drawnPoints
+        let segments = drawnSegments
         let percent = percentValues
         var result: [Mark] = []
         var index = 0
-        for (segmentIndex, segment) in DepotValueHistory.segments(drawn).enumerated() {
+        for (segmentIndex, segment) in segments.enumerated() {
             for point in segment.points {
                 defer { index += 1 }
                 guard let day = DateText.parseISODay(point.date) else { continue }
                 let y = percent.map { $0[index] } ?? Double(point.valueCents) / 100
-                result.append(Mark(day: day, y: y, segment: segmentIndex, partial: segment.isPartial))
+                result.append(Mark(day: day, y: y, segment: segmentIndex, partial: segment.isPartial, singleDay: segment.isSingleDay))
             }
         }
         return result
@@ -78,16 +84,23 @@ struct DepotValueChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [1, 3]))
             }
             ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
-                // a soft fill under the line; a partial sum gets a lighter one and a dashed line
-                AreaMark(x: .value("Datum", mark.day), yStart: .value("Basis", domain.lowerBound),
-                         yEnd: .value("Wert", mark.y), series: .value("Fläche", mark.segment))
-                    .interpolationMethod(.stepEnd)
-                    .foregroundStyle(onBand ? AnyShapeStyle(Self.bandAreaFill) : AnyShapeStyle(Theme.chartAreaFill))
-                    .opacity(mark.partial ? 0.5 : 1)
-                LineMark(x: .value("Datum", mark.day), y: .value("Wert", mark.y), series: .value("Abschnitt", mark.segment))
-                    .interpolationMethod(.stepEnd)
-                    .lineStyle(StrokeStyle(lineWidth: 1.75, lineJoin: .round, dash: mark.partial ? [4, 3] : []))
-                    .foregroundStyle(ink)
+                if mark.singleDay {
+                    // a line needs two points: a day on its own shows as a dot
+                    PointMark(x: .value("Datum", mark.day), y: .value("Wert", mark.y))
+                        .symbolSize(20)
+                        .foregroundStyle(ink)
+                } else {
+                    // a soft fill under the line; a partial sum gets a lighter one and a dashed line
+                    AreaMark(x: .value("Datum", mark.day), yStart: .value("Basis", domain.lowerBound),
+                             yEnd: .value("Wert", mark.y), series: .value("Fläche", mark.segment))
+                        .interpolationMethod(.stepEnd)
+                        .foregroundStyle(onBand ? AnyShapeStyle(Self.bandAreaFill) : AnyShapeStyle(Theme.chartAreaFill))
+                        .opacity(mark.partial ? 0.5 : 1)
+                    LineMark(x: .value("Datum", mark.day), y: .value("Wert", mark.y), series: .value("Abschnitt", mark.segment))
+                        .interpolationMethod(.stepEnd)
+                        .lineStyle(StrokeStyle(lineWidth: 1.75, lineJoin: .round, dash: mark.partial ? [4, 3] : []))
+                        .foregroundStyle(ink)
+                }
             }
             ForEach(joins, id: \.day) { join in
                 // another depot joins here: the step is its value, not growth
@@ -103,6 +116,14 @@ struct DepotValueChart: View {
             if let last {
                 PointMark(x: .value("Datum", last.day), y: .value("Wert", last.y))
                     .symbolSize(24)
+                    .foregroundStyle(ink)
+            }
+            if let selected = selectedMark(marks) {
+                RuleMark(x: .value("Stichtag", selected.day))
+                    .foregroundStyle(ink.opacity(0.8))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                PointMark(x: .value("Stichtag", selected.day), y: .value("Wert", selected.y))
+                    .symbolSize(64)
                     .foregroundStyle(ink)
             }
             if let hovered = hoveredMark(marks) {
@@ -160,10 +181,20 @@ struct DepotValueChart: View {
                         case .ended: setHover(nil)
                         }
                     }
+                    .onTapGesture { location in
+                        guard let onSelect, let picked = selectableDay(at: location, proxy: proxy, geo: geo) else { return }
+                        onSelect(picked)
+                    }
                     #else
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { setHover(day(at: $0.location, proxy: proxy, geo: geo)) }
-                        .onEnded { _ in setHover(nil) })
+                        .onEnded { value in
+                            let moved = hypot(value.translation.width, value.translation.height)
+                            if moved < 8, let onSelect, let picked = selectableDay(at: value.location, proxy: proxy, geo: geo) {
+                                onSelect(picked)
+                            }
+                            setHover(nil)
+                        })
                     #endif
             }
         }
@@ -171,16 +202,37 @@ struct DepotValueChart: View {
         .accessibilityLabel(summary)
     }
 
-    /// The mark whose value holds on the hovered day.
+    /// The mark whose value holds on the hovered day; nil past the last point or in a gap.
     private func hoveredMark(_ marks: [Mark]) -> Mark? {
-        guard let hoveredDay, let day = DateText.parseISODay(hoveredDay),
+        guard let hoveredDay, DepotValueHistory.hoveredPoint(on: hoveredDay, in: points) != nil,
+              let day = DateText.parseISODay(hoveredDay),
               let held = marks.last(where: { $0.day <= day }) else { return nil }
-        return Mark(day: day, y: held.y, segment: held.segment, partial: held.partial)
+        return Mark(day: day, y: held.y, segment: held.segment, partial: held.partial, singleDay: held.singleDay)
+    }
+
+    /// The mark whose value holds on `selectedDate`, only when `selectedDate` lies inside the drawn series.
+    /// Computes `y` from the full `points` series so thinned series (>900 points) still place the marker accurately.
+    private func selectedMark(_ marks: [Mark]) -> Mark? {
+        guard let selectedDate,
+              let day = DateText.parseISODay(selectedDate),
+              let held = marks.last(where: { $0.day <= day }),
+              let y = DepotValueHistory.yValue(on: selectedDate, in: points, unit: unit) else { return nil }
+        return Mark(day: day, y: y, segment: held.segment, partial: held.partial, singleDay: held.singleDay)
+    }
+
+    /// Resolves a clicked location to a valid ISO day covered by the drawn series.
+    private func selectableDay(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) -> String? {
+        let valued = DepotValueHistory.valued(points)
+        guard let iso = day(at: location, proxy: proxy, geo: geo),
+              let first = valued.first, let last = valued.last,
+              iso >= first.date else { return nil }
+        let clamped = min(iso, last.date)
+        return DepotValueHistory.hoveredPoint(on: clamped, in: points) != nil ? clamped : nil
     }
 
     /// Where another depot joins the sum inside the period (only in a sum over several depots).
     private var joins: [(day: Date, label: String)] {
-        let segments = DepotValueHistory.segments(drawnPoints)
+        let segments = drawnSegments
         guard segments.count > 1 else { return [] }
         return segments.dropFirst().compactMap { segment in
             guard let first = segment.points.first, first.totalDepots > 1, let day = DateText.parseISODay(first.date) else { return nil }
@@ -222,8 +274,8 @@ struct DepotValueChart: View {
     /// "Mo. 9. Nov. 2026 · 54.170,00 € · +1.200,00 € (+2,3 %)": the change only against the same coverage.
     @ViewBuilder
     private var readout: some View {
-        if let hoveredDay, let hovered = DepotValueHistory.value(on: hoveredDay, in: points), let first = points.first {
-            let change = DepotValueHistory.change(of: hovered, since: first)
+        if let hoveredDay, let hovered = DepotValueHistory.hoveredPoint(on: hoveredDay, in: points) {
+            let change = DepotValueHistory.change(of: hovered, in: points)
             HStack(spacing: 6) {
                 Text(DateText.medium(hoveredDay)).foregroundStyle(BandText.secondary)
                 Text(Money.format(hovered.valueCents, currency: currency)).fontWeight(.semibold)
@@ -269,7 +321,8 @@ struct DepotValueChart: View {
     }
 
     private var summary: String {
-        guard let first = points.first, let last = points.last else { return "" }
+        let valued = DepotValueHistory.valued(points)
+        guard let first = valued.first, let last = valued.last else { return "" }
         return String(localized: "Depotwert von \(Money.format(first.valueCents, currency: currency)) am \(first.date) auf \(Money.format(last.valueCents, currency: currency)) am \(last.date)")
     }
 }

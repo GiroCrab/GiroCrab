@@ -11,6 +11,7 @@ use crate::iban::normalize_iban;
 use crate::models::*;
 use crate::vault::Vault;
 
+pub(crate) mod entry_sql;
 mod split_ids;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
@@ -49,6 +50,24 @@ pub(crate) fn sums_condition(account_count: usize) -> &'static str {
     } else {
         " AND t.currency COLLATE NOCASE IN ('', 'EUR')"
     }
+}
+
+/// Whether the booking has parts.
+pub(crate) fn is_split(conn: &rusqlite::Connection, id: i64) -> Result<bool, CoreError> {
+    is_split_in(conn, "main", id)
+}
+
+/// [`is_split`] for an attached schema (`main`, `other`).
+pub(crate) fn is_split_in(
+    conn: &rusqlite::Connection,
+    schema: &str,
+    id: i64,
+) -> Result<bool, CoreError> {
+    // the schema name is only ever one of the fixed attachment names
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM {schema}.transaction_splits WHERE transaction_id=?1)"
+    ))?;
+    Ok(stmt.query_row([id], |r| r.get(0))?)
 }
 
 /// Whether any live booking is in a currency other than EUR: the cheap check that lets the
@@ -92,24 +111,20 @@ pub(crate) fn stored_effective_sql(extra: &str, condition: &str) -> String {
 
 /// `scope`: the `refund_offset` scope literal when refunds are netted, `None` for plain amounts.
 fn effective_rows(extra: &str, condition: &str, scope: Option<&str>) -> String {
-    let (whole, part) = match scope {
-        Some(scope) => (
-            format!(" - refund_offset(t.id, '', {scope})"),
-            format!(" - refund_offset(t.id, s.uuid, {scope})"),
-        ),
-        None => (String::new(), String::new()),
-    };
+    use entry_sql::{is_split, part_amount, whole_amount};
+    let (whole, part) = (whole_amount(scope), part_amount("s", scope));
     format!(
         "(
-    SELECT t.category_id AS category_id, t.amount_cents{whole} AS amount_cents, t.booking_date AS booking_date{extra}
+    SELECT t.category_id AS category_id, {whole} AS amount_cents, t.booking_date AS booking_date{extra}
       FROM transactions t
      WHERE t.deleted_ms IS NULL{condition}
-       AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+       AND NOT {}
     UNION ALL
-    SELECT s.category_id, s.amount_cents{part}, t.booking_date{extra}
+    SELECT s.category_id, {part}, t.booking_date{extra}
       FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id
      WHERE t.deleted_ms IS NULL{condition}
-)"
+)",
+        is_split("t")
     )
 }
 
