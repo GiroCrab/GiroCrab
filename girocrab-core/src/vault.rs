@@ -278,6 +278,49 @@ pub(crate) fn remove_held_lock_files_where(select: impl Fn(&std::path::Path) -> 
     }
 }
 
+/// Vaults opened in this process, for `quiesce_vaults_at_exit`.
+#[cfg(unix)]
+static LIVE_VAULTS: Mutex<Vec<std::sync::Weak<Vault>>> = Mutex::new(Vec::new());
+
+/// At exit SQLCipher frees its memory (`sqlcipher_extra_shutdown`, an exit handler of its own); a
+/// call still running on another thread (a background count while the app quits or a test process
+/// ends) then decrypts a page with freed state and crashes. Registered after SQLCipher's handler,
+/// this one runs before it: it waits for the running call of every open vault, at most a moment,
+/// and keeps the connection so no new call starts.
+#[cfg(unix)]
+extern "C" fn quiesce_vaults_at_exit() {
+    quiesce_vaults_where(|_| true, Duration::from_secs(2));
+}
+
+#[cfg(unix)]
+fn quiesce_vaults_where(select: impl Fn(&Vault) -> bool, wait: Duration) {
+    use std::sync::TryLockError;
+    // `try_lock`: another thread may hold the list at exit; never block the quit.
+    let Ok(live) = LIVE_VAULTS.try_lock() else {
+        return;
+    };
+    let deadline = Instant::now() + wait;
+    for vault in live.iter().filter_map(std::sync::Weak::upgrade) {
+        if !select(&vault) {
+            continue;
+        }
+        loop {
+            match vault.conn.try_lock() {
+                Ok(conn) => std::mem::forget(conn),
+                Err(TryLockError::Poisoned(conn)) => std::mem::forget(conn.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(TryLockError::WouldBlock) => {}
+            }
+            break;
+        }
+        // never dropped: its connection stays taken until the process is gone
+        std::mem::forget(vault);
+    }
+}
+
 /// Vaults alive in this process (the app's own plus peer copies a merge opens).
 static OPEN_VAULTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -810,7 +853,7 @@ impl Vault {
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
-        Ok(Arc::new(Vault {
+        let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
@@ -825,7 +868,17 @@ impl Vault {
             data_generation: AtomicU64::new(0),
             _open: OpenVault::new(),
             _lock: lock,
-        }))
+        });
+        #[cfg(unix)]
+        {
+            // after the first connection: SQLCipher has registered its exit handler by now
+            static AT_EXIT: std::sync::Once = std::sync::Once::new();
+            AT_EXIT.call_once(|| crate::sys::at_exit(quiesce_vaults_at_exit));
+            let mut live = LIVE_VAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+            live.retain(|v| v.strong_count() > 0);
+            live.push(Arc::downgrade(&vault));
+        }
+        Ok(vault)
     }
 
     /// Changes the master key (SQLCipher `PRAGMA rekey`).
@@ -1168,6 +1221,39 @@ mod lock_tests {
 
         drop(first);
         assert!(Vault::open(path, key).is_ok());
+    }
+
+    /// At exit the handler waits for a call still running on another thread (SQLCipher frees its
+    /// memory right after) and lets no new one start.
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_handler_waits_for_a_running_call_and_lets_none_start() {
+        let dir = crate::test_support::TempDir::new("gc-vault-exit");
+        let path: String = dir.join("own.girocrab").to_string_lossy().into();
+        let vault = Vault::open(path.clone(), vec![7u8; 32]).unwrap();
+        let (started, running) = std::sync::mpsc::channel();
+        let busy = {
+            let vault = vault.clone();
+            std::thread::spawn(move || {
+                let db = vault.db().unwrap();
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+                db.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            })
+        };
+        running.recv().unwrap();
+        let asked = Instant::now();
+        quiesce_vaults_where(|v| v.path == path, Duration::from_secs(5));
+        assert!(
+            asked.elapsed() >= Duration::from_millis(100),
+            "waited for the running call"
+        );
+        assert_eq!(busy.join().unwrap(), 0);
+        assert!(
+            vault.conn.try_lock().is_err(),
+            "no call starts after the handler"
+        );
     }
 
     /// #2670: the lock file exists only while the vault is open (Unix; Windows keeps it).
