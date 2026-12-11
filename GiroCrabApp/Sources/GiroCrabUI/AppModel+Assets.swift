@@ -126,6 +126,9 @@ extension AppModel {
                     self.toast = String(localized: "Metallkurse aktualisiert")
                 }
             } catch {
+                // Core commits one transaction per metal, so an error on a later metal may follow
+                // committed price updates; invalidate any pinned snapshot without reloading the no-request path.
+                self.assetStore.noteChange()
                 if userInitiated { self.toast = describe(error) }
             }
         }

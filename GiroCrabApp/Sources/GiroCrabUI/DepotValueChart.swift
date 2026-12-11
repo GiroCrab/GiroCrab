@@ -201,12 +201,14 @@ struct DepotValueChart: View {
     }
 
     /// The mark whose value holds on `selectedDate`, only when `selectedDate` lies inside the drawn series.
+    /// Computes `y` from the full `points` series so thinned series (>900 points) still place the marker accurately.
     private func selectedMark(_ marks: [Mark]) -> Mark? {
         guard let selectedDate, let first = points.first, let last = points.last,
               selectedDate >= first.date, selectedDate <= last.date,
               let day = DateText.parseISODay(selectedDate),
-              let held = marks.last(where: { $0.day <= day }) else { return nil }
-        return Mark(day: day, y: held.y, segment: held.segment, partial: held.partial)
+              let held = marks.last(where: { $0.day <= day }),
+              let y = DepotValueHistory.yValue(on: selectedDate, in: points, unit: unit) else { return nil }
+        return Mark(day: day, y: y, segment: held.segment, partial: held.partial)
     }
 
     /// Resolves a clicked location to a valid ISO day covered by the drawn series.

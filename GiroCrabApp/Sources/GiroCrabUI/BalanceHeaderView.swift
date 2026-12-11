@@ -1660,15 +1660,13 @@ struct BalanceChart: View {
         .onKeyPress(.rightArrow) { step(1); return .handled }
         .onKeyPress(.return) { selectHovered() ? .handled : .ignored }
         .onKeyPress(.escape) {
-            if hover.point != nil || hover.bar != nil {
-                clearHover()
-                return .handled
-            }
+            let hadHover = hover.point != nil || hover.bar != nil
+            if hadHover { clearHover() }
             if let onEscape {
                 onEscape()
                 return .handled
             }
-            return .ignored
+            return hadHover ? .handled : .ignored
         }
         .onChange(of: chartFocused) { _, focused in
             if !focused { clearHover() }

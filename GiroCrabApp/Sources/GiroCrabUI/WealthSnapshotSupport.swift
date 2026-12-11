@@ -205,17 +205,60 @@ struct WealthSnapshotViewData {
         }
     }
 
+    /// Structured account identity for snapshot/history task invalidation:
+    /// separate fields avoid delimiter collisions (e.g. `:` in name, owner, or bankName) and cover
+    /// everything the snapshot copies from live accounts or uses for scope/filtering.
+    struct AccountFingerprint: Hashable {
+        let id: Int64
+        let balanceCents: Int64
+        let transactionCount: UInt32
+        let balanceDate: String
+        let openingBalanceCents: Int64?
+        let openingBalanceDate: String
+        let inTotal: Bool
+        let archivedUnix: Int64?
+        let kind: AccountKind
+        let userGroupUuid: String?
+        let bankName: String
+        let owner: String
+        let name: String
+
+        init(_ account: Account) {
+            id = account.id
+            balanceCents = account.balanceCents
+            transactionCount = account.transactionCount
+            balanceDate = account.balanceDate
+            openingBalanceCents = account.openingBalanceCents
+            openingBalanceDate = account.openingBalanceDate
+            inTotal = account.inTotal
+            archivedUnix = account.archivedUnix
+            kind = account.kind
+            userGroupUuid = account.userGroupUuid
+            bankName = account.bankName
+            owner = account.owner
+            name = account.name
+        }
+    }
+
     /// Fingerprint of account balances, booking counts and valuation dates: detects local edits/imports
     /// so an active Stichtag snapshot reloads immediately when underlying ledger data changes. It also
-    /// covers what the snapshot copies from the live account or what decides its scope (name, owner,
-    /// kind, group, counted in the total, archived): an edit in the account settings shows at once.
+    /// covers what the snapshot copies from the live account or what decides its scope (name, bankName,
+    /// owner, kind, group, counted in the total, archived): an edit in the account settings shows at once.
     /// The opening balance and its date decide from which day on a computed balance is known.
-    static func accountsFingerprint(_ accounts: [Account]) -> String {
-        accounts.map {
-            "\($0.id):\($0.balanceCents):\($0.transactionCount):\($0.balanceDate)"
-                + ":\($0.openingBalanceCents.map(String.init) ?? "-"):\($0.openingBalanceDate)"
-                + ":\($0.inTotal):\($0.archivedUnix ?? 0):\($0.kind):\($0.userGroupUuid ?? ""):\($0.owner):\($0.name)"
-        }.joined(separator: ",")
+    static func accountsFingerprint(_ accounts: [Account]) -> [AccountFingerprint] {
+        accounts.map(AccountFingerprint.init)
+    }
+
+    /// True when a Sachwerte account's shown items all lack a valuation on the Stichtag
+    /// (e.g. its valued house is hidden and only unvalued gold remains).
+    func isUnvaluedOnlyTangible(_ account: Account, assets: [Int64: [ClassifiedAsset]]) -> Bool {
+        let items = assets[account.id] ?? []
+        return !items.isEmpty && items.allSatisfy { $0.assetItemId.map(unvaluedTangibleItemIds.contains) ?? false }
+    }
+
+    /// Ids of tangible accounts in `summary` whose shown items all lack a valuation on the Stichtag.
+    func unvaluedOnlyTangibleIds(_ summary: WealthSummary, assets: [Int64: [ClassifiedAsset]]) -> Set<Int64> {
+        Set(summary.tangibles.filter { isUnvaluedOnlyTangible($0, assets: assets) }.map(\.id))
     }
 
     /// True when the Stichtag knows no value of the shown tab but misses some: the total is
@@ -226,14 +269,26 @@ struct WealthSnapshotViewData {
     /// and it holds no credit).
     func lacksAllData(_ summary: WealthSummary, assets: [Int64: [ClassifiedAsset]] = [:], owner: WealthOwnerFilter,
                       scope: WealthScope, tangibleIds: Set<Int64>, includingLiabilities: Bool = true) -> Bool {
-        let unvaluedOnly = summary.tangibles.filter { account in
-            let items = assets[account.id] ?? []
-            return !items.isEmpty && items.allSatisfy { $0.assetItemId.map(unvaluedTangibleItemIds.contains) ?? false }
-        }.count
+        let unvaluedOnly = unvaluedOnlyTangibleIds(summary, assets: assets).count
         let excluded = summary.liabilities.filter { !includingLiabilities && $0.balanceCents < 0 }.count
         let known = WealthBucket.allCases.reduce(0) { $0 + summary.accounts($1).count } - unvaluedOnly - excluded
         return known == 0
             && (unvaluedOnly > 0 || !visibleMissingAccounts(owner: owner, scope: scope, tangibleIds: tangibleIds).isEmpty)
+    }
+
+    /// True when the Stichtag knows no gross-asset value (cash, securities, valued tangibles, or
+    /// positive card credit) for the shown tab while at least one gross-asset account lacks data.
+    /// Used by the class-view total, which always displays gross assets and never deducts debt.
+    func lacksAllGrossData(_ summary: WealthSummary, assets: [Int64: [ClassifiedAsset]] = [:], owner: WealthOwnerFilter,
+                           scope: WealthScope, tangibleIds: Set<Int64>) -> Bool {
+        let unvaluedOnly = unvaluedOnlyTangibleIds(summary, assets: assets).count
+        let known = summary.cash.count
+            + summary.depots.count
+            + (summary.tangibles.count - unvaluedOnly)
+            + summary.liabilities.filter { $0.balanceCents > 0 }.count
+        let missingGross = visibleMissingAccounts(owner: owner, scope: scope, tangibleIds: tangibleIds)
+            .contains { WealthBucket.bucket(for: $0, tangible: tangibleIds.contains($0.id)) != .liabilities }
+        return known == 0 && (unvaluedOnly > 0 || missingGross)
     }
 
     /// Clicking the already-selected date or today resets back to today (`nil`); any earlier date fixes it.
@@ -249,10 +304,12 @@ struct WealthSnapshotViewData {
         return toggleSelection(clicked: last, current: current, today: today)
     }
 
-    /// ISO date one calendar year before `isoDate` (for historical 12-month income totals).
+    /// ISO date one Gregorian calendar year before `isoDate` (for historical 12-month income totals).
     static func oneYearBefore(_ isoDate: String) -> String {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = .autoupdatingCurrent
         guard let d = DateText.parseISODay(isoDate),
-              let prev = Calendar.current.date(byAdding: .year, value: -1, to: d) else { return isoDate }
+              let prev = gregorian.date(byAdding: .year, value: -1, to: d) else { return isoDate }
         return DateText.iso(prev)
     }
 }

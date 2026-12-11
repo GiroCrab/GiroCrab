@@ -90,10 +90,21 @@ struct WealthSummary: Equatable {
 
     /// The cash accounts by kind (#1631), largest subtotal first like the donut; equal subtotals in
     /// the order of the "Kontoart" sidebar sections. Kinds without an account are left out.
-    var cashByKind: [CashKindGroup] {
-        Dictionary(grouping: cash, by: \.kind)
-            .map { CashKindGroup(kind: $0.key, accounts: $0.value) }
-            .sorted { $0.cents != $1.cents ? $0.cents > $1.cents : $0.section.sortOrder < $1.section.sortOrder }
+    var cashByKind: [CashKindGroup] { cashByKind(includingMissing: []) }
+
+    /// Like `cashByKind`, also placing missing historical cash accounts under their kind without
+    /// adding their balances to subtotals. Kinds with only missing accounts sort after valued kinds.
+    func cashByKind(includingMissing missing: [Account]) -> [CashKindGroup] {
+        let valuedByKind = Dictionary(grouping: cash, by: \.kind)
+        let missingByKind = Dictionary(grouping: missing, by: \.kind)
+        let kinds = Set(valuedByKind.keys).union(missingByKind.keys)
+        return kinds
+            .map { CashKindGroup(kind: $0, accounts: valuedByKind[$0] ?? [], missingAccounts: missingByKind[$0] ?? []) }
+            .sorted { a, b in
+                if a.accounts.isEmpty != b.accounts.isEmpty { return !a.accounts.isEmpty }
+                if a.cents != b.cents { return a.cents > b.cents }
+                return a.section.sortOrder < b.section.sortOrder
+            }
     }
 }
 
@@ -101,6 +112,7 @@ struct WealthSummary: Equatable {
 struct CashKindGroup: Equatable {
     let kind: AccountKind
     let accounts: [Account]
+    var missingAccounts: [Account] = []
     var id: String { "kind:\(kind)" }
     var cents: Int64 { accounts.reduce(0) { $0 + $1.balanceCents } }
 
@@ -376,6 +388,10 @@ struct WealthView: View {
         activeSnapshot?.lacksAllData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds,
                                     includingLiabilities: includeLiabilities) ?? false
     }
+    /// Gross-assets variant for the class-view total (negative debt never enters gross assets).
+    private func lacksAllGrossData(_ summary: WealthSummary, assets: [Int64: [ClassifiedAsset]], owner: WealthOwnerFilter) -> Bool {
+        activeSnapshot?.lacksAllGrossData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds) ?? false
+    }
     @State private var coverageShown = false
 
     @State private var ownerFilter = WealthOwnerFilter.all
@@ -540,7 +556,7 @@ struct WealthView: View {
                     Text(classHeading)
                         .appFont(.subheadline, weight: .semibold)
                     Spacer()
-                    classTotal(d.classRows, allMissing: lacksAllData(s, assets: d.selection.assets, owner: activeOwner))
+                    classTotal(d.classRows, allMissing: lacksAllGrossData(s, assets: d.selection.assets, owner: activeOwner))
                         .contentTransition(.numericText())
                 }
                 .opacity(staleOpacity)
@@ -555,15 +571,19 @@ struct WealthView: View {
             if scope == .all || scope == .cash, section("cash") {
                 if !liveScope.cash.isEmpty { cashHistoryCard(s, showsPie: showsBreakdown) }
                 if showsBreakdown {
+                    let missingCash = missingAccounts(in: .cash)
                     if scope == .cash && grouping == .accountKind {
                         // one card per kind with its subtotal; a slice keeps its kind
-                        ForEach(s.cashByKind.filter { slice.keeps($0.id) }, id: \.id) { group in
-                            listCard(Text(group.title), total: group.cents, accounts: group.accounts, tint: Theme.inflow)
+                        ForEach(s.cashByKind(includingMissing: missingCash).filter { slice.keeps($0.id) }, id: \.id) { group in
+                            listCard(Text(group.title), total: group.cents, accounts: group.accounts,
+                                     missingAccounts: group.missingAccounts, tint: Theme.inflow)
                                 .opacity(staleOpacity)
                         }
                     } else {
                         let cash = scope == .cash ? s.cash.filter { slice.keeps($0.id.description) } : s.cash
-                        listCard(Text("Cash"), total: cash.reduce(0) { $0 + $1.balanceCents }, accounts: cash, tint: Theme.inflow)
+                        let missing = scope == .cash ? missingCash.filter { slice.keeps($0.id.description) } : missingCash
+                        listCard(Text("Cash"), total: cash.reduce(0) { $0 + $1.balanceCents }, accounts: cash,
+                                 missingAccounts: missing, tint: Theme.inflow)
                             .opacity(staleOpacity)
                     }
                 }
@@ -583,8 +603,9 @@ struct WealthView: View {
                 }
             }
             if showsBreakdown, scope == .all, section("\(WealthBucket.tangibles)") {
+                let unvaluedTangibles = activeSnapshot?.unvaluedOnlyTangibleIds(s, assets: d.selection.assets) ?? []
                 listCard(Text(WealthBucket.tangibles.title), total: s.cents(.tangibles), accounts: s.tangibles,
-                         missingAccounts: missingAccounts(in: .tangibles), tint: Theme.invest)
+                         missingAccounts: missingAccounts(in: .tangibles), unknownAccountIds: unvaluedTangibles, tint: Theme.invest)
                     .opacity(staleOpacity)
             }
             if showsBreakdown, scope == .tangibles {
@@ -696,12 +717,27 @@ struct WealthView: View {
     }
     #endif
 
-    private var snapshotTaskKey: String {
-        guard let selectedDate else { return "live" }
-        let fingerprint = WealthSnapshotViewData.accountsFingerprint(model.allAccounts)
+    private enum SnapshotTaskKey: Equatable {
+        case live
+        case historical(date: String, accounts: [WealthSnapshotViewData.AccountFingerprint],
+                        vaultRevision: Int, classificationVersion: Int, syncStamp: String,
+                        retryToken: Int, offlineRevision: Int, assetRevision: Int)
+    }
+
+    private var snapshotTaskKey: SnapshotTaskKey {
+        guard let selectedDate else { return .live }
         // a manual booking moved to another day or an older Sachwert valuation changes neither
         // balance nor count: their own revisions
-        return "\(selectedDate)|\(fingerprint)|\(model.vaultRevision)|\(model.assetClassificationVersion)|\(syncStamp)|\(snapshotRetryToken)|\(model.offlineStore.changeRevision)|\(model.assetStore.changeRevision)"
+        return .historical(
+            date: selectedDate,
+            accounts: WealthSnapshotViewData.accountsFingerprint(model.allAccounts),
+            vaultRevision: model.vaultRevision,
+            classificationVersion: model.assetClassificationVersion,
+            syncStamp: syncStamp,
+            retryToken: snapshotRetryToken,
+            offlineRevision: model.offlineStore.changeRevision,
+            assetRevision: model.assetStore.changeRevision
+        )
     }
 
     private func loadSnapshot() async {
@@ -712,6 +748,7 @@ struct WealthView: View {
             snapshotError = nil
             return
         }
+        snapshotError = nil
         loadingSnapshot = true
         let slowTask = Task {
             try? await Task.sleep(for: .milliseconds(180))
@@ -961,11 +998,19 @@ struct WealthView: View {
         }
     }
 
+    private struct HistoryTaskKey: Equatable {
+        let cash: [WealthSnapshotViewData.AccountFingerprint]
+        let days: Int
+        let offlineRevision: Int
+        let syncStamp: String
+    }
+
     /// Late bookings can change the history while today's balance stays the same.
-    private func historyKey(_ s: WealthSummary) -> String {
+    private func historyKey(_ s: WealthSummary) -> HistoryTaskKey {
         // (with the opening balance and its date: the chart starts where a computed balance is known)
-        let cash = WealthSnapshotViewData.accountsFingerprint(s.cash)
-        return "\(cash)|\(historyDays)|\(model.offlineStore.changeRevision)|" + syncStamp
+        HistoryTaskKey(cash: WealthSnapshotViewData.accountsFingerprint(s.cash),
+                       days: historyDays, offlineRevision: model.offlineStore.changeRevision,
+                       syncStamp: syncStamp)
     }
 
     private var syncStamp: String {
@@ -1237,13 +1282,15 @@ struct WealthView: View {
     // MARK: lists
 
     @ViewBuilder
-    private func listCard(_ title: Text, total: Int64, accounts: [Account], missingAccounts: [Account] = [], tint: Color) -> some View {
+    private func listCard(_ title: Text, total: Int64, accounts: [Account], missingAccounts: [Account] = [],
+                          unknownAccountIds: Set<Int64> = [], tint: Color) -> some View {
         if !accounts.isEmpty || !missingAccounts.isEmpty {
+            let hasKnownTotal = accounts.contains { !unknownAccountIds.contains($0.id) }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     title.appFont(.headline)
                     Spacer()
-                    if !accounts.isEmpty {
+                    if hasKnownTotal {
                         Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                             .contentTransition(.numericText())
                     } else {
@@ -1268,8 +1315,13 @@ struct WealthView: View {
                                 }
                             }
                             Spacer()
-                            Text(Money.format(a.balanceCents)).sensitive(.amounts).monospacedDigit()
-                                .contentTransition(.numericText())
+                            if unknownAccountIds.contains(a.id) {
+                                Text("–").foregroundStyle(Theme.tertiary)
+                                    .help("Keine historischen Daten")
+                            } else {
+                                Text(Money.format(a.balanceCents)).sensitive(.amounts).monospacedDigit()
+                                    .contentTransition(.numericText())
+                            }
                             Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
                                 .foregroundStyle(Theme.tertiary)
                         }

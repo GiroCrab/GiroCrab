@@ -337,6 +337,7 @@ final class WealthSummaryTests: XCTestCase {
         let base = try XCTUnwrap(model.allAccounts.first { $0.archivedUnix == nil && $0.inTotal })
         let edits: [(String, (inout Account) -> Void)] = [
             ("name", { $0.name += " (neu)" }),
+            ("bankName", { $0.bankName += " (neu)" }),
             ("owner", { $0.owner += " Mustermann" }),
             ("inTotal", { $0.inTotal.toggle() }),
             ("archivedUnix", { $0.archivedUnix = 1_700_000_000 }),
@@ -353,6 +354,12 @@ final class WealthSummaryTests: XCTestCase {
             XCTAssertNotEqual(WealthSnapshotViewData.accountsFingerprint([edited]), before,
                               "an edit of \(what) must reload a pinned snapshot")
         }
+        // Structured key prevents delimiter collisions when owner/name contain colons
+        var splitA = base; splitA.owner = "A"; splitA.name = "B:C"
+        var splitB = base; splitB.owner = "A:B"; splitB.name = "C"
+        XCTAssertNotEqual(WealthSnapshotViewData.accountsFingerprint([splitA]),
+                          WealthSnapshotViewData.accountsFingerprint([splitB]),
+                          "owner and name must be compared as separate fields")
     }
 
     func testEditingAnOlderSachwertValuationReloadsAPinnedSnapshot() throws {
@@ -777,5 +784,150 @@ final class WealthSummaryTests: XCTestCase {
         let summary180 = WealthSummary(accounts: data180.accounts, tangibleIds: tangible)
         XCTAssertFalse(summary180.depots.contains { $0.id == einzeltitel }, "a missing depot must not enter the totals")
         XCTAssertTrue(summary180.depots.allSatisfy { d in !missingDepots180.contains(where: { $0.id == d.id }) })
+    }
+
+    func testGrossAssetAvailabilityExcludesDebtWhileKeepingGenuineZeroCash() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let baseCash = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal && $0.currency == "EUR" })
+        var missingCash = baseCash; missingCash.id = 70; missingCash.name = "Giro"
+        var card = baseCash; card.id = 71; card.kind = .creditCard; card.name = "Karte"; card.balanceCents = -20_000
+
+        // Known card debt + missing cash: net worth is known (-200 €), gross assets are unknown ("Keine Daten")
+        let debtOnly = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-15", accounts: [
+                WealthAccountSnapshot(accountId: 70, currency: "EUR", balanceCents: 0, hasData: false, valuationDate: "",
+                                      positionsItemized: false, positionsComplete: false, positions: [], tangibleItems: []),
+                WealthAccountSnapshot(accountId: 71, currency: "EUR", balanceCents: -20_000, hasData: true, valuationDate: "2025-06-15",
+                                      positionsItemized: false, positionsComplete: false, positions: [], tangibleItems: []),
+            ], missingAccountIds: [70], unitemizedDepotIds: [], partiallyItemizedDepotIds: []),
+            liveAccounts: [missingCash, card])
+        let debtSummary = WealthSummary(accounts: debtOnly.accounts)
+        XCTAssertFalse(debtOnly.lacksAllData(debtSummary, owner: .all, scope: .all, tangibleIds: [], includingLiabilities: true),
+                       "known debt keeps net worth visible")
+        XCTAssertTrue(debtOnly.lacksAllGrossData(debtSummary, owner: .all, scope: .all, tangibleIds: []),
+                      "gross assets must show Keine Daten when only debt is known")
+
+        // Positive card credit counts as a gross asset
+        let creditData = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-15", accounts: [
+                WealthAccountSnapshot(accountId: 70, currency: "EUR", balanceCents: 0, hasData: false, valuationDate: "",
+                                      positionsItemized: false, positionsComplete: false, positions: [], tangibleItems: []),
+                WealthAccountSnapshot(accountId: 71, currency: "EUR", balanceCents: 5_000, hasData: true, valuationDate: "2025-06-15",
+                                      positionsItemized: false, positionsComplete: false, positions: [], tangibleItems: []),
+            ], missingAccountIds: [70], unitemizedDepotIds: [], partiallyItemizedDepotIds: []),
+            liveAccounts: [missingCash, card])
+        XCTAssertFalse(creditData.lacksAllGrossData(WealthSummary(accounts: creditData.accounts), owner: .all, scope: .all, tangibleIds: []),
+                       "positive card credit is a known gross asset")
+
+        // Genuine zero cash balance remains visible as 0,00 € even alongside a missing cash account
+        var zeroCash = baseCash; zeroCash.id = 72; zeroCash.name = "Leer"
+        let zeroData = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-15", accounts: [
+                WealthAccountSnapshot(accountId: 70, currency: "EUR", balanceCents: 0, hasData: false, valuationDate: "",
+                                      positionsItemized: false, positionsComplete: false, positions: [], tangibleItems: []),
+                WealthAccountSnapshot(accountId: 72, currency: "EUR", balanceCents: 0, hasData: true, valuationDate: "2025-06-15",
+                                      positionsItemized: false, positionsComplete: false, positions: [], tangibleItems: []),
+            ], missingAccountIds: [70], unitemizedDepotIds: [], partiallyItemizedDepotIds: []),
+            liveAccounts: [missingCash, zeroCash])
+        XCTAssertFalse(zeroData.lacksAllGrossData(WealthSummary(accounts: zeroData.accounts), owner: .all, scope: .all, tangibleIds: []),
+                       "a genuine zero cash balance stays visible as zero")
+    }
+
+    func testCashByKindIncludesMissingAccountsWithoutAffectingSubtotals() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let baseCash = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal && $0.currency == "EUR" })
+        var checkingKnown = baseCash; checkingKnown.id = 80; checkingKnown.kind = .checking; checkingKnown.balanceCents = 100_000
+        var checkingMissing = baseCash; checkingMissing.id = 81; checkingMissing.kind = .checking; checkingMissing.balanceCents = 50_000
+        var savingsMissing = baseCash; savingsMissing.id = 82; savingsMissing.kind = .savings; savingsMissing.balanceCents = 25_000
+
+        let summary = WealthSummary(accounts: [checkingKnown])
+        let groups = summary.cashByKind(includingMissing: [checkingMissing, savingsMissing])
+        XCTAssertEqual(groups.count, 2)
+        // Valued kind sorts first, keeps exact valued subtotal, and carries missing account of same kind
+        XCTAssertEqual(groups[0].kind, .checking)
+        XCTAssertEqual(groups[0].cents, 100_000, "missing account balance must stay out of subtotal")
+        XCTAssertEqual(groups[0].accounts.map(\.id), [80])
+        XCTAssertEqual(groups[0].missingAccounts.map(\.id), [81])
+        // Missing-only kind sorts after valued kinds with empty accounts (renders "Keine Daten")
+        XCTAssertEqual(groups[1].kind, .savings)
+        XCTAssertTrue(groups[1].accounts.isEmpty)
+        XCTAssertEqual(groups[1].cents, 0)
+        XCTAssertEqual(groups[1].missingAccounts.map(\.id), [82])
+    }
+
+    func testUnvaluedOnlyTangibleSubtotalIsUnknownWhileGenuineZeroStaysKnown() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var account = try XCTUnwrap(model.allAccounts.first { model.isTangible($0.id) && $0.inTotal && $0.currency == "EUR" })
+        account.id = 90
+        func makeItem(_ id: Int64, _ name: String, unit: Int64, valueDate: String) -> AssetItem {
+            AssetItem(id: id, accountId: 90,
+                      setup: AssetItemSetup(name: name, priceSource: "manual", weightGrams: 0, purityPermille: 1000,
+                                            interpolation: .step, purchaseDate: "2024-01-01", quantity: 1,
+                                            purchasePriceCents: 0, startValueCents: nil, note: "", symbol: ""),
+                      holding: Holding(isin: "", wkn: "", name: name, quantity: 1, currentPriceCents: unit,
+                                       purchasePriceCents: 0, valueCents: unit),
+                      quantities: [], values: [], valueDate: valueDate, missingPriceDate: nil, sold: false)
+        }
+        let property = AssetClassification(securityKey: nil, assetClass: .realEstate, assetClassSource: .rule, instrument: .directHolding, instrumentSource: .rule)
+        let commodity = AssetClassification(securityKey: nil, assetClass: .commodity, assetClassSource: .rule, instrument: .directHolding, instrumentSource: .rule)
+        let house = makeItem(1, "Haus", unit: 100_000, valueDate: "2025-01-01")
+        let goldUnvalued = makeItem(2, "Gold", unit: 0, valueDate: "")
+        let knownZero = makeItem(3, "Restwert", unit: 0, valueDate: "2025-01-01")
+
+        let hiddenHouseData = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-15", accounts: [
+                WealthAccountSnapshot(accountId: 90, currency: "EUR", balanceCents: 100_000, hasData: true, valuationDate: "2025-06-15",
+                                      positionsItemized: true, positionsComplete: false,
+                                      positions: [
+                                          WealthPositionSnapshot(positionKey: "asset:1", isin: "", wkn: "", name: "Haus", currency: "EUR",
+                                                                 valueCents: 100_000, quantity: 1, priceCents: 100_000, classification: property, assetItemId: 1),
+                                          WealthPositionSnapshot(positionKey: "asset:2", isin: "", wkn: "", name: "Gold", currency: "EUR",
+                                                                 valueCents: 0, quantity: 1, priceCents: nil, classification: commodity, assetItemId: 2),
+                                      ],
+                                      tangibleItems: [house, goldUnvalued]),
+            ], missingAccountIds: [], unitemizedDepotIds: [], partiallyItemizedDepotIds: [90]),
+            liveAccounts: [account])
+        let hiddenSel = WealthAssetSelection(summary: WealthSummary(accounts: hiddenHouseData.accounts, tangibleIds: [90]),
+                                             assets: hiddenHouseData.classified, hideDirectProperty: true)
+        XCTAssertEqual(hiddenSel.summary.tangibles.map(\.id), [90], "account remains with unvalued gold")
+        XCTAssertEqual(hiddenHouseData.unvaluedOnlyTangibleIds(hiddenSel.summary, assets: hiddenSel.assets), [90],
+                       "tangible card must treat subtotal as unknown rather than 0,00 €")
+
+        // Known 0,00 € item (priceCents: 0, not nil) stays known
+        let zeroData = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-15", accounts: [
+                WealthAccountSnapshot(accountId: 90, currency: "EUR", balanceCents: 0, hasData: true, valuationDate: "2025-06-15",
+                                      positionsItemized: true, positionsComplete: true,
+                                      positions: [
+                                          WealthPositionSnapshot(positionKey: "asset:3", isin: "", wkn: "", name: "Restwert", currency: "EUR",
+                                                                 valueCents: 0, quantity: 1, priceCents: 0, classification: commodity, assetItemId: 3),
+                                      ],
+                                      tangibleItems: [knownZero]),
+            ], missingAccountIds: [], unitemizedDepotIds: [], partiallyItemizedDepotIds: []),
+            liveAccounts: [account])
+        let zeroSel = WealthAssetSelection(summary: WealthSummary(accounts: zeroData.accounts, tangibleIds: [90]),
+                                           assets: zeroData.classified, hideDirectProperty: false)
+        XCTAssertTrue(zeroData.unvaluedOnlyTangibleIds(zeroSel.summary, assets: zeroSel.assets).isEmpty,
+                      "genuine zero valuation must stay formatted as 0,00 €")
+    }
+
+    func testDepotValueYValueUsesFullSeriesOnThinnedHistory() throws {
+        // Build >900 daily changing points so DepotValueHistory.drawn thins intermediate days
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = try XCTUnwrap(cal.date(from: DateComponents(year: 2022, month: 1, day: 1)))
+        let points: [DepotValuePoint] = (0..<1200).map { i in
+            let d = cal.date(byAdding: .day, value: i, to: start)!
+            let iso = String(format: "%04d-%02d-%02d", cal.component(.year, from: d), cal.component(.month, from: d), cal.component(.day, from: d))
+            return DepotValuePoint(date: iso, valueCents: Int64(100_000 + i * 100), coveredDepots: 1, totalDepots: 1)
+        }
+        let drawn = DepotValueHistory.drawn(points)
+        XCTAssertLessThan(drawn.count, points.count, "series must be thinned for this test")
+        let drawnDates = Set(drawn.map(\.date))
+        let dropped = try XCTUnwrap(points.first { !drawnDates.contains($0.date) })
+        let expectedAmount = Double(dropped.valueCents) / 100
+        let expectedPercent = (Double(dropped.valueCents) / 100_000.0 - 1.0) * 100.0
+        XCTAssertEqual(DepotValueHistory.yValue(on: dropped.date, in: points, unit: .amount), expectedAmount)
+        XCTAssertEqual(try XCTUnwrap(DepotValueHistory.yValue(on: dropped.date, in: points, unit: .percent)), expectedPercent, accuracy: 1e-9)
     }
 }
