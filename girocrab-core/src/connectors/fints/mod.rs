@@ -57,6 +57,7 @@ pub(crate) mod rah10;
 pub mod sepa;
 mod standing;
 mod standing_order;
+pub(crate) use bpd::offered_tan_functions;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
 mod statements;
 pub mod syntax;
@@ -85,6 +86,11 @@ use crate::secret::SecretJson;
 
 const COUNTRY: &str = "280";
 
+/// Setting with the TAN method code the user chose for a login (#2047); empty = automatic.
+pub(crate) fn tan_function_key(connection_id: i64) -> String {
+    format!("fints.tan_function.{connection_id}")
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {
@@ -97,6 +103,10 @@ struct FinTsState {
     /// order: what the login falls back to when it refuses our HKTAN (9110, #1641).
     #[serde(default)]
     tan_functions: Vec<(String, String)>,
+    /// `sec_func` is the TAN method the user chose for this login (#2047): without that
+    /// choice the automatic order picks again.
+    #[serde(default)]
+    tan_function_chosen: bool,
     /// The bank refuses HKTAN in the dialog init (9110) but takes the init without it under
     /// the two-step signature; orders still carry HKTAN (#1641).
     #[serde(default)]
@@ -306,6 +316,9 @@ pub struct FinTsConnector {
     /// TAN medium name entered by the user (e.g. Postbank BestSign `SO:Gerät`);
     /// wins over the HKTAB lookup.
     tan_medium_override: String,
+    /// TAN method code the user chose for this login (`fints.tan_function.<id>`, #2047);
+    /// empty = automatic.
+    tan_function_override: String,
     /// The bank answered a statement request with 3997 ("nur teilweise
     /// ausgeführt"): it delivered less than the requested period.
     partial_statements: bool,
@@ -418,6 +431,7 @@ impl FinTsConnector {
             upd: Vec::new(),
             transferring: false,
             tan_medium_override: String::new(),
+            tan_function_override: String::new(),
             partial_statements: false,
             truncated_statements: false,
             sca_in_dialog: false,
@@ -534,6 +548,13 @@ impl BankConnector for FinTsConnector {
                 } else {
                     self.tan_medium_override.clone()
                 };
+        }
+        self.tan_function_override = ctx
+            .setting_or(&tan_function_key(ctx.connection_id), "")
+            .trim()
+            .to_string();
+        if self.rah.is_none() {
+            self.apply_tan_function_choice();
         }
         self.login(ctx).await
     }

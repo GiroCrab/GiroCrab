@@ -68,7 +68,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 61 | `accounts.iban_ms`: sync stamp of an IBAN the user entered because the bank delivers none (#2607); 0 = from the bank or import |
 | 62 | Last bank-reported balance with retrieval time, date and currency for vault sync (#2602). Imports and derived balances do not create an observation. |
 | 63 | income roles (#931, ADR 0003): the topmost categories without a role of their own and without a user choice that took in more than they paid out, per currency (split parts by their own category), get `role = 'income'` with stamp 0. Sub-categories with a role of their own are not counted and never written. No tables change. |
-| 64+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 64 | derived card balance flag: `accounts.card_balance_derived` (device-local, default `0`) marks a credit card balance derived from open bookings in `store_fetch` so a later sync without a balance refreshes only derived values and never overwrites a bank-reported balance. |
+| 65+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

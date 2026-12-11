@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS depot_values (
 ";
 
 pub(crate) const QUALITY_OBSERVED: &str = "observed";
+pub(crate) const QUALITY_ESTIMATED: &str = "estimated";
 
 /// A securities depot whose values are derived: the one place that decides which accounts have
 /// a value history (a Sachwerte account has its own value series).
@@ -70,13 +71,14 @@ pub(crate) struct DepotRow {
     pub currency: String,
     pub balance_cents: i64,
     pub balance_date: String,
+    pub archived_unix: Option<i64>,
 }
 
 /// The depot `account_id`, `None` for any other (or a deleted) account.
 pub(crate) fn depot_row(conn: &Connection, account_id: i64) -> CoreResult<Option<DepotRow>> {
     let row = conn
         .prepare_cached(
-            "SELECT currency, balance_cents, balance_date FROM accounts
+            "SELECT currency, balance_cents, balance_date, archived_unix FROM accounts
              WHERE id = ?1 AND kind = 'brokerage' AND deleted_ms IS NULL",
         )?
         .query_row([account_id], |r| {
@@ -84,6 +86,7 @@ pub(crate) fn depot_row(conn: &Connection, account_id: i64) -> CoreResult<Option
                 currency: r.get(0)?,
                 balance_cents: r.get(1)?,
                 balance_date: r.get(2)?,
+                archived_unix: r.get(3)?,
             })
         })
         .optional()?;
@@ -139,7 +142,11 @@ pub(crate) fn rebuild(
             account_id,
             observations::day_text(d.day),
             d.source,
-            QUALITY_OBSERVED,
+            if d.source == observations::SOURCE_PRICES {
+                QUALITY_ESTIMATED
+            } else {
+                QUALITY_OBSERVED
+            },
             d.value_cents,
             d.observed_ms
         ])?;
@@ -204,16 +211,42 @@ pub(crate) struct Series {
     pub values: Vec<i64>,
     /// Per day: how many depots had a value (a confirmed 0 counts).
     pub covered: Vec<u32>,
-    /// Securities depots among `ids`, with or without a history. The chart reads it next to
-    /// `covered` ("2 of 3 depots") in `Vault::depot_value_history`.
-    pub total_depots: u32,
+    /// Per day: which depots these are, in the order of `ids`. Two days with the same count may
+    /// stand for different depots (one lost its value, another got its first).
+    pub contributors: Vec<Vec<i64>>,
+    /// Per day: securities depots among `ids` active on that day (aggregates drop archived depots
+    /// from their archive date on; single-account views drop them after it, #2781). The chart reads
+    /// it next to `covered` ("2 of 3 depots") in `Vault::depot_value_history`.
+    pub total_depots: Vec<u32>,
     /// Per depot with at least one point its first one (day, value), possibly before `start`: the
     /// caller leaves these depots out of its own walk back over bookings, and a chart without
     /// coverage (`balance_history`) carries the value back instead of letting the depot jump in.
     pub firsts: Vec<(i64, String, i64)>,
 }
 
-///
+/// How `series` treats `accounts.archived_unix` (#2781).
+#[derive(Clone, Copy)]
+pub(crate) enum ArchiveCutoff {
+    /// Ignore `archived_unix` (explicit single-account `balance_history`).
+    None,
+    /// Include through `archive_date` inclusive (explicit single-account `depot_value_history`).
+    ThroughArchiveDay,
+    /// Exclude from `min(archive_date, end)` onward (aggregate charts: matches `in_total` today).
+    BeforeArchiveDay,
+}
+
+impl ArchiveCutoff {
+    fn last_day(self, archived_unix: Option<i64>, end: Date) -> Option<Date> {
+        match self {
+            Self::None => None,
+            Self::ThroughArchiveDay => archived_unix
+                .and_then(crate::dates::local_date_from_unix)
+                .map(|d| d.min(end)),
+            Self::BeforeArchiveDay => crate::dates::archive_last_day(archived_unix, end),
+        }
+    }
+}
+
 /// `carry_unknown`: after the last point of a crypto holding with an unpriced ticker its value is
 /// unknown. It never counts as covered; with `carry_unknown` (a chart without coverage, the
 /// balance history) its last total stays in `values` instead of dropping to 0.
@@ -223,6 +256,7 @@ pub(crate) fn series(
     start: Date,
     end: Date,
     carry_unknown: bool,
+    cutoff: ArchiveCutoff,
 ) -> CoreResult<Option<Series>> {
     if ids.is_empty() || end < start {
         return Ok(None);
@@ -230,8 +264,9 @@ pub(crate) fn series(
     let days = crate::dates::days_between(start, end) as usize + 1;
     let mut total = vec![0_i64; days];
     let mut covered_days = vec![0_u32; days];
+    let mut contributors = vec![Vec::new(); days];
+    let mut total_depots = vec![0_u32; days];
     let mut firsts = Vec::new();
-    let mut total_depots = 0_u32;
     let mut q = conn.prepare(
         "SELECT value_date, value_cents FROM depot_values
          WHERE account_id = ?1 AND value_date <= ?2
@@ -239,7 +274,6 @@ pub(crate) fn series(
                   CASE quality WHEN 'observed' THEN 0 WHEN 'reconstructed' THEN 1 ELSE 2 END,
                   CASE source WHEN 'fetch' THEN 0 WHEN 'import' THEN 1 ELSE 2 END",
     )?;
-    let last = crate::dates::iso(end);
     // The same day keys for every depot: format them once.
     let keys: Vec<String> = start
         .series(crate::dates::days(1))
@@ -251,28 +285,63 @@ pub(crate) fn series(
         let Some(depot) = depot_row(conn, id)? else {
             continue;
         };
-        total_depots += 1;
+        let last_day = cutoff.last_day(depot.archived_unix, end);
+        let effective_end = last_day.map_or(end, |a| end.min(a));
+        if last_day.is_some() && effective_end < start {
+            continue;
+        }
+        let last = crate::dates::iso(effective_end);
+        let last_iso = last_day.map(crate::dates::iso);
         let mut points: Vec<(String, i64)> = q
-            .query_map(params![id, last], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![id, keys[days - 1]], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         // the best source of a day comes first (see the ORDER BY)
         points.dedup_by(|later, first| later.0 == first.0);
+        // The last total seen up to `end`, also one on or after the archive day: the days up to it
+        // were valued, the cutoff only ends what is shown (#2781).
+        let last_seen = points.last().map(|p| p.0.clone());
+        points.retain(|p| p.0 <= last);
         if points.is_empty() {
             // A depot that was never recorded (a vault from before the history) is known from its
             // reported balance on: one value on its valuation day, unknown before it. Its balance
             // is never carried backwards over the days it was not seen.
             match reported_point(conn, id, &depot, end)? {
-                Some(point) => points.push(point),
-                None => continue,
+                // A fallback dated after the archive cutoff is not known before the archive date.
+                Some(point) if point.0 <= last => points.push(point),
+                _ => {
+                    // Active depots and archived depots that held a balance, bookings or crypto
+                    // still count in pre-archive `total_depots`, so coverage is not overstated.
+                    // Only truly empty 0-balance archived depots with no bookings are skipped.
+                    let count_in_total = last_day.is_none()
+                        || depot.balance_cents != 0
+                        || has_bookings(conn, id)?
+                        || crate::crypto::is_crypto(conn, id)?;
+                    if count_in_total {
+                        for (i, day) in keys.iter().enumerate() {
+                            if last_iso.as_ref().is_some_and(|cut| day > cut) {
+                                break;
+                            }
+                            total_depots[i] += 1;
+                        }
+                    }
+                    continue;
+                }
             }
         }
         firsts.push((id, points[0].0.clone(), points[0].1));
         // a crypto holding with an unpriced ticker has no known value after its last point
-        let open_end =
-            crate::crypto::is_incomplete(conn, id)?.then(|| points[points.len() - 1].0.clone());
+        let open_end = if crate::crypto::is_incomplete(conn, id)? {
+            last_seen
+        } else {
+            None
+        };
         let mut next = 0;
         let mut current: Option<i64> = None;
         for (i, day) in keys.iter().enumerate() {
+            if last_iso.as_ref().is_some_and(|cut| day > cut) {
+                break;
+            }
+            total_depots[i] += 1;
             while next < points.len() && points[next].0 <= *day {
                 current = Some(points[next].1);
                 next += 1;
@@ -282,21 +351,33 @@ pub(crate) fn series(
                 && (!unknown || carry_unknown)
             {
                 total[i] += v;
-                covered_days[i] += u32::from(!unknown);
+                if !unknown {
+                    covered_days[i] += 1;
+                    contributors[i].push(id);
+                }
             }
         }
     }
     Ok((!firsts.is_empty()).then_some(Series {
         values: total,
         covered: covered_days,
+        contributors,
         total_depots,
         firsts,
     }))
 }
 
+pub(crate) fn has_bookings(conn: &Connection, id: i64) -> CoreResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL)",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 /// The balance a depot reports, as one point (valuation day or `end`), for a depot that has no
 /// recorded value and no bookings. A balance of 0 is not a reported value.
-fn reported_point(
+pub(crate) fn reported_point(
     conn: &Connection,
     id: i64,
     depot: &DepotRow,
@@ -309,12 +390,7 @@ fn reported_point(
     }
     // An account with bookings keeps the walk back over them: that history is real. Only a depot
     // without any would show nothing but today's value carried backwards.
-    let booked: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL)",
-        [id],
-        |r| r.get(0),
-    )?;
-    if booked {
+    if has_bookings(conn, id)? {
         return Ok(None);
     }
     // a missing, malformed or future date (a bank's value date) is the end of the series
@@ -451,9 +527,16 @@ mod tests {
         )
         .unwrap();
         record_fetch(&db, id, Some(&[]), &[], true, 2).unwrap();
-        let s = series(&db, &[id], day("2026-03-02"), day("2026-03-07"), false)
-            .unwrap()
-            .unwrap();
+        let s = series(
+            &db,
+            &[id],
+            day("2026-03-02"),
+            day("2026-03-07"),
+            false,
+            ArchiveCutoff::BeforeArchiveDay,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(s.values, vec![50_000, 50_000, 50_000, 0, 0, 0]);
         assert_eq!(s.covered, vec![1; 6], "a confirmed zero counts as covered");
     }
@@ -466,9 +549,16 @@ mod tests {
         observe(&db, id, "2026-03-03", 100_000, 1);
         observe(&db, id, "2026-03-07", 110_000, 2);
         observe(&db, id, "2026-03-10", 130_000, 3);
-        let s = series(&db, &[id], day("2026-03-01"), day("2026-03-10"), false)
-            .unwrap()
-            .unwrap();
+        let s = series(
+            &db,
+            &[id],
+            day("2026-03-01"),
+            day("2026-03-10"),
+            false,
+            ArchiveCutoff::BeforeArchiveDay,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             s.values,
             vec![
@@ -476,12 +566,19 @@ mod tests {
             ]
         );
         assert_eq!(s.covered, vec![0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);
-        assert_eq!(s.total_depots, 1);
+        assert_eq!(s.total_depots, vec![1; 10]);
         assert_eq!(s.firsts.iter().map(|f| f.0).collect::<Vec<_>>(), vec![id]);
         assert!(
-            series(&db, &[id + 99], day("2026-03-01"), day("2026-03-10"), false)
-                .unwrap()
-                .is_none()
+            series(
+                &db,
+                &[id + 99],
+                day("2026-03-01"),
+                day("2026-03-10"),
+                false,
+                ArchiveCutoff::BeforeArchiveDay,
+            )
+            .unwrap()
+            .is_none()
         );
     }
 
@@ -500,13 +597,15 @@ mod tests {
             day("2026-03-01"),
             day("2026-03-04"),
             false,
+            ArchiveCutoff::BeforeArchiveDay,
         )
         .unwrap()
         .unwrap();
         assert_eq!(s.values, vec![100, 100, 140, 140]);
         assert_eq!(s.covered, vec![1, 1, 2, 2]);
         assert_eq!(
-            s.total_depots, 3,
+            s.total_depots,
+            vec![3; 4],
             "a depot without any point is still a depot"
         );
         assert_eq!(s.firsts.iter().map(|f| f.0).collect::<Vec<_>>(), vec![a, b]);
@@ -537,13 +636,20 @@ mod tests {
         let b = depot(&v, 40, "2026-03-04");
         let db = v.db().unwrap();
         observe(&db, b, "2026-03-01", 40, 1);
-        let s = series(&db, &[a, b], day("2026-03-01"), day("2026-03-05"), false)
-            .unwrap()
-            .unwrap();
+        let s = series(
+            &db,
+            &[a, b],
+            day("2026-03-01"),
+            day("2026-03-05"),
+            false,
+            ArchiveCutoff::BeforeArchiveDay,
+        )
+        .unwrap()
+        .unwrap();
         // before the 4th only the recorded depot is known; today's balance is not carried back
         assert_eq!(s.values, vec![40, 40, 40, 140, 140]);
         assert_eq!(s.covered, vec![1, 1, 1, 2, 2]);
-        assert_eq!(s.total_depots, 2);
+        assert_eq!(s.total_depots, vec![2; 5]);
     }
 
     #[test]
@@ -631,9 +737,16 @@ mod tests {
         derived(&db, id, "2026-03-01", 900, "prices", "estimated");
         derived(&db, id, "2026-03-02", 970, "prices", "reconstructed");
         derived(&db, id, "2026-03-02", 960, "prices", "estimated");
-        let s = series(&db, &[id], day("2026-03-01"), day("2026-03-03"), false)
-            .unwrap()
-            .unwrap();
+        let s = series(
+            &db,
+            &[id],
+            day("2026-03-01"),
+            day("2026-03-03"),
+            false,
+            ArchiveCutoff::BeforeArchiveDay,
+        )
+        .unwrap()
+        .unwrap();
         // observed beats reconstructed beats estimated; a fetch beats an import of the same quality
         assert_eq!(s.values, vec![950, 960, 1000]);
         let n: i64 = db
@@ -690,5 +803,367 @@ mod tests {
         assert_eq!(value(), 100);
         observe(&db, id, "2026-03-01", 120, 60);
         assert_eq!(value(), 120);
+    }
+
+    fn noon_unix(d: Date) -> i64 {
+        jiff::tz::TimeZone::system()
+            .to_ambiguous_timestamp(d.at(12, 0, 0, 0))
+            .compatible()
+            .unwrap()
+            .as_second()
+    }
+
+    #[test]
+    fn archived_depot_keeps_pre_archive_history_and_full_coverage_after_cutoff() {
+        let (_d, v) = open("depot-values-archived");
+        let today = crate::dates::today();
+        let d = |n: i64| today - crate::dates::days(n);
+        let f = |n: i64| crate::dates::iso(d(n));
+
+        let old = depot(&v, 50_000, &f(2));
+        let active = depot(&v, 60_000, &f(0));
+        let empty_archived = depot(&v, 0, &f(2));
+        let excluded_archived = depot(&v, 25_000, &f(2));
+        {
+            let db = v.db().unwrap();
+            observe(&db, old, &f(4), 50_000, 1);
+            observe(&db, active, &f(4), 10_000, 1);
+            observe(&db, active, &f(2), 60_000, 2);
+            observe(&db, excluded_archived, &f(4), 25_000, 1);
+            let arch_ts = noon_unix(d(2));
+            for id in [old, empty_archived, excluded_archived] {
+                db.execute(
+                    "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                    params![arch_ts, arch_ts * 1000, id],
+                )
+                .unwrap();
+            }
+        }
+        v.set_account_include_in_total(excluded_archived, false)
+            .unwrap();
+
+        let accs = v.list_accounts().unwrap();
+        let get = |id: i64| accs.iter().find(|a| a.id == id).unwrap();
+        assert!(!get(old).in_total && get(old).in_history);
+        assert!(!get(excluded_archived).in_total && !get(excluded_archived).in_history);
+
+        // Depot value history with empty account_ids includes `old` before its archive day d(2),
+        // excludes `excluded_archived`, ignores truly empty `empty_archived` (0 balance, no bookings),
+        // and reports full coverage (1/1) from archive day d(2) through today.
+        let hist = v.depot_value_history(vec![], 10).unwrap();
+        let shape: Vec<(String, i64, u32, u32)> = hist
+            .iter()
+            .map(|p| {
+                (
+                    p.date.clone(),
+                    p.value_cents,
+                    p.covered_depots,
+                    p.total_depots,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (f(4), 60_000, 2, 2),
+                (f(3), 60_000, 2, 2),
+                (f(2), 60_000, 1, 1),
+                (f(1), 60_000, 1, 1),
+                (f(0), 60_000, 1, 1),
+            ]
+        );
+        assert!(
+            hist.iter().all(|p| !p.coverage_changed),
+            "an archived depot leaving a fully covered sum does not break the line"
+        );
+
+        // Balance history with empty account_ids keeps pre-archive history and cuts off on d(2).
+        let bal = v.balance_history(vec![], 5).unwrap();
+        let vals: Vec<(String, i64)> = bal.into_iter().map(|p| (p.date, p.balance_cents)).collect();
+        assert_eq!(
+            vals,
+            vec![
+                (f(4), 60_000),
+                (f(3), 60_000),
+                (f(2), 60_000),
+                (f(1), 60_000),
+                (f(0), 60_000),
+            ]
+        );
+
+        // Single-account selection of an archived depot shows its active lifetime through archive_date,
+        // and single-account balance_history preserves its history without zeroing out.
+        let single = v.depot_value_history(vec![old], 10).unwrap();
+        let single_shape: Vec<(String, i64, u32, u32)> = single
+            .iter()
+            .map(|p| {
+                (
+                    p.date.clone(),
+                    p.value_cents,
+                    p.covered_depots,
+                    p.total_depots,
+                )
+            })
+            .collect();
+        assert_eq!(
+            single_shape,
+            vec![
+                (f(4), 50_000, 1, 1),
+                (f(3), 50_000, 1, 1),
+                (f(2), 50_000, 1, 1),
+            ]
+        );
+        let single_bal = v.balance_history(vec![old], 5).unwrap();
+        assert_eq!(
+            single_bal
+                .iter()
+                .map(|p| p.balance_cents)
+                .collect::<Vec<_>>(),
+            vec![50_000; 5]
+        );
+
+        // Archived depot inside an excluded parent user group stays excluded from history.
+        let parent = v
+            .create_user_group("Extern".into(), "folder".into())
+            .unwrap();
+        let child = v.create_user_group("Alt".into(), "folder".into()).unwrap();
+        v.set_user_group_parent(child.clone(), Some(parent.clone()))
+            .unwrap();
+        v.move_account_to_group(old, Some(child), None).unwrap();
+        v.update_user_group(parent, "Extern".into(), "folder".into(), false)
+            .unwrap();
+        let acc = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == old)
+            .unwrap();
+        assert!(!acc.in_total && !acc.in_history);
+        let hist_after = v.depot_value_history(vec![], 10).unwrap();
+        assert_eq!(hist_after[0].value_cents, 10_000);
+        assert_eq!(hist_after[0].total_depots, 1);
+    }
+
+    #[test]
+    fn archived_depot_with_bookings_counts_in_pre_archive_total_depots() {
+        let (_d, v) = open("depot-values-archived-unrecorded");
+        let today = crate::dates::today();
+        let d = |n: i64| today - crate::dates::days(n);
+        let f = |n: i64| crate::dates::iso(d(n));
+
+        let active = depot(&v, 40_000, &f(0));
+        // Archived depot with bookings and balance but no depot_values rows:
+        // must count in pre-archive total_depots (1/2) and drop out on archive day (1/1).
+        let unrecorded_archived = depot(&v, 20_000, &f(2));
+        {
+            let db = v.db().unwrap();
+            observe(&db, active, &f(4), 40_000, 1);
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency)
+                 VALUES (?1, 't1', ?2, ?2, 20_000, 'EUR')",
+                params![unrecorded_archived, f(4)],
+            )
+            .unwrap();
+            let arch_ts = noon_unix(d(2));
+            db.execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![arch_ts, arch_ts * 1000, unrecorded_archived],
+            )
+            .unwrap();
+        }
+        let hist = v.depot_value_history(vec![], 10).unwrap();
+        let cov: Vec<(String, u32, u32)> = hist
+            .iter()
+            .map(|p| (p.date.clone(), p.covered_depots, p.total_depots))
+            .collect();
+        assert_eq!(
+            cov,
+            vec![
+                (f(4), 1, 2),
+                (f(3), 1, 2),
+                (f(2), 1, 1),
+                (f(1), 1, 1),
+                (f(0), 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn archived_today_and_future_leave_today_and_zero_covered_gaps_are_omitted() {
+        let (_d, v) = open("depot-values-archived-today-gap");
+        let today = crate::dates::today();
+        let d = |n: i64| today - crate::dates::days(n);
+        let f = |n: i64| crate::dates::iso(d(n));
+
+        let archived_today = depot(&v, 30_000, &f(0));
+        let archived_future = depot(&v, 20_000, &f(0));
+        let active = depot(&v, 50_000, &f(0));
+        {
+            let db = v.db().unwrap();
+            observe(&db, archived_today, &f(2), 30_000, 1);
+            observe(&db, archived_future, &f(2), 20_000, 1);
+            observe(&db, active, &f(2), 50_000, 1);
+            let ts_today = noon_unix(d(0));
+            let ts_future = noon_unix(today + crate::dates::days(5));
+            db.execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts_today, ts_today * 1000, archived_today],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts_future, ts_future * 1000, archived_future],
+            )
+            .unwrap();
+        }
+        let hist = v.depot_value_history(vec![], 5).unwrap();
+        let shape: Vec<(String, i64, u32, u32)> = hist
+            .iter()
+            .map(|p| {
+                (
+                    p.date.clone(),
+                    p.value_cents,
+                    p.covered_depots,
+                    p.total_depots,
+                )
+            })
+            .collect();
+        // Pre-today: all 3 depots (100_000, 3/3); today: only active (50_000, 1/1).
+        assert_eq!(
+            shape,
+            vec![
+                (f(2), 100_000, 3, 3),
+                (f(1), 100_000, 3, 3),
+                (f(0), 50_000, 1, 1),
+            ]
+        );
+
+        // m2: gap where archived depot leaves before active depot's first observation must not emit 0/1 days.
+        let (_d2, v2) = open("depot-values-archived-gap");
+        let old = depot(&v2, 50_000, &f(4));
+        let newer = depot(&v2, 60_000, &f(0));
+        {
+            let db = v2.db().unwrap();
+            observe(&db, old, &f(5), 50_000, 1);
+            observe(&db, newer, &f(1), 60_000, 1);
+            let ts = noon_unix(d(3));
+            db.execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts, ts * 1000, old],
+            )
+            .unwrap();
+        }
+        let gap_hist = v2.depot_value_history(vec![], 10).unwrap();
+        let gap_shape: Vec<(String, i64, u32, u32)> = gap_hist
+            .iter()
+            .map(|p| {
+                (
+                    p.date.clone(),
+                    p.value_cents,
+                    p.covered_depots,
+                    p.total_depots,
+                )
+            })
+            .collect();
+        // d(3) and d(2) had covered == 0 and are omitted; no bogus 0 € / 0 of 1 points.
+        assert_eq!(
+            gap_shape,
+            vec![
+                (f(5), 50_000, 1, 2),
+                (f(4), 50_000, 1, 2),
+                (f(1), 60_000, 1, 1),
+                (f(0), 60_000, 1, 1),
+            ]
+        );
+
+        // An archived depot with no stored observations whose reported balance is dated on the
+        // archive day must not shift to archive_date - 1; it stays uncovered in total_depots.
+        let (_d3, v3) = open("depot-values-archived-reported-on-archive-day");
+        let active3 = depot(&v3, 40_000, &f(0));
+        let archived3 = depot(&v3, 50_000, &f(2));
+        {
+            let db = v3.db().unwrap();
+            observe(&db, active3, &f(4), 40_000, 1);
+            let ts = noon_unix(d(2));
+            db.execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts, ts * 1000, archived3],
+            )
+            .unwrap();
+        }
+        let rep_hist = v3.depot_value_history(vec![], 5).unwrap();
+        let rep_shape: Vec<(String, i64, u32, u32)> = rep_hist
+            .iter()
+            .map(|p| {
+                (
+                    p.date.clone(),
+                    p.value_cents,
+                    p.covered_depots,
+                    p.total_depots,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rep_shape,
+            vec![
+                (f(4), 40_000, 1, 2),
+                (f(3), 40_000, 1, 2),
+                (f(2), 40_000, 1, 1),
+                (f(1), 40_000, 1, 1),
+                (f(0), 40_000, 1, 1),
+            ]
+        );
+
+        // Lone archived depot: detail view (`depot_value_history`) runs through archive day,
+        // while `depot_value_history_aggregate` applies the aggregate `BeforeArchiveDay` cutoff.
+        let detail_old = v2.depot_value_history(vec![old], 10).unwrap();
+        let agg_old = v2.depot_value_history_aggregate(vec![old], 10).unwrap();
+        assert_eq!(
+            detail_old.last().map(|p| p.date.as_str()),
+            Some(f(3).as_str())
+        );
+        assert_eq!(agg_old.last().map(|p| p.date.as_str()), Some(f(4).as_str()));
+    }
+
+    /// A depot without bookings and without a recorded value, archived on the day its balance is
+    /// dated: `series` takes no point from it, and the balance history must not walk that
+    /// balance back as if the depot were a booking account (#2781).
+    #[test]
+    fn archived_depot_reported_on_its_archive_day_adds_nothing_before_it() {
+        let (_d, v) = open("depot-values-archived-bookless");
+        let today = crate::dates::today();
+        let d = |n: i64| today - crate::dates::days(n);
+        let f = |n: i64| crate::dates::iso(d(n));
+
+        let lone = depot(&v, 50_000, &f(2));
+        let ts = noon_unix(d(2));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts, ts * 1000, lone],
+            )
+            .unwrap();
+        let cents = |h: Vec<crate::models::DailyBalance>| -> Vec<i64> {
+            h.into_iter().map(|p| p.balance_cents).collect()
+        };
+        assert!(
+            v.depot_value_history_aggregate(vec![lone], 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            cents(v.balance_history_aggregate(vec![lone], 5).unwrap()),
+            vec![0; 5]
+        );
+        assert_eq!(cents(v.balance_history(vec![], 5).unwrap()), vec![0; 5]);
+
+        // next to an active depot the days before the archive day show that depot only
+        let active = depot(&v, 40_000, &f(0));
+        observe(&v.db().unwrap(), active, &f(4), 40_000, 1);
+        assert_eq!(
+            cents(v.balance_history(vec![], 5).unwrap()),
+            vec![40_000; 5]
+        );
     }
 }

@@ -601,6 +601,7 @@ impl Vault {
     }
 }
 
+pub mod backfill;
 pub mod prices;
 
 #[cfg(test)]

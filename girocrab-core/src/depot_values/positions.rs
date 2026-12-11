@@ -102,6 +102,7 @@ fn carried(values: &[(u32, i64)], end: Date) -> Vec<DepotValuePoint> {
             value_cents: current,
             covered_depots: 1,
             total_depots: 1,
+            coverage_changed: false,
         });
         let Ok(next) = day.tomorrow() else { break };
         day = next;

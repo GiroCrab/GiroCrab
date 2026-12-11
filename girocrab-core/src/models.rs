@@ -482,6 +482,12 @@ pub struct Account {
     /// Counts towards the overall total: the own switch is on AND its user
     /// group (or a group that one is in) is included AND it is not archived.
     pub in_total: bool,
+    /// Counts towards historical charts (#2781): the own switch is on AND its
+    /// user group (or a group that one is in) is included — archived accounts
+    /// keep `true` here while `in_total` becomes `false`.
+    #[uniffi(default = true)]
+    #[cfg_attr(feature = "serde", serde(default = "default_true"))]
+    pub in_history: bool,
     /// Marker colour (`#RRGGBB`): the user's choice or a default derived
     /// from the account's sync identity (same on every device).
     pub color_hex: String,
@@ -1150,7 +1156,8 @@ pub struct DailyBalance {
 
 /// One day of the value history of securities depots (`Vault::depot_value_history`): the sum of
 /// the depots that had a value that day. `covered_depots` of `total_depots` says how complete
-/// the sum is; a depot adds nothing before its first known value (it is not counted as 0).
+/// the sum is on that day (`total_depots` varies by day as archived depots leave on their archive
+/// date, #2781); a depot adds nothing before its first known value (it is not counted as 0).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DepotValuePoint {
@@ -1158,6 +1165,13 @@ pub struct DepotValuePoint {
     pub value_cents: i64,
     pub covered_depots: u32,
     pub total_depots: u32,
+    /// Other depots stand behind this sum than behind the point before it, and one of the two
+    /// is a partial sum: the difference between them is no change in value, also when both
+    /// count the same number of depots (one lost its value, another got its first). The chart
+    /// breaks the line here. Not set where an archived depot leaves a fully covered sum (#2781).
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub coverage_changed: bool,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).

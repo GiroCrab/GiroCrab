@@ -56,25 +56,31 @@ Card {
                 required property var modelData
                 Layout.fillWidth: true
                 spacing: 4
-                // Button { editing = IDBox(id: s.categoryId) }
-                TapHandler { onTapped: AppModel.budgetCategoryID = modelData.category_id }
+                // BudgetRow (#2500): the row shows the category's bookings, the pencil opens the editor
+                TapHandler { onTapped: AppModel.showBudgetBookings(modelData.category_id) }
                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: budgetMenu.popup() }
                 HoverHandler { id: rowHover }
-                ToolTip.visible: rowHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Budget bearbeiten …")
+                ToolTip.visible: rowHover.hovered && !editButton.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen")
                 // the Mac row is a Button that merges its children and keeps the bar's value (#571)
                 Accessible.role: Accessible.Button
                 Accessible.name: AppModel.masking(modelData.name, AppModel.redactLabels) + ", "
                     + AppModel.masking(Fmt.money(modelData.spent_cents) + " / " + Fmt.money(modelData.budget_cents), AppModel.redactAmounts)
-                Accessible.description: card.spokenValue(modelData.percent)
-                Accessible.onPressAction: AppModel.budgetCategoryID = modelData.category_id
+                Accessible.description: card.spokenValue(modelData.percent) + ". " + qsTr("Buchungen dieser Kategorie anzeigen")
+                Accessible.onPressAction: AppModel.showBudgetBookings(modelData.category_id)
                 AppMenu { id: budgetMenu
                     AppMenuItem { text: qsTr("Budget bearbeiten …"); icon.name: SF.icon("pencil"); onTriggered: AppModel.budgetCategoryID = modelData.category_id }
                     AppMenuItem { text: qsTr("Budget entfernen"); icon.name: SF.icon("trash"); onTriggered: AppModel.setBudget(null, modelData.category_id) } }
                 RowLayout {
                     Text { text: modelData.name; font.pixelSize: Theme.callout + 1; color: Theme.text; Layout.fillWidth: true; Sensitive { labels: true } }
                     Text { text: Fmt.money(modelData.spent_cents) + " / " + Fmt.money(modelData.budget_cents); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: card.tone(modelData.percent); Sensitive { amounts: true } }
-                    // shows the row opens the editor (it looked read-only)
-                    SFIcon { symbol: "pencil"; size: Theme.caption; opacity: rowHover.hovered ? 1 : 0 }
+                    IconButton {
+                        id: editButton
+                        symbol: "pencil"; symbolSize: Theme.caption
+                        implicitWidth: 22; implicitHeight: 20
+                        ToolTip.text: qsTr("Budget bearbeiten …")
+                        onClicked: AppModel.budgetCategoryID = modelData.category_id
+                    }
                 }
                 BudgetBar { Layout.fillWidth: true; percent: modelData.percent }
             }
