@@ -936,6 +936,23 @@ async fn refused_chosen_tan_method_falls_back_and_is_tried_first_next_time() {
     assert_eq!(c.st.sec_func, "910");
 }
 
+/// A one-step fallback the bank forced on the previous method (9010) does not swallow a new
+/// choice: it is tried in two steps; the same method again keeps the fallback (#2047).
+#[tokio::test]
+async fn chosen_tan_method_leaves_a_one_step_fallback_of_the_previous_one() {
+    let mut one_step = chiptan_login("913", false);
+    one_step["single_step"] = true.into();
+    let (c, sent) = begin_with_choice(one_step.clone(), "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert!(!c.st.single_step);
+
+    one_step["sec_func"] = "910".into();
+    one_step["tan_function_chosen"] = true.into();
+    let (c, sent) = begin_with_choice(one_step, "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["999"]);
+    assert!(c.st.single_step);
+}
+
 /// The first sync of a login takes the chosen method from the bank's list (#2047).
 #[test]
 fn first_sync_takes_the_chosen_tan_method() {

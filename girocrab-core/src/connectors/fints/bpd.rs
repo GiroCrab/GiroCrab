@@ -418,8 +418,10 @@ impl FinTsConnector {
         if pick != self.st.sec_func {
             self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
             self.st.sec_func = pick;
-            // a new function: the bank may take HKTAN in the init again (#1641)
+            // a new function: the bank may take HKTAN in the init again (#1641), or two steps at
+            // all; a 9010 refusal falls back to one step again
             self.st.init_without_hktan = false;
+            self.st.single_step = false;
         }
     }
 
