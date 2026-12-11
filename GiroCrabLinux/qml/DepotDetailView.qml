@@ -238,7 +238,7 @@ AssetAccountFrame {
         wide: dv.wide
         currency: dv.currency
         onSortRequested: s => dv.sort = s
-        onCopyAll: AppModel.copyToClipboard(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
+        onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
         // a crypto holding keeps its positions by hand: the purchase price is part of the position
