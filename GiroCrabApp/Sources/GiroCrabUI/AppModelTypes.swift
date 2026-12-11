@@ -169,6 +169,8 @@ enum Period: Hashable, Identifiable {
     var title: String {
         switch self {
         case .all: return String(localized: "Gesamter Zeitraum")
+        // the chart chips' "3J" (`ChartPeriodChips`): whole years by name
+        case .days(let n) where n >= 730 && n % 365 == 0: return String(localized: "\(n / 365) Jahre")
         case .days(let n): return String(localized: "\(n) Tage")
         case .months12: return String(localized: "12 Monate")
         case .sinceSalary: return String(localized: "Seit letztem Gehalt")
