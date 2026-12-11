@@ -301,7 +301,7 @@ pub(crate) fn series(
 
 /// The balance a depot reports, as one point (valuation day or `end`), for a depot that has no
 /// recorded value and no bookings. A balance of 0 is not a reported value.
-fn reported_point(
+pub(crate) fn reported_point(
     conn: &Connection,
     id: i64,
     depot: &DepotRow,
