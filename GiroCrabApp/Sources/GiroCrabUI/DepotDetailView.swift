@@ -452,7 +452,7 @@ extension DepotDetailView {
             } else {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
-                                    copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
+                                    copyAll: { model.copyHoldings(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
                     .valueHistory(available: { data.valuePosition($0) != nil },
                                   open: { p in
                                       guard let v = data.valuePosition(p) else { return }

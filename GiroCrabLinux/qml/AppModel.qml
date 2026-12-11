@@ -1926,6 +1926,13 @@ QtObject {
 
     property TextEdit clipboardHelper: TextEdit { visible: false }
     function copyToClipboard(s) { clipboardHelper.text = s; clipboardHelper.selectAll(); clipboardHelper.copy() }
+    /// AppModel+Loading.swift › copyHoldings: holdings (depot positions, Sachwerte) may reach the
+    /// clipboard only while privacy mode is off and the vault is open (`exportAllowed`).
+    function copyHoldings(s) {
+        if (!exportAllowed) return false
+        copyToClipboard(s)
+        return true
+    }
     /// Booking.clipboardLine (Formatting.swift): tab-separated for spreadsheets.
     function clipboardLine(b) {
         return [Fmt.medium(b.booking_date), b.counterparty || b.merchant_name, b.purpose, b.category_name, b.note, Fmt.clipboard(b.amount_cents)]

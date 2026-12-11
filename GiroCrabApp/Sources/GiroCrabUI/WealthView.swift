@@ -1054,7 +1054,7 @@ struct WealthView: View {
                 DepotPositionsTable(
                     positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
-                    copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
+                    copyAll: { model.copyHoldings(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
                 .depotLabel { p in depotNames[DepotComposition.key(p.holding)] }
             }
         }
@@ -1071,7 +1071,7 @@ struct WealthView: View {
                 DepotPositionsTable(
                     positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
-                    copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) },
+                    copyAll: { model.copyHoldings(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) },
                     notesCalculatedGain: false,
                     onSelect: { p in items.first { $0.id == p.asset.assetItemId }.map(showTangible) },
                     onOpen: { p in
