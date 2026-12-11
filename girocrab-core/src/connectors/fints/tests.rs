@@ -1219,6 +1219,19 @@ fn process_variant_one_method_is_not_chosen_while_another_exists() {
     assert_eq!(only.st.sec_func, "906");
 }
 
+/// Back to "Automatisch" after choosing the process-variant-1 method (#2047): the automatic pick
+/// passes it over as on the first sync, also from the saved state.
+#[test]
+fn automatic_after_a_chosen_process_variant_one_method_picks_another() {
+    let mut c = FinTsConnector::new("10130800");
+    c.tan_function_override = "906".into();
+    c.learn_bpd(&reply(format!("{BIW_HITANS}{BIW_3920}").as_bytes()));
+    assert_eq!(c.st.sec_func, "906");
+    let mut next = two_step_connector("", serde_json::to_value(&c.st).unwrap());
+    next.apply_tan_function_choice();
+    assert_eq!(next.st.sec_func, "907");
+}
+
 #[tokio::test]
 async fn dialog_init_9200_on_hktan_tries_the_other_function() {
     const REJECT_9200: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+9200::[HKTAN #5] Gewähltes Zwei-Schritt-Verfahren nicht unterstüzt.'";

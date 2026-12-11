@@ -127,6 +127,9 @@ pub(super) struct TanMethod {
     max_polls: u32,
     first_wait: u32,
     next_wait: u32,
+    /// Process variant 1: takes no HKTAN process 4 (login, orders), only a last resort (#1876).
+    #[serde(default)]
+    single_process: bool,
 }
 
 impl TanMethod {
@@ -146,6 +149,8 @@ impl TanMethod {
             self.first_wait = other.first_wait;
             self.next_wait = other.next_wait;
         }
+        // like `single_process_methods`: one HITANS entry with variant 1 is enough
+        self.single_process |= other.single_process;
     }
 }
 
@@ -386,13 +391,26 @@ impl FinTsConnector {
         let pick = if names.contains_key(&self.tan_function_override) {
             self.tan_function_override.clone()
         } else if self.st.tan_function_chosen && !names.is_empty() {
+            // the automatic pick of `learn_bpd`: process variant 1 only as a last resort
             let codes: Vec<String> = self
                 .st
                 .tan_functions
                 .iter()
                 .map(|(c, _)| c.clone())
                 .collect();
-            choose_tan_function(&codes, &names, &self.st.tan_methods)
+            let usable: Vec<String> = codes
+                .iter()
+                .filter(|c| {
+                    !self
+                        .st
+                        .tan_methods
+                        .get(*c)
+                        .is_some_and(|m| m.single_process)
+                })
+                .cloned()
+                .collect();
+            let pool = if usable.is_empty() { &codes } else { &usable };
+            choose_tan_function(pool, &names, &self.st.tan_methods)
         } else {
             return;
         };
@@ -792,6 +810,7 @@ impl FinTsConnector {
                     |k: usize| -> u32 { t.get(i + k).and_then(|v| v.parse().ok()).unwrap_or(0) };
                 let mut m = TanMethod {
                     dk_method: t[i + 3].to_string(),
+                    single_process: t[i + 1] == "1",
                     ..TanMethod::default()
                 };
                 if s.version() >= 7 {
