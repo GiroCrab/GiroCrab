@@ -179,6 +179,16 @@ enum DepotValueHistory {
         return drawn.map { byDate[$0.date] ?? 0 }
     }
 
+    /// The chart y-value holding on `day` (ISO) from the full series (never thinned), in EUR or %.
+    /// Falls back to EUR when `unit == .percent` cannot be computed (matching the axis).
+    static func yValue(on day: String, in points: [DepotValuePoint], unit: ValueChartUnit) -> Double? {
+        guard let index = points.lastIndex(where: { $0.date <= day }) else { return nil }
+        if unit == .percent, let percents = percentChange(points) {
+            return percents[index]
+        }
+        return Double(points[index].valueCents) / 100
+    }
+
     /// Decimal places that tell neighbouring axis values apart (0 for whole steps, 1 for 2.5 or 0.5 …).
     static func axisDigits(_ ticks: [Double]) -> Int {
         guard ticks.count > 1 else { return 0 }

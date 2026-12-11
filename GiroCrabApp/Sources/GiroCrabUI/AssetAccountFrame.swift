@@ -357,6 +357,10 @@ struct AssetValueChart: View {
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     var excludedNote: String?
     var periodControl: PeriodControl = .none
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`).
+    var selectedDate: String? = nil
+    /// Optional click/tap handler returning the selected ISO day.
+    var onSelect: ((String) -> Void)? = nil
 
     @AppStorage(ValueChartUnit.defaultsKey) private var unit: ValueChartUnit = .amount
     /// The ISO day under the pointer (the line above the chart names it).
@@ -494,7 +498,8 @@ struct AssetValueChart: View {
                 start...(to.flatMap { DateText.parseISODay($0) } ?? Date())
             }
             let shownUnit = DepotValueHistory.percentChange(points) == nil ? ValueChartUnit.amount : unit
-            DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit, hover: $hoveredDay)
+            DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit,
+                            hover: $hoveredDay, selectedDate: selectedDate, onSelect: onSelect)
                 #if os(iOS)
                 .frame(height: scaledHeight * 4)
                 #else
