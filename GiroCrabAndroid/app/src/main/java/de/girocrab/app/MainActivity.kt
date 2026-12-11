@@ -75,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -221,13 +222,20 @@ fun GiroCrabRoot(
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
-    var dialog by remember { mutableStateOf<ManagementDialog?>(null) }
+    // Saveable: a process kill in the background must not lose which dialog was open — the
+    // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
+    // state (steps, query) is kept by the holder below, not by the process.
+    var dialog by rememberSaveable { mutableStateOf<ManagementDialog?>(null) }
+    val dialogStateHolder = rememberSaveableStateHolder()
+    val scaffoldStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
         (state.vaultState == VaultState.Locked && !state.loading) || state.backgroundLocked || lockPreview
-    LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode) }
+    // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
+    // locked window as well — otherwise the recents thumbnail shows real bookings.
+    LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode || locked) }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
     val context = LocalContext.current
@@ -307,7 +315,197 @@ fun GiroCrabRoot(
         return
     }
 
-    if (locked) {
+    // Everything below stays composed while the background lock is active: a short visit to
+    // a password safe must not throw away an in-progress flow (#2886). The lock screen is an
+    // in-app overlay on top; AlertDialog windows cannot sit underneath one, so they are gated
+    // off while locked — the holder keeps their content state and restores it on unlock.
+    Box(Modifier.fillMaxSize()) {
+
+    // A rejected write has to be visible: `state.error` was set all along but never shown, so an
+    // edit the vault did not take looked like it worked (#1430).
+    val snackbarHostState = remember { SnackbarHostState() }
+    // #1430 rule: a rejected write has to be VISIBLE. While locked the snackbar would run
+    // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
+    // then appears right after the unlock.
+    LaunchedEffect(state.error, locked) {
+        if (locked) return@LaunchedEffect
+        val message = state.error ?: return@LaunchedEffect
+        // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
+        // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
+        snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
+        vm.clearError()
+    }
+
+    // While locked the lock overlay must not end up below a window-based dialog: the whole
+    // scaffold leaves the composition and the saved state restores it on unlock.
+    if (!locked) {
+        scaffoldStateHolder.SaveableStateProvider("scaffold") {
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+            ) {
+                MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
+                    NavigationBarItem(
+                        selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
+                        onClick = { tab = t },
+                        icon = { Icon(t.icon, contentDescription = t.label) },
+                        label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+        },
+    ) { inner ->
+        Column(Modifier.padding(inner).fillMaxSize()) {
+            // True while a write and the reload behind it run; indeterminate because there is no
+            // honest share to show — the core does not report progress.
+            if (state.saving) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            }
+            if (state.demoActive) {
+                DemoBanner(
+                    vaultMayHoldRealData = state.vaultMayHoldRealData,
+                    onCreateOwnAccount = { vm.showOwnVault(); tab = MainTab.Accounts },
+                    onBackToOwnVault = vm::showOwnVault,
+                    onTestLockScreen = { lockPreview = true },
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxSize()) {
+                val ownEmpty = state.vaultState == VaultState.Own && state.data.accounts.isEmpty()
+                when {
+                    ownEmpty && tab == MainTab.Bookings -> EmptyVaultCard(
+                        onAddBank = { tab = MainTab.Accounts },
+                        onImport = { tab = MainTab.More },
+                        onRestore = { tab = MainTab.More },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                    else -> when (tab) {
+                        MainTab.Bookings -> BookingStreamScreen(
+                            state = state,
+                            bookings = visible,
+                            onSearch = vm::setSearch,
+                            onFilter = vm::setFilter,
+                            onNewTransfer = { tab = MainTab.Payments },
+                            onOpenBooking = { detail = it },
+                            onToggleChecked = vm::toggleBookingChecked,
+                        )
+                        MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
+                          AccountsWealthToggle(portfolio = false, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
+                          AccountsAndWealthScreen(
+                            modifier = Modifier.weight(1f),
+                            state = state,
+                            badges = AccountsBadges(
+                                unreadBookings = state.data.bookings.count { !it.checked },
+                                documents = state.data.bookings.sumOf { it.documentCount },
+                                unreadByAccount = state.data.bookings.filter { !it.checked }.groupingBy { it.accountId }.eachCount(),
+                                documentsByAccount = state.data.bookings.groupBy { it.accountId }.mapValues { (_, v) -> v.sumOf { it.documentCount } },
+                            ),
+                            onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
+                            onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
+                          )
+                        }
+                        MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
+                        MainTab.Payments -> if (locked) {
+                            // TransferRunDialogs is a sheet window and would sit above the lock;
+                            // transferChallenge is ViewModel state, so the TAN step returns
+                            // after the unlock (field inputs start fresh, as before this change).
+                            Box(Modifier.fillMaxSize())
+                        } else PaymentsScreen(
+                            state = state,
+                            onSubmitTransfer = vm::startTransfer,
+                            onSubmitTransferCode = vm::submitTransferCode,
+                            onConfirmTransferPayee = vm::confirmTransferPayee,
+                            onCancelTransfer = vm::cancelTransfer,
+                            onDismissTransfer = vm::dismissTransfer,
+                        )
+                        MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
+                          AccountsWealthToggle(portfolio = true, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
+                          PortfolioAndAssetsScreen(
+                            state = state,
+                            onUpsertLoan = vm::upsertLoan,
+                            onDeleteLoan = vm::deleteLoan,
+                            onUpsertAsset = vm::upsertAsset,
+                            onDeleteAsset = vm::deleteAsset,
+                          )
+                        }
+                        MainTab.More -> SettingsScreen(
+                            state = state,
+                            onLanguage = { vm.setLanguage(it); onLanguage(it) },
+                            onTogglePrivacy = vm::togglePrivacy,
+                            onUseOwnFintsId = vm::setOwnFintsId,
+                            onFintsProductId = vm::setFintsProductId,
+                            onCommitFintsProductId = vm::commitFintsProductId,
+                            onExportBackup = onExportBackup,
+                            onRestoreBackup = onRestoreBackup,
+                            backupBusy = backupBusy,
+                            onOpenRules = { dialog = ManagementDialog.Rules },
+                            onOpenTags = { dialog = ManagementDialog.Tags },
+                            onOpenCategories = { dialog = ManagementDialog.Categories },
+                            onAddBank = { dialog = ManagementDialog.AddBank },
+                            onDeleteBank = vm::deleteBankConnection,
+                            onSyncBank = vm::requestSync,
+                            onStartSync = vm::startSync,
+                            onSyncCode = vm::submitSyncCode,
+                            onSkipSyncOrder = vm::skipSyncOrder,
+                            onCancelSync = vm::cancelSync,
+                            onDismissSync = {
+                                vm.dismissSyncPrompt()
+                                vm.dismissSyncNotice()
+                            },
+                            onOpenPortfolio = { tab = MainTab.Portfolio },
+                        )
+                    }
+                }
+            }
+        }
+    }
+        }
+    }
+
+    // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
+    // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
+    if (!locked) {
+        detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+    }
+
+        if (!locked) {
+            dialogStateHolder.SaveableStateProvider("dialog") {
+    when (dialog) {
+        ManagementDialog.AddBank -> AddBankDialog(
+            state = state,
+            onDismiss = { dialog = null },
+            // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
+            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
+            // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
+            // und findet die FinTS-URL dieses Instituts (#2660 review).
+            onConnect = { req ->
+                when {
+                    // PSD2 mit Verzeichnis-Eintrag: der Zugang braucht Land und ASPSP, sonst ist
+                    // er anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review).
+                    req.access == BankAccess.Psd2 && req.aspsp.isNotBlank() ->
+                        vm.addEnableBankingConnection(req.aspsp, req.country, req.bank.name, req.userId)
+                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+                }
+            },
+            onTryDemo = { vm.showDemo(); dialog = null },
+        )
+        ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
+        ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
+        ManagementDialog.Categories -> CategoryManagerDialog(
+            state,
+            onAdd = { n, p -> vm.addCategory(n, parentId = p) },
+            onDelete = vm::deleteCategory,
+            onRoles = vm::categoryRoleChoices,
+            onSetRole = vm::setCategoryRole,
+            onDismiss = { dialog = null },
+        )
+        null -> Unit
+    }
+            }
+        }
+        if (locked) {
         BiometricLockScreen(
             previewMode = lockPreview,
             message = unlockMessage,
@@ -401,168 +599,7 @@ fun GiroCrabRoot(
                 },
             )
         }
-        return
-    }
-
-    // A rejected write has to be visible: `state.error` was set all along but never shown, so an
-    // edit the vault did not take looked like it worked (#1430).
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(state.error) {
-        val message = state.error ?: return@LaunchedEffect
-        // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
-        // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
-        snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
-        vm.clearError()
-    }
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-            ) {
-                MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
-                        onClick = { tab = t },
-                        icon = { Icon(t.icon, contentDescription = t.label) },
-                        label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
-        },
-    ) { inner ->
-        Column(Modifier.padding(inner).fillMaxSize()) {
-            // True while a write and the reload behind it run; indeterminate because there is no
-            // honest share to show — the core does not report progress.
-            if (state.saving) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            }
-            if (state.demoActive) {
-                DemoBanner(
-                    vaultMayHoldRealData = state.vaultMayHoldRealData,
-                    onCreateOwnAccount = { vm.showOwnVault(); tab = MainTab.Accounts },
-                    onBackToOwnVault = vm::showOwnVault,
-                    onTestLockScreen = { lockPreview = true },
-                )
-            }
-            Box(Modifier.weight(1f).fillMaxSize()) {
-                val ownEmpty = state.vaultState == VaultState.Own && state.data.accounts.isEmpty()
-                when {
-                    ownEmpty && tab == MainTab.Bookings -> EmptyVaultCard(
-                        onAddBank = { tab = MainTab.Accounts },
-                        onImport = { tab = MainTab.More },
-                        onRestore = { tab = MainTab.More },
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    )
-                    else -> when (tab) {
-                        MainTab.Bookings -> BookingStreamScreen(
-                            state = state,
-                            bookings = visible,
-                            onSearch = vm::setSearch,
-                            onFilter = vm::setFilter,
-                            onNewTransfer = { tab = MainTab.Payments },
-                            onOpenBooking = { detail = it },
-                            onToggleChecked = vm::toggleBookingChecked,
-                        )
-                        MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
-                          AccountsWealthToggle(portfolio = false, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
-                          AccountsAndWealthScreen(
-                            modifier = Modifier.weight(1f),
-                            state = state,
-                            badges = AccountsBadges(
-                                unreadBookings = state.data.bookings.count { !it.checked },
-                                documents = state.data.bookings.sumOf { it.documentCount },
-                                unreadByAccount = state.data.bookings.filter { !it.checked }.groupingBy { it.accountId }.eachCount(),
-                                documentsByAccount = state.data.bookings.groupBy { it.accountId }.mapValues { (_, v) -> v.sumOf { it.documentCount } },
-                            ),
-                            onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
-                            onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
-                          )
-                        }
-                        MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
-                        MainTab.Payments -> PaymentsScreen(
-                            state = state,
-                            onSubmitTransfer = vm::startTransfer,
-                            onSubmitTransferCode = vm::submitTransferCode,
-                            onConfirmTransferPayee = vm::confirmTransferPayee,
-                            onCancelTransfer = vm::cancelTransfer,
-                            onDismissTransfer = vm::dismissTransfer,
-                        )
-                        MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
-                          AccountsWealthToggle(portfolio = true, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
-                          PortfolioAndAssetsScreen(
-                            state = state,
-                            onUpsertLoan = vm::upsertLoan,
-                            onDeleteLoan = vm::deleteLoan,
-                            onUpsertAsset = vm::upsertAsset,
-                            onDeleteAsset = vm::deleteAsset,
-                          )
-                        }
-                        MainTab.More -> SettingsScreen(
-                            state = state,
-                            onLanguage = { vm.setLanguage(it); onLanguage(it) },
-                            onTogglePrivacy = vm::togglePrivacy,
-                            onUseOwnFintsId = vm::setOwnFintsId,
-                            onFintsProductId = vm::setFintsProductId,
-                            onCommitFintsProductId = vm::commitFintsProductId,
-                            onExportBackup = onExportBackup,
-                            onRestoreBackup = onRestoreBackup,
-                            backupBusy = backupBusy,
-                            onOpenRules = { dialog = ManagementDialog.Rules },
-                            onOpenTags = { dialog = ManagementDialog.Tags },
-                            onOpenCategories = { dialog = ManagementDialog.Categories },
-                            onAddBank = { dialog = ManagementDialog.AddBank },
-                            onDeleteBank = vm::deleteBankConnection,
-                            onSyncBank = vm::requestSync,
-                            onStartSync = vm::startSync,
-                            onSyncCode = vm::submitSyncCode,
-                            onSkipSyncOrder = vm::skipSyncOrder,
-                            onCancelSync = vm::cancelSync,
-                            onDismissSync = {
-                                vm.dismissSyncPrompt()
-                                vm.dismissSyncNotice()
-                            },
-                            onOpenPortfolio = { tab = MainTab.Portfolio },
-                        )
-                    }
-                }
-            }
         }
-    }
-
-    detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
-
-    when (dialog) {
-        ManagementDialog.AddBank -> AddBankDialog(
-            state = state,
-            onDismiss = { dialog = null },
-            // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
-            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
-            // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
-            // und findet die FinTS-URL dieses Instituts (#2660 review).
-            onConnect = { req ->
-                when {
-                    // PSD2 mit Verzeichnis-Eintrag: der Zugang braucht Land und ASPSP, sonst ist
-                    // er anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review).
-                    req.access == BankAccess.Psd2 && req.aspsp.isNotBlank() ->
-                        vm.addEnableBankingConnection(req.aspsp, req.country, req.bank.name, req.userId)
-                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
-                }
-            },
-            onTryDemo = { vm.showDemo(); dialog = null },
-        )
-        ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
-        ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
-        ManagementDialog.Categories -> CategoryManagerDialog(
-            state,
-            onAdd = { n, p -> vm.addCategory(n, parentId = p) },
-            onDelete = vm::deleteCategory,
-            onRoles = vm::categoryRoleChoices,
-            onSetRole = vm::setCategoryRole,
-            onDismiss = { dialog = null },
-        )
-        null -> Unit
     }
 }
 

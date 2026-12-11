@@ -435,6 +435,8 @@ fn depot_data(
                         date: p.date,
                         value_cents: p.value_cents,
                         covered: p.covered_depots,
+                        total: p.total_depots,
+                        changed: p.coverage_changed,
                     })
                     .collect()
             })
