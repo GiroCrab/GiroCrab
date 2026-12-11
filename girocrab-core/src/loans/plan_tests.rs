@@ -171,3 +171,111 @@ fn fixed_rate_end_and_repayment_rate_are_checked() {
         assert!(compute_schedule(&i).is_err(), "{rep}");
     }
 }
+
+fn with_extras(mut i: LoanScheduleInput, extras: &[(&str, i64)]) -> LoanScheduleInput {
+    i.extra_payments = extras
+        .iter()
+        .map(|(d, a)| LoanExtraPayment {
+            date: (*d).into(),
+            amount_cents: *a,
+        })
+        .collect();
+    i
+}
+
+#[test]
+fn an_empty_extra_list_changes_nothing() {
+    let i = input("2027-01-01", 100_000_00, Some(36_500), 5_000_00);
+    let p = compute_schedule(&i).unwrap();
+    assert_eq!(p, compute_schedule(&with_extras(i, &[])).unwrap());
+    assert!(p.months.iter().all(|m| m.extra_cents == 0));
+}
+
+#[test]
+fn an_extra_repayment_shortens_the_plan() {
+    let i = input("2027-01-15", 12_000_00, None, 1_000_00);
+    let p = compute_schedule(&with_extras(i, &[("2027-04-15", 2_000_00)])).unwrap();
+    assert_eq!(p.months.len(), 10);
+    let m = &p.months[2];
+    assert_eq!((m.payment_cents, m.extra_cents), (1_000_00, 2_000_00));
+    assert_eq!(m.principal_cents, 3_000_00);
+    assert_eq!(m.balance_cents, 7_000_00);
+    assert_eq!(p.years[0].extra_cents, 2_000_00);
+    assert_eq!(p.payoff_date.as_deref(), Some("2027-11-15"));
+}
+
+#[test]
+fn an_extra_repayment_counts_with_the_next_payment_not_by_the_day() {
+    // 3.65 % on 100,000.00 = 10.00 a day; due 2027-02-01 after 31 days
+    let i = input("2027-01-01", 100_000_00, Some(36_500), 1_000_00);
+    let p = compute_schedule(&with_extras(i, &[("2027-01-10", 10_000_00)])).unwrap();
+    let m = &p.months[0];
+    assert_eq!(m.interest_cents, 310_00);
+    assert_eq!(m.extra_cents, 10_000_00);
+    assert_eq!(m.balance_cents, 100_000_00 + 310_00 - 1_000_00 - 10_000_00);
+    assert_eq!(
+        p.total_interest_cents,
+        p.months.iter().map(|m| m.interest_cents).sum::<i64>()
+    );
+}
+
+#[test]
+fn an_extra_repayment_is_capped_and_later_ones_are_ignored() {
+    let i = input("2027-01-15", 5_000_00, None, 1_000_00);
+    let extras = [("2027-03-01", 9_000_00), ("2027-06-01", 500_00)];
+    let p = compute_schedule(&with_extras(i, &extras)).unwrap();
+    assert_eq!(p.months.len(), 2);
+    assert_eq!(p.months[1].extra_cents, 3_000_00);
+    assert_eq!(p.months[1].balance_cents, 0);
+    assert_eq!(p.payoff_date.as_deref(), Some("2027-03-15"));
+}
+
+#[test]
+fn the_order_and_the_split_of_extra_repayments_do_not_matter() {
+    let i = input("2027-01-15", 12_000_00, Some(20_000), 700_00);
+    let a = with_extras(
+        i.clone(),
+        &[
+            ("2027-06-20", 100_00),
+            ("2027-03-02", 300_00),
+            ("2027-06-20", 50_00),
+        ],
+    );
+    let b = with_extras(i, &[("2027-03-02", 300_00), ("2027-06-20", 150_00)]);
+    assert_eq!(compute_schedule(&a).unwrap(), compute_schedule(&b).unwrap());
+}
+
+#[test]
+fn invalid_extra_repayments_are_rejected() {
+    let i = input("2028-01-01", 10_000_00, None, 100_00);
+    for (date, amount) in [
+        ("2027-02-29", 1_00),
+        ("2028-02-30", 1_00),
+        ("2028-03-01T00:00", 1_00),
+        ("2028-01-01", 1_00),
+        ("2028-03-01", 0),
+        ("2028-03-01", -1_00),
+    ] {
+        let r = compute_schedule(&with_extras(i.clone(), &[(date, amount)]));
+        assert!(
+            matches!(r, Err(CoreError::InvalidInput { .. })),
+            "{date} {amount}"
+        );
+    }
+    assert!(compute_schedule(&with_extras(i, &[("2028-02-29", 1_00)])).is_ok());
+}
+
+#[test]
+fn an_extra_repayment_lowers_the_balance_at_the_end_of_the_fixed_rate() {
+    let mut i = input("2027-01-01", 100_000_00, Some(36_500), 1_000_00);
+    i.fixed_until = Some("2027-06-15".into());
+    let without = compute_schedule(&i).unwrap();
+    let with = compute_schedule(&with_extras(i, &[("2027-03-10", 5_000_00)])).unwrap();
+    let (a, b) = (
+        without.balance_at_fixed_end_cents.unwrap(),
+        with.balance_at_fixed_end_cents.unwrap(),
+    );
+    let interest = |p: &LoanSchedule| p.months[..5].iter().map(|m| m.interest_cents).sum::<i64>();
+    assert!(interest(&without) > interest(&with));
+    assert_eq!(a - b, 5_000_00 + interest(&without) - interest(&with));
+}
