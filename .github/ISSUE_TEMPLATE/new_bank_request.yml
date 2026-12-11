@@ -1,0 +1,42 @@
+name: New bank / broker request
+description: Ask for (or offer to build) support for a new bank or broker
+title: "[Bank] <bank name>"
+labels: ["triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ Do **not** paste real IBANs, account numbers, credentials or statements. Use invented data.
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / broker
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Available interface
+      options:
+        - FinTS (HBCI) — bank offers online banking access
+        - PSD2 via Enable Banking
+        - Official public REST API
+        - CSV/MT940 export only
+        - Unknown / need help finding out
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Link to the public documentation
+  - type: input
+    id: client
+    attributes:
+      label: Which client do you use?
+      description: "e.g. macOS 0.9.2 — helps us test on the affected platform"
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I want to implement it myself (see `CONTRIBUTING.md` and `connectors/template.rs`)
