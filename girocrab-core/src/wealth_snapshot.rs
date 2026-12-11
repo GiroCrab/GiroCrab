@@ -1375,12 +1375,12 @@ mod tests {
             .map(|a| a.id)
             .collect();
 
-        let cash_hist = v.balance_history(cash_ids.clone(), 200).unwrap();
-        let depot_hist = v.depot_value_history(depot_ids.clone(), 200).unwrap();
+        let cash_hist = v.balance_history(cash_ids.clone(), 1600).unwrap();
+        let depot_hist = v.depot_value_history(depot_ids.clone(), 1600).unwrap();
 
-        // Check multiple dates including before Einzeltitel-Depot starts (>120d ago)
-        // and before Welt-Depot sold its EM ETF (>60d ago).
-        for ago in [180, 90, 65, 30, 1] {
+        // Check multiple dates including before the Einzeltitel-Depot's first buy (about 1470
+        // days ago, the Welt-Depot's about 1680) and before Welt-Depot sold its EM ETF (>60d ago).
+        for ago in [1550, 180, 90, 65, 30, 1] {
             let target = day_ago(ago);
             let snap = v.wealth_snapshot_on(target.clone(), vec![]).unwrap();
 
@@ -1427,9 +1427,9 @@ mod tests {
                 "itemized demo depots must match their totals at -{ago}d"
             );
 
-            if ago == 180 {
-                // Einzeltitel-Depot started 120 days ago -> must be flagged missing!
-                assert_eq!(snap_depot_covered, 2);
+            if ago == 1550 {
+                // only the Welt-Depot holds anything yet -> the others must be flagged missing!
+                assert_eq!(snap_depot_covered, 1);
                 assert!(
                     snap.missing_account_ids
                         .iter()
