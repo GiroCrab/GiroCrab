@@ -1506,8 +1506,8 @@ fn english(de: &str) -> Option<&'static str> {
             "Online banking portal (direct login, photoTAN/pushTAN)"
         }
         "Passwort / PIN" => "Password / PIN",
-        "Volkswagen Bank: Konten, Salden und Umsätze; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich." => {
-            "Volkswagen Bank: accounts, balances and transactions; sign-in is approved with pushTAN in the Volkswagen Bank app. photoTAN is not supported yet. Internal portal API; subject to change."
+        "Volkswagen Bank: Konten, Salden, Umsätze und PDF-Kontoauszüge; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich." => {
+            "Volkswagen Bank: accounts, balances, transactions and PDF statements; sign-in is approved with pushTAN in the Volkswagen Bank app. photoTAN is not supported yet. Internal portal API; subject to change."
         }
         "Volkswagen Bank: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Volkswagen Bank: incomplete or invalid portal response. No data was imported."
@@ -1534,6 +1534,24 @@ fn english(de: &str) -> Option<&'static str> {
             "Please approve the request with pushTAN in the Volkswagen Bank app."
         }
         "Bitte die photoTAN eingeben." => "Please enter the photoTAN.",
+        "Volkswagen Bank: Nicht alle Kontoauszüge konnten geladen werden (fehlgeschlagen: {0}). Bitte später erneut abrufen." => {
+            "Volkswagen Bank: not all statements could be downloaded (failed: {0}). Please try again later."
+        }
+        "Volkswagen Bank: {0} Einträge der Kontoauszugsliste waren unlesbar und wurden übersprungen." => {
+            "Volkswagen Bank: {0} entries of the statement list were unreadable and were skipped."
+        }
+        "Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen." => {
+            "Volkswagen Bank: the archive holds documents, but none could be matched to the chosen account."
+        }
+        "Volkswagen Bank: Das gewählte Konto fehlt in der Kontoliste der Bank." => {
+            "Volkswagen Bank: the chosen account is missing from the bank's account list."
+        }
+        "Volkswagen Bank: Das Online-Archiv der Bank hat für den angefragten Zeitraum keine Kontoauszüge gemeldet." => {
+            "Volkswagen Bank: the bank's online archive reported no statements for the requested period."
+        }
+        "Volkswagen Bank: Keine neuen Kontoauszüge; bereits früher geladen: {0}." => {
+            "Volkswagen Bank: no new statements; already downloaded earlier: {0}."
+        }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
@@ -2079,6 +2097,46 @@ fn english(de: &str) -> Option<&'static str> {
         "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt" => {
             "Data import: {0} new transactions, {1} accounts created, {2} merged"
         }
+        "Eine Buchung weicht von den importierten Daten ab: {0}" => {
+            "One booking differs from the imported data: {0}"
+        }
+        "{0} Buchungen weichen von den importierten Daten ab: {1}" => {
+            "{0} bookings differ from the imported data: {1}"
+        }
+        "(und {0} weitere)" => "(and {0} more)",
+        "ohne Datum" => "no date",
+        "Ohne Namen" => "Unnamed",
+        "Ohne Datum oder Betrag, nicht übernommen" => "No date or amount, not imported",
+        "Teile ergeben nicht den Betrag, einzeln übernommen" => {
+            "Parts don't add up to the amount, imported separately"
+        }
+        "Ein Teil in anderer Währung, einzeln übernommen" => {
+            "A part in another currency, imported separately"
+        }
+        "Splitbuchung nicht gebucht, Teile einzeln übernommen" => {
+            "Split booking not posted, parts imported separately"
+        }
+        "Splitbuchung schon übernommen, Teile nicht zusätzlich importiert" => {
+            "Split booking already imported, parts not imported in addition"
+        }
+        "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln" => {
+            "Earlier part bookings ambiguous, kept separate"
+        }
+        "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln" => {
+            "An earlier part booking was deleted or split, parts kept separate"
+        }
+        "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln" => {
+            "An earlier part booking has a receipt or loan, parts kept separate"
+        }
+        "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln" => {
+            "The bank's booking was deleted or split, parts kept separate"
+        }
+        "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln" => {
+            "An earlier part booking belongs to another booking, parts kept separate"
+        }
+        "Frühere Teilbuchungen nur zum Teil da, bitte prüfen" => {
+            "Earlier part bookings only partly there, please check"
+        }
         "Import abgebrochen – es wurde nichts übernommen." => {
             "Import cancelled – nothing was imported."
         }
@@ -2187,6 +2245,17 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Der Kurs muss größer als 0 sein." => "The price must be greater than 0.",
         "Kurs-API antwortet mit HTTP {0}" => "The price API answered with HTTP {0}",
+        "Fehlende Kurse lassen sich nur für Depots in Euro nachladen." => {
+            "Missing prices can only be reloaded for depots in euros."
+        }
+        "Nicht jede Position des Depots hat ein Kürzel mit Tageskurs; fehlende Kurse lassen sich nicht nachladen." => {
+            "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
+        }
+        "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
+            "Crypto history: prices for {0} days reloaded"
+        }
+        "Depot" => "Depot",
         "Unerwartete Antwort der Kurs-API: {0}" => "Unexpected answer from the price API: {0}",
         "Vor dem neuen Kaufdatum liegen noch Bestands- oder Wertänderungen. Bitte diese zuerst entfernen." => {
             "There are still quantity or value changes before the new purchase date. Please remove them first."

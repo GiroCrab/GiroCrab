@@ -915,6 +915,16 @@ extension AppModel {
         !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) && isUnlocked
     }
 
+    /// Puts holdings (positions of a depot, Sachwerte) on the clipboard under the rule of an export
+    /// (`exportAllowed`): what privacy mode hides on screen must not leave the app as text either.
+    /// False when nothing was copied.
+    @discardableResult
+    func copyHoldings(_ text: @autoclosure () -> String, to write: (String) -> Void = copyToPasteboard) -> Bool {
+        guard exportAllowed else { return false }
+        write(text())
+        return true
+    }
+
     /// Opens the compact export dialog (PDF / CSV / XML).
     /// - Parameter selection: use the current multi-/single selection (context menu).
     func openBookingExport(selection: Bool = false) {
@@ -1602,6 +1612,20 @@ extension AppModel {
         }
         if let split = headerTotalSplit, let hb = headerBalanceUnsplit { return (hb.label, split.cents) }
         return headerBalanceUnsplit
+    }
+
+    /// „Alle Konten“ (#2560): „Verfügbar“ counts only everyday accounts, the sidebar row every account in the total
+    /// (Festgeld, Bausparen, Depots, loans too). The header shows that second figure below „Verfügbar“ whenever it
+    /// differs, so both numbers can be told apart. Base currency only, like the header total (#569).
+    var headerOverallTotal: Int64? {
+        switch shownSelection {
+        case .allAccounts, .none: break
+        default: return nil
+        }
+        guard !isOrderSelection, let hb = headerBalance else { return nil }
+        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
+        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        return split.cents
     }
 
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {

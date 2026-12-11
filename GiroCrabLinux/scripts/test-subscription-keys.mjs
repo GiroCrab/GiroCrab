@@ -21,7 +21,7 @@ function fn(name) {
     return source.slice(at, end);
 }
 
-const names = ["details", "encodeDetails", "decode", "encode", "copy", "remember", "baseKeyOf", "amountOf", "renamedSiblings",
+const names = ["displayName", "details", "encodeDetails", "decode", "encode", "copy", "remember", "baseKeyOf", "amountOf", "renamedSiblings",
                "reconcile", "currentKey", "setMarked", "setDetails"];
 function model(recurring) {
     const s = {
@@ -220,4 +220,65 @@ test("a save keeps the fields the Mac writes (identity, own name)", () => {
     assert.equal(e.baseKey, "abo");
     assert.equal(e.accountId, 4);
     assert.deepEqual([...e.siblingKeys], ["abo#999"]);
+});
+
+test("a detected series can be renamed; an empty name is the detected one (#2026)", () => {
+    const a = series("netflix", -1299);
+    const s = model([a]);
+    mark(s, a);
+    s.item = { series: a };
+    run(s, "setDetails(item, Object.assign(details(data.entries[item.series.series_key]), { name: '  Streaming  ' }))");
+    assert.equal(run(s, "displayName(data.entries['netflix#1299'], 'NETFLIX.COM')"), "Streaming");
+    // the name survives a price change
+    const risen = series("netflix", -1499);
+    setRecurring(s, [risen]);
+    reconcile(s);
+    assert.equal(entry(s, risen).name, "  Streaming  ");
+    s.item = { series: risen };
+    run(s, "setDetails(item, Object.assign(details(data.entries[item.series.series_key]), { name: null }))");
+    assert.equal(run(s, "displayName(data.entries['netflix#1499'], 'NETFLIX.COM')"), "NETFLIX.COM");
+    assert.equal(run(s, "displayName(details({ name: '   ' }), 'NETFLIX.COM')"), "NETFLIX.COM");
+});
+
+// SubscriptionsView.qml › shown: the search finds a renamed series by its own and its detected name (#2026).
+const view = readFileSync(new URL("../qml/SubscriptionsView.qml", import.meta.url), "utf8");
+function shown(items, search) {
+    const at = view.indexOf("readonly property var shown: {");
+    assert.ok(at >= 0);
+    const start = view.indexOf("{", at);
+    let depth = 1, end = start + 1;
+    for (; depth && end < view.length; end++) {
+        if (view[end] === "{") depth++;
+        if (view[end] === "}") depth--;
+    }
+    const ctx = { search, statusFilter: "all", kindFilter: "all", rhythmFilter: "", prefs: { hideEnded: false },
+                  Subscriptions: { items, statusMatches: () => true, kindMatches: () => true } };
+    vm.createContext(ctx);
+    return vm.runInContext(`(() => {${view.slice(start + 1, end - 1)}})()`, ctx);
+}
+test("a renamed subscription is found by its own and by its detected name", () => {
+    const renamed = { name: "Familien-Streaming", details: { note: "" }, series: { name: "Netflix" } };
+    const manual = { name: "Fitnessstudio", details: { note: "Vertrag bis 2027" }, series: null };
+    const items = [renamed, manual];
+    assert.deepEqual(shown(items, "familien"), [renamed]);
+    assert.deepEqual(shown(items, " NETFLIX "), [renamed]);
+    assert.deepEqual(shown(items, "2027"), [manual]);
+    assert.deepEqual(shown(items, "zeitung"), []);
+    assert.equal(shown(items, "").length, 2);
+});
+
+// „Problem melden“ (#301): the own name and the detected name as placeholder are personal.
+test("the name field of a detected series is marked sensitive", () => {
+    const inspector = readFileSync(new URL("../qml/SubscriptionInspector.qml", import.meta.url), "utf8");
+    const at = inspector.indexOf("placeholderText: detail.item && detail.item.series ? detail.item.series.name");
+    assert.ok(at >= 0);
+    const start = inspector.lastIndexOf("TextField {", at);
+    let depth = 0, end = start;
+    for (; end < inspector.length; end++) {
+        if (inspector[end] === "{") depth++;
+        if (inspector[end] === "}" && --depth === 0) break;
+    }
+    const field = inspector.slice(start, end + 1);
+    assert.match(field, /text: detail\.draft\.name/);
+    assert.match(field, /Sensitive \{\s*\}/);
 });

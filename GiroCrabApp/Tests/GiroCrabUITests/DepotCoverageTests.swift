@@ -39,9 +39,23 @@ final class DepotCoverageTests: XCTestCase {
         XCTAssertEqual(DepotCoverageText.gapCount(1), String(localized: "1 Lücke"))
     }
 
-    func testSingularGap() {
+    func testCalculatedSourceHasItsOwnTitleAndSingularGap() {
+        XCTAssertEqual(DepotCoverageText.sourceTitle("prices"), String(localized: "Berechnet"))
         let gap = DepotGapInfo(CoverageGap(from: "2026-09-01", to: "2026-09-01", missingDays: 1), crypto: true)
         XCTAssertTrue(DepotCoverageText.gap(gap).hasSuffix(String(localized: "1 Tag fehlt")))
+    }
+
+    func testCalculatedSourceExplainsTheCalculationNotOverlaps() {
+        let s = SourceCoverage(source: "prices", firstDate: "2026-09-01", lastDate: "2026-09-13", days: 13,
+                               assumedDays: 2, overlapDays: 4, spans: [], gaps: [])
+        let detail = DepotCoverageText.sourceDetail(s)
+        XCTAssertEqual(detail, String(localized: "\(13) Tage · Tageskurs × heutige Menge"))
+        XCTAssertFalse(detail.contains(String(localized: "\(4) auch im Abruf")))
+        XCTAssertFalse(detail.contains(String(localized: "\(2) mit dem Abruftag als Datum angenommen")))
+        // the same counts on a fetched source do name them
+        var fetched = s
+        fetched.source = "fetch"
+        XCTAssertTrue(DepotCoverageText.sourceDetail(fetched).contains(String(localized: "\(4) auch im Import")))
     }
 
     func testAxisStartsAtAPositionThatBeginsBeforeTheFirstTotal() throws {
