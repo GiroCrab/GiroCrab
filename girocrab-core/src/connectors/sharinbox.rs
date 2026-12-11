@@ -406,11 +406,7 @@ impl Vault {
             let id = document_id(&doc).map_err(|f| document_error(index, f))?;
             date(&doc, "sentDate").map_err(|_| document_error(index, "sentDate"))?;
             if seen.insert(id.clone())
-                && !db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url=?1)",
-                    [document_source(connection_id, &id)],
-                    |r| r.get::<_, bool>(0),
-                )?
+                && !crate::documents::source_known(&db, &document_source(connection_id, &id))?
             {
                 pending.push(doc.to_string());
             }

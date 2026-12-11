@@ -582,7 +582,7 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(tiles[2].detail, DepotFormat.percent(100.0 / 9_900.0 * 100, signed: true))
     }
 
-    func testPositionsWithoutAMarketPriceHideItAndMergeKeepsItOnlyWhenAllDo() {
+    func testPositionsWithoutAMarketPriceHideItAndMergeHidesWhatOneLineLacks() {
         let house = asset(holding("Haus", qty: 1, price: 495_000_00))
         let gold = asset(holding("Gold", qty: 2, price: 3_500_00))
         let positions = DepotPosition.make([house, gold], hidesPrice: { $0.holding.name == "Haus" })
@@ -590,8 +590,58 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(DepotPosition.make([house, gold]).map(\.hidesPrice), [false, false])
         let a = DepotPosition.make([house, house], hidesPrice: { _ in true })
         XCTAssertTrue(DepotPosition.merged(a).allSatisfy(\.hidesPrice))
-        let mixed = DepotPosition.make([house, house], hidesPrice: { _ in false })
-        XCTAssertFalse(DepotPosition.merged(mixed).contains(where: \.hidesPrice))
+        let none = DepotPosition.make([house, house], hidesPrice: { _ in false })
+        XCTAssertFalse(DepotPosition.merged(none).contains(where: \.hidesPrice))
+        // one line without a quantity: the merged row shows neither a partial sum nor a 0
+        var mixed = DepotPosition.make([gold, gold])
+        mixed[1].hidesQuantity = true
+        let row = DepotPosition.merged(mixed)[0]
+        XCTAssertTrue(row.hidesQuantity)
+        XCTAssertFalse(row.hidesPrice)
+        XCTAssertEqual(row.holding.valueCents, 2 * gold.holding.valueCents)
+    }
+
+    func testWealthIncomeCountsOnlyTheSelectedOwnersDepots() {
+        // depot 1 is Alice's, depot 2 Bob's
+        let all = [tx(1, .dividend, value: 5_000, account: 1), tx(2, .fee, value: -100, account: 1),
+                   tx(3, .dividend, value: 7_000, account: 2), tx(4, .tax, value: -900, account: 2)]
+        let alice = WealthIncome.make(all, accountIds: [1], since: "2026-01-01")
+        XCTAssertEqual(alice, WealthIncome(dividendsCents: 5_000, feesCents: 100, taxesCents: 0), "Bob's dividends are not Alice's")
+        let bob = WealthIncome.make(all, accountIds: [2], since: "2026-01-01", to: "2026-12-31")
+        XCTAssertEqual(bob, WealthIncome(dividendsCents: 7_000, feesCents: 0, taxesCents: 900))
+        XCTAssertEqual(WealthIncome.make(all, since: "2026-01-01").dividendsCents, 12_000)
+        XCTAssertTrue(WealthIncome.make(all, accountIds: [], since: "2026-01-01").isEmpty)
+        XCTAssertTrue(WealthIncome.make(all, accountIds: [1], since: "2026-01-01", to: "2026-02-01").isEmpty, "outside the twelve months")
+    }
+
+    func testLiveIncomeEndsTodayAndLeavesOutADividendDatedTomorrow() {
+        let live = WealthIncome.period(stichtag: nil, today: "2026-03-01")
+        XCTAssertEqual(live.since, "2025-03-01")
+        XCTAssertEqual(live.to, "2026-03-01", "the last twelve months end today")
+        let past = WealthIncome.period(stichtag: "2025-06-15", today: "2026-03-01")
+        XCTAssertEqual(past.since, "2024-06-15")
+        XCTAssertEqual(past.to, "2025-06-15")
+        let all = [tx(1, .dividend, value: 5_000, date: "2026-03-01"), tx(2, .dividend, value: 7_000, date: "2026-03-02")]
+        XCTAssertEqual(WealthIncome.make(all, since: live.since, to: live.to).dividendsCents, 5_000,
+                       "tomorrow's dividend is no income of the last twelve months")
+    }
+
+    func testClipboardLineLeavesOutWhatTheRowHides() {
+        let h = holding("Gold", qty: 2, price: 3_500_00)
+        let qty = 2.0.formatted(.number.precision(.fractionLength(0...4)))
+        XCTAssertEqual(HoldingFigures.clipboardLine(h),
+                       ["Gold", "ISIN-Gold", "\(qty) × \(Money.format(3_500_00))", Money.format(7_000_00)].joined(separator: " · "))
+        XCTAssertEqual(HoldingFigures.clipboardLine(h, hidesQuantity: true),
+                       ["Gold", "ISIN-Gold", Money.format(3_500_00), Money.format(7_000_00)].joined(separator: " · "))
+        XCTAssertEqual(HoldingFigures.clipboardLine(h, hidesPrice: true),
+                       ["Gold", "ISIN-Gold", qty, Money.format(7_000_00)].joined(separator: " · "))
+        // a value-only observation of a past day: quantity 0 and price 0 are placeholders
+        let unknown = Holding(isin: "ISIN-Gold", wkn: "", name: "Gold", quantity: 0, currentPriceCents: 0, purchasePriceCents: 0, valueCents: 7_000_00)
+        var position = DepotPosition.make([asset(unknown)])[0]
+        position.hidesQuantity = true
+        position.hidesPrice = true
+        XCTAssertEqual(position.clipboardLine, ["Gold", "ISIN-Gold", Money.format(7_000_00)].joined(separator: " · "))
+        XCTAssertEqual(HoldingFigures.clipboardLine(h, hidesValue: true), ["Gold", "ISIN-Gold", qty].joined(separator: " · "))
     }
 
     // MARK: treemap, slice filter

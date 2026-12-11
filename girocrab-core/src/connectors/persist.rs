@@ -119,6 +119,22 @@ fn legacy_candidates(
     Ok(rows)
 }
 
+/// `source_url != ''` repeats the condition of the partial index
+/// `booking_documents_source`, so the row is found through that index and not
+/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`).
+pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
+                      WHERE source_url = ?2 AND source_url != '' AND booking_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM settings
+                              WHERE key = 'doc.unlinked.' || booking_documents.id)
+                        AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                        AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
+                              AND deleted_ms IS NULL AND archived_unix IS NULL)";
+
+/// Same index term as `LINK_RECEIPT_BOOKING_SQL`.
+pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
+                              WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
+                              RETURNING id";
+
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
 const CAMT_ID_PREFIX: &str = "camt:";
 
@@ -134,6 +150,11 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// row of a merged pair deleted, its booking lives on under its camt id, and a
 /// new identical camt booking must not take that row (it would stay hidden).
 /// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
+/// `deleted_since` (the repair of that step, #2404) lists rows deleted at or
+/// after that time too.
+/// A stored row with another end-to-end id than the fetched booking is another
+/// booking (#2404): a camt document gives content ids to bookings whose bank
+/// reference it already used, and MT940 rows carry no end-to-end id.
 /// Users cannot delete bank bookings, and the other deleted MT940 rows
 /// (pending, pre-booked or no-movement entries an older version stored) have
 /// no matching camt booking, so excluding them suppresses nothing that a fetch
@@ -154,6 +175,7 @@ fn switched_source_candidates(
     t: &RemoteTransaction,
     fetched: &HashSet<(i64, &str)>,
     mt940_fetch: bool,
+    deleted_since: Option<i64>,
 ) -> CoreResult<Vec<(i64, String)>> {
     // The stored row comes from the other source: MT940 when the fetched booking is camt.
     let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
@@ -167,7 +189,9 @@ fn switched_source_candidates(
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
-    // `(account_id, external_id)` key, which also holds every `camt:` row.
+    // `(account_id, external_id)` key, which also holds every `camt:` row. In
+    // the ORDER BY too: sorting along that key reads every row of the account
+    // (1.5 s instead of 18 ms for 200 camt bookings among 30k, #2404).
     // only a stored camt row names the purpose code (#2278)
     let code = if stored_is_mt940 {
         "''"
@@ -176,11 +200,12 @@ fn switched_source_candidates(
     };
     let mut candidates = tx.prepare_cached(&format!(
         "SELECT id, external_id, counterparty, purpose, counterparty_iban,
-                COALESCE(text_ms, 0), {code} FROM transactions
-          WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
+                COALESCE(text_ms, 0), end_to_end_id, {code} FROM transactions
+          WHERE account_id = ?1 AND +external_id GLOB ?2
+            AND (deleted_ms IS NULL OR deleted_ms >= ?7)
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
-          ORDER BY external_id"
+          ORDER BY +external_id"
     ))?;
     let rows = candidates.query_map(
         params![
@@ -189,7 +214,8 @@ fn switched_source_candidates(
             t.booking_date,
             t.value_date,
             t.amount_cents,
-            t.currency
+            t.currency,
+            deleted_since.unwrap_or(i64::MAX)
         ],
         |r| {
             Ok((
@@ -199,17 +225,27 @@ fn switched_source_candidates(
                 r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 r.get::<_, i64>(5)?,
-                r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             ))
         },
     )?;
     let purpose = switch_purpose(&t.purpose);
     let mut found = Vec::new();
     for row in rows {
-        let (id, external_id, counterparty, stored_purpose, stored_iban, text_ms, stored_code) =
-            row?;
+        let (
+            id,
+            external_id,
+            counterparty,
+            stored_purpose,
+            stored_iban,
+            text_ms,
+            end_to_end,
+            stored_code,
+        ) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
             || iban_conflict(&stored_iban, &t.counterparty_iban)
+            || ref_conflict(&end_to_end, &t.end_to_end_id)
         {
             continue;
         }
@@ -292,6 +328,12 @@ fn without_purpose_code<'a>(purpose: &'a str, code: &str) -> &'a str {
 /// either side is no conflict.
 fn iban_conflict(stored: &str, fetched: &str) -> bool {
     let (a, b) = (squash(stored), squash(fetched));
+    !a.is_empty() && !b.is_empty() && a != b
+}
+
+/// Both sides name an end-to-end id and they differ (#2404): different payments.
+fn ref_conflict(stored: &str, fetched: &str) -> bool {
+    let (a, b) = (stored.trim(), fetched.trim());
     !a.is_empty() && !b.is_empty() && a != b
 }
 
@@ -392,6 +434,7 @@ fn plan_switched_rows<'a>(
             t,
             fetched,
             mt940_fetch,
+            None,
         )?);
         if rows.is_empty() || !planned.insert((acc_id, t.external_id.as_str())) {
             continue;
@@ -429,6 +472,7 @@ mod switch_planning_tests {
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                text_ms INTEGER NOT NULL DEFAULT 0,
+               end_to_end_id TEXT NOT NULL DEFAULT '',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -551,7 +595,7 @@ fn adopt_switched_source_id(
     fetched: &HashSet<&str>,
 ) -> CoreResult<bool> {
     let fetched: HashSet<(i64, &str)> = fetched.iter().map(|id| (account_id, *id)).collect();
-    let rows = switched_source_candidates(tx, account_id, t, &fetched, false)?;
+    let rows = switched_source_candidates(tx, account_id, t, &fetched, false, None)?;
     take_switched_row(tx, rows.first(), &t.external_id)
 }
 
@@ -674,6 +718,7 @@ mod joint_planning_tests {
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                text_ms INTEGER NOT NULL DEFAULT 0,
+               end_to_end_id TEXT NOT NULL DEFAULT '',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -887,6 +932,7 @@ mod source_switch_tests {
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                 deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
                 text_ms INTEGER NOT NULL DEFAULT 0,
+                end_to_end_id TEXT NOT NULL DEFAULT '',
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -1060,7 +1106,9 @@ fn adopt_legacy_content_id(
 mod legacy_adoption_tests;
 
 mod switch_repair;
-pub(crate) use switch_repair::{merge_coded_duplicates, merge_switched_duplicates};
+pub(crate) use switch_repair::{
+    merge_coded_duplicates, merge_switched_duplicates, restore_separate_bookings,
+};
 mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
@@ -2253,13 +2301,7 @@ pub(crate) fn store_fetch(
                 && let Some(booking_id) = booking_id
             {
                 tx.execute(
-                    "UPDATE booking_documents SET booking_id = ?1
-                      WHERE source_url = ?2 AND booking_id IS NULL
-                        AND NOT EXISTS (SELECT 1 FROM settings
-                              WHERE key = 'doc.unlinked.' || booking_documents.id)
-                        AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
-                        AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
-                              AND deleted_ms IS NULL AND archived_unix IS NULL)",
+                    LINK_RECEIPT_BOOKING_SQL,
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
@@ -2298,9 +2340,7 @@ pub(crate) fn store_fetch(
                 (Ok(None), Some(acc_id)) if !d.source_url.is_empty() => {
                     let assigned: Option<i64> = tx
                         .query_row(
-                            "UPDATE booking_documents SET account_id = ?1
-                              WHERE source_url = ?2 AND account_id IS NULL AND booking_id IS NULL
-                              RETURNING id",
+                            ASSIGN_DOCUMENT_ACCOUNT_SQL,
                             params![acc_id, d.source_url],
                             |row| row.get(0),
                         )
