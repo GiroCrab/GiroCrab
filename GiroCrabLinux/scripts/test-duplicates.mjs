@@ -55,3 +55,34 @@ test("each pair has its own key for the chosen entry", () => {
     assert.notEqual(ctx.key({ bank: { booking_id: 4 }, imported: { booking_id: 9 } }),
                     ctx.key({ bank: { booking_id: 9 }, imported: { booking_id: 4 } }));
 });
+
+// „Problem melden“ (#301): what each text of the sheet is marked as. A mark removed from a field fails here.
+function textBlock(file, expr) {
+    const text = readFileSync(new URL(`../qml/${file}`, import.meta.url), "utf8");
+    const at = text.indexOf(`text: ${expr}`);
+    assert.ok(at >= 0, `${file}: text: ${expr}`);
+    const start = text.lastIndexOf("Text {", at);
+    let depth = 0, end = start;
+    for (; end < text.length; end++) {
+        if (text[end] === "{") depth++;
+        if (text[end] === "}" && --depth === 0) break;
+    }
+    return text.slice(start, end + 1);
+}
+test("personal texts, amounts and labels carry their bug report marks", () => {
+    const personal = [
+        ["DuplicatesSheet.qml", "row.modelData.account_name"],
+        ["DuplicateChoice.qml", 'choice.side.counterparty === ""'],
+        ["DuplicateChoice.qml", "choice.side.purpose"],
+        ["DuplicateChoice.qml", "choice.side.note"],
+    ];
+    for (const [file, expr] of personal) assert.match(textBlock(file, expr), /Sensitive \{\s*\}/, expr);
+    assert.match(textBlock("DuplicatesSheet.qml", "Fmt.money(row.modelData.amount_cents"), /Sensitive \{ amounts: true \}/);
+    for (const expr of ['choice.side.category_name === ""', 'choice.side.tags.join(", ")'])
+        assert.match(textBlock("DuplicateChoice.qml", expr), /Sensitive \{ labels: true \}/, expr);
+});
+test("the dimmed entry is drawn as one layer, so no text shows through the marks", () => {
+    const choice = readFileSync(new URL("../qml/DuplicateChoice.qml", import.meta.url), "utf8");
+    assert.match(choice, /opacity: kept \? 1 : 0\.7/);
+    assert.match(choice, /layer\.enabled: !kept/);
+});

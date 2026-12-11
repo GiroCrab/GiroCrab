@@ -1165,6 +1165,17 @@
         }
       }
     },
+    "%lld Jahre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld years"
+          }
+        }
+      }
+    },
     "%lld Kategorien: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1415,6 +1426,88 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld days missing"
+          }
+        }
+      }
+    },
+    "%lld Tage noch offen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tag noch offen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tage noch offen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day still open"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days still open"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld Tage · Tageskurs × heutige Menge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tag · Tageskurs × heutige Menge"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tage · Tageskurs × heutige Menge"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day · daily price × today's quantity"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days · daily price × today's quantity"
+                }
+              }
+            }
           }
         }
       }
@@ -3116,6 +3209,28 @@
         }
       }
     },
+    "1J" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1Y"
+          }
+        }
+      }
+    },
+    "1M" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1M"
+          }
+        }
+      }
+    },
     "2 Jahre" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3156,6 +3271,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "30 days"
+          }
+        }
+      }
+    },
+    "3J" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3Y"
+          }
+        }
+      }
+    },
+    "3M" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3M"
           }
         }
       }
@@ -3737,6 +3874,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch time"
+          }
+        }
+      }
+    },
+    "Abschnitt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Segment"
           }
         }
       }
@@ -8246,6 +8394,17 @@
         }
       }
     },
+    "Beginn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start"
+          }
+        }
+      }
+    },
     "Bei Kontoauswahl" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8795,6 +8954,17 @@
         }
       }
     },
+    "Berechnet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculated"
+          }
+        }
+      }
+    },
     "Bereiche hierher ziehen oder mit ⊖ ausblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9285,6 +9455,17 @@
         }
       }
     },
+    "Betrag oder Veränderung seit Beginn des Zeitraums in Prozent (keine Rendite: Käufe, Verkäufe und Übertragungen verändern den Wert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amount or change since the start of the period in percent (not a return: purchases, sales and transfers change the value)"
+          }
+        }
+      }
+    },
     "Betrag ohne Vorzeichen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9450,13 +9631,13 @@
         }
       }
     },
-    "Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche steht nur zur Verfügung, wenn die ersten drei Felder geteilt sind." : {
+    "Beträge, Daten, Kategorien und Salden werden immer geteilt. Ohne IBANs und Kontonummern werden auch lange Ziffernfolgen in Texten unkenntlich gemacht. Die Suche steht nur zur Verfügung, wenn alle vier Felder geteilt sind." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Amounts, dates, categories and balances are always shared. Without IBANs and account numbers, long digit sequences in texts are masked as well. Search is only available when the first three fields are shared."
+            "value" : "Amounts, dates, categories and balances are always shared. Without IBANs and account numbers, long digit sequences in texts are masked as well. Search is only available when all four fields are shared."
           }
         }
       }
@@ -13571,6 +13752,17 @@
         }
       }
     },
+    "Die Summe aller Konten steht darunter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The total of all accounts is shown below."
+          }
+        }
+      }
+    },
     "Die Systemsprache wurde geändert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17270,6 +17462,17 @@
         }
       }
     },
+    "Fehlende Kurse nachladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reload missing prices"
+          }
+        }
+      }
+    },
     "Fehler" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17778,6 +17981,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Aircraft"
+          }
+        }
+      }
+    },
+    "Fläche" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Area"
           }
         }
       }
@@ -18665,6 +18879,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Total"
+          }
+        }
+      }
+    },
+    "Gesamt aller Konten %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total of all accounts %@"
           }
         }
       }
@@ -25160,6 +25385,47 @@
         }
       }
     },
+    "Kurse für %lld Tage nachgeladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Kurse für %lld Tag nachgeladen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Kurse für %lld Tage nachgeladen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Prices for %lld day reloaded"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Prices for %lld days reloaded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Kurse in Euro, nur auf Anforderung abgerufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25457,6 +25723,17 @@
         }
       }
     },
+    "Letzte 3 Jahre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last 3 years"
+          }
+        }
+      }
+    },
     "Letzte 3 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25468,6 +25745,17 @@
         }
       }
     },
+    "Letzte 30 Tage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last 30 days"
+          }
+        }
+      }
+    },
     "Letzte 5 Jahre" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25475,6 +25763,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last 5 years"
+          }
+        }
+      }
+    },
+    "Letzte 90 Tage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last 90 days"
           }
         }
       }
@@ -25842,6 +26141,17 @@
         }
       }
     },
+    "Lädt die Tageskurse der fehlenden Tage nach. Der Depotwert dieser Tage ergibt sich aus Kurs und heutiger Menge; hat sich der Bestand geändert, ist er nur ein Näherungswert. Abgerufene und importierte Werte bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reloads the daily prices of the missing days. The depot value of these days results from the price and today's quantity; if the holding has changed, it is only an approximation. Fetched and imported values stay unchanged."
+          }
+        }
+      }
+    },
     "Lädt einen Wegwerf-Tresor mit fiktiven Konten bei sieben Banken. „Alle abrufen“, TAN-Dialoge und Überweisungen laufen simuliert, ohne Netzwerk. Ihre eigenen Daten bleiben unberührt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26157,6 +26467,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Market value (trading currency)"
+          }
+        }
+      }
+    },
+    "Max" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Max"
           }
         }
       }
@@ -33598,6 +33919,17 @@
         }
       }
     },
+    "Seit Jahresbeginn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Year to date"
+          }
+        }
+      }
+    },
     "Seit letztem Gehalt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34594,6 +34926,17 @@
         }
       }
     },
+    "Startet denselben Abruf wie bei einer einzelnen Aktualisierung. PIN-Eingabe und ein gegebenenfalls nötiger Browser-Fallback laufen im normalen FNZ-Ablauf." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starts the same fetch as an individual update. PIN entry and any required browser fallback follow the normal FNZ flow."
+          }
+        }
+      }
+    },
     "Startsaldo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35211,6 +35554,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Total of active plans"
+          }
+        }
+      }
+    },
+    "Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. Nur die Hauptwährung: Konten in anderen Währungen sind nicht enthalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sum of all accounts that count towards the total, including time deposits, building savings, securities accounts and loans, like “All accounts” in the sidebar. Base currency only: accounts in other currencies are not included."
           }
         }
       }
@@ -38278,6 +38632,17 @@
         }
       }
     },
+    "Veränderung seit Beginn des Zeitraums in Prozent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change since the start of the period in percent"
+          }
+        }
+      }
+    },
     "Viele Banken begrenzen Echtzeitüberweisungen (oft auf 100.000 € oder ein eigenes Limit). Die Bank kann den Auftrag dann ablehnen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38953,6 +39318,17 @@
         }
       }
     },
+    "Was die Veränderung bedeutet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What the change means"
+          }
+        }
+      }
+    },
     "Was ist passiert?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39212,6 +39588,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Other currencies are not converted and not included in the total."
+          }
+        }
+      }
+    },
+    "Weitere Zeiträume, aktuell: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More periods, currently: %@"
+          }
+        }
+      }
+    },
+    "Weitere Zeiträume: Monat, Quartal, Jahr oder eigener Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More periods: month, quarter, year or a custom range"
           }
         }
       }
@@ -40157,6 +40555,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search literally"
+          }
+        }
+      }
+    },
+    "YTD" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "YTD"
           }
         }
       }
@@ -41144,6 +41553,17 @@
         }
       }
     },
+    "ab hier %lld von %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "from here %lld of %lld"
+          }
+        }
+      }
+    },
     "ab hier: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41531,6 +41951,17 @@
         }
       }
     },
+    "kein Wert bekannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no value known"
+          }
+        }
+      }
+    },
     "keine Domain" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41812,6 +42243,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "closes the window. GiroCrab keeps running."
+          }
+        }
+      }
+    },
+    "seit %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "since %@"
+          }
+        }
+      }
+    },
+    "seit Beginn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "since the start"
           }
         }
       }
@@ -43395,6 +43848,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Save” writes directly to Downloads. “Save as…” asks for a location."
+          }
+        }
+      }
+    },
+    "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Available” counts current, savings, card, payment-service and cash accounts and order accounts that are counted, without time deposits, building savings, securities accounts and loans."
           }
         }
       }

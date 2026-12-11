@@ -883,7 +883,11 @@ impl Vault {
                     let mut alt = format!(
                         "(t.counterparty LIKE ?{n} ESCAPE '\\' OR t.purpose LIKE ?{n} ESCAPE '\\' OR t.booking_text LIKE ?{n} ESCAPE '\\' \
                          OR t.counterparty_iban LIKE ?{n} ESCAPE '\\' OR cat.name LIKE ?{n} ESCAPE '\\' OR a.name LIKE ?{n} ESCAPE '\\' \
-                         OR t.note LIKE ?{n} ESCAPE '\\'"
+                         OR t.note LIKE ?{n} ESCAPE '\\' \
+                         OR EXISTS (SELECT 1 FROM transaction_splits sp \
+                                    LEFT JOIN categories spc ON spc.id = sp.category_id AND spc.deleted_ms IS NULL \
+                                    WHERE sp.transaction_id = t.id \
+                                      AND (spc.name LIKE ?{n} ESCAPE '\\' OR sp.note LIKE ?{n} ESCAPE '\\'))"
                     );
                     let compact: String = term
                         .chars()
@@ -2227,17 +2231,10 @@ impl Vault {
         category_id: Option<i64>,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        if category_id.is_some() {
-            let split: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-                [transaction_id],
-                |r| r.get(0),
-            )?;
-            if split {
-                return Err(CoreError::invalid(tr(
-                    "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben.",
-                )));
-            }
+        if category_id.is_some() && crate::planning::is_split(&db, transaction_id)? {
+            return Err(CoreError::invalid(tr(
+                "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben.",
+            )));
         }
         write_manual_category(&db, transaction_id, category_id)
     }
@@ -3075,6 +3072,88 @@ mod paging_tests {
         ));
         assert!(both.transactions.iter().any(|t| t.id == b.id));
         assert_eq!(search("Anna Nirgendwo").total_count, 0);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// The search finds a split booking by a part's category name or part note (#2885).
+    #[test]
+    fn search_finds_a_split_booking_by_its_parts() {
+        let (v, p) = demo();
+        let search = |q: &str| {
+            v.list_transactions(BookingFilter {
+                search: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let new_category = |name: &str| {
+            v.create_category(name.into(), None, String::new(), String::new())
+                .unwrap()
+        };
+        let cat_split = new_category("Nashornkategorie");
+        let cat_own = new_category("Flusspferdkategorie");
+        let all = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions;
+        // the newest booked purchase, and another one beside it
+        let booked = all
+            .iter()
+            .filter(|b| !b.is_pending && b.amount_cents < -1000 && b.split_count == 0)
+            .take(2)
+            .collect::<Vec<_>>();
+        let (split, plain) = (booked[0].id, booked[1].id);
+        let amount = booked[0].amount_cents;
+        assert_ne!(split, plain);
+        let part = |category_id, note: &str, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id,
+            amount_cents,
+            note: note.into(),
+        };
+        v.set_transaction_splits(
+            split,
+            vec![
+                part(Some(cat_split), "", amount / 2),
+                part(None, "Leopardenbuchung", amount - amount / 2),
+            ],
+        )
+        .unwrap();
+        // the split booking lost its own category; the plain one keeps its own category and note
+        v.set_transaction_category(plain, Some(cat_own)).unwrap();
+        v.update_transaction_note(plain, "Gepardbuchung".into())
+            .unwrap();
+
+        let ids = |hits: &crate::models::BookingPage| {
+            hits.transactions.iter().map(|t| t.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&search("nashornkategorie")), vec![split]);
+        assert_eq!(ids(&search("leopardenbuchung")), vec![split]);
+        // both terms, one in a part category and one in a part note
+        assert_eq!(
+            ids(&search("Nashornkategorie Leopardenbuchung")),
+            vec![split]
+        );
+        // all terms must hit the same booking: one in each of two bookings finds neither
+        assert_eq!(
+            search("Flusspferdkategorie Leopardenbuchung").total_count,
+            0
+        );
+        // an unsplit booking keeps matching by its own category and note
+        assert_eq!(ids(&search("flusspferdkategorie")), vec![plain]);
+        assert_eq!(ids(&search("gepardbuchung")), vec![plain]);
+        assert_eq!(search("zebrapinguin").total_count, 0);
+        // a part still naming a category that is deleted (merged from another device
+        // after the deletion): the name finds nothing any more, the part's note still does
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE categories SET deleted_ms = 1 WHERE id = ?1",
+                [cat_split],
+            )
+            .unwrap();
+        assert_eq!(search("nashornkategorie").total_count, 0);
+        assert_eq!(ids(&search("leopardenbuchung")), vec![split]);
         let _ = std::fs::remove_file(p);
     }
 

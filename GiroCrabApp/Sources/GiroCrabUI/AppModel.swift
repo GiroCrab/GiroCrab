@@ -558,7 +558,11 @@ public final class AppModel {
     var sidebarAccountSearch: String = ""
     var selectedBookingID: Booking.ID? {
         didSet {
-            if stickyBooking?.id != selectedBookingID { stickyBooking = nil }
+            if stickyBookingID != selectedBookingID { stickyBookingID = nil }
+            // only the selected booking is held (#2710): a read of another one is stale
+            if heldBookings.keys.contains(where: { $0 != selectedBookingID }) {
+                heldBookings = heldBookings.filter { $0.key == selectedBookingID }
+            }
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
             if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
             if let id = lingeringBookingID, id != selectedBookingID {
@@ -615,7 +619,16 @@ public final class AppModel {
     /// A booking that left the filtered list because the user just edited it
     /// (e.g. "kein Gehalt" in the salary period). It stays selected and visible
     /// in the inspector until the user selects something else, like in Mail.
-    var stickyBooking: Booking?
+    /// Only its id: the booking comes from `heldBookings` (`stickyBooking`, #2710).
+    var stickyBookingID: Booking.ID?
+    /// The selected booking as read again by its id (#2710): after a write in `runCore` and
+    /// with every list load. It counts before the list row (`selectedBooking`).
+    var heldBookings: [Booking.ID: Booking] = [:]
+    /// Bumped by every read of the held bookings: a list load that started before one
+    /// does not put its older read back (`publish`).
+    @ObservationIgnored var heldReadGeneration = 0
+    /// The last read of the held bookings, off the main thread (`refreshHeldBookings`); awaited by tests.
+    @ObservationIgnored var heldReadTask: Task<Void, Never>?
     /// The sticky booking was checked while selected in a list of new
     /// bookings: its row stays in place (shown as checked) until the user
     /// selects something else, instead of vanishing under the cursor.
@@ -2327,6 +2340,7 @@ public final class AppModel {
         resetSubscriptionState()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        stickyBookingID = nil; heldBookings = [:]
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 
@@ -2430,8 +2444,9 @@ public final class AppModel {
     // MARK: - Core-call helper
 
     /// Runs a synchronous core call on the main actor and shows its error, if any.
+    /// When it wrote, the held bookings are read again (`rereadingHeld`, #2710).
     func runCore(_ body: () throws -> Void) {
-        do { try body() } catch { errorMessage = describe(error) }
+        do { try rereadingHeld(body) } catch { errorMessage = describe(error) }
     }
 }
 

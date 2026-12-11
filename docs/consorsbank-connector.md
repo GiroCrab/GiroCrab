@@ -3,6 +3,9 @@
 <!-- sync:connector-note:start -->
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Consorsbank. Schnittstelle: offiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with Consorsbank. Interface: official. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
 > **PDF-Dokumente / Documents:** „Offiziell“ gilt nur für FinTS (Umsätze, Salden, Depot). Die PDF-Dokumente kommen aus dem Online-Archiv über eine **inoffizielle** Portal-Schnittstelle und brauchen eine eigene Freigabe in der Consorsbank-App.
