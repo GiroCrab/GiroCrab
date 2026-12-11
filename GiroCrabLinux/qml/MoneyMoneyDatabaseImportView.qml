@@ -81,8 +81,12 @@ ColumnLayout {
     // MARK: - Header texts
 
     // no account check failed and no booking came over otherwise
-    readonly property bool allChecksOk: result !== null && result.account_checks.every(c => c.ok)
-                                        && !(result.booking_issues && result.booking_issues.length)
+    readonly property bool allChecksOk: summaryChecksOK(result)
+
+    function summaryChecksOK(result) {
+        return result !== null && result.account_checks.every(c => c.ok)
+            && (result.booking_issues || []).length === 0
+    }
     readonly property string stepTitle: {
         switch (step) {
         case "source": return qsTr("Vorhandene Daten importieren")
@@ -744,7 +748,7 @@ ColumnLayout {
                 readonly property var orderedChecks: r ? problems.concat(r.account_checks.filter(c => c.ok)) : []
                 readonly property int documentsSkipped: r ? r.documents_missing + r.documents_mismatched + r.documents_too_large : 0
                 readonly property var issues: r && r.booking_issues ? r.booking_issues : []
-                readonly property var issueAccounts: issues.map(i => i.account).filter((a, k, all) => all.indexOf(a) === k)
+                readonly property var issueGroups: v.groupIssues(issues)
 
                 // Enable Banking connections the import set up: the bank consent is next.
                 FormSection {
@@ -780,16 +784,16 @@ ColumnLayout {
                     title: qsTr("Abweichend übernommen")
                     footers: [qsTr("Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste.")]
                     Repeater {
-                        model: doneCol.issueAccounts
+                        model: doneCol.issueGroups
                         ColumnLayout {
                             id: issueGroup
-                            required property string modelData
+                            required property var modelData
                             Layout.fillWidth: true
                             spacing: 8
-                            Text { visible: doneCol.issueAccounts.length > 1; text: issueGroup.modelData; color: Theme.secondary
+                            Text { visible: doneCol.issueGroups.length > 1; text: issueGroup.modelData.title; color: Theme.secondary
                                    font.pixelSize: Theme.caption; font.weight: Font.DemiBold; Sensitive {} }
                             Repeater {
-                                model: doneCol.issues.filter(i => i.account === issueGroup.modelData)
+                                model: issueGroup.modelData.issues
                                 IssueRow {}
                             }
                         }
@@ -881,6 +885,29 @@ ColumnLayout {
         Button { visible: v.step === "enableBanking"; text: qsTr("Später einrichten"); onClicked: v.runImport() }
     }
 
+    function groupIssues(issues) {
+        const byKey = new Map()
+        for (const issue of issues) {
+            if (!byKey.has(issue.mm_account_key))
+                byKey.set(issue.mm_account_key, { title: issue.account, issues: [] })
+            byKey.get(issue.mm_account_key).issues.push(issue)
+        }
+        const groups = Array.from(byKey.values())
+        const counts = new Map()
+        for (const group of groups)
+            counts.set(group.title, (counts.get(group.title) || 0) + 1)
+        const occurrences = new Map()
+        for (const group of groups) {
+            const name = group.title
+            if (counts.get(name) > 1) {
+                const index = (occurrences.get(name) || 0) + 1
+                occurrences.set(name, index)
+                group.title = name + " (" + index + ")"
+            }
+        }
+        return groups
+    }
+
     /// One booking of `booking_issues`: name, date and reason, amount.
     component IssueRow: RowLayout {
         required property var modelData
@@ -904,7 +931,7 @@ ColumnLayout {
     function issueReason(kind) {
         switch (kind) {
         case "MissingDateOrAmount": return qsTr("Ohne Datum oder Betrag, nicht übernommen")
-        case "SplitSumDiffers": return qsTr("Teile ergeben nicht den Betrag, einzeln übernommen")
+        case "SplitSumDiffers": return qsTr("Teile ergeben nicht den Betrag")
         case "SplitCurrencyDiffers": return qsTr("Ein Teil in anderer Währung, einzeln übernommen")
         case "SplitWithoutBooking": return qsTr("Splitbuchung nicht gebucht, Teile einzeln übernommen")
         case "OldPartsAmbiguous": return qsTr("Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")

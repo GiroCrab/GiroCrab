@@ -4747,7 +4747,8 @@ QtObject {
                 mm_balance_cents: a.computed_balance_cents, mm_balance_shown: true,
                 girocrab_balance_cents: a.computed_balance_cents, balance_from_bank: false, ok: true })),
             psd2_connections: psd2,
-            booking_issues: [{ account: p.accounts.length > 0 ? p.accounts[0].name : "", booking_date: "2026-03-07", amount_cents: -15000,
+            booking_issues: [{ mm_account_key: p.accounts.length > 0 ? String(p.accounts[0].mm_id) : "",
+                               account: p.accounts.length > 0 ? p.accounts[0].name : "", booking_date: "2026-03-07", amount_cents: -15000,
                               currency: "EUR", name: "Kaufhaus Muster", kind: "SplitSumDiffers" }]
         }
     }

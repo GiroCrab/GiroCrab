@@ -178,7 +178,7 @@ struct MoneyMoneyDatabaseImportView: View {
     @ViewBuilder
     private var header: some View {
         if step == .done, let r = result {
-            let ok = r.accountChecks.allSatisfy(\.ok) && r.bookingIssues.isEmpty
+            let ok = Self.summaryChecksOK(r.accountChecks, issues: r.bookingIssues)
             ImportAssistantHeader(title: stepTitle, subtitle: stepSubtitle,
                                   symbol: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
                                   tint: ok ? Theme.inflow : Theme.warning)
@@ -910,19 +910,44 @@ struct MoneyMoneyDatabaseImportView: View {
         }
     }
 
+    static func summaryChecksOK(_ checks: [MoneyMoneyDbAccountCheck], issues: [MoneyMoneyDbBookingIssue]) -> Bool {
+        checks.allSatisfy(\.ok) && issues.isEmpty
+    }
+
+    struct IssueGroup {
+        let key: String
+        let title: String
+        let issues: [MoneyMoneyDbBookingIssue]
+    }
+
+    static func issueGroups(_ issues: [MoneyMoneyDbBookingIssue]) -> [IssueGroup] {
+        let byKey = Dictionary(grouping: issues, by: \.mmAccountKey)
+        var seen = Set<String>()
+        let accounts = issues.filter { seen.insert($0.mmAccountKey).inserted }
+        let byName = Dictionary(grouping: accounts, by: \.account)
+        var occurrences: [String: Int] = [:]
+        return accounts.map { issue in
+            let name = issue.account
+            let index = occurrences[name, default: 0] + 1
+            occurrences[name] = index
+            let title = (byName[name]?.count ?? 0) > 1 ? "\(name) (\(index))" : name
+            return IssueGroup(key: issue.mmAccountKey, title: title, issues: byKey[issue.mmAccountKey] ?? [])
+        }
+    }
+
     /// Bookings that did not come over as in the imported data, each with its reason;
     /// grouped by account when there are several.
     @ViewBuilder
     private func issuesSection(_ issues: [MoneyMoneyDbBookingIssue]) -> some View {
         if !issues.isEmpty {
-            let accounts = issues.reduce(into: [String]()) { if !$0.contains($1.account) { $0.append($1.account) } }
+            let groups = Self.issueGroups(issues)
             Section {
-                ForEach(accounts, id: \.self) { account in
-                    if accounts.count > 1 {
-                        Text(account).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).sensitive()
+                ForEach(groups, id: \.key) { group in
+                    if groups.count > 1 {
+                        Text(group.title).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).sensitive()
                     }
-                    ForEach(Array(issues.enumerated().filter { $0.element.account == account }), id: \.offset) { _, i in
-                        issueRow(i)
+                    ForEach(Array(group.issues.enumerated()), id: \.offset) { _, i in
+                        Self.issueRow(i)
                     }
                 }
             } header: {
@@ -933,7 +958,7 @@ struct MoneyMoneyDatabaseImportView: View {
         }
     }
 
-    private func issueRow(_ i: MoneyMoneyDbBookingIssue) -> some View {
+    static func issueRow(_ i: MoneyMoneyDbBookingIssue) -> some View {
         LabeledContent {
             if let cents = i.amountCents {
                 Text(Money.format(cents, currency: i.currency)).monospacedDigit().sensitive(.amounts)
@@ -957,7 +982,7 @@ struct MoneyMoneyDatabaseImportView: View {
     static func issueReason(_ kind: MoneyMoneyDbIssueKind) -> String {
         switch kind {
         case .missingDateOrAmount: String(localized: "Ohne Datum oder Betrag, nicht übernommen")
-        case .splitSumDiffers: String(localized: "Teile ergeben nicht den Betrag, einzeln übernommen")
+        case .splitSumDiffers: String(localized: "Teile ergeben nicht den Betrag")
         case .splitCurrencyDiffers: String(localized: "Ein Teil in anderer Währung, einzeln übernommen")
         case .splitWithoutBooking: String(localized: "Splitbuchung nicht gebucht, Teile einzeln übernommen")
         case .oldPartsAmbiguous: String(localized: "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")
@@ -1407,7 +1432,8 @@ struct MoneyMoneyDatabaseImportView: View {
                                          girocrabBalanceCents: a.computedBalanceCents, balanceFromBank: false, ok: true)
             },
             psd2Connections: psd2,
-            bookingIssues: [MoneyMoneyDbBookingIssue(account: p.accounts.first?.name ?? "", bookingDate: "2026-03-07",
+            bookingIssues: [MoneyMoneyDbBookingIssue(mmAccountKey: p.accounts.first.map { String($0.mmId) } ?? "",
+                                                     account: p.accounts.first?.name ?? "", bookingDate: "2026-03-07",
                                                      amountCents: -15_000, currency: "EUR", name: "Kaufhaus Muster",
                                                      kind: .splitSumDiffers)])
     }

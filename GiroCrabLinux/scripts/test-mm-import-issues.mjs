@@ -30,4 +30,58 @@ test("every issue kind has a reason of its own", () => {
     const reasons = kinds.map(issueReason);
     reasons.forEach((r, i) => assert.notEqual(r, "", kinds[i]));
     assert.equal(new Set(reasons).size, reasons.length);
+    assert.equal(issueReason("SplitSumDiffers"), "Teile ergeben nicht den Betrag");
+});
+
+test("same-named accounts keep their own issues without exposing source IDs in the headings", () => {
+    const groupIssues = vm.runInNewContext(`(function(issues) {${bodyAfter("function groupIssues(issues)", view)}})`);
+    const first = { mm_account_key: "9007199254740992", account: "Girokonto" };
+    const second = { mm_account_key: "9007199254740993", account: "Girokonto" };
+    const third = { mm_account_key: "4", account: "Sparkonto" };
+    const groups = groupIssues([first, second, first, third]);
+    assert.deepEqual(Array.from(groups, g => g.title), ["Girokonto (1)", "Girokonto (2)", "Sparkonto"]);
+    assert.deepEqual(Array.from(groups, g => g.issues.length), [2, 1, 1]);
+    assert.equal(groups[1].issues[0], second);
+});
+
+test("booking issues make the summary warn even when the account check passes", () => {
+    const summaryChecksOK = vm.runInNewContext(`(function(result) {${bodyAfter("function summaryChecksOK(result)", view)}})`);
+    const result = { account_checks: [{ ok: true }], booking_issues: [] };
+    assert.equal(summaryChecksOK(result), true);
+    result.booking_issues.push({ kind: "SplitSumDiffers" });
+    assert.equal(summaryChecksOK(result), false);
+    assert.ok(/v\.allChecksOk\s*\?\s*"checkmark\.circle\.fill"\s*:\s*"exclamationmark\.triangle\.fill"/.test(view));
+});
+
+test("issue details redact the counterparty and amount with the correct privacy scope", () => {
+    const row = bodyAfter("component IssueRow: RowLayout", view);
+    const nameMarker = bodyAfter("Sensitive", row.slice(row.indexOf("Text { text: modelData.name")));
+    const amountMarker = bodyAfter("Sensitive", row.slice(row.indexOf("Text { text: modelData.amount_cents")));
+    const headingMarker = bodyAfter("Sensitive", view.slice(view.indexOf("text: issueGroup.modelData.title")));
+    const sensitive = readFileSync(new URL("../qml/Sensitive.qml", import.meta.url), "utf8");
+    const visible = sensitive.match(/\bvisible: ([\s\S]*?)\n    z:/)[1];
+    const app = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
+    const effectiveRedaction = app.match(/readonly property int effectiveRedaction: (.*)/)[1];
+    const modelData = { name: "A B", amount_cents: -12345 };
+    const redactPersonal = 1, redactLabels = 2, redactAmounts = 4;
+    function obscured(marker, redaction) {
+        const scope = vm.runInNewContext(effectiveRedaction, { redaction, redactPersonal, redactAmounts });
+        const amounts = /amounts:\s*true/.test(marker);
+        const when = vm.runInNewContext(marker.match(/when:\s*([^;}]+)/)?.[1] ?? "true", { modelData });
+        return vm.runInNewContext(visible, {
+            when, parent: {}, amounts, labels: false,
+            AppModel: { effectiveRedaction: scope, redactPersonal, redactLabels, redactAmounts },
+        });
+    }
+    assert.equal(obscured(nameMarker, redactAmounts), false);
+    assert.equal(obscured(nameMarker, redactPersonal), true);
+    assert.equal(obscured(amountMarker, 0), false);
+    assert.equal(obscured(amountMarker, redactAmounts), true);
+    assert.equal(obscured(amountMarker, redactPersonal), true);
+    assert.equal(obscured(headingMarker, redactAmounts), false);
+    assert.equal(obscured(headingMarker, redactPersonal), true);
+    modelData.name = "";
+    modelData.amount_cents = null;
+    assert.equal(obscured(nameMarker, redactPersonal), false);
+    assert.equal(obscured(amountMarker, redactPersonal), false);
 });

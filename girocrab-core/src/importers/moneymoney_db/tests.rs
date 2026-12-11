@@ -6369,7 +6369,8 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
   (22, 1, '', '', -10.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Rest offen', 'Markt A', 0, 0, 20, 4);
 "#;
     let v = vault();
-    import_with(&v, &fake_db_with(false, one), |_| {});
+    let result = import_with(&v, &fake_db_with(false, one), |_| {});
+    assert_eq!(result.booking_issues[0].mm_account_key, "1");
     let log = log_of(&v);
     assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Partial);
     let m = &log[0].message;
@@ -6486,6 +6487,7 @@ fn the_logged_issues_leave_room_for_the_count() {
     // long account and booking names: the list stops before the log's cut would take
     // the count after it
     let issue = |n: usize| MoneyMoneyDbBookingIssue {
+        mm_account_key: "1".into(),
         account: format!("Gemeinschaftskonto {} ", "x".repeat(80)),
         booking_date: "2026-03-07".into(),
         amount_cents: Some(-100),

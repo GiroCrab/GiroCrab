@@ -36892,13 +36892,13 @@
         }
       }
     },
-    "Teile ergeben nicht den Betrag, einzeln übernommen" : {
+    "Teile ergeben nicht den Betrag" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Parts don't add up to the amount, imported separately"
+            "value" : "Parts don't add up to the amount"
           }
         }
       }
