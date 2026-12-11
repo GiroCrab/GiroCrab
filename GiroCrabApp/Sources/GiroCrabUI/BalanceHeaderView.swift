@@ -251,11 +251,14 @@ struct StreamHeaderCard: View {
     }
 
     /// „Alle Konten“ (#2560): what „Verfügbar“ counts (tooltip of its amount and label); empty elsewhere.
+    /// Points to the total below only while that row is shown.
     private var availableHelp: String {
         switch model.shownSelection {
         case .allAccounts, .none:
-            String(localized: "„Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld – ohne Festgeld, Bausparen, Depots und Kredite. Die Summe aller Konten steht darunter.")
-        default: ""
+            let counted = String(localized: "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite.")
+            guard !compactHeader, model.headerOverallTotal != nil else { return counted }
+            return counted + " " + String(localized: "Die Summe aller Konten steht darunter.")
+        default: return ""
         }
     }
 
@@ -274,13 +277,7 @@ struct StreamHeaderCard: View {
                     .help(availableHelp)
                 // „Alle Konten“: the sidebar's total beside „Verfügbar“ (#2560)
                 if let overall = model.headerOverallTotal {
-                    Text("Gesamt aller Konten \(Money.format(overall, currency: model.balanceCurrency))")
-                        .sensitive(.amounts)
-                        .appFont(.caption, monospacedDigit: true)
-                        .foregroundStyle(BandText.secondary)
-                        .lineLimit(stacked ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: stacked)
-                        .help("Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. „Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld.")
+                    OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
                 }
                 // credit line the issuer reports (#1143): available of the whole line; the bank's own
                 // figure when it gave one, as it also deducts pending payments (#2626)
@@ -2223,5 +2220,22 @@ struct AmountFilterForm: View {
             Text(verbatim: Money.symbol(model.balanceCurrency)).fixedSize()
         }
         .fixedSize()
+    }
+}
+
+/// „Gesamt aller Konten …“ below „Verfügbar“ in the header of „Alle Konten“ (#2560): the sidebar's total.
+struct OverallTotalLine: View {
+    let cents: Int64
+    let currency: String
+    let stacked: Bool
+
+    var body: some View {
+        Text("Gesamt aller Konten \(Money.format(cents, currency: currency))")
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .foregroundStyle(BandText.secondary)
+            .lineLimit(stacked ? nil : 1)
+            .fixedSize(horizontal: false, vertical: stacked)
+            .help("Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. Nur die Hauptwährung: Konten in anderen Währungen sind nicht enthalten.")
     }
 }

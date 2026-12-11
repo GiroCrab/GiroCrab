@@ -13664,6 +13664,17 @@
         }
       }
     },
+    "Die Summe aller Konten steht darunter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The total of all accounts is shown below."
+          }
+        }
+      }
+    },
     "Die Systemsprache wurde geändert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35382,13 +35393,13 @@
         }
       }
     },
-    "Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. „Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld." : {
+    "Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. Nur die Hauptwährung: Konten in anderen Währungen sind nicht enthalten." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sum of all accounts that count towards the total, including time deposits, building savings, securities accounts and loans, like “All accounts” in the sidebar. “Available” only counts current accounts, savings, cards and cash."
+            "value" : "Sum of all accounts that count towards the total, including time deposits, building savings, securities accounts and loans, like “All accounts” in the sidebar. Base currency only: accounts in other currencies are not included."
           }
         }
       }
@@ -43577,13 +43588,13 @@
         }
       }
     },
-    "„Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld – ohne Festgeld, Bausparen, Depots und Kredite. Die Summe aller Konten steht darunter." : {
+    "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“Available” only counts current accounts, savings, cards and cash, without time deposits, building savings, securities accounts and loans. The total of all accounts is shown below."
+            "value" : "“Available” counts current, savings, card, payment-service and cash accounts and order accounts that are counted, without time deposits, building savings, securities accounts and loans."
           }
         }
       }
