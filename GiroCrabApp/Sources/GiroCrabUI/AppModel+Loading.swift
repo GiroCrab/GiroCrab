@@ -1064,8 +1064,9 @@ extension AppModel {
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
     var categorySumCurrency: String { sumCurrency(forAccounts: categorySumFilter.accounts) }
 
-    /// Currency of the running balances, KPIs and chart: that of the accounts the list shows
+    /// Currency of the running balances and KPIs (also as a pie): that of the accounts the list shows
     /// (one account, also a group or filter that narrows to one, its own; else the EUR sum).
+    /// The balance chart has its own accounts and currency, `historyCurrency`.
     var balanceCurrency: String {
         switch sidebarSelection {
         case .documents, .planned, .directDebits, .subscriptions, .wealth, .none: return "EUR"
@@ -1267,20 +1268,76 @@ extension AppModel {
         reloadCategoryHistory()
         settlePendingSelectionLoad()
         guard let vault else { return }
-        let (ids, days) = historyRequest
+        let (ids, days, aggregate) = historyRequest
         let (from, to) = periodRange
-        runCore { history = Self.trimmedHistory(try vault.balanceHistory(accountIds: ids, days: days), from: from, to: to) }
+        runCore {
+            let pts = aggregate
+                ? try vault.balanceHistoryAggregate(accountIds: ids, days: days)
+                : try vault.balanceHistory(accountIds: ids, days: days)
+            publishHistory(pts, accounts: ids, from: from, to: to)
+        }
     }
 
-    /// Accounts and day count of the balance chart for the current selection and period.
-    var historyRequest: (ids: [Int64], days: UInt32) {
-        let ids = chartAccountIDs(sidebarSelection)
+    /// The chart's points and their currency change together: the currency is that of the series
+    /// the core returned for `ids` (one account its own, several the EUR sum), never that of a
+    /// selection whose points are still loading (#2781).
+    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?) {
+        history = Self.trimmedHistory(points, from: from, to: to)
+        historyCurrency = sumCurrency(forAccounts: ids)
+    }
+
+    /// Accounts, day count and aggregate flag of the balance chart for the current selection and period.
+    var historyRequest: (ids: [Int64], days: UInt32, aggregate: Bool) {
+        let ids = historyAccountIDs(sidebarSelection)
+        let aggregate: Bool
+        if case .account = sidebarSelection { aggregate = false } else { aggregate = true }
         // The chart follows the selected period. "Gesamter Zeitraum": 0 = from the oldest
         // booking on (#2685), then the flat lead-in before the first change is cut off.
-        guard let start = periodRange.0.flatMap(DateText.date) else { return (ids, 0) }
+        guard let start = periodRange.0.flatMap(DateText.date) else { return (ids, 0, aggregate) }
         let today = Calendar.current.startOfDay(for: Date())
         let days = max(2, (Calendar.current.dateComponents([.day], from: start, to: today).day ?? 120) + 1)
-        return (ids, UInt32(days))
+        return (ids, UInt32(days), aggregate)
+    }
+
+    /// Picks the account IDs for a group/bank/overview balance history (#2781): the active EUR
+    /// accounts as in the group sum plus the archived EUR accounts. The core plots another currency
+    /// only for exactly one account, so only a group with one active account, in another currency,
+    /// keeps that account; several of them would all be dropped and take the archived EUR history
+    /// with them. `allowForeignFallback` is false for the EUR overview: it takes EUR accounts only,
+    /// so no other currency is drawn under its EUR label.
+    static func historySelectionIDs(active: [Account], historyEligible: [Account], allowForeignFallback: Bool = true) -> [Int64] {
+        if allowForeignFallback, active.count == 1, active[0].currency != "EUR" { return [active[0].id] }
+        let activeIDs = active.filter { $0.currency == "EUR" }.map(\.id)
+        let archivedEUR = historyEligible.filter { $0.isArchived && $0.currency == "EUR" }.map(\.id)
+        if activeIDs.isEmpty && archivedEUR.isEmpty {
+            return allowForeignFallback && historyEligible.count == 1 ? [historyEligible[0].id] : []
+        }
+        return activeIDs + archivedEUR
+    }
+
+    /// Accounts behind the balance history chart of a selection (#2781): keeps history-eligible
+    /// archived accounts (`inHistory`) so closing an account leaves no retroactive hole.
+    private func historyAccountIDs(_ selection: SidebarItem?) -> [Int64] {
+        let ids: [Int64]
+        switch selection {
+        case .account(let id): ids = [id]
+        case .group(let gid):
+            let accs = groups.first(where: { $0.id == gid })?.accounts ?? []
+            ids = Self.historySelectionIDs(active: accs.filter(\.inTotal), historyEligible: accs.filter(\.inHistory))
+        case .bank(let key):
+            let accs = bankGroup(for: key)?.accounts ?? []
+            ids = Self.historySelectionIDs(active: accs.filter(\.inTotal), historyEligible: accs.filter(\.inHistory))
+        case .userGroup(let uuid):
+            let g = userGroupHistoryAccounts(uuid)
+            ids = Self.historySelectionIDs(active: g.active, historyEligible: g.eligible)
+        default:
+            ids = Self.historySelectionIDs(
+                active: liquidAccounts,
+                historyEligible: allAccounts.filter { $0.inHistory && LiquidityGrade.of($0.kind) == .immediate },
+                allowForeignFallback: false
+            )
+        }
+        return ids.isEmpty ? [-1] : ids
     }
 
     /// Accounts behind the header chart (balance history, expense pie #634) of a selection.
@@ -1680,24 +1737,31 @@ extension AppModel {
         }
     }
 
-    /// Accounts behind the header total of the current selection (nil: single account / not a total).
+    /// Accounts behind the header total of the current selection (nil: single account, a user group
+    /// – its sums come from the core, see `headerTotalSplit` – or not a total).
     /// Like the sum it shows: only effectively included accounts (#337).
     private var headerTotalAccounts: [Account]? {
         switch shownSelection {
         case .allAccounts, .none: return liquidAccounts
         case .group(let id): return groups.first { $0.id == id }?.accounts.filter(\.inTotal)
         case .bank(let key): return bankGroup(for: key)?.accounts.filter(\.inTotal)
-        case .userGroup(let uuid):
-            let ids = Set(userGroupAccountIDs(uuid))
-            return allAccounts.filter { ids.contains($0.id) && $0.inTotal }
         default: return nil
         }
     }
 
-    /// The header total split into base currency + further currencies (#569).
+    /// The header total split into base currency + further currencies (#569). A user group takes
+    /// the core's sums per currency (`UserGroup.balances`): they follow the rules of its EUR sum
+    /// (order accounts, an excluded group's own sum), so the split never shows another total.
     var headerTotalSplit: HeaderTotal.Split? {
-        guard let accounts = headerTotalAccounts else { return nil }
-        let split = HeaderTotal.split(accounts.map { ($0.currency, $0.balanceCents) })
+        let items: [(currency: String, cents: Int64)]
+        if case .userGroup(let uuid) = shownSelection {
+            guard let group = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
+            items = group.balances.map { ($0.currency, $0.cents) }
+        } else {
+            guard let accounts = headerTotalAccounts else { return nil }
+            items = accounts.map { ($0.currency, $0.balanceCents) }
+        }
+        let split = HeaderTotal.split(items)
         return split.others.isEmpty ? nil : split
     }
 

@@ -152,6 +152,9 @@ public final class AppModel {
     var listSuggestions: [Booking.ID: CategorySuggestion] = [:]
     var rules: [Rule] = []
     var history: [DailyBalance] = []
+    /// Currency of `history`, set with it (`publishHistory`): the chart's accounts are not always
+    /// the list's, a group with one active dollar account and an archived euro one plots dollars.
+    var historyCurrency = "EUR"
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
     var categoryHistory: [CategoryPeriodSum] = []
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.

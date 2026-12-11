@@ -172,4 +172,20 @@ final class PrintReportTests: XCTestCase {
         o.save(defaults)
         XCTAssertEqual(PrintOptions.load(defaults), o)
     }
+
+    func testCombinedPrintDailyBalancesKeepArchivedAccountBalances() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let cash = model.allAccounts.filter { $0.currency == "EUR" && $0.kind == .checking && $0.balanceCents != 0 }
+        guard cash.count >= 2 else { throw XCTSkip("Demo vault needs at least two non-zero EUR checking accounts") }
+        let active = cash[0]
+        let toArchive = cash[1]
+        model.setAccountArchived(toArchive, true)
+        let today = DateText.iso(Date())
+        let balances = model.printDailyBalances(accountIds: [active.id, toArchive.id], from: today)
+        let activeToday = try XCTUnwrap(balances[active.id]?[today])
+        let archivedToday = try XCTUnwrap(balances[toArchive.id]?[today])
+        let combinedToday = try XCTUnwrap(balances[0]?[today])
+        XCTAssertEqual(archivedToday, toArchive.balanceCents)
+        XCTAssertEqual(combinedToday, activeToday + archivedToday)
+    }
 }
