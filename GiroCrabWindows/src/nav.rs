@@ -836,6 +836,7 @@ pub(crate) mod testing {
             user_group_uuid: None,
             include_in_total: true,
             in_total: true,
+            in_history: true,
             color_hex: String::new(),
             archived_unix: None,
             access_revoked: false,

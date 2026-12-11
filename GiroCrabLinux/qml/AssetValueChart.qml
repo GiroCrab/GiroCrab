@@ -16,14 +16,21 @@ ColumnLayout {
     property string footnote: ""
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     property string excludedNote: ""
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, "" = none).
+    property string selectedDate: ""
+    /// Enables left-click date selection (`selectDay`).
+    property bool selectable: false
+    signal selectDay(string day)
     readonly property var points: content.kind === "depot" ? content.points : []
-    readonly property bool drawsChart: content.kind === "depot" && points.length > 1
+    /// DepotValueHistory.valued: a period of days without any value has no valuation to show.
+    readonly property bool hasValue: DepotValueHistory.valued(points).length > 0
+    readonly property bool drawsChart: content.kind === "depot" && points.length > 1 && hasValue
     spacing: 4
 
     BusyIndicator { visible: vc.content.kind === "loading"; running: visible; Layout.alignment: Qt.AlignHCenter
                     implicitWidth: 18; implicitHeight: 18; padding: 0 }
     Text {
-        visible: vc.content.kind === "unavailable" || (vc.content.kind === "depot" && vc.points.length === 0)
+        visible: vc.content.kind === "unavailable" || (vc.content.kind === "depot" && !vc.hasValue)
         Layout.fillWidth: true
         text: vc.content.kind === "unavailable" ? vc.content.text : qsTr("Keine Bewertungen im gewählten Zeitraum")
         font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap
@@ -41,9 +48,9 @@ ColumnLayout {
                      onClicked: vc.content.retry() }
     }
     Text {
-        visible: vc.content.kind === "depot" && vc.points.length === 1
+        visible: vc.content.kind === "depot" && vc.points.length === 1 && vc.hasValue
         Layout.fillWidth: true
-        text: vc.points.length === 1 ? qsTr("Nur eine Bewertung: %1 · %2").arg(Fmt.medium(vc.points[0].date)).arg(Fmt.money(vc.points[0].value_cents, vc.currency)) : ""
+        text: visible ? qsTr("Nur eine Bewertung: %1 · %2").arg(Fmt.medium(vc.points[0].date)).arg(Fmt.money(vc.points[0].value_cents, vc.currency)) : ""
         font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap
         Sensitive { amounts: true }
     }
@@ -55,6 +62,9 @@ ColumnLayout {
         currency: vc.currency
         period: vc.content.kind === "depot" && vc.content.from
                 ? [Fmt.date(vc.content.from), vc.content.to ? Fmt.date(vc.content.to) : new Date()] : null
+        selectedDate: vc.selectedDate
+        selectable: vc.selectable
+        onSelectDay: day => vc.selectDay(day)
         Sensitive { amounts: true }
     }
     readonly property string startNote: drawsChart ? DepotValueHistory.startNote(points, content.from) : ""

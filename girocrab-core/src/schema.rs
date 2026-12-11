@@ -89,7 +89,8 @@
 //! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
 //!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
 //!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
-//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   them, documents, refund links, offline-loan payments), or when a camt document
+//!   delivered the `c…` row as a booking of its own (#2404); loan and securities links move
 //!   to the camt row.
 //! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
 //!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
@@ -123,6 +124,14 @@
 //!   ([`income_roles`], `Vault::seed_income_roles`).
 //! - 64: explicit marker for a credit card balance derived from open bookings in `store_fetch`:
 //!   `accounts.card_balance_derived` (0 = bank/import/unknown, 1 = derived), device-local.
+//! - 65: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
+//!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
+//!   more than once come back, and the MT940 copy left in their place goes. A row the user
+//!   merged away by hand (`merge_possible_duplicate`, #2576) stays deleted while the booking
+//!   kept has its text; once that text is edited, in doubt it comes back.
+//!   `transactions.restored_ms`: > 0 the deletion a booking came back from, -1 another `c…` row
+//!   deleted since step 50 shipped and before this step. In the iCloud merge a booking brought
+//!   back on any device outranks the deletions marked -1, never one made since.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -203,6 +212,7 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
     Step::Hook(income_roles), // 63 (#931)
     Step::Hook(account_card_balance_derived), // 64
+    Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1162,6 +1172,16 @@ fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Step 65 (#2404): the stamp a repaired booking carries, then the repair.
+fn restored_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "restored_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN restored_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    crate::connectors::restore_separate_bookings(conn)
+}
+
 /// Step 54: distinguish reversible snapshot withdrawals from durable deletions.
 fn advanzia_hold_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "transactions", "advanzia_hold_ms")? {
@@ -1507,7 +1527,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 64);
+        assert_eq!(SCHEMA_VERSION, 65);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
