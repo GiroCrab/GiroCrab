@@ -63,7 +63,7 @@ struct TangibleAccountDetailView: View {
                 }
             }
         )
-        .task(id: "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(model.vaultRevision)-\(reloadToken)") {
+        .task(id: "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(account.archivedUnix ?? 0)-\(model.assetClassificationVersion)-\(model.vaultRevision)-\(reloadToken)") {
             await loadClassification()
         }
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
@@ -258,9 +258,14 @@ enum TangiblePositions {
         return item.setup.priceSource == "manual" && item.holding.quantity == 1
     }
 
-    static func positions(items: [AssetItem], classified: [ClassifiedAsset]) -> [DepotPosition] {
-        DepotPosition.make(assets(items: items, classified: classified), gain: { gain($0, items: items) },
-                           hidesPrice: { hidesPrice($0, items: items) })
+    /// `unvalued`: items without a valuation on the shown (past) day. Their row shows no value,
+    /// price, share or gain instead of figures computed from a value of 0.
+    static func positions(items: [AssetItem], classified: [ClassifiedAsset], unvalued: Set<Int64> = []) -> [DepotPosition] {
+        let lacksValue = { (a: ClassifiedAsset) in a.assetItemId.map(unvalued.contains) ?? false }
+        return DepotPosition.make(assets(items: items, classified: classified),
+                                  gain: { lacksValue($0) ? nil : gain($0, items: items) },
+                                  hidesPrice: { lacksValue($0) || hidesPrice($0, items: items) },
+                                  hidesValue: lacksValue)
     }
 }
 
@@ -310,7 +315,7 @@ struct TangibleAssetsList: View {
             DepotPositionsTable(
                 positions: heldPositions, totalCount: allPositions.count, sort: $sort, wide: wide, currency: currency,
                 onClassify: { editingClassification = $0 },
-                copyAll: { model.copyHoldings(allPositions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) },
+                copyAll: { model.copyHoldings(allPositions.map(\.clipboardLine).joined(separator: "\n")) },
                 notesCalculatedGain: false,
                 selectedID: allPositions.first { $0.asset.assetItemId == model.assetStore.selected && model.assetStore.selected != nil }?.id,
                 onSelect: { p in p.asset.assetItemId.map { model.selectAssetItem($0) } },
