@@ -880,7 +880,7 @@ struct MainSplitView: View {
             DuplicatesSheet()
                 .environment(model)
         }
-        .capturableSheet(item: $model.customRecurringBooking) { b in
+        .capturableSheet(item: $model.customRecurringBooking, onDismiss: { model.bookingWindowDismissed() }) { b in
             CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? [],
                              gone: model.goneBookingIDs.contains(b.id)) { dates in
                 model.markRecurring(b, .custom, customDates: dates)
@@ -911,7 +911,10 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled(model.transferBusy)
         }
-        .capturableSheet(isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } })) {
+        .capturableSheet(
+            isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } }),
+            onDismiss: { model.bookingWindowDismissed() }
+        ) {
             if let b = model.splitBooking { SplitSheet(booking: b, presetPercent: model.splitPresetPercent).environment(model) }
         }
         .capturableSheet(isPresented: Binding(get: { model.refundPickerBooking != nil }, set: { if !$0 { model.refundPickerBooking = nil } })) {

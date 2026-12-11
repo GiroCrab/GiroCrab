@@ -814,4 +814,56 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertTrue(model.goneBookingIDs.isEmpty)
         XCTAssertNil(model.heldBookings[id])
     }
+
+    /// #2710: split and custom dates are scoped to their vault, including when a
+    /// new vault reuses the id of a booking deleted while the sheets were open.
+    func testBookingWindowsClearOnVaultSwitchAndRelease() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        func makeVault(_ file: String, note: String) throws -> (Vault, Booking) {
+            let vault = try Vault.open(path: folder.appendingPathComponent(file).path,
+                                       key: Data(repeating: 0x54, count: 32))
+            let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+            let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+                bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: note))
+            return (vault, try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first))
+        }
+
+        func openWindowsAndDelete(_ booking: Booking, in vault: Vault) async {
+            model.splitBooking = booking
+            model.customRecurringBooking = booking
+            XCTAssertEqual(model.splitBooking?.note, booking.note)
+            XCTAssertEqual(model.customRecurringBooking?.note, booking.note)
+            model.runCore { try vault.deleteManualBooking(bookingId: booking.id) }
+            await model.heldReadTask?.value
+            XCTAssertEqual(model.heldBookings[booking.id]?.note, booking.note)
+            XCTAssertEqual(model.goneBookingIDs, [booking.id])
+        }
+
+        func assertWindowsCleared(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertNil(model.splitBookingID, file: file, line: line)
+            XCTAssertNil(model.customRecurringBookingID, file: file, line: line)
+            XCTAssertNil(model.splitBooking, file: file, line: line)
+            XCTAssertNil(model.customRecurringBooking, file: file, line: line)
+            XCTAssertTrue(model.heldBookings.isEmpty, file: file, line: line)
+            XCTAssertTrue(model.goneBookingIDs.isEmpty, file: file, line: line)
+        }
+
+        let (first, original) = try makeVault("first.girocrab", note: "Erster Tresor")
+        let (second, replacement) = try makeVault("second.girocrab", note: "Zweiter Tresor")
+        XCTAssertEqual(original.id, replacement.id)
+        defer { model.releaseVaultState() }
+
+        model.useVault(first, demo: true)
+        await openWindowsAndDelete(original, in: first)
+
+        model.useVault(second, demo: true)
+        assertWindowsCleared()
+        await openWindowsAndDelete(replacement, in: second)
+
+        model.releaseVaultState()
+        assertWindowsCleared()
+    }
 }

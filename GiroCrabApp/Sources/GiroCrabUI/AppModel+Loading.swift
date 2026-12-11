@@ -1454,6 +1454,11 @@ extension AppModel {
         }
     }
 
+    /// Split and Custom Dates can defer adoption of the synced vault until the sheet closes.
+    func bookingWindowDismissed() {
+        adoptPopulatedOwnVaultIfDeferred()
+    }
+
     /// The bookings of the open windows (#2710).
     var windowBookingIDs: Set<Booking.ID> {
         Set([splitBookingID, customRecurringBookingID, refundPickerBookingID].compactMap { $0 })
