@@ -689,21 +689,61 @@ impl Vault {
         crate::user_groups::assign_default_colors(&mut accounts, &color_hashes);
         // Credit cards stored with balance 0: derive the open amount from bookings
         // (unless a Startsaldo drives the balance; bank-synced cards ignore one).
-        for a in accounts.iter_mut().filter(|a| {
-            a.kind == AccountKind::CreditCard
-                // Advanzia imports require a checked bank balance, including genuine zero;
-                // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
-                && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
-                && a.balance_cents == 0
-                && a.transaction_count > 0
-                && !(a.balance_derived && a.opening_balance_cents.is_some())
-        }) {
+        for a in accounts
+            .iter_mut()
+            .filter(|a| a.balance_cents == 0 && derives_open_card_balance(a))
+        {
             if let Some(open) = crate::connectors::card_open_balance(db, a.id)? {
                 a.balance_cents = open;
             }
         }
         Ok(accounts)
     }
+}
+
+/// A credit card whose stored balance of 0 is shown as its open amount (`list_accounts`).
+fn derives_open_card_balance(a: &Account) -> bool {
+    a.kind == AccountKind::CreditCard
+        // Advanzia imports require a checked bank balance, including genuine zero;
+        // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
+        && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
+        && a.transaction_count > 0
+        && !(a.balance_derived && a.opening_balance_cents.is_some())
+}
+
+/// The balance of an account with a balance from the bank at the end of `today`: where
+/// `balance_history` (and historical wealth snapshots) start their walk back.
+/// - A bank balance is as of its date: the booked bookings after it, up to today, move it.
+/// - A card stored with balance 0 shows its open amount (`list_accounts`), which is the sum of
+///   its bookings: none is added again, and those dated after today are left out.
+pub(crate) fn bank_balance_today(
+    db: &rusqlite::Connection,
+    a: &Account,
+    today: &str,
+) -> Result<i64, CoreError> {
+    if derives_open_card_balance(a) {
+        let stored: i64 = db.query_row(
+            "SELECT balance_cents FROM accounts WHERE id = ?1",
+            [a.id],
+            |r| r.get(0),
+        )?;
+        if stored == 0 {
+            let mut st = db.prepare_cached(
+                "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
+                 FROM transactions t JOIN accounts a ON a.id = t.account_id
+                 WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.booking_date <= ?2
+                   AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
+                 ORDER BY t.booking_date, t.id",
+            )?;
+            let rows: Vec<(String, i64, String)> = st
+                .query_map(params![a.id, today], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            return Ok(crate::connectors::open_card_balance(&rows).unwrap_or(0));
+        }
+    }
+    Ok(a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?)
 }
 
 #[uniffi::export]
@@ -849,11 +889,32 @@ impl Vault {
         let from = crate::dates::iso(start);
         let per_day = {
             let db = self.db()?;
+            // The walk starts today: a booking dated later is no part of today's value. A bank
+            // balance is moved up to today only; a computed one holds all its bookings, so the
+            // later ones are taken off.
+            let today_iso = crate::dates::iso(today);
+            let mut derived = Vec::new();
             for a in chosen.iter().filter(|a| book_ids.contains(&a.id)) {
-                if !a.balance_derived {
-                    balance += super::balances::booked_after(&db, a.id, &a.balance_date)?;
+                if a.balance_derived {
+                    // `list_accounts_locked` may have replaced a stored 0 on a derived card
+                    // without an opening balance by its post-settlement open amount; undo that
+                    // so subtracting future bookings starts from the additive stored balance.
+                    if derives_open_card_balance(a) {
+                        let stored: i64 = db.query_row(
+                            "SELECT balance_cents FROM accounts WHERE id = ?1",
+                            [a.id],
+                            |r| r.get(0),
+                        )?;
+                        balance += stored - a.balance_cents;
+                    }
+                    derived.push(a.id);
+                } else {
+                    balance += bank_balance_today(&db, a, &today_iso)? - a.balance_cents;
                 }
             }
+            balance -= super::balances::sum_counted_per_account(&db, &derived, &today_iso, None)?
+                .values()
+                .sum::<i64>();
             super::balances::booked_per_day(&db, &book_ids, &from, None)?
         };
         // Sachwerte (#87): no bookings, their value moves with prices – the walk
@@ -876,6 +937,32 @@ impl Vault {
             day = prev;
         }
         out.reverse();
+        // A computed balance is unknown before its opening date (as in the list's running
+        // balance, #577): there the walk stands at the opening amount, which is taken out of
+        // the sum. A history of such accounts only starts on the first day one of them is known.
+        let mut known_from: Option<&str> = None;
+        for a in chosen.iter().filter(|a| book_ids.contains(&a.id)) {
+            let opening = match a.opening_balance_cents {
+                Some(cents) if a.balance_derived && !a.opening_balance_date.is_empty() => {
+                    for p in out
+                        .iter_mut()
+                        .take_while(|p| p.date < a.opening_balance_date)
+                    {
+                        p.balance_cents -= cents;
+                    }
+                    a.opening_balance_date.as_str()
+                }
+                _ => "",
+            };
+            known_from = Some(known_from.map_or(opening, |k| k.min(opening)));
+        }
+        if let Some(first) = known_from
+            && depot_series.is_none()
+            && crypto.is_empty()
+            && valuation.is_none()
+        {
+            out.retain(|p| p.date.as_str() >= first);
+        }
         // Depot values enter directly. Before its first point a depot walks back over its own
         // bookings from that first value (none: it stays at it), so it never jumps into a chart
         // that cannot say "partial sum" (that is `depot_value_history`'s job). Without other
