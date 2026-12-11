@@ -66,6 +66,12 @@ Rectangle {
     readonly property var docs: found.filter(d => (typeFilter === null || d.doc_type === typeFilter)
         && (yearFilter === null || String(d.doc_date || "").startsWith(yearFilter + "-"))
         && (!unseenOnly || !d.seen || selectedIDs.indexOf(d.id) >= 0))
+    // `.onChange(of: docs.map(\.id)) { selected.formIntersection(ids) }`: a filter that hides a chosen
+    // document drops it from the selection, so the one left is shown again (CodeRabbit #2902)
+    onDocsChanged: {
+        const ids = docs.map(d => d.id), kept = selectedIDs.filter(id => ids.indexOf(id) >= 0)
+        if (kept.length !== selectedIDs.length) selectedIDs = kept
+    }
     /// Nothing filtered: the general empty state instead of „Keine passenden Dokumente“.
     readonly property bool unfiltered: DocumentsScope.current === "all" && AppModel.documentsAccountFilter === null
         && AppModel.documentsConnectionFilter === null && !unlinkedOnly
