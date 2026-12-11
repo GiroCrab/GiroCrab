@@ -161,7 +161,6 @@ struct ConnectionEditSheet: View {
     @State private var tanFunction = ""
     @State private var initialTanFunction = ""
     @State private var tanFunctions: [FinTsTanFunction] = []
-    private var tanFunctionKey: String { "fints.tan_function.\(connection.id)" }
     /// Application-ID / key: shown and saved for this login only (#824).
     private static let ebIDKey = "enablebanking.application_id"
     private static let ebPemKey = "enablebanking.private_key_pem"
@@ -371,7 +370,9 @@ struct ConnectionEditSheet: View {
                         // (Deutsche Bank / Postbank BestSign, error 9210).
                         TextField("TAN-Medium", text: $tanMedium, prompt: Text("Optional"))
                             .autocorrectionDisabled()
-                        // The bank's methods are known after the first sync (#2047).
+                    }
+                    // The bank's methods are known after the first sync (#2047); a key file login has no TAN.
+                    if isFinTs, !isRah10 {
                         Picker("TAN-Verfahren", selection: $tanFunction) {
                             Text("Automatisch").tag("")
                             ForEach(tanFunctions, id: \.code) { Text($0.name).tag($0.code) }
@@ -379,8 +380,14 @@ struct ConnectionEditSheet: View {
                         .disabled(tanFunctions.isEmpty)
                         .help("Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet.")
                         if tanFunctions.isEmpty {
-                            Text("Nach dem ersten Abruf wählbar.")
-                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                            Group {
+                                if connection.lastSyncUnix == nil {
+                                    Text("Nach dem ersten Abruf wählbar.")
+                                } else {
+                                    Text("Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste.")
+                                }
+                            }
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
                         }
                     }
                     if documentsSupported {
@@ -896,6 +903,15 @@ struct ConnectionEditSheet: View {
     /// Before anything that fetches: the next sync must reach back as chosen (#1043).
     /// `force`: a fetch starts right away, so the shown period is stored even when it is the one
     /// loaded: a full sync that finished while the sheet was open has deleted the stored one.
+    /// The TAN method goes before the rest (#2047): if it is not stored, the sheet keeps the
+    /// draft and "Speichern & abrufen" does not sync with the previous one.
+    private func saveTanChoiceIfChanged() -> Bool {
+        guard isFinTs, tanFunction != initialTanFunction else { return true }
+        guard model.setFinTsTanChoice(connection.id, tanFunction) else { return false }
+        initialTanFunction = tanFunction
+        return true
+    }
+
     private func saveFullHistoryIfChanged(force: Bool = false) -> Bool {
         guard force || fullHistory != initialFullHistory else { return true }
         guard model.setFullHistory(connection.id, fullHistory) else { return false }
@@ -951,9 +967,7 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             tanMedium = model.revealSetting(tanMediumKey)
             tanFunctions = model.finTsTanFunctions(connection.id)
-            let chosen = model.revealSetting(tanFunctionKey)
-            // a method the bank no longer offers counts as automatic, as in the core
-            tanFunction = tanFunctions.contains { $0.code == chosen } ? chosen : ""
+            tanFunction = model.finTsTanChoice(connection.id, offered: tanFunctions)
             initialTanFunction = tanFunction
         }
         if savesPortalLogin {
@@ -1006,7 +1020,7 @@ struct ConnectionEditSheet: View {
     }
 
     private func save() -> Bool {
-        guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
+        guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged(), saveTanChoiceIfChanged() else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
             initialDocumentsFetch = documentsFetch
@@ -1063,13 +1077,11 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
-            if tanFunction != initialTanFunction { model.saveSetting(tanFunctionKey, tanFunction) }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
-        initialTanFunction = tanFunction
         if connection.connector == .amazonVisa { portalUser = l }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin

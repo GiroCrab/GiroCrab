@@ -23689,6 +23689,17 @@
         }
       }
     },
+    "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No selectable methods known. The next sync updates the list."
+          }
+        }
+      }
+    },
     "Keinem Darlehen" : {
       "extractionState" : "manual",
       "localizations" : {
