@@ -26,6 +26,25 @@ Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) übe
 | 5 | `GET AccountListService/accountlist` | Konten mit IBAN, Kontonummer, Saldo, `Features.CashFlow` |
 | 6 | `POST CashFlowService/cashflow/list/get` `{accountNumber, dateFrom, dateTo}` (Tage wie im Mitschnitt als `YYYY-MM-DDZ`, z. B. `2026-10-23Z` für den 23.10.; siehe „Offen“) | `CashflowList` mit `CreditAmount`/`DebitAmount`, `PaymentNotes`, `ReferenceAccount` |
 
+## Kontoauszüge (PDF)
+
+Abruf je Konto über „Dokumente / Kontoauszüge“ → „Kontoauszüge abrufen“ (bis zu zehn Jahre zurück,
+in Jahresschritten; endet beim ersten leeren älteren Jahr) oder automatisch beim Sync (letztes Jahr;
+nach dem Wiedereinschalten des Dokumentabrufs bis zum Tag des Abschaltens, höchstens zehn Jahre,
+ebenfalls mit Ende beim ersten leeren älteren Jahr).
+
+| Aufruf | Beleg |
+|---|---|
+| `GET MailboxService/archivedocumentinfos?AccountStatementsFrom&AccountStatementsTo&GetOnlyAccountStatements=true` → `ArchiveDocumentInfos` mit `Id`, `RelatedAccountNumber`, `CreationDate` | aus dem Portal-JavaScript, **Antwort nicht mitgeschnitten** |
+| `POST MailboxService/archivedocuments` `{DocumentIds, FileName, SetReadFlag}` → ZIP mit `Kontoauszug-<Id>.pdf` | Mitschnitt (zwei Ids) |
+
+- `RelatedAccountNumber` kann auch nur die letzten zehn Stellen der `AccountNumber` aus der
+  Kontoliste sein (Vergleich im Portal-JavaScript).
+- Jede Id wird einzeln geladen; bereits geladene werden übersprungen.
+- Abweichend vom Portal wird `SetReadFlag: false` gesendet, damit der Abruf nichts als gelesen markiert (nicht live getestet).
+
+## Sitzung und Daten
+
 - Jede Antwort enthält einen neuen Header `Authorization: bearer …`; der jeweils neueste wird beim
   nächsten Aufruf zurückgeschickt. **Annahme:** Der Mitschnitt zeigt keine Anfrage-Header mit
   Zugangsdaten, daher ist das Zurücksenden als `Authorization` noch nicht bestätigt.
@@ -52,19 +71,21 @@ Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) übe
       `AuthorizationPending` und `TransactionConfirmed` belegt; alles andere gilt als Ablehnung)
 - [ ] Abmelden (im Mitschnitt nicht enthalten, der Connector meldet sich nicht ab)
 - [ ] Weitere Kontoarten (Girokonto, Kreditkarte, Darlehen), Konten ohne `CashFlow`
-- [ ] Kontoauszüge: `MailboxService/archivedocumentinfos` liefert die Liste, der Download-Aufruf fehlt
+- [ ] Kontoauszüge live testen: Format der Listenantwort (`ArchiveDocumentInfos`, Datumsparameter),
+      ZIP bei nur einer Id, `SetReadFlag: false`
 - [ ] Danach: `Status` in `BANK_MATRIX` auf `TestingWanted`/`Verified` setzen und die README-Matrix
       per `scripts/sync-docs-and-website.sh` aktualisieren
 
 ## Mitschnitt (HAR) für photoTAN und Fehlerfälle
 
 Im Browser (Entwicklertools → Netzwerk, „Log beibehalten“) aufzeichnen und vor dem Teilen
-schwärzen: Passwort, Benutzername, Cookies/Tokens (`Authorization`, `Set-Cookie`), IBANs, Namen,
-Beträge. Endpunkte, Feldnamen, Methoden, Statuscodes und Header-*Namen* müssen bleiben. Beim
+schwärzen: Passwort, Benutzername, Cookies/Tokens (`Authorization`, `Set-Cookie`), IBANs,
+Kontonummern (auch die Werte von `RelatedAccountNumber` und die Kontonummer vorn in den `Id`s der
+Kontoauszugsliste), Namen, Beträge. Endpunkte, Feldnamen, Methoden, Statuscodes und Header-*Namen* müssen bleiben. Beim
 Schwärzen darauf achten, dass das JSON gültig bleibt (ein Wert wie `\"Balance\":\"1.00\"` darf keine
 Anführungszeichen verlieren).
 
 1. Anmeldung mit photoTAN, inklusive Code-Eingabe und der Anfrage, die das Bild liefert.
 2. Falsche TAN, falsches Passwort und abgelaufene pushTAN (je ein Mitschnitt).
 3. Abmelden.
-4. Ein Kontoauszug als PDF herunterladen.
+4. Die Kontoauszugsliste öffnen (Antwort von `archivedocumentinfos`, geschwärzt).
