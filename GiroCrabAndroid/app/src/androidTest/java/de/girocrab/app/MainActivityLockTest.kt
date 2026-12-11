@@ -94,7 +94,11 @@ class MainActivityLockTest {
         val intent = Intent(app, MainActivity::class.java).putExtra("skip_intro", true)
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             scenario.onActivity { activity ->
-                ViewModelProvider(activity)[AppViewModel::class.java].lockForBackground()
+                val vm = ViewModelProvider(activity)[AppViewModel::class.java]
+                // lockForBackground is a no-op without an own vault (a running import only
+                // remembers the lock), so the flag test runs against a real own snapshot.
+                vm.adoptOwnVault(snapshotWithAccountAndBooking())
+                vm.lockForBackground()
             }
             awaitFlagSecure(scenario, expectSet = true)
 
