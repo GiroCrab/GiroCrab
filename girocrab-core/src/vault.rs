@@ -295,11 +295,19 @@ extern "C" fn quiesce_vaults_at_exit() {
 #[cfg(unix)]
 fn quiesce_vaults_where(select: impl Fn(&Vault) -> bool, wait: Duration) {
     use std::sync::TryLockError;
-    // `try_lock`: another thread may hold the list at exit; never block the quit.
-    let Ok(live) = LIVE_VAULTS.try_lock() else {
-        return;
-    };
     let deadline = Instant::now() + wait;
+    // another thread may hold the list (a vault being opened): retry until the deadline, never block the quit
+    let live = loop {
+        match LIVE_VAULTS.try_lock() {
+            Ok(live) => break live,
+            // the list only holds weak references: a panic while it was held leaves nothing half-done
+            Err(TryLockError::Poisoned(live)) => break live.into_inner(),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => return,
+        }
+    };
     for vault in live.iter().filter_map(std::sync::Weak::upgrade) {
         if !select(&vault) {
             continue;
@@ -1231,25 +1239,39 @@ mod lock_tests {
         let dir = crate::test_support::TempDir::new("gc-vault-exit");
         let path: String = dir.join("own.girocrab").to_string_lossy().into();
         let vault = Vault::open(path.clone(), vec![7u8; 32]).unwrap();
-        let (started, running) = std::sync::mpsc::channel();
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (started, running) = channel();
+        let (release, released) = channel::<()>();
+        // a call on another thread holds the connection until the test lets it go
         let busy = {
             let vault = vault.clone();
             std::thread::spawn(move || {
                 let db = vault.db().unwrap();
                 started.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(150));
+                released.recv().unwrap();
                 db.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0))
                     .unwrap()
             })
         };
         running.recv().unwrap();
-        let asked = Instant::now();
-        quiesce_vaults_where(|v| v.path == path, Duration::from_secs(5));
-        assert!(
-            asked.elapsed() >= Duration::from_millis(100),
-            "waited for the running call"
+        let (finished, done) = channel();
+        let handler = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                quiesce_vaults_where(|v| v.path == path, Duration::from_secs(30));
+                finished.send(()).unwrap();
+            })
+        };
+        assert_eq!(
+            done.recv_timeout(Duration::from_millis(200)),
+            Err(RecvTimeoutError::Timeout),
+            "the handler waits while the call holds the connection"
         );
-        assert_eq!(busy.join().unwrap(), 0);
+        release.send(()).unwrap();
+        assert_eq!(busy.join().unwrap(), 0, "the running call finishes");
+        done.recv_timeout(Duration::from_secs(10))
+            .expect("the handler returns once the call is done");
+        handler.join().unwrap();
         assert!(
             vault.conn.try_lock().is_err(),
             "no call starts after the handler"
