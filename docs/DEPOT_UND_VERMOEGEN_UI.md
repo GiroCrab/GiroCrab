@@ -14,6 +14,14 @@ gleich anfühlen:
    Gesamtwert – der Wertverlauf (`DepotValueChart`, #578/#761): die Depotwerte, die die Bank bei jedem Abruf gemeldet
    hat, und die Historie eines Datenbank-Imports (`depot_values`, siehe `docs/DEPOT_DATENMODELL.md`). Vor dem ersten
    Wert ist nichts gezeichnet, bekannte Werte gelten bis zum nächsten weiter; es wird nichts aus Buchungen geschätzt.
+   Über dem Verlauf (`AssetValueChart`): links die Veränderung seit Beginn des Zeitraums (€ und %, beim Überfahren
+   Tag, Wert und Veränderung bis dahin; das i-Symbol erklärt, dass das keine Rendite ist), rechts der Umschalter € / %
+   und die Zeitraum-Chips 1M · 3M · YTD · 1J · 3J · Max mit Kalender für Monat, Quartal, Jahr und eigenen Zeitraum
+   (`ChartPeriodChips`; sie setzen den App-Zeitraum, das Menü im Fuß erscheint nur bei minimiertem Kopf). Der
+   %-Verlauf läuft über einen hinzukommenden Depot weiter, ohne Sprung (`DepotValueHistory.percentChange`); der
+   €-Betrag der Veränderung steht nur, solange die Abdeckung seit dem Start gleich bleibt. Ohne positiven Startwert
+   (eines Abschnitts) gibt es keinen %-Verlauf: Der Umschalter fehlt dann, das Diagramm zeigt Beträge. Achse ohne Cent, Endwert als Kapsel an der Achse,
+   gepunktete Linie auf Höhe des Startwerts, „ab hier n von m“ markiert, wo ein Depot hinzukommt.
 2. **Vier Kennzahlen** (`DepotKPITiles.swift`, `DepotKPIs.securities` / `.tangibles`):
    - Wertpapiere: Unrealisierte GuV · Tagesveränderung · Ausschüttungen · Gebühren & Steuern
    - Sachwerte: Einstandswert · Unrealisierte GuV · Tagesveränderung · Größte Position (der Gesamtwert steht schon im Kopf)
@@ -154,7 +162,8 @@ Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft 
 teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
 Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
 die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über
-`model.vaultOffMain` (`DepotHistoryCoverageModel`). Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
+`model.vaultOffMain` (`DepotHistoryCoverageModel`). Bei einem Krypto-Depot mit Lücken bietet der Depotabschnitt „Fehlende Kurse nachladen“ (lädt die echten Tageskurse der Lücken nach; der Depotwert dieser Tage ist
+Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
 `--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
 
 ## Regeln für Änderungen

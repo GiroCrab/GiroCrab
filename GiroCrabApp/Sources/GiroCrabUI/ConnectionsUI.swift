@@ -593,7 +593,9 @@ struct ConnectionEditSheet: View {
                     } header: {
                         Text("Abruf").appSectionHeader()
                     } footer: {
-                        Text("Öffnet das Anmeldefenster dieses Zugangs, nachdem die Bankzugänge ohne Anmeldefenster abgerufen sind. Nach „Fertig“ geht es mit dem nächsten weiter, „Abbrechen“ lässt diesen Zugang aus.")
+                        Text(connection.connector == .fnz
+                             ? "Startet denselben Abruf wie bei einer einzelnen Aktualisierung. PIN-Eingabe und ein gegebenenfalls nötiger Browser-Fallback laufen im normalen FNZ-Ablauf."
+                             : "Öffnet das Anmeldefenster dieses Zugangs, nachdem die Bankzugänge ohne Anmeldefenster abgerufen sind. Nach „Fertig“ geht es mit dem nächsten weiter, „Abbrechen“ lässt diesen Zugang aus.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .leadingFooter()
                     }

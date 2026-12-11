@@ -2,7 +2,7 @@
 
 **Status** · Proposed\
 **Date** · 2026-11-21\
-**Discussion** · [#1402](https://github.com/GiroCrab/GiroCrab/issues/1402)
+**Discussion** · [#1402](https://github.com/GiroCrab/GiroCrab/issues/1402), [#2860](https://github.com/GiroCrab/GiroCrab/discussions/2860)
 
 ## Context
 
@@ -34,6 +34,10 @@ cleanup rule deleting open card holds (#1111) and the audits of Trade Republic
   [`connectors/template.rs`](../../girocrab-core/src/connectors/template.rs) and the steps in
   [CONTRIBUTING.md](../../CONTRIBUTING.md). Existing connectors are examples of a protocol
   (FinTS, PSD2, web API), not templates.
+- **Cancel and questions go through the context**
+  ([ADR 0002](0002-challenges-during-fetch.md)). A connector checks `ctx.cancelled` before
+  each order to the bank and asks for a TAN or an app approval during `fetch` only through
+  `ctx.prompt`. The template shows both.
 - **The connector owns the bank protocol:** endpoints, login phases, fetch windows and the
   mapping onto the shared types in [`connectors/types.rs`](../../girocrab-core/src/connectors/types.rs)
   (`BankConnector`: `begin` → `respond` → `fetch` → `finish`). Amounts are `i64` cents in
@@ -53,12 +57,14 @@ cleanup rule deleting open card holds (#1111) and the audits of Trade Republic
 - **The caller handles failures.** The connector signals authentication and
   approval through the supported phases or reports a failure. The front end
   handles the prompt and the queue. On macOS, “Sync all” excludes browser-only
-  access paths. If a queued connection needs a login or fails, the batch can
+  access paths. Which browser-only access paths a platform offers depends on its front end.
+  If a queued connection needs a login or fails, the batch can
   wait for the user. Skipping that connection continues with the next one.
   [macOS sync flow](../../GiroCrabApp/Sources/GiroCrabUI/AppModel+Sync.swift)
 - **Done means end to end:** core, catalog ([`catalog.rs`](../../girocrab-core/src/connectors/catalog.rs),
   PSD2 presets in [`bank_directory.rs`](../../girocrab-core/src/connectors/bank_directory.rs)),
-  FFI and app setup with tests.
+  FFI and app setup with tests. Stacked PRs are fine (core, then catalog and FFI, then app),
+  so each one stays within the 300-line rule. Only the last one closes the feature issue.
 
 ## Not covered
 
@@ -93,5 +99,8 @@ when needed.
 
 The [connector lint](../../scripts/lint-connectors.sh) checks for references in shared
 Core and UI code. Use synthetic or anonymised fixtures to test each connector's mapping.
+Each connector collects at least one anonymised booking pattern per bank and per heuristic
+it feeds (savings plans, transfers, card holds) as a fixed regression test. A fix for one
+bank then cannot silently break another one's pattern, as with the savings plans in #2762.
 The connector audit records live results for repeated fetches, balances and currency,
 error isolation in “Sync all” and test coverage.
