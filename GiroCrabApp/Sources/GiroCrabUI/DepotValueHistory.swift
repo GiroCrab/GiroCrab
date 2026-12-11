@@ -125,4 +125,68 @@ enum DepotValueHistory {
         guard let worst = partial.min(by: { $0.coveredDepots < $1.coveredDepots }) else { return nil }
         return String(localized: "Teilsumme · \(Int(worst.coveredDepots)) von \(Int(worst.totalDepots)) Depots")
     }
+
+    // MARK: change since the start of the period (the € / % switch)
+
+    /// The change of every point since the first point of the period, in percent. A new stretch (another
+    /// depot joins) continues from where the previous one ended, so a joining depot's value is no jump:
+    /// the line shows how the value moved, never a return (purchases and transfers still move it).
+    /// nil when a stretch starts at zero or below (no percentage can be taken from it).
+    static func percentChange(_ points: [DepotValuePoint]) -> [Double]? {
+        var result: [Double] = []
+        var factor = 1.0
+        for segment in segments(points) {
+            guard let base = segment.points.first?.valueCents, base > 0 else { return nil }
+            for point in segment.points {
+                result.append((factor * Double(point.valueCents) / Double(base) - 1) * 100)
+            }
+            factor *= Double(segment.points.last?.valueCents ?? base) / Double(base)
+        }
+        return result
+    }
+
+    /// About `count` round values inside `lo...hi` for the value axis (1, 2, 2.5 or 5 times a power of ten).
+    static func axisTicks(_ lo: Double, _ hi: Double, count: Int = 3) -> [Double] {
+        guard hi > lo, count > 0 else { return [] }
+        let raw = (hi - lo) / Double(count)
+        let magnitude = pow(10, floor(log10(raw)))
+        // a round step a little below the raw one is fine too: a range rather gets one line more than one
+        let step = [1, 2, 2.5, 5, 10].map { $0 * magnitude }.first { $0 >= raw * 0.7 } ?? raw
+        var ticks: [Double] = []
+        var value = (lo / step).rounded(.up) * step
+        while value <= hi + step * 1e-9 {
+            ticks.append(abs(value) < step * 1e-9 ? 0 : value)
+            value += step
+        }
+        return ticks
+    }
+
+    /// The change of `points[index]` since the first point as an amount, only while the coverage stays the
+    /// same over the whole stretch: "1 of 2 depots" at both ends can be two different depots (one stopped,
+    /// another joined), and their difference is no change of value.
+    static func periodChange(_ points: [DepotValuePoint], upTo index: Int) -> Change? {
+        guard points.indices.contains(index), let first = points.first else { return nil }
+        let steady = points[...index].allSatisfy { $0.coveredDepots == first.coveredDepots && $0.totalDepots == first.totalDepots }
+        return steady ? change(of: points[index], since: first) : nil
+    }
+
+    /// The percentages of the drawn points, taken from the complete series: thinning can drop the end of a
+    /// stretch, and the next stretch must still continue from the real end (as the line above the chart does).
+    static func percentChange(of drawn: [DepotValuePoint], in all: [DepotValuePoint]) -> [Double]? {
+        guard let percents = percentChange(all) else { return nil }
+        var byDate: [String: Double] = [:]
+        for (point, percent) in zip(all, percents) { byDate[point.date] = percent }
+        return drawn.map { byDate[$0.date] ?? 0 }
+    }
+
+    /// Decimal places that tell neighbouring axis values apart (0 for whole steps, 1 for 2.5 or 0.5 …).
+    static func axisDigits(_ ticks: [Double]) -> Int {
+        guard ticks.count > 1 else { return 0 }
+        let step = abs(ticks[1] - ticks[0])
+        for digits in 0...3 {
+            let scaled = step * pow(10, Double(digits))
+            if abs(scaled - scaled.rounded()) < 1e-6 { return digits }
+        }
+        return 3
+    }
 }

@@ -375,6 +375,31 @@ pub(crate) fn is_manual_loan(conn: &Connection, account_id: i64) -> CoreResult<b
     Ok(load_setup(conn, account_id)?.is_some())
 }
 
+/// Historical balance of a manual loan as of end-of-day `date` (`YYYY-MM-DD`):
+/// `None` if `account_id` is not a manual loan, `Some(None)` before its anchor date,
+/// else `Some(Some((negative_remaining_cents, as_of_date)))`.
+pub(crate) fn manual_loan_balance_on(
+    conn: &Connection,
+    account_id: i64,
+    date: &str,
+) -> CoreResult<Option<Option<(i64, String)>>> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(None);
+    }
+    let Some(setup) = load_setup(conn, account_id)? else {
+        return Ok(None);
+    };
+    if date < setup.anchor_date.as_str() {
+        return Ok(Some(None));
+    }
+    let bookings: Vec<(String, i64)> = linked_bookings(conn, account_id)?
+        .into_iter()
+        .filter(|(d, _)| d.as_str() <= date)
+        .collect();
+    let st = compute_status(&setup, &bookings);
+    Ok(Some(Some((-st.remaining_cents, st.as_of_date))))
+}
+
 /// A manual loan whose kind the user changed (e.g. to cash) is an ordinary
 /// account afterwards: its terms stay (for a change back), but it neither
 /// links bookings nor gets its balance from them.
@@ -1003,11 +1028,7 @@ impl Vault {
                     )));
                 }
                 // a split booking counts by its parts, not as one loan payment (#1662)
-                let split: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-                    [transaction_id],
-                    |r| r.get(0),
-                )?;
+                let split = crate::planning::is_split(&tx, transaction_id)?;
                 if split {
                     return Err(CoreError::invalid(tr(
                         "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",

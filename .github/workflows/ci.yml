@@ -214,7 +214,7 @@ jobs:
       - name: Linux UI texts have English (Localizable.xcstrings or i18n/en-linux.json)
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
-        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_crypto_scope.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py
+        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts
@@ -233,12 +233,16 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
       - name: Test the header layout of the Linux booking list (#2876)
         run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
+      - name: Test the budget row drilldown of the Linux app (#2500)
+        run: node --test GiroCrabLinux/scripts/test-budget-bookings.mjs
       - name: Test the loan links of split parts in the Linux app (#2345)
         run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
       - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)
         run: node --test GiroCrabLinux/scripts/test-qjs-builtins.mjs
       - name: Test the subscription keys of the Linux app after a price change (#1787)
         run: node --test GiroCrabLinux/scripts/test-subscription-keys.mjs
+      - name: Test creating subscriptions in the Linux app (#1787)
+        run: node --test GiroCrabLinux/scripts/test-subscription-add.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

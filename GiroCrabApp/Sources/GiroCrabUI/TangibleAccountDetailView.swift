@@ -143,7 +143,7 @@ struct TangibleAccountDetailView: View {
             valueLabel: item.map { $0.sold ? String(localized: "Verkauft") : String(localized: "Wert heute") } ?? String(localized: "Wert heute"),
             subtitle: { subtitle },
             valueNote: { EmptyView() },
-            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote) },
+            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote, periodControl: .general) },
             actions: { actions }
         )
     }
@@ -310,7 +310,7 @@ struct TangibleAssetsList: View {
             DepotPositionsTable(
                 positions: heldPositions, totalCount: allPositions.count, sort: $sort, wide: wide, currency: currency,
                 onClassify: { editingClassification = $0 },
-                copyAll: { copyToPasteboard(allPositions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) },
+                copyAll: { model.copyHoldings(allPositions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) },
                 notesCalculatedGain: false,
                 selectedID: allPositions.first { $0.asset.assetItemId == model.assetStore.selected && model.assetStore.selected != nil }?.id,
                 onSelect: { p in p.asset.assetItemId.map { model.selectAssetItem($0) } },

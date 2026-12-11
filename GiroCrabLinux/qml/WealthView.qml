@@ -623,7 +623,7 @@ Rectangle {
                     currency: "EUR"
                     depotLabel: p => wv.depotNames[DepotMetrics.compositionKey(p.holding)] || null
                     onSortRequested: s => wv.positionsSort = s
-                    onCopyAll: AppModel.copyToClipboard(wv.securitiesPositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
+                    onCopyAll: AppModel.copyHoldings(wv.securitiesPositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
                 }
             }
             ListCard { shown: !wv.classMode && wv.scope === "all" && wv.section("tangibles"); Layout.fillWidth: true
@@ -644,7 +644,7 @@ Rectangle {
                     notesCalculatedGain: false
                     selectable: true
                     onSortRequested: s => wv.positionsSort = s
-                    onCopyAll: AppModel.copyToClipboard(wv.tangibleTablePositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
+                    onCopyAll: AppModel.copyHoldings(wv.tangibleTablePositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
                     onSelected: p => { const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id); if (it) wv.showTangible(it) }
                     onOpened: p => { const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id); if (it) AppModel.openAssetEditor(it.account_id, it.id) }
                     rowActions: p => {

@@ -3,10 +3,16 @@
 <!-- sync:connector-note:start -->
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Amazon Visa. Schnittstelle: offiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with Amazon Visa. Interface: official. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot – · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach –
+> Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box –
+>
+> Die Übersicht gilt für Enable Banking (PSD2). Das Kundenportal ruft PDF-Kontoauszüge ab.
+> This summary covers Enable Banking (PSD2). The customer portal fetches PDF statements.
 <!-- sync:connector-note:end -->
 
 Status: **Verified** – `ConnectorKind::AmazonVisa` (Schlüssel `amazonvisa`).
-In der [Bankenmatrix](../README.md) als **EnableBanking, offiziell, Verified**
+In der [Bankenmatrix](connectors.md) als **EnableBanking, offiziell, Verified**
 geführt — das ist die Klassifizierung, nicht der Standardweg: Der Abruf läuft
 standardmäßig über das Kundenportal, den Abruf der Kontoauszugs-PDFs hat
 [#1925](https://github.com/GiroCrab/GiroCrab/pull/1925) ergänzt. Der

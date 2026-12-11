@@ -226,7 +226,14 @@ class AppViewModelWriteTest {
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
+        /** Fails the next `beginSync` once — a retry that the bank refuses before it succeeds. */
+        var failNextBeginSync = false
+
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            if (failNextBeginSync) {
+                failNextBeginSync = false
+                throw IllegalStateException("Bank-Fehler im Test")
+            }
             write("beginSync($connectionId, $secret, $demo)")
             return object : SyncRun {
                 private var index = 0
@@ -520,6 +527,66 @@ class AppViewModelWriteTest {
         val error = vm.state.value.error.orEmpty()
         assertTrue("die Meldung nennt den bestehenden Zugang: $error", error.contains("Alte Bank"))
         assertEquals("die Liste bleibt, wie sie war", 1, vm.state.value.bankConnections.size)
+    }
+
+    /**
+     * Ein offener Fehler bleibt stehen, bis er geschlossen oder ersetzt wird: ein neuer Abruf
+     * darf die Meldung nicht wegziehen, solange der Nutzer sie liest (Review zu #2862).
+     */
+    @Test
+    fun aNewRetrievalKeepsTheOldError() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "beginSync")
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startSync(6, "")
+        // The sync runs on lastSync, not lastWrite: `await` would return at once and read the
+        // state before failSync set the message (found by the first instrumented CI run).
+        runBlocking { vm.lastSync?.join() }
+        val before = vm.state.value.error
+        assertNotNull("der Abruf ist mit einer Meldung gescheitert", before)
+
+        vm.requestSync(
+            BankConnection(id = 6, connector = ConnectorKind.FinTS, connectorLabel = "FinTS", displayName = "Testbank", loginName = "demo"),
+        )
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("ein neuer Abruf löscht die alte Meldung nicht", before, vm.state.value.error)
+    }
+
+    /**
+     * A retry that the bank first refuses and then completes must not wipe the message of the
+     * failed attempt: the reload behind the finished run (`finishSync` → `runBankWrite`) keeps an
+     * undismissed error until the user closes it or a newer error replaces it (review #2862).
+     */
+    @Test
+    fun aCompletedRetryKeepsTheOldError() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(6, "demo", "Testbank"))
+            syncSteps += SyncStep.Finished(SyncSummary(transactionsImported = 4))
+            failNextBeginSync = true
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(6, "")
+        runBlocking { vm.lastSync?.join() }
+        val before = vm.state.value.error
+        assertNotNull("der erste Abruf scheitert sichtbar", before)
+        assertTrue("unexpected message: $before", before!!.contains("Abruf fehlgeschlagen"))
+
+        vm.startSync(6, "")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(
+            "der geglückte Retry löscht die alte Meldung nicht",
+            before,
+            vm.state.value.error,
+        )
+        assertEquals("der Retry selbst ist durch", "4 neue Buchungen", vm.state.value.syncNotice)
+        vm.clearError()
+        assertNull("der Schließen-Knopf räumt die Meldung ab", vm.state.value.error)
     }
 
     /**

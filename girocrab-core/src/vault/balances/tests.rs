@@ -361,3 +361,152 @@ fn foreign_currency_booking_on_bank_account_never_moves_its_balance() {
         ]
     );
 }
+
+#[test]
+fn balance_history_excludes_future_dated_bookings_on_bank_and_derived_accounts() {
+    let v = vault("bh-future");
+    let today = crate::dates::today();
+    let today_iso = crate::dates::iso(today);
+    let yesterday_iso = crate::dates::iso(today.yesterday().unwrap());
+    let tomorrow_iso = crate::dates::iso(today.tomorrow().unwrap());
+
+    // 1. Bank account: balance 1000 € as of yesterday + booking dated tomorrow (-200 €).
+    let bank = account(&v, "Giro", Some((100_000, &yesterday_iso)));
+    add(&v, bank, "future-bank", &tomorrow_iso, -20_000);
+    let bh = v.balance_history(vec![bank], 5).unwrap();
+    let last = bh.last().expect("today point");
+    assert_eq!(last.date, today_iso);
+    assert_eq!(
+        last.balance_cents, 100_000,
+        "tomorrow's booking must not move today's bank balance_history"
+    );
+
+    // 2. Derived account (offline): 1000 € opening balance + booking dated tomorrow (-200 €).
+    let derived = account(&v, "Bargeld", None);
+    let five_ago = crate::dates::iso(today.checked_sub(jiff::Span::new().days(5)).unwrap());
+    v.set_account_opening_balance(derived, Some(100_000), five_ago)
+        .unwrap();
+    add(&v, derived, "future-derived", &tomorrow_iso, -20_000);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET balance_cents = balance_cents - 20000 WHERE id = ?1",
+            [derived],
+        )
+        .unwrap();
+    }
+    let bh_d = v.balance_history(vec![derived], 5).unwrap();
+    let last_d = bh_d.last().expect("today point");
+    assert_eq!(last_d.date, today_iso);
+    assert_eq!(
+        last_d.balance_cents, 100_000,
+        "tomorrow's booking already in derived balance must be reversed for today"
+    );
+}
+
+#[test]
+fn balance_history_starts_at_opening_balance_date_for_derived_account() {
+    let v = vault("bh-opening-cutoff");
+    let today = crate::dates::today();
+    let three_ago = crate::dates::iso(today.checked_sub(jiff::Span::new().days(3)).unwrap());
+    let ten_ago = crate::dates::iso(today.checked_sub(jiff::Span::new().days(10)).unwrap());
+
+    let derived = account(&v, "Bargeld", None);
+    v.set_account_opening_balance(derived, Some(50_000), three_ago.clone())
+        .unwrap();
+
+    // Solo derived account: history must not fabricate points before opening_balance_date.
+    let solo = v.balance_history(vec![derived], 10).unwrap();
+    assert_eq!(
+        solo.first().map(|p| p.date.as_str()),
+        Some(three_ago.as_str())
+    );
+    assert!(solo.iter().all(|p| p.balance_cents == 50_000));
+
+    // Combined with an older bank account: before opening_balance_date the derived account contributes 0.
+    let bank = account(&v, "Giro", Some((100_000, &ten_ago)));
+    add(&v, bank, "seed", &ten_ago, 0);
+    let combined = v.balance_history(vec![bank, derived], 10).unwrap();
+    let before = combined
+        .iter()
+        .find(|p| p.date < three_ago)
+        .expect("point before opening date");
+    assert_eq!(before.balance_cents, 100_000);
+    let at_open = combined
+        .iter()
+        .find(|p| p.date == three_ago)
+        .expect("point at opening date");
+    assert_eq!(at_open.balance_cents, 150_000);
+}
+
+#[test]
+fn balance_history_zero_balance_card_does_not_double_count_or_include_future() {
+    let v = vault("bh-zero-card");
+    let today = crate::dates::today();
+    let today_iso = crate::dates::iso(today);
+    let yesterday_iso = crate::dates::iso(today.yesterday().unwrap());
+    let tomorrow_iso = crate::dates::iso(today.tomorrow().unwrap());
+    let ten_ago = crate::dates::iso(today.checked_sub(jiff::Span::new().days(10)).unwrap());
+
+    let card = account(&v, "Visa", Some((0, &ten_ago)));
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET kind = 'credit_card' WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+    }
+    add(&v, card, "c-yest", &yesterday_iso, -5_000);
+    add(&v, card, "c-tom", &tomorrow_iso, -1_000);
+
+    let bh = v.balance_history(vec![card], 5).unwrap();
+    let last = bh.last().expect("today point");
+    assert_eq!(last.date, today_iso);
+    assert_eq!(
+        last.balance_cents, -5_000,
+        "zero-balance credit card must not double-count bookings or include tomorrow's charge"
+    );
+}
+
+#[test]
+fn balance_history_derived_credit_card_uses_additive_balance_before_future_reversal() {
+    let v = vault("bh-derived-card-additive");
+    let today = crate::dates::today();
+    let today_iso = crate::dates::iso(today);
+    let yesterday_iso = crate::dates::iso(today.yesterday().unwrap());
+    let tomorrow_iso = crate::dates::iso(today.tomorrow().unwrap());
+
+    let card = account(&v, "Offline-Karte", None);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET kind = 'credit_card' WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+    }
+    add(&v, card, "c1", &yesterday_iso, -5_000);
+    let settle_id = add(&v, card, "c2", &tomorrow_iso, 10_000);
+    add(&v, card, "c3", &tomorrow_iso, -5_000);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET purpose = 'AUSGLEICH' WHERE id = ?1",
+            [settle_id],
+        )
+        .unwrap();
+    }
+    // Clearing the opening balance sets stored additive balance to sum = 0, while
+    // `list_accounts_locked` displays the post-settlement open amount (-5000).
+    v.set_account_opening_balance(card, None, yesterday_iso)
+        .unwrap();
+
+    let bh = v.balance_history(vec![card], 5).unwrap();
+    let last = bh.last().expect("today point");
+    assert_eq!(last.date, today_iso);
+    assert_eq!(
+        last.balance_cents, -5_000,
+        "derived credit card must start from stored additive 0 before subtracting tomorrow's net +5000"
+    );
+}
