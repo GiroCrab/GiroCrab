@@ -18773,6 +18773,17 @@
         }
       }
     },
+    "Gesamt aller Konten %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total of all accounts %@"
+          }
+        }
+      }
+    },
     "Gesamter Zeitraum" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35371,6 +35382,17 @@
         }
       }
     },
+    "Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. „Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sum of all accounts that count towards the total, including time deposits, building savings, securities accounts and loans, like “All accounts” in the sidebar. “Available” only counts current accounts, savings, cards and cash."
+          }
+        }
+      }
+    },
     "Summe der Ein- und Ausgänge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43551,6 +43573,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Save” writes directly to Downloads. “Save as…” asks for a location."
+          }
+        }
+      }
+    },
+    "„Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld – ohne Festgeld, Bausparen, Depots und Kredite. Die Summe aller Konten steht darunter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Available” only counts current accounts, savings, cards and cash, without time deposits, building savings, securities accounts and loans. The total of all accounts is shown below."
           }
         }
       }

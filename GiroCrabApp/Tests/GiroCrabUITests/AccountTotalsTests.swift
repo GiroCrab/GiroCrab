@@ -146,4 +146,27 @@ final class AccountTotalsTests: XCTestCase {
         let plain = try XCTUnwrap(model.allAccounts.first { $0.id == base.id })
         XCTAssertNil(model.totalExclusionReason(plain))
     }
+
+    // ---------------------------------------------------------- header total (#2560)
+
+    /// „Alle Konten“: the header keeps „Verfügbar“ (everyday accounts) and adds the sidebar's total
+    /// of every account in the total, so the two figures can be told apart.
+    func testAllAccountsHeaderAddsTheSidebarTotalBesideAvailable() throws {
+        XCTAssertTrue(model.allAccounts.contains { $0.inTotal && $0.balanceCents != 0 && LiquidityGrade.of($0.kind) != .immediate },
+                      "the demo data has accounts beyond the everyday ones")
+        model.sidebarSelection = .allAccounts
+        let available = try XCTUnwrap(model.headerBalance)
+        XCTAssertEqual(available.cents, model.liquidBalance, "'Verfügbar' stays the everyday accounts")
+        let sidebar = try XCTUnwrap(AllAccountsTotal.totals(of: model.allAccounts).first { $0.currency == "EUR" }).cents
+        XCTAssertNotEqual(sidebar, available.cents)
+        XCTAssertEqual(model.headerOverallTotal, sidebar, "same figure as the 'Alle Konten' row")
+    }
+
+    func testOverallHeaderTotalOnlyForAllAccounts() throws {
+        let group = try XCTUnwrap(model.groups.first)
+        model.sidebarSelection = .group(group.id)
+        XCTAssertNil(model.headerOverallTotal, "a group's header already shows its 'Summe'")
+        model.sidebarSelection = .account(try XCTUnwrap(model.allAccounts.first).id)
+        XCTAssertNil(model.headerOverallTotal)
+    }
 }

@@ -250,6 +250,15 @@ struct StreamHeaderCard: View {
         ViewLayout.headerAnalysis(statistics: showStatistics, chartCollapsed: chartCollapsed, compact: compactHeader)
     }
 
+    /// „Alle Konten“ (#2560): what „Verfügbar“ counts (tooltip of its amount and label); empty elsewhere.
+    private var availableHelp: String {
+        switch model.shownSelection {
+        case .allAccounts, .none:
+            String(localized: "„Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld – ohne Festgeld, Bausparen, Depots und Kredite. Die Summe aller Konten steht darunter.")
+        default: ""
+        }
+    }
+
     private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
         VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
             Text(Money.format(hb.cents, currency: model.balanceCurrency))
@@ -259,8 +268,20 @@ struct StreamHeaderCard: View {
                 .lineLimit(stacked ? nil : 1)
                 .minimumScaleFactor(stacked ? 1 : 0.6)
                 .fixedSize(horizontal: false, vertical: stacked)
+                .help(availableHelp)
             if !compactHeader {
                 Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
+                    .help(availableHelp)
+                // „Alle Konten“: the sidebar's total beside „Verfügbar“ (#2560)
+                if let overall = model.headerOverallTotal {
+                    Text("Gesamt aller Konten \(Money.format(overall, currency: model.balanceCurrency))")
+                        .sensitive(.amounts)
+                        .appFont(.caption, monospacedDigit: true)
+                        .foregroundStyle(BandText.secondary)
+                        .lineLimit(stacked ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: stacked)
+                        .help("Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. „Verfügbar“ zählt nur Giro, Tagesgeld, Karten und Bargeld.")
+                }
                 // credit line the issuer reports (#1143): available of the whole line; the bank's own
                 // figure when it gave one, as it also deducts pending payments (#2626)
                 if let a = account, let available = a.availableCreditCents ?? a.creditLimitCents.map({ max(0, $0 + a.balanceCents) }) {
