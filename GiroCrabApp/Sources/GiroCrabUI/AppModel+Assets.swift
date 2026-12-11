@@ -91,6 +91,7 @@ extension AppModel {
     func changeAssets(_ body: (Vault) throws -> Void) throws {
         guard let vault else { throw CoreError.Database(message: "vault locked") }
         try body(vault)
+        assetStore.noteChange()
         reloadAccounts(); reloadHistory()
     }
 
@@ -117,7 +118,7 @@ extension AppModel {
             defer { self.assetStore.refreshing = false }
             do {
                 let r = try await vault.refreshAssetPrices(force: userInitiated)
-                if r.requested { self.reloadAccounts(); self.reloadHistory() }
+                if r.requested { self.assetStore.noteChange(); self.reloadAccounts(); self.reloadHistory() }
                 guard userInitiated else { return }
                 if let e = r.error {
                     self.toast = String(localized: "Metallkurse konnten nicht geladen werden: \(e)")
@@ -125,6 +126,9 @@ extension AppModel {
                     self.toast = String(localized: "Metallkurse aktualisiert")
                 }
             } catch {
+                // Core commits one transaction per metal, so an error on a later metal may follow
+                // committed price updates; invalidate any pinned snapshot without reloading the no-request path.
+                self.assetStore.noteChange()
                 if userInitiated { self.toast = describe(error) }
             }
         }

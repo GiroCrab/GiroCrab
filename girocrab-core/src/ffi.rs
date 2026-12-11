@@ -59,6 +59,11 @@ fn generate_master_key() -> Vec<u8> {
 }
 
 #[uniffi::export]
+fn thread_write_count() -> u64 {
+    crate::vault::thread_write_count()
+}
+
+#[uniffi::export]
 fn set_language(code: String) {
     crate::i18n::set_language(code)
 }

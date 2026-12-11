@@ -128,7 +128,7 @@ struct DepotDetailView: View {
     /// Anything that can change what the depot shows reloads it: the account's value, a sync, a
     /// classification, the vault itself.
     private var loadKey: String {
-        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)"
+        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(account.archivedUnix ?? 0)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)"
     }
 
     var body: some View {
@@ -452,7 +452,7 @@ extension DepotDetailView {
             } else {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
-                                    copyAll: { model.copyHoldings(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
+                                    copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
                     .valueHistory(available: { data.valuePosition($0) != nil },
                                   open: { p in
                                       guard let v = data.valuePosition(p) else { return }
