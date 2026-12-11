@@ -2311,6 +2311,7 @@ vault_methods! {
     // --- Depot-Wertverlauf (DepotValueHistory.swift, PositionHistorySheet.swift, #578/#761) ---
     depot_value_history(account_ids, days) depot_value_positions(account_id)
     position_value_history(account_id, position)
+    wealth_snapshot_on(date, account_ids)
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
     // --- Händler-Logos (AppModel+Logos, MerchantLogoSettingsSection); logos: `merchant_logo` ---
     online_logo_provider() clear_logo_cache() set_merchant_domain(merchant_key, domain)
@@ -4933,6 +4934,20 @@ mod tests {
         let back: Vec<girocrab_core::DepotValuePoint> =
             serde_json::from_value(all.clone()).expect("points round trip");
         assert_eq!(serde_json::to_value(&back).unwrap(), all);
+        // Historical Stichtag snapshot (#2782) round-trips cleanly over JSON
+        let first_date = all.as_array().unwrap()[0]["date"].as_str().unwrap();
+        let snap = call(
+            "wealth_snapshot_on",
+            json!({ "date": first_date, "account_ids": [] }),
+        );
+        assert_eq!(snap["date"], json!(first_date));
+        assert!(snap["accounts"].is_array());
+        assert!(snap["missing_account_ids"].is_array());
+        assert!(snap["unitemized_depot_ids"].is_array());
+        assert!(snap["partially_itemized_depot_ids"].is_array());
+        let snap_rt: girocrab_core::wealth_snapshot::WealthSnapshot =
+            serde_json::from_value(snap.clone()).expect("snapshot round trip");
+        assert_eq!(snap_rt.date, first_date);
         let mut matched = 0;
         for depot in &depots {
             for p in call(

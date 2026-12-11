@@ -16,6 +16,11 @@ ColumnLayout {
     property string footnote: ""
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     property string excludedNote: ""
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, "" = none).
+    property string selectedDate: ""
+    /// Enables left-click date selection (`selectDay`).
+    property bool selectable: false
+    signal selectDay(string day)
     readonly property var points: content.kind === "depot" ? content.points : []
     readonly property bool drawsChart: content.kind === "depot" && points.length > 1
     spacing: 4
@@ -55,6 +60,9 @@ ColumnLayout {
         currency: vc.currency
         period: vc.content.kind === "depot" && vc.content.from
                 ? [Fmt.date(vc.content.from), vc.content.to ? Fmt.date(vc.content.to) : new Date()] : null
+        selectedDate: vc.selectedDate
+        selectable: vc.selectable
+        onSelectDay: day => vc.selectDay(day)
         Sensitive { amounts: true }
     }
     readonly property string startNote: drawsChart ? DepotValueHistory.startNote(points, content.from) : ""

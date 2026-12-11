@@ -3284,9 +3284,14 @@ QtObject {
         reloadAccounts()
         sidebarSelection = "account:" + id
     }
+    /// AssetStore.changeRevision: counts changes of items, their dated values and quantities, and
+    /// stored prices. An older valuation changed beneath a newer one leaves today's value as it is:
+    /// views that show a past day reload on it.
+    property int assetsRevision: 0
     /// Runs a Sachwerte change (throws on a core error) and refreshes everything that shows its value.
     function changeAssets(method, args) {
         core(method, args)
+        assetsRevision++
         reloadAccounts(); reloadHistory()
     }
     /// Price (EUR per troy ounce) of `symbol` on `date` or the last day before.
@@ -3304,7 +3309,7 @@ QtObject {
         assetRefreshing = true
         coreAsync("refresh_asset_prices", { force: !!userInitiated }, r => {
             assetRefreshing = false
-            if (r.requested) { reloadAccounts(); reloadHistory() }
+            if (r.requested) { assetsRevision++; reloadAccounts(); reloadHistory() }
             if (!userInitiated) return
             if (r.error !== null) toast = qsTr("Metallkurse konnten nicht geladen werden: %1").arg(r.error)
             else if (r.requested) toast = qsTr("Metallkurse aktualisiert")

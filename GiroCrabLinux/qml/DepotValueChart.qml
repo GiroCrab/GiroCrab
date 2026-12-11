@@ -13,12 +13,21 @@ Item {
     /// The shown period as [from, to] Date objects: the axis spans it even where the first value
     /// comes later (null: the data).
     property var period: null
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, "" = none).
+    property string selectedDate: ""
+    /// Enables left-click date selection (`selectDay`).
+    property bool selectable: false
+    signal selectDay(string day)
     /// The ISO day under the pointer ("" = none).
     property string hoveredDay: ""
 
     readonly property var segments: DepotValueHistory.segments(DepotValueHistory.drawn(points))
     /// The point whose value holds on the hovered day.
     readonly property var hovered: hoveredDay !== "" ? DepotValueHistory.valueOn(hoveredDay, points) : null
+    /// The point whose value holds on `selectedDate` when inside the drawn series.
+    readonly property var selectedPoint: selectedDate !== "" && points.length > 0
+                                         && selectedDate >= points[0].date && selectedDate <= points[points.length - 1].date
+                                         ? DepotValueHistory.valueOn(selectedDate, points) : null
 
     /// yDomain: close to the values (a depot's value moves by a few percent: from zero the line
     /// would look flat), with a little air above and below. In cents.
@@ -94,6 +103,7 @@ Item {
     onPointsChanged: hoveredDay = ""
     onSegmentsChanged: canvas.requestPaint()
     onHoveredDayChanged: canvas.requestPaint()
+    onSelectedDateChanged: canvas.requestPaint()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
     onYDomainChanged: canvas.requestPaint()
@@ -145,6 +155,18 @@ Item {
                 ctx.strokeStyle = Theme.accent; ctx.lineWidth = 2
                 if (partial) ctx.setLineDash([2, 1.5])   // [4, 3] pt at line width 2
                 ctx.stroke()
+                ctx.restore()
+            }
+            // RuleMark and PointMark of the pinned Stichtag
+            if (chart.selectedPoint) {
+                const sx = chart.xOfDay(chart.selectedDate)
+                const sy = chart.yAt(chart.selectedPoint.value_cents)
+                ctx.save()
+                ctx.strokeStyle = Theme.withAlpha(Theme.accent, 0.8); ctx.lineWidth = 1.5
+                ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, chart.plotHeight); ctx.stroke()
+                ctx.fillStyle = Theme.accent
+                ctx.beginPath(); ctx.arc(sx, sy, 4.5, 0, 2 * Math.PI); ctx.fill()
+                ctx.strokeStyle = Theme.card; ctx.lineWidth = 1.5; ctx.stroke()
                 ctx.restore()
             }
             // RuleMark and PointMark of the hovered day
@@ -210,13 +232,23 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        acceptedButtons: Qt.NoButton
-        onPositionChanged: m => {
-            if (m.x > chart.plotWidth) { chart.hoveredDay = ""; return }
-            const ms = chart.xDomain.lo + m.x / chart.plotWidth * (chart.xDomain.hi - chart.xDomain.lo)
-            chart.hoveredDay = Fmt.iso(new Date(ms + 43200000))   // the nearest day
+        acceptedButtons: chart.selectable ? Qt.LeftButton : Qt.NoButton
+        cursorShape: chart.selectable ? Qt.PointingHandCursor : Qt.ArrowCursor
+        function dayAt(x) {
+            if (x > chart.plotWidth || chart.plotWidth <= 0) return ""
+            const ms = chart.xDomain.lo + x / chart.plotWidth * (chart.xDomain.hi - chart.xDomain.lo)
+            return Fmt.iso(new Date(ms + 43200000))   // the nearest day
         }
+        onPositionChanged: m => { chart.hoveredDay = dayAt(m.x) }
         onExited: chart.hoveredDay = ""
+        onClicked: m => {
+            if (!chart.selectable || !chart.points.length) return
+            const iso = dayAt(m.x)
+            if (!iso || iso < chart.points[0].date) return
+            const last = chart.points[chart.points.length - 1].date
+            const clamped = iso > last ? last : iso
+            if (DepotValueHistory.valueOn(clamped, chart.points)) chart.selectDay(clamped)
+        }
     }
     Accessible.role: Accessible.Chart
     Accessible.name: points.length < 1 || (AppModel.effectiveRedaction & AppModel.redactAmounts) !== 0 ? ""

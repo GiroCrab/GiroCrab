@@ -200,7 +200,7 @@ AssetAccountFrame {
         selectable: true
         selectedID: { const p = tv.allPositions.find(p => AppModel.selectedAssetItemID !== null && p.asset.asset_item_id === AppModel.selectedAssetItemID); return p ? p.id : "" }
         onSortRequested: s => tv.sort = s
-        onCopyAll: AppModel.copyHoldings(tv.allPositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
+        onCopyAll: AppModel.copyHoldings(tv.allPositions.map(p => DepotMetrics.clipboardLine(p.holding, null, p)).join("\n"))
         onSelected: p => AppModel.selectAssetItem(p.asset.asset_item_id)
         onOpened: p => {
             const id = p.asset.asset_item_id

@@ -72,7 +72,9 @@ QtObject {
         return { cents: g, percent: g / cost * 100 }
     }
     /// One position as plain text: name, ISIN/WKN, quantity, price, value (in trading currency when set).
-    function clipboardLine(h, accountCurrency) {
+    /// `hides` (the position, optional): a figure its row does not show (unknown on a past day, no
+    /// price of its own) is left out, never written as 0.
+    function clipboardLine(h, accountCurrency, hides) {
         const acc = accountCurrency || "EUR"
         const trade = nativeCurrency(h, acc)
         const price = (trade !== null && has(h.native_price_cents))
@@ -83,7 +85,9 @@ QtObject {
             : Fmt.money(h.value_cents, acc)
         const id = h.isin || h.wkn
         const qty = Number(h.quantity).toLocaleString(Qt.locale(), "f", 4).replace(/[.,]?0+$/, "")
-        return [h.name, id, qty + " × " + price, val].filter(x => x).join(" · ")
+        const noValue = !!hides && !!hides.hidesValue
+        const figures = [hides && hides.hidesQuantity ? null : qty, noValue || (hides && hides.hidesPrice) ? null : price]
+        return [h.name, id, figures.filter(x => x).join(" × "), noValue ? null : val].filter(x => x).join(" · ")
     }
     function isBond(asset) { return asset.classification.asset_class === "bond" }
     function assetGain(asset) { return gainOf(asset.holding, priceBasis(asset.holding, isBond(asset))) }
@@ -146,7 +150,7 @@ QtObject {
     // MARK: DepotPosition
     function displayName(h) { return h.name !== "" ? h.name : (h.isin !== "" ? h.isin : h.wkn) }
     /// `gainFn` decides where the gain comes from (securities: bank or cost price; Sachwerte: purchase data).
-    function makePositions(assets, gainFn, hidesPriceFn) {
+    function makePositions(assets, gainFn, hidesPriceFn, hidesQuantityFn, hidesValueFn) {
         const total = assets.reduce((t, a) => t + Math.max(a.holding.value_cents, 0), 0)
         const seen = {}
         return assets.map(a => {
@@ -154,13 +158,18 @@ QtObject {
             const base = h.isin + "|" + h.wkn + "|" + h.name + "|" + (h.custody_type || "")
             const n = seen[base] || 0
             seen[base] = n + 1
+            // no valuation on the shown day (a Sachwert without a price on a past day): unknown, not 0
+            const hidesValue = hidesValueFn ? hidesValueFn(a) : false
             return { id: n === 0 ? base : base + "#" + n, asset: a, holding: h,
                      basis: priceBasis(h, isBond(a)), gain: gainFn ? gainFn(a) : assetGain(a),
-                     share: share(h.value_cents, total), hidesPrice: hidesPriceFn ? hidesPriceFn(a) : false,
+                     share: hidesValue ? null : share(h.value_cents, total), hidesPrice: hidesPriceFn ? hidesPriceFn(a) : false,
+                     hidesQuantity: hidesQuantityFn ? hidesQuantityFn(a) : false, hidesValue: hidesValue,
                      isOwnItem: has(a.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn }
         })
     }
-    /// One row per security across several depots: quantity, value, share and gain add up.
+    /// One row per security across several depots: quantity, value, share and gain add up. A figure
+    /// one of the lines lacks is hidden: the sum of the known quantities next to the value of all
+    /// lines would be a wrong figure.
     function mergedPositions(items) {
         // keyed by name when there is no ISIN/WKN: no prototype ("constructor" is a name too)
         const groups = Object.create(null)
@@ -190,15 +199,36 @@ QtObject {
             const shares = group.map(p => p.share).filter(s => s !== null)
             const asset = { holding: h, classification: lead.asset.classification, asset_item_id: lead.asset.asset_item_id }
             out.push({ id: key, asset: asset, holding: h, basis: lead.basis, gain: gain,
-                       share: shares.length ? shares.reduce((t, s) => t + s, 0) : null, hidesPrice: group.every(p => p.hidesPrice),
+                       share: shares.length ? shares.reduce((t, s) => t + s, 0) : null, hidesPrice: group.some(p => p.hidesPrice),
+                       hidesQuantity: group.some(p => p.hidesQuantity), hidesValue: group.some(p => p.hidesValue),
                        isOwnItem: has(lead.asset.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn })
         }
         return out
     }
+    /// Whether `fields` (account id → position key → true) marks the position of this account.
+    /// An own-property lookup: a holding named like an Object member ("constructor") is no hit.
+    function lacksField(fields, account, key) {
+        const keys = fields ? fields[account] : null
+        return !!keys && Object.prototype.hasOwnProperty.call(keys, key) && keys[key] === true
+    }
+    /// Positions of `depots` in one table; the same security in several depots is one row. On a past
+    /// day (`snapshot`, else null) each holding carries what its own depot knew, so a filter by owner
+    /// never shows another depot's gap, and a merged row hides a figure that one of its depots lacks.
+    function positionsAcrossDepots(depots, assets, snapshot) {
+        const held = []
+        for (const d of depots) for (const a of assets[d.id] || []) held.push({ account: d.id, asset: a })
+        const positions = makePositions(held.map(x => x.asset))
+        if (snapshot) held.forEach((x, i) => {
+            const key = compositionKey(x.asset.holding)
+            positions[i].hidesQuantity = lacksField(snapshot.unknownQuantityKeys, x.account, key)
+            positions[i].hidesPrice = lacksField(snapshot.unknownPriceKeys, x.account, key)
+        })
+        return mergedPositions(positions)
+    }
     function compareNames(a, b) { return a.displayName.localeCompare(b.displayName, undefined, { numeric: true, sensitivity: "base" }) }
     /// Positions without a figure always come last, whatever the direction.
     function sortedPositions(items, sort) {
-        const field = sort.key === "gain" ? (p => p.gain ? p.gain.cents : null) : (p => p.holding.value_cents)
+        const field = sort.key === "gain" ? (p => p.gain ? p.gain.cents : null) : (p => p.hidesValue ? null : p.holding.value_cents)
         return items.slice().sort((a, b) => {
             if (sort.key === "name") return sort.ascending ? compareNames(a, b) : compareNames(b, a)
             const x = field(a), y = field(b)
@@ -547,17 +577,20 @@ QtObject {
             return { holding: holding, classification: classification, asset_item_id: item.id }
         })
     }
-    function tangiblePositions(items, classified) {
+    /// `unvalued` (optional, item id → true): items without a valuation on the shown (past) day.
+    /// Their row shows no value, price, share or gain instead of figures computed from a value of 0.
+    function tangiblePositions(items, classified, unvalued) {
         const byId = {}
         for (const i of items) byId[i.id] = i
+        const lacksValue = a => !!unvalued && !!unvalued[a.asset_item_id]
         return makePositions(tangibleAssets(items, classified), a => {
             const item = byId[a.asset_item_id]
-            const g = item ? tangibleGain(item) : null
+            const g = item && !lacksValue(a) ? tangibleGain(item) : null
             return g ? makeGain(g.cents, a.holding.value_cents - g.cents, false) : null
         }, a => {
             // one piece of a manually valued item (house, car) has no market price of its own
             const item = byId[a.asset_item_id]
-            return !!item && item.setup.price_source === "manual" && item.holding.quantity === 1
-        })
+            return lacksValue(a) || (!!item && item.setup.price_source === "manual" && item.holding.quantity === 1)
+        }, null, lacksValue)
     }
 }

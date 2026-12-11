@@ -29,15 +29,67 @@ Rectangle {
     property var depotHistory: []
     /// ClassifiedAsset lists per depot / Sachwerte account id (loaded for all owners).
     property var classified: ({})
-    property var income: ({ dividends: 0, fees: 0, taxes: 0 })
-    /// Securities activities of all depots (the tiles of the securities tab filter them to the shown depots).
+    /// Securities activities of all depots (the tiles and the income card filter them to the shown depots).
     property var securityTransactions: []
     /// Yesterday's value of one piece per automatically priced Sachwert (item id): the day change.
     property var tangiblePreviousUnit: ({})
     property var positionsSort: ({ key: "value", ascending: false })
     /// The positions behind the slice clicked in the composition card of the securities / Sachwerte tab (null: all).
     property var compositionFilter: null
-    readonly property bool incomeEmpty: income.dividends === 0 && income.fees === 0 && income.taxes === 0
+    /// Active historical reference date (Stichtag, ISO `YYYY-MM-DD`, "" = today / live).
+    property string selectedDate: ""
+    property var snapshotData: null
+    property bool loadingSnapshot: false
+    property bool showSlowLoading: false
+    property string snapshotError: ""
+    property int snapshotGeneration: 0
+    property int snapshotRetryToken: 0
+    Timer { id: slowLoadingTimer; interval: 180; onTriggered: if (wv.loadingSnapshot) wv.showSlowLoading = true }
+    readonly property bool hasSnapshot: snapshotData !== null
+    readonly property bool showSnapshotFailed: selectedDate !== "" && snapshotError !== ""
+    /// True once a historical snapshot is actually displayed (keeps cards mounted during fast loads).
+    readonly property bool isHistorical: selectedDate !== "" && hasSnapshot && !showSnapshotFailed
+    readonly property bool snapshotStale: isHistorical && snapshotData.date !== selectedDate
+    readonly property bool showMainContent: !showSnapshotFailed
+    /// Loaded snapshot currently rendered (stays visible smoothly while switching A -> B; never falls back to live on error).
+    readonly property var activeSnapshot: isHistorical ? snapshotData : null
+    /// The Stichtag of a first snapshot that takes long (> 180 ms): the cards still show today's
+    /// figures, so the banner says "loading" instead of naming them historical ("" otherwise).
+    readonly property string pendingSnapshotDate: showSlowLoading && loadingSnapshot && !hasSnapshot && snapshotError === "" ? selectedDate : ""
+    readonly property var effectiveAccounts: showSnapshotFailed ? [] : (activeSnapshot ? activeSnapshot.accounts : AppModel.allAccounts)
+    readonly property var effectiveClassified: showSnapshotFailed ? ({}) : (activeSnapshot ? activeSnapshot.classified : classified)
+    function effectiveAssetItems(accountId) {
+        return showSnapshotFailed ? [] : (activeSnapshot ? (activeSnapshot.tangibleItems[accountId] || []) : AppModel.assetItems(accountId))
+    }
+    function oneYearBefore(iso) {
+        const d = Fmt.date(iso)
+        if (!d) return iso
+        const m = d.getMonth()
+        d.setFullYear(d.getFullYear() - 1)
+        if (d.getMonth() !== m) d.setDate(0)
+        return Fmt.iso(d)
+    }
+    /// Distributions and costs of the selected owner's depots (the activities are loaded for all
+    /// owners): the twelve months up to the Stichtag, else up to today. Never open-ended: an
+    /// activity dated after today is no income of the last twelve months.
+    readonly property var activeIncome: {
+        const own = Object.create(null)
+        for (const a of liveFullSummary.securities) own[a.id] = true
+        const to = activeSnapshot ? activeSnapshot.date : Fmt.iso(new Date())
+        return makeIncome(securityTransactions.filter(t => own[t.account_id] === true), oneYearBefore(to), to)
+    }
+    readonly property bool incomeEmpty: activeIncome.dividends === 0 && activeIncome.fees === 0 && activeIncome.taxes === 0
+    readonly property bool textInputFocused: {
+        const w = wv.Window.window
+        const f = w ? w.activeFocusItem : null
+        return !!f && (f instanceof TextInput || f instanceof TextEdit)
+    }
+
+    Shortcut {
+        sequences: ["Esc"]
+        enabled: wv.visible && wv.selectedDate !== "" && !wv.textInputFocused
+        onActivated: wv.resetSnapshot()
+    }
 
     // MARK: WealthGrouping
     /// The wrapper (ETF, single security, fund) only tells securities apart.
@@ -148,7 +200,8 @@ Rectangle {
         return ownerName(a) === option.slice(6)
     }
     function accountsOf(option) { return option === "all" ? AppModel.allAccounts : AppModel.allAccounts.filter(a => ownerKeeps(option, a)) }
-    /// Every counted account: what is loaded, and what the owner choices are built from.
+    function effectiveAccountsOf(option) { return option === "all" ? effectiveAccounts : effectiveAccounts.filter(a => ownerKeeps(option, a)) }
+    /// Every live counted account: what is loaded, and what the owner choices are built from.
     readonly property var allSummary: { void AppModel.tangibleAccountIDs; return makeSummary(AppModel.allAccounts) }
     /// The choices worth offering: nothing while all accounts belong to at most one person.
     readonly property var ownerOptions: {
@@ -161,8 +214,12 @@ Rectangle {
     }
     /// An owner that no longer exists (renamed, account archived) shows everybody.
     readonly property string activeOwner: ownerOptions.indexOf(ownerFilter) >= 0 ? ownerFilter : "all"
-    /// The accounts of the selected owner; everything below derives from this.
-    readonly property var fullSummary: { void AppModel.tangibleAccountIDs; return makeSummary(accountsOf(activeOwner)) }
+    /// Live accounts of the selected owner: history charts always query against live accounts so
+    /// clicking a historical date never reloads or shrinks the chart series.
+    readonly property var liveFullSummary: { void AppModel.tangibleAccountIDs; return makeSummary(accountsOf(activeOwner)) }
+    readonly property var liveSummary: scoped(liveFullSummary, scope)
+    /// Effective accounts of the selected owner (live or historical snapshot); everything below derives from this.
+    readonly property var fullSummary: { void AppModel.tangibleAccountIDs; return makeSummary(effectiveAccountsOf(activeOwner)) }
     /// Currencies of the depots makeSummary leaves out (not EUR): the value chart names them.
     readonly property var foreignDepotCurrencies: { void AppModel.tangibleAccountIDs
         return accountsOf(activeOwner).filter(a => a.archived_unix === null && a.in_total && a.currency !== "EUR" && bucket(a) === "securities").map(a => a.currency) }
@@ -190,18 +247,24 @@ Rectangle {
         out.directPropertyCount = out.directProperty.securities + out.directProperty.tangibles
         return out
     }
-    readonly property var selection: select(fullSummary, classified, prefs.hideDirectProperty)
+    readonly property var selection: select(fullSummary, effectiveClassified, prefs.hideDirectProperty)
     /// Limited to the selected tab.
     readonly property var summary: scoped(selection.summary, scope)
-    readonly property var positions: aggregate(selection.summary.securities.map(a => (selection.assets[a.id] || []).map(x => x.holding)))
+    readonly property var positions: {
+        const depots = selection.summary.securities, snap = activeSnapshot
+        return aggregate(depots.map(a => (selection.assets[a.id] || []).map(x => x.holding)),
+                         snap ? ((i, h) => DepotMetrics.lacksField(snap.unknownQuantityKeys, depots[i].id, DepotMetrics.compositionKey(h))) : null)
+    }
     /// Class view only: the rows of the selected tab, before the class filter.
-    readonly property var classRows: classMode ? makeRows(selection.summary, selection.assets).filter(r => scope === "all" || r.scope === scope) : []
+    readonly property var classRows: classMode ? makeRows(selection.summary, selection.assets, activeSnapshot ? activeSnapshot.unvaluedTangibleItemIds : null)
+                                                     .filter(r => scope === "all" || r.scope === scope) : []
 
     // MARK: WealthClassRow
     function rowClassification(assetClass, source) {
         return { security_key: null, asset_class: assetClass, asset_class_source: source || "Rule", instrument: "unclassified", instrument_source: "Unknown" }
     }
-    function makeRows(s, assets) {
+    /// `unvalued` (optional, item id → true): Sachwerte without a valuation on the shown past day.
+    function makeRows(s, assets, unvalued) {
         const accountRow = (prefix, a) => ({ id: prefix + a.id, name: a.name, accountName: a.bank_name, cents: a.balance_cents, scope: "cash",
                                              classification: rowClassification("cash"), quantity: null, identifier: "", kind: a.kind })
         const rows = s.cash.map(a => accountRow("cash:", a))
@@ -212,7 +275,8 @@ Rectangle {
                 items.forEach((item, i) => rows.push({
                     id: "asset:" + account.id + ":" + i, name: item.holding.name, accountName: account.name, cents: item.holding.value_cents,
                     scope: sc, classification: item.classification, quantity: item.holding.quantity,
-                    identifier: item.holding.isin || item.holding.wkn }))
+                    identifier: item.holding.isin || item.holding.wkn,
+                    valueUnknown: !!unvalued && DepotMetrics.has(item.asset_item_id) && !!unvalued[item.asset_item_id] }))
                 const remainder = account.balance_cents - items.reduce((t, x) => t + x.holding.value_cents, 0)
                 if (remainder !== 0)
                     rows.push({ id: "rest:" + account.id, name: qsTr("Ohne Positionsdaten / Bewertungsdifferenz"), accountName: account.name,
@@ -268,26 +332,178 @@ Rectangle {
     readonly property string positionsKey: allSummary.securities.concat(allSummary.tangibles).map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date).join(",")
                                            + "|" + syncStamp + "|" + AssetClassification.version
     /// Late bookings can change the history while today's balance stays the same.
-    readonly property string historyKey: summary.cash.map(a => a.id + ":" + a.balance_cents + ":" + a.transaction_count + ":" + a.balance_date).join(",")
-                                         + "|" + historyDays + "|" + syncStamp
+    /// (With the opening balance and its date: the chart starts where a computed balance is known.)
+    readonly property string historyKey: accountsFingerprint(liveSummary.cash)
+                                         + "|" + historyDays + "|" + OfflineAccounts.changeRevision + "|" + syncStamp
     onPositionsKeyChanged: Qt.callLater(loadPositions)
     onHistoryKeyChanged: Qt.callLater(loadHistory)
     /// depotHistoryKey: a new value, a sync, an import or another vault reloads the history; the
     /// period only cuts what is shown.
-    readonly property string depotHistoryKey: summary.securities.map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date).join(",")
+    readonly property string depotHistoryKey: liveSummary.securities.map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date).join(",")
                                               + "|" + AssetClassification.version + "|" + AppModel.vaultGeneration + "|" + syncStamp
     onDepotHistoryKeyChanged: Qt.callLater(loadDepotHistory)
+    /// WealthSnapshotViewData.accountsFingerprint: balances, booking counts and valuation dates, and
+    /// what the snapshot copies from the live account or what decides its scope (name, owner, kind,
+    /// group, counted in the total, archived), so an edit in the account settings shows at once.
+    function accountsFingerprint(accounts) {
+        // (the opening balance and its date decide from which day on a computed balance is known)
+        return accounts.map(a => [a.id, a.balance_cents, a.transaction_count, a.balance_date,
+                                  DepotMetrics.has(a.opening_balance_cents) ? a.opening_balance_cents : "-", a.opening_balance_date || "",
+                                  a.in_total, a.archived_unix || 0,
+                                  a.kind, a.user_group_uuid || "", a.owner || "", a.name].join(":")).join(",")
+    }
+    /// Stichtag snapshot reload key (#2782): includes account balances/counts so local edits refresh immediately.
+    /// A manual booking moved to another day or an older Sachwert valuation changes neither balance
+    /// nor count: their own revisions.
+    readonly property string snapshotTaskKey: selectedDate === "" ? "live"
+                                              : selectedDate + "|" + accountsFingerprint(AppModel.allAccounts)
+                                                + "|" + AppModel.vaultGeneration + "|" + AssetClassification.version + "|" + syncStamp + "|" + snapshotRetryToken
+                                                + "|" + OfflineAccounts.changeRevision + "|" + AppModel.assetsRevision
+    onSnapshotTaskKeyChanged: Qt.callLater(loadSnapshot)
     property int depotHistoryGeneration: 0
     /// The depots `depotHistory` belongs to: another selection never shows the previous one's line.
     property string depotHistoryIDs: ""
     function loadDepotHistory() {
-        const ids = summary.securities.map(a => a.id)
+        const ids = liveSummary.securities.map(a => a.id)
         const gen = ++depotHistoryGeneration
         if (ids.join(",") !== depotHistoryIDs) { depotHistory = []; depotHistoryIDs = ids.join(",") }
         if (!ids.length) return
         AppModel.coreAsync("depot_value_history", { account_ids: ids, days: DepotValueHistory.lookbackDays }, pts => {
             if (gen === depotHistoryGeneration) depotHistory = pts
         }, () => { if (gen === depotHistoryGeneration) depotHistory = [] })
+    }
+    function selectSnapshotDate(iso) {
+        if (!iso) return
+        const today = Fmt.iso(new Date())
+        const next = (iso === selectedDate || iso >= today) ? "" : iso
+        if (next === "") { snapshotData = null; snapshotError = "" }
+        selectedDate = next
+    }
+    function selectSnapshotRange(startDay, endDay) {
+        if (!endDay) return
+        if (selectedDate !== "" && selectedDate >= startDay && selectedDate <= endDay) {
+            resetSnapshot()
+            return
+        }
+        selectSnapshotDate(endDay)
+    }
+    function resetSnapshot() {
+        slowLoadingTimer.stop()
+        selectedDate = ""
+        snapshotData = null
+        snapshotError = ""
+        loadingSnapshot = false
+        showSlowLoading = false
+    }
+    function buildSnapshotViewData(snap, liveAccounts) {
+        const byId = Object.create(null)
+        for (const a of snap.accounts || []) byId[a.account_id] = a
+        const unitemizedSet = Object.create(null)
+        for (const id of snap.unitemized_depot_ids || []) unitemizedSet[id] = true
+        const partialSet = Object.create(null)
+        for (const id of snap.partially_itemized_depot_ids || []) partialSet[id] = true
+        const accounts = [], missingAccounts = [], unitemizedDepots = [], partiallyItemizedDepots = []
+        const assets = {}, tangibleItems = {}
+        // per account id: one depot's gap says nothing about another depot's holding
+        const unknownQuantityKeys = Object.create(null), unknownPriceKeys = Object.create(null)
+        const unvaluedTangibleItemIds = Object.create(null)
+        const note = (map, id, key) => { (map[id] = map[id] || Object.create(null))[key] = true }
+        for (const live of liveAccounts) {
+            const s = byId[live.id]
+            if (!s) continue
+            if (!s.has_data) { missingAccounts.push(live); continue }
+            const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date })
+            accounts.push(copy)
+            if (unitemizedSet[live.id]) unitemizedDepots.push(copy)
+            else if (partialSet[live.id]) partiallyItemizedDepots.push(copy)
+            const tItems = s.tangible_items || []
+            if (tItems.length) tangibleItems[live.id] = tItems
+            const tangibleById = Object.create(null)
+            for (const it of tItems) tangibleById[it.id] = it
+            const posList = s.positions || []
+            if (posList.length) {
+                assets[live.id] = posList.map(pos => {
+                    if (DepotMetrics.has(pos.asset_item_id) && tangibleById[pos.asset_item_id]) {
+                        // no price on or before the day: the item's value of 0 is unknown, not a figure
+                        if (!DepotMetrics.has(pos.price_cents)) unvaluedTangibleItemIds[pos.asset_item_id] = true
+                        return { holding: tangibleById[pos.asset_item_id].holding, classification: pos.classification, asset_item_id: pos.asset_item_id }
+                    }
+                    const h = {
+                        isin: pos.isin || "", wkn: pos.wkn || "", name: pos.name || "",
+                        quantity: DepotMetrics.has(pos.quantity) ? pos.quantity : 0,
+                        current_price_cents: DepotMetrics.has(pos.price_cents) ? pos.price_cents : 0,
+                        purchase_price_cents: 0, value_cents: pos.value_cents,
+                        prev_day_price_cents: null, prev_day_value_cents: null,
+                        profit_loss_purchase_cents: null, profit_loss_purchase_rel: null,
+                        profit_loss_prev_day_cents: null, profit_loss_prev_day_rel: null,
+                        custody_type: "", currency: "", native_price_cents: null,
+                        native_purchase_price_cents: null, native_value_cents: null
+                    }
+                    const k = DepotMetrics.compositionKey(h)
+                    if (!DepotMetrics.has(pos.quantity)) note(unknownQuantityKeys, live.id, k)
+                    if (!DepotMetrics.has(pos.price_cents)) note(unknownPriceKeys, live.id, k)
+                    return { holding: h, classification: pos.classification, asset_item_id: null }
+                })
+            }
+        }
+        return { date: snap.date, accounts: accounts, missingAccounts: missingAccounts, unitemizedDepots: unitemizedDepots,
+                 partiallyItemizedDepots: partiallyItemizedDepots, classified: assets, tangibleItems: tangibleItems,
+                 unknownQuantityKeys: unknownQuantityKeys, unknownPriceKeys: unknownPriceKeys,
+                 unvaluedTangibleItemIds: unvaluedTangibleItemIds }
+    }
+    function loadSnapshot() {
+        const target = selectedDate
+        const gen = ++snapshotGeneration
+        slowLoadingTimer.stop()
+        if (target === "") {
+            snapshotData = null; loadingSnapshot = false; showSlowLoading = false; snapshotError = ""
+            return
+        }
+        loadingSnapshot = true; showSlowLoading = false
+        slowLoadingTimer.restart()
+        AppModel.coreAsync("wealth_snapshot_on", { date: target, account_ids: [] }, snap => {
+            if (gen !== snapshotGeneration || selectedDate !== target) return
+            slowLoadingTimer.stop()
+            snapshotData = buildSnapshotViewData(snap, AppModel.allAccounts)
+            snapshotError = ""
+            loadingSnapshot = false
+            showSlowLoading = false
+        }, err => {
+            if (gen !== snapshotGeneration || selectedDate !== target) return
+            slowLoadingTimer.stop()
+            snapshotData = null
+            loadingSnapshot = false
+            showSlowLoading = false
+            snapshotError = String(err || qsTr("Historischer Stand konnte nicht geladen werden."))
+        })
+    }
+    /// `owner`: an owner chip's own accounts; else those of the selected owner.
+    function filterMissingAccounts(snap, targetScope, targetBucket, owner) {
+        if (!snap) return []
+        return snap.missingAccounts.filter(a => a.archived_unix === null && a.in_total && a.currency === "EUR"
+                                                && ownerKeeps(owner || activeOwner, a)
+                                                && (targetScope === "all" || bucket(a) === targetScope)
+                                                && (!targetBucket || bucket(a) === targetBucket))
+    }
+    function missingAccountsIn(targetBucket) {
+        return filterMissingAccounts(activeSnapshot, "all", targetBucket)
+    }
+    readonly property var visibleMissingAccounts: filterMissingAccounts(activeSnapshot, scope, "")
+    readonly property var visibleUnitemizedDepots: {
+        if (!activeSnapshot || (scope !== "all" && scope !== "securities")) return []
+        return activeSnapshot.unitemizedDepots.filter(a => a.archived_unix === null && a.in_total && a.currency === "EUR"
+                                                          && ownerKeeps(activeOwner, a) && !AppModel.isTangible(a.id))
+    }
+    readonly property var visiblePartiallyItemizedDepots: {
+        if (!activeSnapshot || (scope !== "all" && scope !== "securities")) return []
+        return activeSnapshot.partiallyItemizedDepots.filter(a => a.archived_unix === null && a.in_total && a.currency === "EUR"
+                                                                 && ownerKeeps(activeOwner, a) && !AppModel.isTangible(a.id))
+    }
+    /// Sachwerte accounts whose sum leaves out an item without a valuation on the Stichtag.
+    readonly property var visiblePartiallyValuedTangibles: {
+        if (!activeSnapshot || (scope !== "all" && scope !== "tangibles")) return []
+        return activeSnapshot.partiallyItemizedDepots.filter(a => a.archived_unix === null && a.in_total && a.currency === "EUR"
+                                                                 && ownerKeeps(activeOwner, a) && AppModel.isTangible(a.id))
     }
     Component.onCompleted: {
         loadPositions(); loadHistory(); loadDepotHistory()
@@ -307,7 +523,7 @@ Rectangle {
     property bool demoQueueShown: false
 
     function loadHistory() {
-        const ids = summary.cash.map(a => a.id)
+        const ids = liveSummary.cash.map(a => a.id)
         const gen = ++historyGeneration
         if (!ids.length) { history = []; return }
         AppModel.coreAsync("balance_history", { account_ids: ids, days: historyDays }, pts => {
@@ -318,8 +534,6 @@ Rectangle {
         const depots = allSummary.securities.map(a => a.id)
         const all = depots.concat(allSummary.tangibles.map(a => a.id))
         const gen = ++positionsGeneration
-        const since = new Date(); since.setFullYear(since.getFullYear() - 1)
-        const sinceISO = Fmt.iso(since)
         const y = new Date(); y.setDate(y.getDate() - 1)
         const yesterday = Fmt.iso(y)
         const priced = [].concat(...allSummary.tangibles.map(a => AppModel.assetItems(a.id)))
@@ -338,7 +552,6 @@ Rectangle {
             priced.forEach((id, i) => { if (r[2][i] !== null && r[2][i] !== undefined) units[id] = r[2][i] })
             tangiblePreviousUnit = units
             securityTransactions = [].concat(...r[1])
-            income = makeIncome(securityTransactions, sinceISO)
             // (developer) `--demo-sheet classification`: the assign queue of the open positions
             if (AppModel.demoSheet === "classification" && !demoQueueShown) {
                 demoQueueShown = true
@@ -351,10 +564,14 @@ Rectangle {
 
     // MARK: WealthPosition.aggregate
     function addOpt(a, b) { return a === null ? b : b === null ? a : a + b }
-    function aggregate(perDepot) {
-        const byKey = {}
-        for (const depot of perDepot) for (const h of depot) {
+    /// `lacksQuantity(index, holding)` (optional): the holding of the depot at this index was
+    /// observed without a quantity (a past day); the sum of the others is no quantity of the position.
+    function aggregate(perDepot, lacksQuantity) {
+        // keyed by name when there is no ISIN/WKN: no prototype ("constructor" is a name too)
+        const byKey = Object.create(null)
+        perDepot.forEach((depot, index) => { for (const h of depot) {
             const key = h.isin ? h.isin : (h.wkn ? h.wkn : h.name)
+            const known = !(lacksQuantity && lacksQuantity(index, h))
             // the same rules as the depot view: previous-day value, bank P&L or cost-price calculation
             const d = DepotMetrics.dayChange(h)
             const day = d ? d.cents : null
@@ -365,16 +582,44 @@ Rectangle {
                 p.quantity += h.quantity; p.valueCents += h.value_cents
                 p.dayChangeCents = addOpt(p.dayChangeCents, day); p.gainCents = addOpt(p.gainCents, gain)
                 p.lines += 1; p.dayLines += day === null ? 0 : 1; p.gainLines += gain === null ? 0 : 1
+                p.quantityKnown = p.quantityKnown && known
             } else {
                 byKey[key] = { id: key, name: h.name || key, quantity: h.quantity, valueCents: h.value_cents,
-                               dayChangeCents: day, gainCents: gain, lines: 1, dayLines: day === null ? 0 : 1, gainLines: gain === null ? 0 : 1 }
+                               dayChangeCents: day, gainCents: gain, lines: 1, dayLines: day === null ? 0 : 1, gainLines: gain === null ? 0 : 1,
+                               quantityKnown: known }
             }
-        }
+        } })
         return Object.values(byKey).sort((a, b) => a.valueCents !== b.valueCents ? b.valueCents - a.valueCents : a.name.localeCompare(b.name))
     }
     // MARK: WealthIncome.make
-    function makeIncome(txs, since) {
-        const t = DepotMetrics.activityTotals(txs, "EUR", since, null)
+    /// WealthClassRow.knownCents: the sum of the rows, null when there are rows and none of them has
+    /// a known value (a group of unvalued Sachwerte has no total, a genuine 0 stays a figure).
+    /// `allMissing`: every account behind the rows is missing on the shown past day, so there are
+    /// no rows and no total either.
+    function knownCents(rows, allMissing) {
+        if (allMissing) return null
+        return rows.length === 0 || rows.some(r => !r.valueUnknown) ? rows.reduce((t, r) => t + r.cents, 0) : null
+    }
+    function totalText(cents) { return cents === null ? qsTr("Keine Daten") : Fmt.money(cents) }
+    /// WealthSnapshotViewData.lacksAllData: the Stichtag knows no value of `s` (a tab of one owner)
+    /// but misses some (`missing`): its total is unknown, not 0. `assets`: the shown positions per
+    /// account (direct property may be hidden), `unvalued`: item id → true. A Sachwerte account
+    /// whose shown items all lack a valuation (its valued house is hidden, the art has no value
+    /// that day) contributes no known value either. So does a liability left out of the total
+    /// (`includingLiabilities` false: its debt is not deducted and it holds no credit).
+    function lacksAll(s, missing, assets, unvalued, includingLiabilities = true) {
+        const unvaluedOnly = s.tangibles.filter(a => {
+            const items = (assets && assets[a.id]) || []
+            return items.length > 0 && items.every(x => DepotMetrics.has(x.asset_item_id) && !!unvalued && unvalued[x.asset_item_id] === true)
+        }).length
+        const excluded = s.liabilities.filter(a => !includingLiabilities && a.balance_cents < 0).length
+        const known = s.cash.length + s.securities.length + s.tangibles.length + s.liabilities.length - unvaluedOnly - excluded
+        return known === 0 && (unvaluedOnly > 0 || missing.length > 0)
+    }
+    readonly property var unvaluedItems: activeSnapshot ? activeSnapshot.unvaluedTangibleItemIds : null
+    readonly property bool lacksAllData: lacksAll(summary, visibleMissingAccounts, selection.assets, unvaluedItems, prefs.includeLiabilities)
+    function makeIncome(txs, since, to) {
+        const t = DepotMetrics.activityTotals(txs, "EUR", since, to || null)
         return { dividends: t.distributionsCents, fees: t.feesCents, taxes: t.taxesCents }
     }
 
@@ -384,12 +629,12 @@ Rectangle {
     readonly property var tangibleRows: {
         const hidden = {}
         if (prefs.hideDirectProperty)
-            for (const id in classified)
-                for (const a of classified[id])
+            for (const id in effectiveClassified)
+                for (const a of effectiveClassified[id])
                     if (AssetClassification.isDirectProperty(a) && a.asset_item_id !== null && a.asset_item_id !== undefined) hidden[a.asset_item_id] = true
         const out = []
         for (const a of summary.tangibles)
-            for (const item of AppModel.assetItems(a.id))
+            for (const item of effectiveAssetItems(a.id))
                 if (!item.sold && !hidden[item.id]) out.push({ id: "i" + item.id, item: item, name: item.setup.name, subtitle: tangibleSubtitle(item), valueCents: item.holding.value_cents })
         return out.sort((a, b) => b.valueCents - a.valueCents)
     }
@@ -492,12 +737,16 @@ Rectangle {
     /// The held assets of the shown tab: the selected owner's depots, direct property as chosen, no sold Sachwerte.
     readonly property var heldAssets: {
         if (scope === "securities") return [].concat(...selection.summary.securities.map(a => selection.assets[a.id] || []))
-        if (scope === "tangibles") return [].concat(...selection.summary.tangibles.map(a => selection.assets[a.id] || []))
-            .filter(a => { const it = DepotMetrics.has(a.asset_item_id) ? AppModel.assetItem(a.asset_item_id) : null; return it ? !it.sold : true })
+        if (scope === "tangibles") {
+            const list = [].concat(...selection.summary.tangibles.map(a => selection.assets[a.id] || []))
+            if (activeSnapshot) return list
+            return list.filter(a => { const it = DepotMetrics.has(a.asset_item_id) ? AppModel.assetItem(a.asset_item_id) : null; return it ? !it.sold : true })
+        }
         return []
     }
     /// The four figures of the tab, the same tiles as in the depot (securities) or for the Sachwerte.
     readonly property var figureTiles: {
+        if (isHistorical) return []
         if (scope === "securities") {
             const ids = selection.summary.securities.map(a => a.id)
             const r = DepotState.depotPeriodRange
@@ -508,7 +757,10 @@ Rectangle {
         return []
     }
     /// Positions of all shown depots in one table; the same security in several depots is one row.
-    readonly property var securitiesPositions: scope === "securities" ? DepotMetrics.mergedPositions(DepotMetrics.makePositions(heldAssets)) : []
+    readonly property var securitiesPositions: {
+        if (scope !== "securities") return []
+        return DepotMetrics.positionsAcrossDepots(selection.summary.securities, selection.assets, activeSnapshot)
+    }
     /// Which depot(s) hold a position: the same security in two depots names both.
     readonly property var depotNames: {
         const names = Object.create(null)
@@ -524,7 +776,8 @@ Rectangle {
     }
     readonly property var tangibleItems: tangibleRows.map(r => r.item)
     readonly property var tangibleTablePositions: scope === "tangibles"
-        ? DepotMetrics.tangiblePositions(tangibleItems, [].concat(...Object.values(classified))) : []
+        ? DepotMetrics.tangiblePositions(tangibleItems, [].concat(...Object.values(effectiveClassified)),
+                                         activeSnapshot ? activeSnapshot.unvaluedTangibleItemIds : null) : []
     /// The click filter of the composition card: by position it filters the table, by class or instrument
     /// the class cards below (`classFilter`).
     readonly property var holdingsSlices: DepotMetrics.compositionGroups(heldAssets, compositionMode)
@@ -561,121 +814,362 @@ Rectangle {
             spacing: 16
 
             Text { text: qsTr("Vermögen"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
-            OwnerChips { visible: wv.ownerOptions.length > 0; Layout.fillWidth: true }
+            OwnerChips { visible: wv.ownerOptions.length > 0 && wv.showMainContent; Layout.fillWidth: true }
+            SnapshotBanner { visible: wv.activeSnapshot !== null; Layout.fillWidth: true }
+            SnapshotPendingBanner { visible: wv.pendingSnapshotDate !== ""; Layout.fillWidth: true }
 
-            // full width like the header of a depot: title and options left, the total right
-            SummaryCard { Layout.fillWidth: true }
-            CompositionCard { visible: !wv.sharedHoldingsScope; Layout.fillWidth: true }
-            AssetCompositionCard {
-                visible: wv.sharedHoldingsScope
+            Card {
+                visible: wv.showSnapshotFailed
                 Layout.fillWidth: true
-                assets: wv.heldAssets
-                currency: "EUR"
-                modes: wv.scope === "securities" ? ["position", "assetClass", "instrument"] : ["position", "assetClass"]
-                mode: wv.compositionMode
-                filter: wv.holdingsFilter
-                expandedKey: wv.scope === "securities" ? "wealthSecuritiesCompositionExpanded" : "wealthTangiblesCompositionExpanded"
-                displayKey: wv.scope === "securities" ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay"
-                onModeRequested: m => prefs.grouping = m === "position" ? "account" : m
-                onFilterRequested: keys => wv.requestHoldingsFilter(keys)
-            }
-            // the four figures of the securities and Sachwerte tabs: before the classes, the depot list or the table
-            DepotMetricGrid {
-                visible: wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
-                Layout.fillWidth: true
-                wide: wv.wide
-                tiles: wv.figureTiles
-            }
-
-            // MARK: grouped by class or instrument
-            RowLayout {
-                visible: wv.classMode
-                Layout.fillWidth: true
-                Text { text: wv.grouping === "instrument" ? qsTr("Instrumente · Vermögenswerte (brutto)")
-                           : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
-                       font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
-                Text { text: Fmt.money(wv.classRows.reduce((t, r) => t + r.cents, 0)); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
-            }
-            ClassCards { visible: wv.classMode; Layout.fillWidth: true }
-            // after the classes, where cash and property are listed too
-            IncomeCard { visible: wv.classMode && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
-
-            // MARK: by account
-            CashHistoryCard { visible: wv.showCash && wv.summary.cash.length > 0; Layout.fillWidth: true }
-            ListCard { shown: wv.showCash; Layout.fillWidth: true
-                       title: qsTr("Cash"); total: wv.cashAccounts.reduce((t, a) => t + a.balance_cents, 0); accounts: wv.cashAccounts; tint: Theme.inflow }
-            ListCard { shown: wv.showSecurities; Layout.fillWidth: true
-                       title: qsTr("Wertpapiere"); total: wv.summary.securitiesCents; accounts: wv.summary.securities; tint: Theme.invest }
-            IncomeCard { visible: wv.showSecurities && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
-            PositionsCard { visible: wv.showSecurities && wv.scope === "all" && wv.shownPositions.length > 0; Layout.fillWidth: true }
-            // DepotPositionsTable of all shown depots (Vermögen › Wertpapiere)
-            ColumnLayout {
-                visible: wv.showSecurities && wv.scope === "securities" && wv.securitiesPositions.length > 0
-                Layout.fillWidth: true
-                spacing: 8
-                Text { text: qsTr("Positionen aller Depots"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
-                DepotPositionsTable {
-                    Layout.fillWidth: true
-                    positions: DepotMetrics.sortedPositions(DepotMetrics.filteredByKeys(wv.securitiesPositions, wv.compositionFilter), wv.positionsSort)
-                    totalCount: wv.securitiesPositions.length
-                    sort: wv.positionsSort
-                    wide: wv.wide
-                    currency: "EUR"
-                    depotLabel: p => wv.depotNames[DepotMetrics.compositionKey(p.holding)] || null
-                    onSortRequested: s => wv.positionsSort = s
-                    onCopyAll: AppModel.copyHoldings(wv.securitiesPositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
-                }
-            }
-            ListCard { shown: !wv.classMode && wv.scope === "all" && wv.section("tangibles"); Layout.fillWidth: true
-                       title: qsTr("Sachwerte"); total: wv.summary.tangiblesCents; accounts: wv.summary.tangibles; tint: Theme.invest }
-            // held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor
-            ColumnLayout {
-                visible: !wv.classMode && wv.scope === "tangibles" && wv.tangibleTablePositions.length > 0
-                Layout.fillWidth: true
-                spacing: 8
-                Text { text: qsTr("Positionen der Sachwerte"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
-                DepotPositionsTable {
-                    Layout.fillWidth: true
-                    positions: DepotMetrics.sortedPositions(DepotMetrics.filteredByKeys(wv.tangibleTablePositions, wv.compositionFilter), wv.positionsSort)
-                    totalCount: wv.tangibleTablePositions.length
-                    sort: wv.positionsSort
-                    wide: wv.wide
-                    currency: "EUR"
-                    notesCalculatedGain: false
-                    selectable: true
-                    onSortRequested: s => wv.positionsSort = s
-                    onCopyAll: AppModel.copyHoldings(wv.tangibleTablePositions.map(p => DepotMetrics.clipboardLine(p.holding)).join("\n"))
-                    onSelected: p => { const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id); if (it) wv.showTangible(it) }
-                    onOpened: p => { const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id); if (it) AppModel.openAssetEditor(it.account_id, it.id) }
-                    rowActions: p => {
-                        const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id)
-                        if (!it) return []
-                        const out = [{ title: qsTr("Sachwert bearbeiten …"), action: () => AppModel.openAssetEditor(it.account_id, it.id) }]
-                        // gold follows the price API; only manual items carry own values
-                        if (it.setup.price_source === "manual") out.push({ title: qsTr("Bewertungen bearbeiten …"), action: () => AppModel.openAssetAction("values", it.id) })
-                        out.push({ title: qsTr("Anzahl bearbeiten …"), action: () => AppModel.openAssetAction("quantities", it.id) })
-                        out.push({ title: qsTr("Sachwert verkaufen …"), action: () => AppModel.openAssetAction("sell", it.id) })
-                        return out
+                padding: 20
+                ColumnLayout {
+                    width: parent.width; spacing: 10
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 6
+                        SFIcon { symbol: "exclamationmark.triangle.fill"; size: 14; color: Theme.warning }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: qsTr("Historischer Stand konnte nicht geladen werden.")
+                            font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: Theme.warning
+                        }
+                    }
+                    Text {
+                        visible: wv.snapshotError !== ""
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.snapshotError
+                        font.pixelSize: Theme.caption; color: Theme.secondary
+                    }
+                    RowLayout {
+                        spacing: 10
+                        IconButton { text: qsTr("Erneut versuchen"); font.pixelSize: Theme.caption; onClicked: wv.snapshotRetryToken++ }
+                        IconButton { text: qsTr("Zurück zu heute"); textColor: Theme.accent; font.pixelSize: Theme.caption; onClicked: wv.resetSnapshot() }
                     }
                 }
             }
 
-            Text {
-                visible: wv.classMode && wv.scope === "all" && wv.debtAccounts.length > 0
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: prefs.includeLiabilities
-                      ? (wv.grouping === "liquidity" ? qsTr("Die Liquiditätsgrade zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben.")
-                                                     : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben."))
-                      : (wv.grouping === "liquidity" ? qsTr("Die Liquiditätsgrade zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen.")
-                                                     : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen."))
-                font.pixelSize: Theme.caption; color: Theme.secondary
+            // Keep SummaryCard (when securities chart is present) and CashHistoryCard mounted as single
+            // instances so clicking a point updates figures smoothly in place without unmounting charts.
+            SummaryCard {
+                visible: wv.showMainContent || (wv.scope === "securities" && wv.liveFullSummary.securities.length > 0)
+                opacity: wv.showMainContent && wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Layout.fillWidth: true
             }
-            ListCard { shown: wv.scope === "all"; Layout.fillWidth: true
-                       title: qsTr("Verbindlichkeiten"); total: wv.debtAccounts.reduce((t, a) => t + a.balance_cents, 0); accounts: wv.debtAccounts; tint: Theme.negative }
+
+            ColumnLayout {
+                visible: wv.showMainContent
+                opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Layout.fillWidth: true
+                spacing: 16
+
+                CompositionCard { visible: !wv.sharedHoldingsScope; Layout.fillWidth: true }
+                AssetCompositionCard {
+                    visible: wv.sharedHoldingsScope
+                    Layout.fillWidth: true
+                    assets: wv.heldAssets
+                    currency: "EUR"
+                    modes: wv.scope === "securities" ? ["position", "assetClass", "instrument"] : ["position", "assetClass"]
+                    mode: wv.compositionMode
+                    filter: wv.holdingsFilter
+                    expandedKey: wv.scope === "securities" ? "wealthSecuritiesCompositionExpanded" : "wealthTangiblesCompositionExpanded"
+                    displayKey: wv.scope === "securities" ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay"
+                    onModeRequested: m => prefs.grouping = m === "position" ? "account" : m
+                    onFilterRequested: keys => wv.requestHoldingsFilter(keys)
+                }
+                // the four figures of the securities and Sachwerte tabs: before the classes, the depot list or the table
+                DepotMetricGrid {
+                    visible: !wv.isHistorical && wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
+                    Layout.fillWidth: true
+                    wide: wv.wide
+                    tiles: wv.figureTiles
+                }
+
+                // MARK: grouped by class or instrument
+                RowLayout {
+                    visible: wv.classMode
+                    Layout.fillWidth: true
+                    Text { text: wv.grouping === "instrument" ? qsTr("Instrumente · Vermögenswerte (brutto)")
+                               : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
+                           font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { readonly property var cents: wv.knownCents(wv.classRows, wv.lacksAllData)
+                           text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                           color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
+                }
+                ClassCards { visible: wv.classMode; Layout.fillWidth: true }
+                // after the classes, where cash and property are listed too
+                IncomeCard { visible: wv.classMode && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
+            }
+
+            // MARK: by account — single persistent CashHistoryCard stays mounted during snapshot loading/error
+            CashHistoryCard {
+                visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.liveSummary.cash.length > 0
+                Layout.fillWidth: true
+            }
+
+            ColumnLayout {
+                visible: wv.showMainContent
+                opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Layout.fillWidth: true
+                spacing: 16
+
+                ListCard { shown: wv.showCash; Layout.fillWidth: true
+                           title: qsTr("Cash"); total: wv.cashAccounts.reduce((t, a) => t + a.balance_cents, 0); accounts: wv.cashAccounts; tint: Theme.inflow }
+                ListCard { shown: wv.showSecurities; Layout.fillWidth: true
+                           title: qsTr("Wertpapiere"); total: wv.summary.securitiesCents; accounts: wv.summary.securities; missingAccounts: wv.missingAccountsIn("securities"); tint: Theme.invest }
+                IncomeCard { visible: wv.showSecurities && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
+                PositionsCard { visible: wv.showSecurities && wv.scope === "all" && wv.shownPositions.length > 0; Layout.fillWidth: true }
+                // DepotPositionsTable of all shown depots (Vermögen › Wertpapiere)
+                ColumnLayout {
+                    visible: wv.showSecurities && wv.scope === "securities" && wv.securitiesPositions.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { text: qsTr("Positionen aller Depots"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
+                    DepotPositionsTable {
+                        Layout.fillWidth: true
+                        positions: DepotMetrics.sortedPositions(DepotMetrics.filteredByKeys(wv.securitiesPositions, wv.compositionFilter), wv.positionsSort)
+                        totalCount: wv.securitiesPositions.length
+                        sort: wv.positionsSort
+                        wide: wv.wide
+                        currency: "EUR"
+                        depotLabel: p => wv.depotNames[DepotMetrics.compositionKey(p.holding)] || null
+                        onSortRequested: s => wv.positionsSort = s
+                        // (privacy mode or a locked vault: nothing leaves the app, AppModel.exportAllowed)
+                        onCopyAll: AppModel.copyHoldings(wv.securitiesPositions.map(p => DepotMetrics.clipboardLine(p.holding, "EUR", p)).join("\n"))
+                    }
+                }
+                ListCard { shown: !wv.classMode && wv.scope === "all" && wv.section("tangibles"); Layout.fillWidth: true
+                           title: qsTr("Sachwerte"); total: wv.summary.tangiblesCents; accounts: wv.summary.tangibles; missingAccounts: wv.missingAccountsIn("tangibles"); tint: Theme.invest }
+                // held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor
+                ColumnLayout {
+                    visible: !wv.classMode && wv.scope === "tangibles" && wv.tangibleTablePositions.length > 0
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { text: qsTr("Positionen der Sachwerte"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
+                    DepotPositionsTable {
+                        Layout.fillWidth: true
+                        positions: DepotMetrics.sortedPositions(DepotMetrics.filteredByKeys(wv.tangibleTablePositions, wv.compositionFilter), wv.positionsSort)
+                        totalCount: wv.tangibleTablePositions.length
+                        sort: wv.positionsSort
+                        wide: wv.wide
+                        currency: "EUR"
+                        notesCalculatedGain: false
+                        selectable: true
+                        onSortRequested: s => wv.positionsSort = s
+                        onCopyAll: AppModel.copyHoldings(wv.tangibleTablePositions.map(p => DepotMetrics.clipboardLine(p.holding, "EUR", p)).join("\n"))
+                        onSelected: p => { const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id); if (it) wv.showTangible(it) }
+                        onOpened: p => { if (wv.isHistorical) return; const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id); if (it) AppModel.openAssetEditor(it.account_id, it.id) }
+                        rowActions: p => {
+                            if (wv.isHistorical) return []
+                            const it = wv.tangibleItems.find(i => i.id === p.asset.asset_item_id)
+                            if (!it) return []
+                            const out = [{ title: qsTr("Sachwert bearbeiten …"), action: () => AppModel.openAssetEditor(it.account_id, it.id) }]
+                            // gold follows the price API; only manual items carry own values
+                            if (it.setup.price_source === "manual") out.push({ title: qsTr("Bewertungen bearbeiten …"), action: () => AppModel.openAssetAction("values", it.id) })
+                            out.push({ title: qsTr("Anzahl bearbeiten …"), action: () => AppModel.openAssetAction("quantities", it.id) })
+                            out.push({ title: qsTr("Sachwert verkaufen …"), action: () => AppModel.openAssetAction("sell", it.id) })
+                            return out
+                        }
+                    }
+                }
+
+                Text {
+                    visible: wv.classMode && wv.scope === "all" && wv.debtAccounts.length > 0
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: prefs.includeLiabilities
+                          ? (wv.grouping === "liquidity" ? qsTr("Die Liquiditätsgrade zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben.")
+                                                         : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Abzüglich der Verbindlichkeiten ergibt sich das Nettovermögen oben."))
+                          : (wv.grouping === "liquidity" ? qsTr("Die Liquiditätsgrade zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen.")
+                                                         : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen."))
+                    font.pixelSize: Theme.caption; color: Theme.secondary
+                }
+                ListCard { shown: wv.scope === "all"; Layout.fillWidth: true
+                           title: qsTr("Verbindlichkeiten"); total: wv.debtAccounts.reduce((t, a) => t + a.balance_cents, 0); accounts: wv.debtAccounts; missingAccounts: wv.missingAccountsIn("liabilities"); tint: Theme.negative }
+                Text {
+                    visible: wv.scope === "all" && wv.summary.foreign > 0
+                    text: qsTr("%1 Konten in Fremdwährung sind nicht enthalten.").arg(wv.summary.foreign)
+                    font.pixelSize: Theme.caption; color: Theme.secondary
+                }
+            }
+        }
+    }
+
+    // MARK: Stichtag banner (#2782)
+    component SnapshotBanner: Rectangle {
+        id: sb
+        radius: 12
+        color: Theme.withAlpha(Theme.accent, 0.08)
+        border.color: Theme.withAlpha(Theme.accent, 0.35)
+        implicitHeight: bannerCol.implicitHeight + 20
+        ColumnLayout {
+            id: bannerCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 14; anchors.rightMargin: 14
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                SFIcon { symbol: "calendar.badge.clock"; size: 15; color: Theme.accent }
+                Text {
+                    text: wv.activeSnapshot ? qsTr("Stand am %1").arg(Fmt.medium(wv.activeSnapshot.date)) : ""
+                    font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: Theme.text
+                }
+                BusyIndicator { visible: wv.showSlowLoading && wv.loadingSnapshot; running: visible; implicitWidth: 16; implicitHeight: 16; padding: 0 }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    id: resetBtn
+                    radius: 7
+                    color: Theme.accent
+                    implicitWidth: resetRow.implicitWidth + 18; implicitHeight: resetRow.implicitHeight + 8
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: wv.resetSnapshot()
+                    Keys.onSpacePressed: wv.resetSnapshot()
+                    Rectangle { visible: resetBtn.activeFocus; anchors.fill: parent; anchors.margins: -2
+                                radius: 9; color: "transparent"; border.width: 2; border.color: Theme.text }
+                    RowLayout {
+                        id: resetRow
+                        anchors.centerIn: parent
+                        spacing: 5
+                        SFIcon { symbol: "arrow.uturn.backward"; size: 11; color: "#ffffff" }
+                        Text { text: qsTr("Zurück zu heute"); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: "#ffffff" }
+                    }
+                    MouseArea {
+                        id: resetArea
+                        anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: wv.resetSnapshot()
+                    }
+                    ToolTip.visible: resetArea.containsMouse; ToolTip.delay: 600; ToolTip.text: qsTr("Zurück zum heutigen Stand (Esc)")
+                    Accessible.role: Accessible.Button; Accessible.name: qsTr("Zurück zu heute")
+                }
+            }
             Text {
-                visible: wv.scope === "all" && wv.summary.foreign > 0
-                text: qsTr("%1 Konten in Fremdwährung sind nicht enthalten.").arg(wv.summary.foreign)
-                font.pixelSize: Theme.caption; color: Theme.secondary
+                visible: wv.showSlowLoading && wv.snapshotStale && wv.activeSnapshot !== null
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: wv.showSlowLoading && wv.snapshotStale && wv.activeSnapshot !== null ? qsTr("Zeigt noch Stand am %1 …").arg(Fmt.medium(wv.activeSnapshot.date)) : ""
+                font.pixelSize: Theme.caption2; color: Theme.secondary
+            }
+            RowLayout {
+                visible: wv.visibleMissingAccounts.length > 0
+                Layout.fillWidth: true; spacing: 6
+                SFIcon { symbol: "exclamationmark.triangle.fill"; size: 12; color: Theme.warning; Layout.alignment: Qt.AlignTop }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.activeSnapshot
+                              ? (wv.visibleMissingAccounts.length === 1
+                                 ? qsTr("Für 1 Konto lagen am %1 keine historischen Daten vor (nicht in den Summen enthalten):").arg(Fmt.medium(wv.activeSnapshot.date))
+                                 : qsTr("Für %1 Konten lagen am %2 keine historischen Daten vor (nicht in den Summen enthalten):").arg(wv.visibleMissingAccounts.length).arg(Fmt.medium(wv.activeSnapshot.date)))
+                              : ""
+                        font.pixelSize: Theme.caption; color: Theme.warning
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.visibleMissingAccounts.map(a => a.name).join(", ")
+                        font.pixelSize: Theme.caption2; color: Theme.secondary
+                        Sensitive {}
+                    }
+                }
+            }
+            RowLayout {
+                visible: wv.visibleUnitemizedDepots.length > 0
+                Layout.fillWidth: true; spacing: 6
+                SFIcon { symbol: "info.circle"; size: 12; color: Theme.secondary; Layout.alignment: Qt.AlignTop }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.activeSnapshot
+                              ? (wv.visibleUnitemizedDepots.length === 1
+                                 ? qsTr("Für 1 Depot liegen am %1 nur Gesamtwerte ohne Einzelpositionen vor:").arg(Fmt.medium(wv.activeSnapshot.date))
+                                 : qsTr("Für %1 Depots liegen am %2 nur Gesamtwerte ohne Einzelpositionen vor:").arg(wv.visibleUnitemizedDepots.length).arg(Fmt.medium(wv.activeSnapshot.date)))
+                              : ""
+                        font.pixelSize: Theme.caption; color: Theme.secondary
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.visibleUnitemizedDepots.map(a => a.name).join(", ")
+                        font.pixelSize: Theme.caption2; color: Theme.secondary
+                        Sensitive {}
+                    }
+                }
+            }
+            RowLayout {
+                visible: wv.visiblePartiallyItemizedDepots.length > 0
+                Layout.fillWidth: true; spacing: 6
+                SFIcon { symbol: "info.circle"; size: 12; color: Theme.secondary; Layout.alignment: Qt.AlignTop }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.activeSnapshot
+                              ? (wv.visiblePartiallyItemizedDepots.length === 1
+                                 ? qsTr("Für 1 Depot sind die Positionsdaten am %1 unvollständig (Abweichung zum Gesamtwert):").arg(Fmt.medium(wv.activeSnapshot.date))
+                                 : qsTr("Für %1 Depots sind die Positionsdaten am %2 unvollständig (Abweichung zum Gesamtwert):").arg(wv.visiblePartiallyItemizedDepots.length).arg(Fmt.medium(wv.activeSnapshot.date)))
+                              : ""
+                        font.pixelSize: Theme.caption; color: Theme.secondary
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.visiblePartiallyItemizedDepots.map(a => a.name).join(", ")
+                        font.pixelSize: Theme.caption2; color: Theme.secondary
+                        Sensitive {}
+                    }
+                }
+            }
+            RowLayout {
+                visible: wv.visiblePartiallyValuedTangibles.length > 0
+                Layout.fillWidth: true; spacing: 6
+                SFIcon { symbol: "info.circle"; size: 12; color: Theme.secondary; Layout.alignment: Qt.AlignTop }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.activeSnapshot
+                              ? (wv.visiblePartiallyValuedTangibles.length === 1
+                                 ? qsTr("Für 1 Sachwerte-Konto fehlt am %1 die Bewertung einzelner Sachwerte (ohne Wert in den Summen):").arg(Fmt.medium(wv.activeSnapshot.date))
+                                 : qsTr("Für %1 Sachwerte-Konten fehlt am %2 die Bewertung einzelner Sachwerte (ohne Wert in den Summen):").arg(wv.visiblePartiallyValuedTangibles.length).arg(Fmt.medium(wv.activeSnapshot.date)))
+                              : ""
+                        font.pixelSize: Theme.caption; color: Theme.secondary
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: wv.visiblePartiallyValuedTangibles.map(a => a.name).join(", ")
+                        font.pixelSize: Theme.caption2; color: Theme.secondary
+                        Sensitive {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// A slow first load (> 180 ms): the banner names what is on its way, the cards still show today.
+    component SnapshotPendingBanner: Rectangle {
+        radius: 12
+        color: Theme.withAlpha(Theme.accent, 0.08)
+        border.color: Theme.withAlpha(Theme.accent, 0.35)
+        implicitHeight: pendingCol.implicitHeight + 20
+        ColumnLayout {
+            id: pendingCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 14; anchors.rightMargin: 14
+            spacing: 4
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                BusyIndicator { running: wv.pendingSnapshotDate !== ""; implicitWidth: 16; implicitHeight: 16; padding: 0 }
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    text: wv.pendingSnapshotDate !== "" ? qsTr("Stand am %1 wird geladen …").arg(Fmt.medium(wv.pendingSnapshotDate)) : ""
+                    font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: Theme.text
+                }
+                IconButton { text: qsTr("Zurück zu heute"); textColor: Theme.accent; font.pixelSize: Theme.caption; onClicked: wv.resetSnapshot() }
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: qsTr("Die Ansicht zeigt bis dahin den heutigen Stand.")
+                font.pixelSize: Theme.caption2; color: Theme.secondary
             }
         }
     }
@@ -699,10 +1193,15 @@ Rectangle {
                     id: chip
                     required property string modelData
                     readonly property bool selected: wv.activeOwner === modelData
-                    readonly property real net: {
+                    readonly property var owned: {
                         void AppModel.tangibleAccountIDs
-                        return wv.netCents(wv.scoped(wv.select(wv.makeSummary(wv.accountsOf(modelData)), wv.classified, prefs.hideDirectProperty).summary, wv.scope))
+                        return wv.select(wv.makeSummary(wv.effectiveAccountsOf(modelData)), wv.effectiveClassified, prefs.hideDirectProperty)
                     }
+                    readonly property var shown: wv.scoped(owned.summary, wv.scope)
+                    readonly property real net: wv.netCents(shown)
+                    /// Nothing of this owner has a value on the Stichtag: no figure, not 0,00 €.
+                    readonly property bool noData: wv.lacksAll(shown, wv.filterMissingAccounts(wv.activeSnapshot, wv.scope, "", modelData),
+                                                               owned.assets, wv.unvaluedItems, prefs.includeLiabilities)
                     implicitWidth: chipCol.implicitWidth + 24
                     implicitHeight: chipCol.implicitHeight + 14
                     radius: 9
@@ -717,7 +1216,7 @@ Rectangle {
                             font.pixelSize: Theme.callout + 1; font.weight: Font.DemiBold; color: Theme.text
                             Sensitive { when: chip.modelData.startsWith("owner:") }
                         }
-                        Text { text: Fmt.money(chip.net); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
+                        Text { text: chip.noData ? qsTr("Keine Daten") : Fmt.money(chip.net); font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
                     }
                     TapHandler { cursorShape: Qt.PointingHandCursor; onTapped: wv.ownerFilter = chip.modelData }
                     Accessible.role: Accessible.Button
@@ -758,11 +1257,12 @@ Rectangle {
                 }
                 Item { Layout.fillWidth: true }
                 ColumnLayout {
+                    visible: wv.showMainContent
                     Layout.alignment: Qt.AlignTop
                     spacing: 2
                     Text {
                         Layout.alignment: Qt.AlignRight
-                        text: Fmt.money(wv.netCents(sc.s))
+                        text: wv.lacksAllData ? qsTr("Keine Daten") : Fmt.money(wv.netCents(sc.s))
                         font.pixelSize: Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                         color: Theme.text
                         Sensitive { amounts: true }
@@ -785,19 +1285,22 @@ Rectangle {
             // under the title and the total over the full width, as in the depot header (735f8de)
             AssetValueChart {
                 // the excluded depots count too, so the note can name them
-                readonly property var currencies: sc.s.securities.map(a => a.currency).concat(wv.foreignDepotCurrencies)
-                visible: wv.scope === "securities" && sc.s.securities.length > 0
+                readonly property var currencies: wv.liveFullSummary.securities.map(a => a.currency).concat(wv.foreignDepotCurrencies)
+                visible: wv.scope === "securities" && wv.liveFullSummary.securities.length > 0
                 Layout.fillWidth: true
                 content: DepotValueHistory.chartContent(wv.depotHistory, DepotState.depotPeriodRange)
                 currency: DepotValueHistory.chartCurrency(currencies)
                 footnote: DepotValueHistory.footnote
                 excludedNote: DepotValueHistory.excludedNote(currencies)
+                selectedDate: wv.selectedDate
+                selectable: true
+                onSelectDay: day => wv.selectSnapshotDate(day)
             }
-            Bar { visible: wv.scope === "all"; title: qsTr("Vermögenswerte"); cents: sc.assets; fraction: sc.assets / sc.maxCents; tint: Theme.accent }
-            Bar { visible: wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; fraction: sc.debts / sc.maxCents; tint: Theme.negative
+            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Vermögenswerte"); cents: sc.assets; fraction: sc.assets / sc.maxCents; tint: Theme.accent }
+            Bar { visible: wv.showMainContent && wv.scope === "all"; title: qsTr("Verbindlichkeiten"); cents: -sc.debts; fraction: sc.debts / sc.maxCents; tint: Theme.negative
                   opacity: prefs.includeLiabilities ? 1 : 0.45 }
             CheckBox {
-                visible: sc.debts > 0
+                visible: wv.showMainContent && sc.debts > 0
                 text: qsTr("Kredite und Karten abziehen")
                 font.pixelSize: Theme.callout + 1
                 checked: prefs.includeLiabilities
@@ -805,7 +1308,7 @@ Rectangle {
                 leftPadding: 0
             }
             ColumnLayout {
-                visible: sc.offerPropertySwitch
+                visible: wv.showMainContent && sc.offerPropertySwitch
                 Layout.fillWidth: true
                 spacing: 4
                 CheckBox {
@@ -932,7 +1435,9 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         Text { text: groupCard.modelData.group.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
-                        Text { text: Fmt.money(groupCard.modelData.rows.reduce((t, r) => t + r.cents, 0)); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+                        Text { readonly property var cents: wv.knownCents(groupCard.modelData.rows)
+                               text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                               color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
                     }
                     Divider {}
                     RowLayout {
@@ -961,7 +1466,8 @@ Rectangle {
                                        ToolTip.visible: subtitleHover.hovered; ToolTip.delay: 600; ToolTip.text: AssetClassification.sourceDescription(classRow.modelData.classification)
                                        HoverHandler { id: subtitleHover }
                                        Sensitive {} } }
-                            Text { text: Fmt.money(classRow.modelData.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
+                            Text { text: classRow.modelData.valueUnknown ? "–" : Fmt.money(classRow.modelData.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                                   color: classRow.modelData.valueUnknown ? Theme.tertiary : Theme.text; Sensitive { amounts: true } }
                             IconButton {
                                 visible: !!classRow.modelData.classification.security_key
                                 symbol: "pencil"; symbolSize: 14
@@ -992,13 +1498,14 @@ Rectangle {
         property string title
         property real total
         property var accounts: []
+        property var missingAccounts: []
         property color tint
         property bool shown: true
         padding: 18
-        visible: shown && accounts.length > 0
+        visible: shown && (accounts.length > 0 || missingAccounts.length > 0)
         ColumnLayout {
             width: parent.width; spacing: 8
-            CardTitle { title: lc.title; total: lc.total }
+            CardTitle { title: lc.title; total: lc.accounts.length > 0 ? lc.total : null }
             Divider {}
             Repeater {
                 model: lc.accounts.slice().sort((a, b) => Math.abs(b.balance_cents) - Math.abs(a.balance_cents))
@@ -1023,6 +1530,22 @@ Rectangle {
                     Text { text: Fmt.money(modelData.balance_cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
                     SFIcon { symbol: "chevron.right"; size: 10; color: Theme.tertiary }
                     TapHandler { cursorShape: Qt.PointingHandCursor; onTapped: AppModel.sidebarSelection = "account:" + modelData.id }
+                }
+            }
+            Divider { visible: lc.accounts.length > 0 && lc.missingAccounts.length > 0 }
+            Repeater {
+                model: lc.missingAccounts
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 8
+                    SFIcon { symbol: modelData.sf_symbol; size: 15; color: Theme.tertiary; Layout.preferredWidth: 20 }
+                    ColumnLayout { spacing: 1; Layout.fillWidth: true
+                        Text { text: modelData.name; font.pixelSize: Theme.body; color: Theme.secondary; Layout.fillWidth: true
+                               wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; Sensitive {} }
+                        Text { text: qsTr("Keine historischen Daten"); font.pixelSize: Theme.caption2; color: Theme.warning }
+                    }
+                    Text { text: "–"; font.pixelSize: Theme.body; color: Theme.tertiary }
                 }
             }
         }
@@ -1062,7 +1585,7 @@ Rectangle {
                     Layout.fillWidth: true
                     ColumnLayout { spacing: 1; Layout.fillWidth: true
                         Text { text: modelData.name; font.pixelSize: Theme.body; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive { labels: true } }
-                        Text { text: wv.qty(modelData.quantity) + " · " + modelData.id; font.pixelSize: Theme.caption2; color: Theme.secondary
+                        Text { text: modelData.quantityKnown ? wv.qty(modelData.quantity) + " · " + modelData.id : modelData.id; font.pixelSize: Theme.caption2; color: Theme.secondary
                                elide: Text.ElideRight; Layout.fillWidth: true; Sensitive { amounts: true } } }
                     ColumnLayout { spacing: 1
                         Text { Layout.alignment: Qt.AlignRight; text: Fmt.money(modelData.valueCents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
@@ -1083,18 +1606,21 @@ Rectangle {
         Text { text: Fmt.signed(parent.cents); font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; font.features: { "tnum": 1 }; color: wv.tone(parent.cents); Sensitive { amounts: true } }
     }
 
-    /// Distributions, fees and taxes of the depots over the last twelve months.
+    /// Distributions, fees and taxes of the depots over the last twelve months (up to Stichtag if historical).
     component IncomeCard: Card {
         padding: 18
         ColumnLayout {
             width: parent.width; spacing: 8
             CardTitle { title: qsTr("Erträge und Kosten") }
-            Text { text: qsTr("Letzte 12 Monate, aus den Wertpapierumsätzen der Depots."); font.pixelSize: Theme.caption; color: Theme.secondary
+            Text { text: wv.activeSnapshot
+                         ? qsTr("12 Monate bis %1, aus den Wertpapierumsätzen der Depots.").arg(Fmt.medium(wv.activeSnapshot.date))
+                         : qsTr("Letzte 12 Monate, aus den Wertpapierumsätzen der Depots.")
+                   font.pixelSize: Theme.caption; color: Theme.secondary
                    Layout.fillWidth: true; wrapMode: Text.Wrap }
             Divider {}
-            IncomeRow { title: qsTr("Ausschüttungen"); cents: wv.income.dividends; tint: Theme.inflow }
-            IncomeRow { title: qsTr("Gebühren"); cents: -wv.income.fees; tint: Theme.negative }
-            IncomeRow { title: qsTr("Steuern"); cents: -wv.income.taxes; tint: Theme.negative }
+            IncomeRow { title: qsTr("Ausschüttungen"); cents: wv.activeIncome.dividends; tint: Theme.inflow }
+            IncomeRow { title: qsTr("Gebühren"); cents: -wv.activeIncome.fees; tint: Theme.negative }
+            IncomeRow { title: qsTr("Steuern"); cents: -wv.activeIncome.taxes; tint: Theme.negative }
         }
     }
     component IncomeRow: RowLayout {
@@ -1107,7 +1633,7 @@ Rectangle {
         Text { text: Fmt.money(parent.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: parent.tint; Sensitive { amounts: true } }
     }
 
-    // MARK: cash history (area chart, back-calculated from bookings)
+    // MARK: cash history (interactive BalanceChart, line or bars, back-calculated from bookings)
     component CashHistoryCard: Card {
         id: hc
         padding: 18
@@ -1128,74 +1654,15 @@ Rectangle {
             }
             Text { visible: wv.history.length < 2; text: qsTr("Keine Daten"); color: Theme.secondary; font.pixelSize: Theme.body
                    Layout.fillWidth: true; Layout.minimumHeight: 120; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-            CashChart { visible: wv.history.length >= 2; points: wv.history; Layout.fillWidth: true; Layout.preferredHeight: 190 }
-        }
-    }
-    /// Area + line with a value axis on the trailing side (Swift Charts' AxisMarks(position: .trailing)).
-    component CashChart: Item {
-        id: cash
-        property var points: []
-        FontMetrics { id: axisFont; font.pixelSize: Theme.caption2 }
-        readonly property var stats: {
-            let lo = Infinity, hi = -Infinity
-            for (const p of points) { lo = Math.min(lo, p.balance_cents); hi = Math.max(hi, p.balance_cents) }
-            const pad = Math.max((hi - lo) * 0.1, 100)
-            return { lo: lo - pad, hi: hi + pad }
-        }
-        /// About five round values inside the domain.
-        readonly property var ticks: {
-            const span = stats.hi - stats.lo
-            if (!(span > 0)) return []
-            const raw = span / 4, mag = Math.pow(10, Math.floor(Math.log10(raw)))
-            const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(s => s >= raw) || raw
-            const out = []
-            for (let v = Math.ceil(stats.lo / step) * step; v <= stats.hi; v += step) out.push(v)
-            return out
-        }
-        readonly property real axisWidth: ticks.reduce((w, t) => Math.max(w, axisFont.advanceWidth(Fmt.money(Math.round(t)))), 0) + 8
-        readonly property real plotWidth: width - axisWidth
-        function xAt(i) { return points.length < 2 ? 0 : i / (points.length - 1) * plotWidth }
-        function yAt(c) { return height - (c - stats.lo) / (stats.hi - stats.lo) * height }
-        onPointsChanged: canvas.requestPaint()
-        onWidthChanged: canvas.requestPaint()
-        Connections { target: Theme; function onDarkChanged() { canvas.requestPaint() } }
-        Canvas {
-            id: canvas
-            anchors.fill: parent
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.reset()
-                const pts = cash.points
-                if (pts.length < 2) return
-                ctx.strokeStyle = Theme.withAlpha(Theme.tertiary, 0.25); ctx.lineWidth = 1
-                for (const t of cash.ticks) {
-                    const y = Math.round(cash.yAt(t)) + 0.5
-                    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cash.plotWidth, y); ctx.stroke()
-                }
-                const step = Math.max(1, Math.floor(pts.length / Math.max(2, cash.plotWidth / 2)))
-                ctx.beginPath()
-                ctx.moveTo(0, cash.yAt(pts[0].balance_cents))
-                for (let i = step; i < pts.length; i += step) ctx.lineTo(cash.xAt(i), cash.yAt(pts[i].balance_cents))
-                ctx.lineTo(cash.plotWidth, cash.yAt(pts[pts.length - 1].balance_cents))
-                ctx.lineTo(cash.plotWidth, cash.height); ctx.lineTo(0, cash.height); ctx.closePath()
-                const g = ctx.createLinearGradient(0, 0, 0, cash.height)
-                g.addColorStop(0, Theme.withAlpha(Theme.accent, 0.35)); g.addColorStop(1, Theme.withAlpha(Theme.accent, 0.03))
-                ctx.fillStyle = g; ctx.fill()
-                ctx.beginPath()
-                ctx.moveTo(0, cash.yAt(pts[0].balance_cents))
-                for (let i = step; i < pts.length; i += step) ctx.lineTo(cash.xAt(i), cash.yAt(pts[i].balance_cents))
-                ctx.lineTo(cash.plotWidth, cash.yAt(pts[pts.length - 1].balance_cents))
-                ctx.strokeStyle = Theme.accent; ctx.lineWidth = 2; ctx.stroke()
-            }
-        }
-        Repeater {
-            model: cash.ticks
-            Text {
-                required property var modelData
-                x: cash.plotWidth + 6
-                y: Math.max(0, Math.min(cash.height - height, cash.yAt(modelData) - height / 2))
-                text: Fmt.money(Math.round(modelData)); font.pixelSize: Theme.caption2; color: Theme.secondary
-                Sensitive { amounts: true }   // chart axis values
+            BalanceChart {
+                visible: wv.history.length >= 2
+                points: wv.history
+                follows: false
+                publishesHover: false
+                selectedDate: wv.selectedDate
+                onSelectRange: (startDay, endDay) => wv.selectSnapshotRange(startDay, endDay)
+                Layout.fillWidth: true
+                Layout.preferredHeight: 160
             }
         }
     }
