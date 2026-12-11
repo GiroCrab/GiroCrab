@@ -65,8 +65,10 @@ ColumnLayout {
             AppMenu { id: menu
                 AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); visible: !!row.c.security_key; height: visible ? implicitHeight : 0
                               onTriggered: AssetClassification.edit(row.h.name, row.c) }
-                AppMenuItem { text: qsTr("Position kopieren"); onTriggered: AppModel.copyToClipboard(hc.line(row.h)) }
-                AppMenuItem { text: qsTr("Alle Positionen kopieren"); onTriggered: AppModel.copyToClipboard(hc.holdings.map(hc.line).join("\n")) } }
+                AppMenuItem { text: qsTr("Position kopieren"); enabled: AppModel.exportAllowed
+                              onTriggered: AppModel.copyHoldings(hc.line(row.h)) }
+                AppMenuItem { text: qsTr("Alle Positionen kopieren"); enabled: AppModel.exportAllowed
+                              onTriggered: AppModel.copyHoldings(hc.holdings.map(hc.line).join("\n")) } }
         }
     }
 }

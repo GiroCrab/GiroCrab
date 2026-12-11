@@ -27,6 +27,8 @@ pub(crate) const KIND_TOTAL: &str = "total";
 pub(crate) const KIND_POSITION: &str = "position";
 pub(crate) const SOURCE_FETCH: &str = "fetch";
 pub(crate) const SOURCE_IMPORT: &str = "import";
+/// Values estimated from daily prices (crypto backfill), quality `estimated`.
+pub(crate) const SOURCE_PRICES: &str = "prices";
 const CASH: &str = "cash";
 
 /// The key of a position (the apps get it through `ffi.rs`), `None` without ISIN and name.
@@ -127,6 +129,16 @@ fn write_if_changed(conn: &Connection, s: &FetchStamp, v: &Value) -> CoreResult<
 /// stays unconfirmed (the bank may just not have reported it). A balance of 0 next to positions
 /// is taken as their sum. With `balance_known` false the balance is a placeholder: only the
 /// positions are recorded, dated today. Returns the valuation day when a total was written.
+///
+/// The delivered inventory of a securities depot is complete, so it also closes each position
+/// a fetch held on or before its valuation day (a value or a quantity, e.g. rights worth 0) that
+/// is missing from it, whatever is held now: a backdated correction of a day closes what that
+/// day still showed, also when a later day was empty already. A crypto account records only its
+/// priced holdings (a refresh only the refreshed ones): there `previous` alone decides.
+///
+/// A price of 0 is "not delivered" (`Holding` has no other way to say so, e.g. FinTS MT535
+/// without a price) and stored as unknown; a crypto holding is recorded only with a quote, so
+/// its price of 0 is a quote below one cent and stays.
 pub(crate) fn record_fetch(
     conn: &Connection,
     account_id: i64,
@@ -160,14 +172,24 @@ pub(crate) fn record_fetch(
     };
     // two custody rows of one ISIN are one position
     let mut agg: Vec<(String, Holding)> = Vec::new();
+    // Positions merged from several rows, and those with a row that has a value but no quantity
+    // (each row judged on its own, so lots that cancel out on the way do not count): both
+    // together leave the sum of the other quantities (and a price from it) a figure nobody
+    // delivered.
+    let mut merged: HashSet<usize> = HashSet::new();
+    let mut lacks_quantity: HashSet<usize> = HashSet::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for h in holdings.unwrap_or_default() {
         let Some(key) = position_key(&h.isin, &h.name) else {
             continue;
         };
-        match index.get(&key) {
-            Some(&i) => {
-                let a = &mut agg[i].1;
+        let i = *index.entry(key.clone()).or_insert(agg.len());
+        if h.quantity == 0.0 && h.value_cents != 0 {
+            lacks_quantity.insert(i);
+        }
+        match agg.get_mut(i) {
+            Some((_, a)) => {
+                merged.insert(i);
                 a.quantity += h.quantity;
                 a.value_cents += h.value_cents;
                 // one price for the sum, so quantity × price keeps matching the value
@@ -175,10 +197,7 @@ pub(crate) fn record_fetch(
                     a.current_price_cents = (a.value_cents as f64 / a.quantity).round() as i64;
                 }
             }
-            None => {
-                index.insert(key.clone(), agg.len());
-                agg.push((key, (*h).clone()));
-            }
+            None => agg.push((key, (*h).clone())),
         }
     }
     let positions_sum: i64 = agg.iter().map(|(_, h)| h.value_cents).sum();
@@ -200,7 +219,13 @@ pub(crate) fn record_fetch(
                 price_cents: None,
             },
         )?;
-    for (key, h) in &agg {
+    let quoted = crate::crypto::is_crypto(conn, account_id)?;
+    for (i, (key, h)) in agg.iter().enumerate() {
+        // lots that net to no quantity have no price per unit (not the first lot's), and no
+        // quantity either while a value is left
+        let netted = merged.contains(&i) && h.quantity == 0.0;
+        let known = !(merged.contains(&i) && lacks_quantity.contains(&i))
+            && !(netted && h.value_cents != 0);
         write_if_changed(
             conn,
             &stamp,
@@ -209,15 +234,16 @@ pub(crate) fn record_fetch(
                 position: key,
                 name: &h.name,
                 value_cents: h.value_cents,
-                quantity: Some(h.quantity),
-                price_cents: Some(h.current_price_cents),
+                quantity: known.then_some(h.quantity),
+                price_cents: (known && !netted && (quoted || h.current_price_cents != 0))
+                    .then_some(h.current_price_cents),
             },
         )?;
     }
     if holdings.is_some() {
         // a position held before and missing now was sold, when a fetch reported it last
         let mut latest = conn.prepare_cached(
-            "SELECT value_cents, source, name FROM depot_observations
+            "SELECT value_cents, quantity, source, name FROM depot_observations
              WHERE account_id = ?1 AND kind = 'position' AND position = ?2 AND currency = ?3
              ORDER BY observed_ms DESC LIMIT 1",
         )?;
@@ -225,15 +251,17 @@ pub(crate) fn record_fetch(
             if index.contains_key(key) {
                 continue;
             }
-            let last: Option<(i64, String, String)> = latest
+            let last: Option<(i64, Option<f64>, String, String)> = latest
                 .query_row(params![account_id, key, currency], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })
                 .optional()?;
-            let Some((value, source, name)) = last else {
+            let Some((value, quantity, source, name)) = last else {
                 continue;
             };
-            if value == 0 || source != SOURCE_FETCH {
+            // closed already: no value and no quantity (rights worth 0 are still held)
+            let held = value != 0 || quantity.is_some_and(|q| q != 0.0);
+            if !held || source != SOURCE_FETCH {
                 continue;
             }
             write_if_changed(
@@ -243,6 +271,39 @@ pub(crate) fn record_fetch(
                     kind: KIND_POSITION,
                     position: key,
                     name: &name,
+                    value_cents: 0,
+                    quantity: Some(0.0),
+                    price_cents: None,
+                },
+            )?;
+        }
+    }
+    if holdings.is_some() && !quoted {
+        // the latest fetch row of each position up to the valuation day
+        let fetched: Vec<(String, i64, Option<f64>, String)> = conn
+            .prepare_cached(
+                "SELECT position, value_cents, quantity, name FROM depot_observations
+                 WHERE account_id = ?1 AND kind = 'position' AND currency = ?2 AND source = 'fetch'
+                   AND value_date <= ?3
+                 ORDER BY position, value_date, observed_ms",
+            )?
+            .query_map(params![account_id, currency, value_date], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (n, (key, value, quantity, name)) in fetched.iter().enumerate() {
+            let latest = fetched.get(n + 1).is_none_or(|next| next.0 != *key);
+            let held = *value != 0 || quantity.is_some_and(|q| q != 0.0);
+            if !latest || !held || index.contains_key(key) {
+                continue;
+            }
+            write_if_changed(
+                conn,
+                &stamp,
+                &Value {
+                    kind: KIND_POSITION,
+                    position: key,
+                    name,
                     value_cents: 0,
                     quantity: Some(0.0),
                     price_cents: None,
@@ -407,6 +468,7 @@ pub(crate) fn source_of(s: &str) -> &'static str {
     match s {
         SOURCE_FETCH => SOURCE_FETCH,
         SOURCE_IMPORT => SOURCE_IMPORT,
+        SOURCE_PRICES => SOURCE_PRICES,
         _ => "other",
     }
 }

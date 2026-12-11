@@ -348,6 +348,7 @@ fn validate(s: &AssetItemSetup) -> CoreResult<AssetItemSetup> {
 #[derive(Debug, Clone)]
 struct Loaded {
     id: i64,
+    uuid: String,
     account_id: i64,
     name: String,
     source: String,
@@ -462,7 +463,7 @@ fn load_items(
 ) -> CoreResult<Vec<Loaded>> {
     let mut items: Vec<Loaded> = {
         let mut st = conn.prepare(
-            "SELECT id, account_id, name, price_source, weight_grams, purity_permille, interpolation,
+            "SELECT id, uuid, account_id, name, price_source, weight_grams, purity_permille, interpolation,
                     purchase_date, purchase_price_cents, note, symbol
                FROM asset_items
               WHERE (?1 IS NULL OR account_id = ?1) AND (?2 IS NULL OR id = ?2) AND deleted_ms IS NULL
@@ -473,16 +474,17 @@ fn load_items(
         let rows = st.query_map(params![account_id, item_id], |r| {
             Ok(Loaded {
                 id: r.get(0)?,
-                account_id: r.get(1)?,
-                name: r.get(2)?,
-                source: r.get(3)?,
-                weight_grams: r.get(4)?,
-                purity_permille: r.get(5)?,
-                interpolation: AssetInterpolation::parse(&r.get::<_, String>(6)?),
-                purchase_date: r.get(7)?,
-                purchase_price_cents: r.get(8)?,
-                note: r.get(9)?,
-                symbol: r.get(10)?,
+                uuid: r.get(1)?,
+                account_id: r.get(2)?,
+                name: r.get(3)?,
+                source: r.get(4)?,
+                weight_grams: r.get(5)?,
+                purity_permille: r.get(6)?,
+                interpolation: AssetInterpolation::parse(&r.get::<_, String>(7)?),
+                purchase_date: r.get(8)?,
+                purchase_price_cents: r.get(9)?,
+                note: r.get(10)?,
+                symbol: r.get(11)?,
                 quantities: vec![],
                 values: vec![],
             })
@@ -712,6 +714,42 @@ pub(crate) fn holdings(conn: &Connection, account_id: i64) -> CoreResult<Vec<Hol
             .cmp(&a.value_cents)
             .then_with(|| a.name.cmp(&b.name))
     });
+    Ok(out)
+}
+
+/// Items held on `day` (`YYYY-MM-DD`) per tangible account, sorted largest value first.
+pub(crate) fn items_on(
+    conn: &Connection,
+    account_ids: &[i64],
+    day: &str,
+) -> CoreResult<HashMap<i64, Vec<(String, AssetItem)>>> {
+    let wanted: HashSet<i64> = account_ids.iter().copied().collect();
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let prices = Prices::load(conn)?;
+    let fetched = fetched_ranges(conn)?;
+    let items = load_items(conn, None, None)?;
+    let mut out: HashMap<i64, Vec<(String, AssetItem)>> = HashMap::new();
+    for it in &items {
+        if !wanted.contains(&it.account_id) {
+            continue;
+        }
+        let item = to_item(it, &prices, &fetched, day);
+        if item.holding.quantity > 0.0 {
+            out.entry(it.account_id)
+                .or_default()
+                .push((it.uuid.clone(), item));
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| {
+            b.1.holding
+                .value_cents
+                .cmp(&a.1.holding.value_cents)
+                .then_with(|| a.1.holding.name.cmp(&b.1.holding.name))
+        });
+    }
     Ok(out)
 }
 

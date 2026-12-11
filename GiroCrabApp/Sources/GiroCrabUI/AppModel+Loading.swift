@@ -915,6 +915,16 @@ extension AppModel {
         !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) && isUnlocked
     }
 
+    /// Puts holdings (positions of a depot, Sachwerte) on the clipboard under the rule of an export
+    /// (`exportAllowed`): what privacy mode hides on screen must not leave the app as text either.
+    /// False when nothing was copied.
+    @discardableResult
+    func copyHoldings(_ text: @autoclosure () -> String, to write: (String) -> Void = copyToPasteboard) -> Bool {
+        guard exportAllowed else { return false }
+        write(text())
+        return true
+    }
+
     /// Opens the compact export dialog (PDF / CSV / XML).
     /// - Parameter selection: use the current multi-/single selection (context menu).
     func openBookingExport(selection: Bool = false) {
