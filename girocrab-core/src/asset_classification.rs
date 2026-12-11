@@ -94,7 +94,9 @@ fn known_isin(isin: &str) -> ClassificationValues {
     use InstrumentKind as I;
     let value = match isin {
         "US0378331005" | "DE0008404005" => Some((A::Equity, I::SingleSecurity)),
-        "IE00B4L5Y983" | "IE00BKM4GZ66" | "IE00BK5BQT80" => Some((A::Equity, I::Etf)),
+        "IE00B4L5Y983" | "IE00BKM4GZ66" | "IE00BK5BQT80" | "IE00B3RBWM25" => {
+            Some((A::Equity, I::Etf))
+        }
         "DE0001102580" => Some((A::Bond, I::SingleSecurity)),
         "LU0360863863" => Some((A::MultiAsset, I::Fund)),
         // overnight-rate swap ETF: money market exposure that its name does not spell out
