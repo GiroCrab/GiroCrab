@@ -151,6 +151,7 @@ pub(crate) fn record_fetch(
         currency,
         balance_cents: balance,
         balance_date,
+        ..
     }) = super::depot_row(conn, account_id)?
     else {
         return Ok(None);
