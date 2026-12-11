@@ -279,3 +279,37 @@ fn an_extra_repayment_lowers_the_balance_at_the_end_of_the_fixed_rate() {
     assert!(interest(&without) > interest(&with));
     assert_eq!(a - b, 5_000_00 + interest(&without) - interest(&with));
 }
+
+#[test]
+fn an_extra_repayment_just_before_the_end_of_the_fixed_rate_counts_after_it() {
+    let mut i = input("2027-01-01", 30_000_00, None, 1_000_00);
+    i.fixed_until = Some("2027-12-31".into());
+    let without = compute_schedule(&i).unwrap();
+    let with = compute_schedule(&with_extras(i, &[("2027-12-15", 2_000_00)])).unwrap();
+    assert_eq!(
+        with.balance_at_fixed_end_cents,
+        without.balance_at_fixed_end_cents
+    );
+    let row = with.months.iter().find(|m| m.extra_cents > 0).unwrap();
+    assert_eq!(row.period, "2028-01");
+    assert!(row.after_fixed);
+    assert_eq!(row.extra_cents, 2_000_00);
+}
+
+#[test]
+fn without_a_payment_the_plan_stays_empty_but_extra_repayments_are_checked() {
+    let i = input("2028-01-01", 10_000_00, None, 0);
+    let ok = compute_schedule(&with_extras(i.clone(), &[("2028-03-01", 1_00)])).unwrap();
+    assert!(ok.months.is_empty() && ok.years.is_empty() && ok.payment_cents == 0);
+    for extra in [
+        ("2028-01-01", 1_00),
+        ("2028-03-01", 0),
+        ("2028-02-30", 1_00),
+    ] {
+        let r = compute_schedule(&with_extras(i.clone(), &[extra]));
+        assert!(
+            matches!(r, Err(CoreError::InvalidInput { .. })),
+            "{extra:?}"
+        );
+    }
+}

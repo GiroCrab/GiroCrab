@@ -8,7 +8,10 @@
 //! An extra repayment counts with the first payment due on or after its day,
 //! after that payment: its interest is not split by the day (a deliberate
 //! simplification). It is capped at the balance; once the balance is 0 the
-//! plan ends and later extra repayments are ignored.
+//! plan ends and later extra repayments are ignored. So an extra repayment
+//! between the last due day on or before `fixed_until` and `fixed_until` is
+//! missing in `balance_at_fixed_end_cents`; it shows up in the first row with
+//! `after_fixed = true` (decided so: it counts with the next payment).
 
 use super::*;
 use crate::dates::{clamped_ymd, iso};
@@ -69,6 +72,7 @@ pub struct LoanSchedule {
     pub payment_cents: i64,
     pub fixed_until: Option<String>,
     /// Balance after the last step on or before `fixed_until` (the start balance without one).
+    /// An extra repayment after that step but on or before `fixed_until` is not in it.
     pub balance_at_fixed_end_cents: Option<i64>,
 }
 
