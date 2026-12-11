@@ -2658,11 +2658,15 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
         .unwrap();
     let card = account_by_name(&v, "Amazon Visa");
     assert_eq!(card.connection_id, Some(conn.id));
-    let original_booking: i64 = v.db().unwrap().query_row(
-        "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
-        [card.id],
-        |r| r.get(0),
-    ).unwrap();
+    let original_booking: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
+            [card.id],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(bookings(&v, card.id).len(), 1);
 
     // archived, then deleted: as the last account, the connection goes too
@@ -2685,12 +2689,19 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
     let revived = account_by_name(&v, "Amazon Visa");
     assert_eq!(revived.id, card.id, "the same account, revived");
     assert_eq!(bookings(&v, revived.id).len(), 1, "bookings back with it");
-    let restored_booking: i64 = v.db().unwrap().query_row(
-        "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
-        [revived.id],
-        |r| r.get(0),
-    ).unwrap();
-    assert_eq!(restored_booking, original_booking, "the original booking is restored");
+    let restored_booking: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
+            [revived.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        restored_booking, original_booking,
+        "the original booking is restored"
+    );
 
     // the web login reports the card without an IBAN and without a number: the
     // fetch takes the revived account over instead of adding a second one.
@@ -2813,25 +2824,35 @@ fn import_reference_conflicts_reject_live_and_deleted_owners_without_leaking_val
             "INSERT INTO accounts(group_id, external_ref, name, currency, kind, deleted_ms)
              VALUES (?1, ?2, 'Owner', 'EUR', 'savings', ?3)",
             rusqlite::params![gid, reference, deleted_ms],
-        ).unwrap();
+        )
+        .unwrap();
         let owner = db.last_insert_rowid();
         db.execute(
             "INSERT INTO accounts(group_id, external_ref, name, currency, kind, deleted_ms)
              VALUES (?1, 'temporary-target', 'Target', 'EUR', 'savings', 1)",
             [gid],
-        ).unwrap();
+        )
+        .unwrap();
         let target = db.last_insert_rowid();
 
         let err = super::ensure_external_ref_available(&db, reference, target).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("Import-Referenz"), "{message}");
-        assert!(!message.contains(reference), "must not expose the reference");
-        assert!(!message.contains(&owner.to_string()), "must not expose account ids");
-        let unchanged: String = db.query_row(
-            "SELECT external_ref FROM accounts WHERE id = ?1",
-            [target],
-            |r| r.get(0),
-        ).unwrap();
+        assert!(
+            !message.contains(reference),
+            "must not expose the reference"
+        );
+        assert!(
+            !message.contains(&owner.to_string()),
+            "must not expose account ids"
+        );
+        let unchanged: String = db
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [target],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(unchanged, "temporary-target");
     }
 }
@@ -2845,30 +2866,34 @@ fn restoring_import_reference_rolls_back_prior_revival_on_conflict() {
         "INSERT INTO accounts(group_id, external_ref, name, currency, kind, deleted_ms)
          VALUES (?1, 'moneymoney-db:claimed', 'Owner', 'EUR', 'savings', NULL)",
         [gid],
-    ).unwrap();
+    )
+    .unwrap();
     db.execute(
         "INSERT INTO accounts(group_id, external_ref, name, currency, kind, deleted_ms)
          VALUES (?1, 'connector:old', 'Revived target', 'EUR', 'savings', 1)",
         [gid],
-    ).unwrap();
+    )
+    .unwrap();
     let target = db.last_insert_rowid();
 
     {
         let tx = db.unchecked_transaction().unwrap();
         crate::sync_merge::revive_account_if_deleted(&tx, target).unwrap();
-        let err = super::ensure_external_ref_available(&tx, "moneymoney-db:claimed", target)
-            .unwrap_err();
+        let err =
+            super::ensure_external_ref_available(&tx, "moneymoney-db:claimed", target).unwrap_err();
         let message = err.to_string();
         assert!(message.contains("Import-Referenz"), "{message}");
         assert!(!message.contains("moneymoney-db:claimed"));
         // No commit: a failed import must roll the earlier revival back.
     }
 
-    let state: (Option<i64>, String) = db.query_row(
-        "SELECT deleted_ms, external_ref FROM accounts WHERE id = ?1",
-        [target],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).unwrap();
+    let state: (Option<i64>, String) = db
+        .query_row(
+            "SELECT deleted_ms, external_ref FROM accounts WHERE id = ?1",
+            [target],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(state, (Some(1), "connector:old".into()));
 }
 
@@ -2881,14 +2906,17 @@ fn existing_import_reference_is_kept_without_claiming_it_again() {
         "INSERT INTO accounts(group_id, external_ref, name, currency, kind)
          VALUES (?1, 'moneymoney-db:already-owned', 'Target', 'EUR', 'savings')",
         [gid],
-    ).unwrap();
+    )
+    .unwrap();
     let target = db.last_insert_rowid();
     super::ensure_external_ref_available(&db, "moneymoney-db:already-owned", target).unwrap();
-    let reference: String = db.query_row(
-        "SELECT external_ref FROM accounts WHERE id = ?1",
-        [target],
-        |r| r.get(0),
-    ).unwrap();
+    let reference: String = db
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            [target],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(reference, "moneymoney-db:already-owned");
 }
 
