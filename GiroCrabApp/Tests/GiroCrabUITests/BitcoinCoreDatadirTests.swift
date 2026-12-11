@@ -8,12 +8,11 @@ final class BitcoinCoreDatadirTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUp() {
-        suiteName = "BitcoinCoreDatadirTests.\(UUID().uuidString)"
+        suiteName = testDefaultsSuite("BitcoinCoreDatadirTests")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
     }
 
     func testTheDirectoryBitcoinQtUsesIsFound() {

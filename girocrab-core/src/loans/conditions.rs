@@ -1,13 +1,17 @@
 //! Terms of a loan account (#2247): rate, initial repayment rate or monthly payment, end of the
 //! fixed-rate period. Kept in their own table, not in `loan_terms`: a row there makes an account a
 //! manual loan whose balance GiroCrab computes (`is_manual_loan`), which a bank loan must not be.
+//! When vaults are merged, the row of an account with the newer `updated_ms` wins (`merge_attached`).
 
 use rusqlite::{Connection, OptionalExtension, params};
+
+use std::collections::HashMap;
 
 use super::{MAX_RATE_PPM, is_manual_loan, load_setup};
 use crate::dates::{now_ms, parse_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
+use crate::schema::has_table;
 use crate::vault::Vault;
 
 pub(crate) const SCHEMA: &str = "
@@ -35,7 +39,10 @@ pub struct LoanConditions {
     pub fixed_until: Option<String>,
 }
 
-fn stored(conn: &Connection, account_id: i64) -> CoreResult<Option<(LoanConditions, i64)>> {
+pub(super) fn stored(
+    conn: &Connection,
+    account_id: i64,
+) -> CoreResult<Option<(LoanConditions, i64)>> {
     Ok(conn
         .query_row(
             "SELECT interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
@@ -56,7 +63,7 @@ fn stored(conn: &Connection, account_id: i64) -> CoreResult<Option<(LoanConditio
         .optional()?)
 }
 
-fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
+pub(super) fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
     let is_loan = conn
         .query_row(
             "SELECT 1 FROM accounts WHERE id = ?1 AND kind = 'loan' AND deleted_ms IS NULL",
@@ -71,6 +78,29 @@ fn require_loan(conn: &Connection, account_id: i64) -> CoreResult<()> {
     Err(CoreError::NotFound {
         what: trf("Darlehen {0}", &[&account_id]),
     })
+}
+
+/// Hands the terms of an imported account (a twin folded into its bank account) on to the bank
+/// account, by the rule of the merge: the newer edit wins, the bank account's on a tie; an emptied
+/// row counts like any other. The twin keeps no row. The kind is not checked, it travels
+/// separately and `loan_conditions` shows the row for loans only.
+pub(crate) fn pass_on(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
+    conn.execute(
+        "INSERT INTO loan_conditions(account_id, interest_rate_ppm, repayment_rate_ppm,
+                                     payment_cents, fixed_until, updated_ms)
+         SELECT ?2, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
+           FROM loan_conditions WHERE account_id = ?1
+         ON CONFLICT(account_id) DO UPDATE SET
+             interest_rate_ppm = excluded.interest_rate_ppm,
+             repayment_rate_ppm = excluded.repayment_rate_ppm,
+             payment_cents = excluded.payment_cents,
+             fixed_until = excluded.fixed_until,
+             updated_ms = excluded.updated_ms
+          WHERE excluded.updated_ms > loan_conditions.updated_ms",
+        params![from, to],
+    )?;
+    conn.execute("DELETE FROM loan_conditions WHERE account_id = ?1", [from])?;
+    Ok(())
 }
 
 /// Checks the values; 0 for a rate means "none". `manual_rate` is the rate of a manual loan.
@@ -175,6 +205,55 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Takes over the terms of an attached vault (`other`): per account the row with the newer
+/// `updated_ms` wins; equal stamps keep the own row. A cleared row (all `NULL`) travels too.
+/// An account that is a folded twin here (deleted, its bank account live) hands the row to the
+/// bank account, like the kind and owner do: on the twin it would be invisible.
+pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
+    if !has_table(conn, "other", "loan_conditions")? {
+        return Ok(());
+    }
+    type Row = (
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        i64,
+    );
+    let rows: Vec<Row> = conn
+        .prepare(
+            "SELECT account_id, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms
+             FROM other.loan_conditions",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (oid, rate, repay, payment, fixed, stamp) in rows {
+        if let Some(&mapped) = acc_map.get(&oid) {
+            let id = crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped);
+            conn.execute(
+                "INSERT INTO loan_conditions(account_id, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(account_id) DO UPDATE SET interest_rate_ppm = excluded.interest_rate_ppm,
+                     repayment_rate_ppm = excluded.repayment_rate_ppm, payment_cents = excluded.payment_cents,
+                     fixed_until = excluded.fixed_until, updated_ms = excluded.updated_ms
+                 WHERE excluded.updated_ms > loan_conditions.updated_ms",
+                params![id, rate, repay, payment, fixed, stamp],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

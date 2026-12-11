@@ -51,7 +51,7 @@ use super::moneymoney_import::{
     with_known_parts,
 };
 use crate::asset_classification::{AssetClass, ClassificationValues, InstrumentKind};
-use crate::connectors::bank_directory::{Psd2Bank, match_psd2_bank, psd2_catalog};
+use crate::connectors::bank_directory::{self, Psd2Bank, match_psd2_bank, psd2_catalog};
 use crate::connectors::fints_directory::{MILES_AND_MORE_BLZ, digits};
 use crate::connectors::group_for;
 use crate::dates::now_ms;
@@ -1020,8 +1020,9 @@ fn connector_key_for(bankcode: &str, name: &str) -> Option<(ConnectorKind, Strin
 /// preference:
 ///  1. FinTS – the bank code is in GiroCrab's FinTS directory (incl. the
 ///     dedicated FinTS connectors Volksbank Kassel Göttingen, 1822direkt);
-///  2. the bank's own API, where GiroCrab has a connector (comdirect – not in
-///     the FinTS directory on purpose –, bunq, PayPal, Trade Republic, …);
+///  2. the bank's own API or login, where GiroCrab has one (comdirect – not in
+///     the FinTS directory on purpose –, bunq, PayPal, Trade Republic, …): by
+///     bank code or brand name, as the bank search finds it (#2695);
 ///  3. otherwise `None`: the preview then suggests Enable Banking (PSD2)
 ///     from the catalogue (`MoneyMoneyDbBank::psd2_bank`).
 fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
@@ -1034,42 +1035,29 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         }
         // bunq's German branch code; GiroCrab talks to the bunq Public API.
         BUNQ_DE_BLZ => return Some(ConnectorKind::Bunq),
-        // no FinTS access: GiroCrab's own logins, as the bank search routes them
-        QUIRION_BLZ => return Some(ConnectorKind::Quirion),
-        FNZ_BLZ => return Some(ConnectorKind::Fnz),
-        EASYBANK_DE_BLZ => return Some(ConnectorKind::Easybank),
-        c if c.len() == 8 && crate::connectors::fints_presets::known_fints_blz(c) => {
-            return Some(ConnectorKind::FinTsGeneric);
-        }
         _ => {}
     }
-    // Brands MoneyMoney files under a pseudo bank code (Trade Republic: 10012345).
+    // no FinTS access: GiroCrab's own logins, as the bank search routes them
+    if let Some(kind) = bank_directory::own_login_for_blz(&code) {
+        return Some(kind);
+    }
+    if code.len() == 8 && crate::connectors::fints_presets::known_fints_blz(&code) {
+        return Some(ConnectorKind::FinTsGeneric);
+    }
+    // Brands MoneyMoney files under a pseudo bank code (Trade Republic:
+    // 10012345) or none: the brand names of the bank search
+    if let Some(kind) = bank_directory::own_login_for_name(name) {
+        return Some(kind);
+    }
+    // cards GiroCrab connects through PSD2 (not in the bank search's list)
     let n = name.to_lowercase();
-    if n.contains("paypal") {
-        Some(ConnectorKind::PayPal)
-    } else if n.contains("trade republic") {
-        Some(ConnectorKind::TradeRepublic)
-    } else if n.contains("american express") || n.contains("amex") {
+    if n.contains("american express") || n.contains("amex") {
         Some(ConnectorKind::AmericanExpress)
     } else if n.contains("amazon") {
         Some(ConnectorKind::AmazonVisa)
-    } else if n.contains("comdirect") {
-        Some(ConnectorKind::Comdirect)
-    } else if n.contains("bunq") || is_bunq_bic(bankcode) {
+    } else if is_bunq_bic(bankcode) {
         Some(ConnectorKind::Bunq)
-    } else if n.contains("monefit") {
-        Some(ConnectorKind::Monefit)
-    } else if n.contains("go and grow") || n.contains("go & grow") || n.contains("bondora") {
-        Some(ConnectorKind::GoAndGrow)
-    } else if n.contains("quirion") {
-        Some(ConnectorKind::Quirion)
-    } else if n.contains("fnz") || n.contains("ebase") {
-        Some(ConnectorKind::Fnz)
-    } else if n.contains("ayvens")
-        || n.contains("leaseplan")
-        || n.contains("lease plan")
-        || is_ayvens_bic(bankcode)
-    {
+    } else if is_ayvens_bic(bankcode) {
         Some(ConnectorKind::AyvensBank)
     } else {
         None // incl. any other German bank with an 8-digit code
@@ -1089,10 +1077,6 @@ fn is_easybank_de_account(bic: &str, iban: &str, bankcode: &str) -> bool {
 
 /// bunq's German bank code (BUNQDE82).
 const BUNQ_DE_BLZ: &str = "37019000";
-/// Quirin Privatbank, quirion's bank (QUBKDEBB).
-const QUIRION_BLZ: &str = "10110600";
-/// FNZ Bank, formerly ebase.
-const FNZ_BLZ: &str = "70013000";
 /// The German easybank cards (formerly Barclays), filed as "BAWAG
 /// Niederlassung Deutschland". The Austrian BAWAG does not serve them (#2256).
 const EASYBANK_DE_BLZ: &str = "20130600";
@@ -3998,7 +3982,7 @@ fn check_account(
         load_existing, match_bank_without_counterparty, match_by_fingerprint, match_folded_name,
     };
     let existing = load_existing(conn, account_id)?;
-    let rows = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing));
+    let rows = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing, &r.rows));
     let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
     match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);
@@ -4043,6 +4027,8 @@ fn import(
     files: Option<StatementFiles>,
     observer: Option<&dyn MoneyMoneyImportObserver>,
 ) -> CoreResult<MoneyMoneyDbImportResult> {
+    // categories created from here on may start as income (#931)
+    let last_category = Vault::last_category_id(conn)?;
     // what there is to do, for the progress bar
     let mut plan = Vec::new();
     for choice in options.accounts.iter().filter(|c| c.import) {
@@ -4130,6 +4116,7 @@ fn import(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
+    Vault::seed_income_roles(conn, Some(last_category))?;
     Ok(cx.res)
 }
 

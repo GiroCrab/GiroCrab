@@ -77,7 +77,7 @@ fn merge_pairs(conn: &Connection, coded: bool) -> CoreResult<()> {
     let mut lists = Vec::with_capacity(camt.len());
     for (_, account_id, t) in &camt {
         let mut ids = Vec::new();
-        for (id, _) in switched_source_candidates(conn, *account_id, t, &HashSet::new())? {
+        for (id, _) in switched_source_candidates(conn, *account_id, t, &HashSet::new(), false)? {
             // step 58: only a row that matched by removing the code, and
             // by the counterparty, not by the fallback for nameless MT940 rows
             let (purpose, party) = stored.query_row([id], |r| {
@@ -697,7 +697,7 @@ mod tests {
             purpose: "EREF+E2 SVWZ+Abo 11/2026".into(),
             ..Default::default()
         };
-        let rows = switched_source_candidates(&conn, 1, &new, &HashSet::new()).unwrap();
+        let rows = switched_source_candidates(&conn, 1, &new, &HashSet::new(), false).unwrap();
         assert!(rows.is_empty(), "{rows:?}");
     }
 }

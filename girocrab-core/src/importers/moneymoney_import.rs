@@ -663,6 +663,10 @@ pub(crate) struct Existing {
     iban_norm: String,
     name_fold: String,
     split_set: bool,
+    /// A bank booking a switch of the fetch way marked (`mm-switch-…`).
+    switched: bool,
+    /// (date, amount) of a booking an import brought over (`mm-…`; not one a switch of
+    /// the fetch way marked, `mm-switch-…`: those come from the bank).
     imported: Option<(String, i64)>,
     from_import: bool,
 }
@@ -678,7 +682,8 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
         "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose,
                 import_fp, category_source, note, deleted_ms IS NOT NULL, external_id,
                 splits_ms != 0 OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id),
-                external_id LIKE 'mm-%', external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id
+                external_id LIKE 'mm-%' AND external_id NOT LIKE 'mm-switch-%',
+                external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id
          FROM transactions WHERE account_id = ?1
            AND NOT (deleted_ms IS NOT NULL
                     AND (external_id LIKE 'pending-%' OR external_id LIKE 'mm-switch-pending-hold-%'
@@ -713,6 +718,7 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
             booking_date: date.clone(),
             amount_cents: cents,
             split_set: r.get(11)?,
+            switched: external_id.starts_with("mm-switch-"),
             imported: r.get::<_, bool>(12)?.then_some((date, cents)),
             from_import: r.get(13)?,
         })
@@ -722,20 +728,52 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
 
 #[derive(Default)]
 pub(crate) struct KnownKeys {
+    /// Fingerprints of every imported booking: a split booking that is here itself.
+    whole: HashSet<String>,
+    /// Keys of the bookings that can be parts (not marked by a switch of the fetch way).
     fp: HashSet<String>,
     weak: HashSet<String>,
     named: HashSet<String>,
     imported: HashMap<(String, i64), u32>,
 }
 
+/// The keys of `rows`: a booking with one of them is that row's, never a part of
+/// another row ([`Existing::is_row_of`]).
+fn row_keys(rows: &[MmRow]) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for r in rows {
+        keys.insert(r.fp());
+        keys.insert(r.weak_fp());
+        keys.extend(r.named_fp());
+    }
+    keys
+}
+
+impl Existing {
+    fn is_row_of(&self, row_keys: &HashSet<String>) -> bool {
+        row_keys.contains(&self.fp)
+            || row_keys.contains(&self.weak)
+            || row_keys.contains(&self.named)
+    }
+}
+
 impl KnownKeys {
-    pub(crate) fn from_existing(existing: &[Existing]) -> Self {
+    /// The bookings an import brought over. Only those that are no row of `rows` count
+    /// as parts by date and amount.
+    pub(crate) fn from_existing(existing: &[Existing], rows: &[MmRow]) -> Self {
         let mut keys = Self::default();
+        let row_keys = row_keys(rows);
         for e in existing.iter().filter(|e| e.from_import) {
+            keys.whole.insert(e.fp.clone());
+            if e.switched {
+                continue; // from the bank, never a part
+            }
             keys.fp.insert(e.fp.clone());
             keys.weak.insert(e.weak.clone());
             keys.named.insert(e.named.clone());
-            if let Some((date, cents)) = &e.imported {
+            if let Some((date, cents)) = &e.imported
+                && !e.is_row_of(&row_keys)
+            {
                 keys.insert_imported(date.clone(), *cents);
             }
         }
@@ -775,7 +813,8 @@ impl KnownKeys {
 /// brought over as bookings of their own, with the ids of those bookings in the order of
 /// the row's splits: one live, unsplit MoneyMoney row without a stored document or loan link per
 /// part ≠ 0, same date and amount, adding up to the booking. The exact fingerprint finds a
-/// part; otherwise only the one MoneyMoney row of that date and amount (deleted ones count).
+/// part; otherwise only the one MoneyMoney row of that date and amount (deleted ones count),
+/// and not when the booking itself is here already (its fingerprint).
 /// A booking that matches a row of this import is that row's and never taken for a part. Such a booking is imported whole and the parts
 /// folded into it ([`fold_old_parts`]). Any part not found, deleted, split or with a
 /// document or loan link: the row stays with [`with_known_parts`].
@@ -789,14 +828,8 @@ fn fold_plan(
         return Ok(plan);
     }
     // a booking that matches a row of this import is that row's, never a part
-    let mut twins: HashSet<String> = HashSet::new();
-    for r in rows {
-        twins.insert(r.fp());
-        twins.insert(r.weak_fp());
-        twins.extend(r.named_fp());
-    }
-    let twin =
-        |e: &Existing| twins.contains(&e.fp) || twins.contains(&e.weak) || twins.contains(&e.named);
+    let row_keys = row_keys(rows);
+    let twin = |e: &Existing| e.is_row_of(&row_keys);
     // MoneyMoney rows by (date, amount), deleted ones included
     let mut by_key: HashMap<(&str, i64), Vec<usize>> = HashMap::new();
     for (j, e) in existing.iter().enumerate() {
@@ -807,9 +840,18 @@ fn fold_plan(
                 .push(j);
         }
     }
+    // fingerprints of imported bookings: a row whose whole an import brought over takes
+    // only exact parts (a bank booking with the row's texts, also one a switch of the
+    // fetch way marked, is the duplicate to fold into)
+    let here: HashSet<&str> = existing
+        .iter()
+        .filter(|e| e.from_import && !e.switched)
+        .map(|e| e.fp.as_str())
+        .collect();
     let mut used = vec![false; existing.len()];
     for (i, r) in rows.iter().enumerate() {
         let parts: Vec<&MmRow> = r.parts.iter().filter(|p| p.amount_cents != 0).collect();
+        let whole_here = here.contains(r.fp().as_str());
         if r.splits.is_empty() || parts.len() < 2 {
             continue;
         }
@@ -824,7 +866,7 @@ fn fold_plan(
                 .copied()
                 .find(|&j| !used[j] && !found.contains(&j) && existing[j].fp == fp);
             let hit = exact.or(match candidates {
-                [j] if !used[*j] && !found.contains(j) => Some(*j),
+                [j] if !whole_here && !used[*j] && !found.contains(j) => Some(*j),
                 _ => None,
             });
             let Some(j) = hit else {
@@ -899,8 +941,9 @@ fn with_folds<'a>(
     plan: &HashMap<usize, Vec<i64>>,
     existing: &[Existing],
 ) -> (Cow<'a, [MmRow]>, Vec<Option<(usize, Vec<i64>)>>) {
+    let keys = || KnownKeys::from_existing(existing, rows);
     if plan.is_empty() {
-        let all = with_known_parts(rows, || KnownKeys::from_existing(existing));
+        let all = with_known_parts(rows, keys);
         let none = vec![None; all.len()];
         return (all, none);
     }
@@ -908,7 +951,7 @@ fn with_folds<'a>(
         .filter(|i| !plan.contains_key(i))
         .map(|i| rows[i].clone())
         .collect();
-    let mut all = with_known_parts(&plain, || KnownKeys::from_existing(existing)).into_owned();
+    let mut all = with_known_parts(&plain, keys).into_owned();
     let mut folds = vec![None; all.len()];
     for (i, r) in rows.iter().enumerate() {
         if let Some(ids) = plan.get(&i) {
@@ -928,7 +971,7 @@ pub(crate) fn with_known_parts(
     }
     let keys = keys();
     // not once the whole booking is here (parts folded into it, #877)
-    let taken_apart = |r: &MmRow| !keys.fp.contains(&r.fp()) && keys.has_parts(&r.parts);
+    let taken_apart = |r: &MmRow| !keys.whole.contains(&r.fp()) && keys.has_parts(&r.parts);
     if !rows.iter().any(taken_apart) {
         return Cow::Borrowed(rows);
     }
@@ -1525,6 +1568,8 @@ fn run(
     preserve_categories: bool,
     preserve_notes: bool,
 ) -> CoreResult<Stats> {
+    // categories created from here on may start as income (#931)
+    let last_category = Vault::last_category_id(conn)?;
     let mut st = Stats {
         total: rows.len() as u32,
         ..Default::default()
@@ -1593,6 +1638,7 @@ fn run(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
+    Vault::seed_income_roles(conn, Some(last_category))?;
     Ok(st)
 }
 
@@ -1769,6 +1815,8 @@ pub(crate) fn merge_rows(
         ])?;
         let id = conn.last_insert_rowid();
         if let Some(ids) = fold {
+            // checked only when every part was, as on the bank's booking
+            conn.execute("UPDATE transactions SET checked = 0 WHERE id = ?1", [id])?;
             // the parts were counted already and go now
             fold_old_parts(conn, id, r, ids)?;
             st.new += 1;
@@ -4394,5 +4442,28 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             assert_eq!(again, id);
         }
         assert_eq!(role_of(), None);
+    }
+
+    /// #931: an earning category the export creates starts as income (stamp 0), a spending
+    /// one and a category that existed before the import keep theirs.
+    #[test]
+    fn created_earning_categories_start_as_income() {
+        let (_dir, v) = vault();
+        let old = v
+            .create_category("Erstattungen".into(), None, "tag".into(), "".into())
+            .unwrap();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie\n\
+                   01.01.2030;Kunde;Rechnung 1;400,00;Nebenjob\n\
+                   02.01.2030;Laden;Material;-50,00;Nebenjob\n\
+                   03.01.2030;Bäcker;Brötchen;-5,00;Essen\n\
+                   04.01.2030;Versand;Rücksendung;20,00;Erstattungen\n";
+        v.import_moneymoney_data(csv.as_bytes().to_vec(), "n.csv".into(), None, true, true)
+            .unwrap();
+        let cats = v.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(find("Nebenjob").role, Some(CategoryRole::Income));
+        assert_eq!(find("Essen").role, None);
+        assert_eq!(find("Erstattungen").id, old);
+        assert_eq!(find("Erstattungen").role, None);
     }
 }

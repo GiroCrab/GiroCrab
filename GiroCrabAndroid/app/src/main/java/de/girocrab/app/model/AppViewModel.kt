@@ -1,5 +1,9 @@
 package de.girocrab.app.model
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.annotation.MainThread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
@@ -17,7 +21,10 @@ import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +87,8 @@ data class AppUiState(
     /** Teile des Abrufs, die nicht gelaufen sind — sichtbar, nicht nur im Log. */
     val syncWarnings: List<String> = emptyList(),
     val fintsProductId: String = "",
+    /** Wahr, wenn dieser Bau die offizielle GiroCrab-Registrierung einbindet (CI-/Eigen-Bauten: falsch). */
+    val fintsBuiltinAvailable: Boolean = false,
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
      * [AppViewModel.PREVIEW_LIMIT]). Empty in demo, which has no core to ask (#1880).
@@ -140,7 +149,13 @@ data class AppUiState(
     val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
-  /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
+data class BackupUiState(
+    val busy: Boolean = false,
+    val problem: String? = null,
+    val restoreFileName: String? = null,
+)
+
+/** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
 private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
 
 class AppViewModel(
@@ -150,6 +165,14 @@ class AppViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val _backup = MutableStateFlow(BackupUiState())
+    val backup: StateFlow<BackupUiState> = _backup.asStateFlow()
+
+    // Activity results can arrive after a rotation. Keep the password in memory until consumed.
+    private var pendingExportPassword: String? = null
+    private var awaitingRestoreDocument = false
+    private var pendingRestoreFile: File? = null
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
@@ -388,17 +411,15 @@ class AppViewModel(
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+            // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
+            // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
+            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
         }
     }
 
-    /**
-     * Flushes the core's WAL into the vault file. Required before the file is copied as a backup:
-     * with the handle open ([ownVault]) committed frames can still sit in `-wal`, and a plain file
-     * copy would silently miss them. Returns null on success, else the message to show.
-     */
-    fun checkpointVault(): String? {
-        val vault = ownVault ?: return "Kein Tresor geöffnet — Sicherung nicht erstellt."
+    /** Flushes committed WAL frames before exporting, so the copy includes recent changes. */
+    internal fun checkpointVault(vault: OwnVault? = ownVault): String? {
+        if (vault == null) return "Kein Tresor geöffnet — Sicherung nicht erstellt."
         return try {
             vault.checkpoint()
             null
@@ -408,64 +429,179 @@ class AppViewModel(
         }
     }
 
-    /**
-     * Writes a password-protected copy of the own vault (#2687).
-     *
-     * The encryption is the core's (`Vault::write_backup`), the same format the desktop clients
-     * write: only that way does the file open on another device with this password. A plain copy of
-     * the vault file is keyed by this device's Keystore key and is worthless once the device is gone.
-     *
-     * Runs off the caller's thread (PBKDF2 plus a full database copy are not instant). [onDone]
-     * arrives on Main with null on success, else the message for the dialog. The [Job] lets a test
-     * wait for the work instead of sleeping.
-     */
-    fun writeBackup(destPath: String, password: String, onDone: (String?) -> Unit): Job? {
-        val vault = ownVault ?: run {
-            onDone("Kein Tresor geöffnet — Sicherung nicht erstellt.")
+    // The Activity calls these on Main. Reserve the entire flow before showing either picker.
+    @MainThread
+    fun prepareBackupExport(password: String): Boolean {
+        if (!beginBackup()) return false
+        if (password.length < 8) {
+            finishBackup("Das Passwort muss mindestens 8 Zeichen lang sein.")
+            return false
+        }
+        pendingExportPassword = password
+        return true
+    }
+
+    @MainThread
+    fun prepareBackupRestore(): Boolean {
+        if (!beginBackup()) return false
+        awaitingRestoreDocument = true
+        return true
+    }
+
+    @MainThread
+    fun backupPickerUnavailable() {
+        pendingExportPassword = null
+        awaitingRestoreDocument = false
+        finishBackup("Die Dateiauswahl ist nicht verfügbar.")
+    }
+
+    @MainThread
+    fun finishBackupExport(uri: Uri?, app: Context): Job? {
+        val password = pendingExportPassword
+        pendingExportPassword = null
+        if (password == null) {
+            reportInterruptedPicker(uri)
             return null
         }
-        return viewModelScope.launch {
-            val problem = withContext(Dispatchers.IO) {
+        if (uri == null) {
+            finishBackup()
+            return null
+        }
+        val vault = ownVault ?: run {
+            finishBackup("Kein Tresor geöffnet — Sicherung nicht erstellt.")
+            return null
+        }
+        return runBackup("Sicherung nicht erstellt") {
+            withContext(ioDispatcher) {
+                checkpointVault(vault)?.let { return@withContext it }
+                // Copy only after the core finished writing the portable encrypted backup (#2687).
+                val staged = File.createTempFile("girocrab-backup-", ".girocrab-backup", app.cacheDir)
                 try {
-                    vault.writeBackup(destPath, password)
-                    null
-                } catch (e: Exception) {
-                    "Sicherung nicht erstellt (${e.javaClass.simpleName}: ${e.message})."
+                    vault.writeBackup(staged.path, password)
+                    app.contentResolver.openOutputStream(uri)?.use { output ->
+                        staged.inputStream().use { it.copyTo(output) }
+                    } ?: error("Zieldatei lässt sich nicht öffnen")
+                } finally {
+                    staged.delete()
                 }
+                null
             }
-            onDone(problem)
         }
     }
 
-    /**
-     * Replaces the open vault's contents with a backup (#2687) — `Vault::restore_backup`, the call
-     * the desktop clients make. A wrong password changes nothing; a raw copy over the vault file
-     * would instead leave it unreadable with no way back.
-     *
-     * The caller locks afterwards so the next unlock reads the restored data.
-     */
-    fun restoreBackup(backupPath: String, password: String, onDone: (String?) -> Unit): Job? {
-        val vault = ownVault ?: run {
-            onDone("Kein Tresor geöffnet — Wiederherstellen nicht möglich.")
+    @MainThread
+    fun stageBackupRestore(uri: Uri?, app: Context): Job? {
+        if (!awaitingRestoreDocument) {
+            reportInterruptedPicker(uri)
             return null
         }
+        awaitingRestoreDocument = false
+        if (uri == null) {
+            finishBackup()
+            return null
+        }
+
         return viewModelScope.launch {
-            val problem = withContext(Dispatchers.IO) {
-                try {
-                    vault.restoreBackup(backupPath, password)
-                    null
-                } catch (e: Exception) {
-                    "Sicherung ließ sich nicht einspielen (${e.javaClass.simpleName}: ${e.message})."
+            var staged: File? = null
+            var problem: String? = null
+            try {
+                val name = withContext(ioDispatcher) {
+                    val file = File.createTempFile("girocrab-restore-", ".incoming", app.cacheDir)
+                    staged = file
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { input.copyTo(it) }
+                    } ?: error("Quelldatei lässt sich nicht öffnen")
+                    require(file.length() > 0) { "Sicherung ist leer" }
+                    restoreDisplayName(app, uri)
+                }
+                pendingRestoreFile = staged
+                _backup.update { it.copy(restoreFileName = name) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                problem = "Sicherung nicht gelesen (${e.javaClass.simpleName}: ${e.message})."
+            } finally {
+                if (pendingRestoreFile == null) {
+                    staged?.delete()
+                    finishBackup(problem)
                 }
             }
-            // Der Kern kopiert die Sicherung in die laufende Datenbank, bevor er migriert und die
-            // Wiederherstellungs-Metadaten schreibt. Bricht einer der letzten Schritte ab (etwa weil
-            // der Speicher voll ist), steht die Datenbank bereits verändert da — auch dann, wenn der
-            // Aufruf mit einem Fehler zurückkommt. Deshalb wird nach JEDEM Ergebnis gesperrt: der
-            // nächste Entsperren liest die Datei neu, statt auf halb getauschten Daten weiterzulaufen.
-            lock()
-            onDone(problem)
         }
+    }
+
+    @MainThread
+    fun cancelBackupRestore() {
+        val staged = pendingRestoreFile ?: return
+        pendingRestoreFile = null
+        staged.delete()
+        finishBackup()
+    }
+
+    @MainThread
+    fun restoreBackup(password: String): Job? {
+        val staged = pendingRestoreFile ?: return null
+        pendingRestoreFile = null
+        _backup.update { it.copy(restoreFileName = null) }
+
+        return runBackup("Sicherung ließ sich nicht einspielen") {
+            val vault = ownVault
+            try {
+                if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+                try {
+                    withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                } finally {
+                    // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
+                    // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
+                    if (ownVault === vault) lock()
+                }
+                null
+            } finally {
+                staged.delete()
+            }
+        }
+    }
+
+    fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
+
+    private fun beginBackup(): Boolean {
+        if (_backup.value.busy) {
+            _backup.update { it.copy(problem = "Es läuft bereits ein Sicherungsvorgang.") }
+            return false
+        }
+        _backup.value = BackupUiState(busy = true)
+        return true
+    }
+
+    private fun finishBackup(problem: String? = null) {
+        _backup.update { it.copy(busy = false, problem = problem ?: it.problem, restoreFileName = null) }
+    }
+
+    private fun reportInterruptedPicker(uri: Uri?) {
+        if (uri != null && !_backup.value.busy) {
+            finishBackup("Der Sicherungsvorgang wurde unterbrochen. Bitte starte ihn erneut.")
+        }
+    }
+
+    private fun runBackup(failure: String, work: suspend () -> String?): Job = viewModelScope.launch {
+        var problem: String? = null
+        try {
+            problem = work()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            problem = "$failure (${e.javaClass.simpleName}: ${e.message})."
+        } finally {
+            finishBackup(problem)
+        }
+    }
+
+    private fun restoreDisplayName(app: Context, uri: Uri): String {
+        val queried = runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return queried ?: uri.lastPathSegment ?: "Sicherung"
     }
 
     /**
@@ -493,6 +629,9 @@ class AppViewModel(
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
         cleared = true
+        pendingExportPassword = null
+        pendingRestoreFile?.delete()
+        pendingRestoreFile = null
         retireTransfer()
         retireSync()
         closeOwnVault()
@@ -1357,14 +1496,54 @@ class AppViewModel(
             null
         }
         lastWrite = viewModelScope.launch {
-            runBankWrite("Bankzugang anlegen", vault, guard) {
+            // iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
+            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier;
+            // die PIN wird wie bei jedem Abruf frisch gefragt, nie gespeichert.
+            var newId: Long? = null
+            val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
                 // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
                 // (#2660 review).
-                if (bankCode.isBlank()) {
+                newId = if (bankCode.isBlank()) {
                     it.addBankConnection(connector.name, name, login)
                 } else {
                     it.addBankConnection(connector.name, name, login, bankCode.trim())
+                }
+            }
+            if (outcome == WriteOutcome.Written && isCurrent(vault)) {
+                newId?.let { id ->
+                    requestSync(
+                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * PSD2-Zugang über Enable Banking anlegen. Land und ASPSP kommen aus dem
+     * Kern-Verzeichnis (`search_banks`); der Kern schlüsselt den Zugang als
+     * `enablebanking:<land>:<aspsp>` — ohne sie wäre der Zugang anonym (#2848 Review).
+     * Der Anmeldename ist nur ein Etikett: der Kern nutzt die Bank, wenn er leer bleibt.
+     */
+    fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val name = displayName.trim()
+        lastWrite = viewModelScope.launch {
+            // Wie FinTS: nach dem Anlegen den ersten Abruf anstoßen (iOS-Parität).
+            var newId: Long? = null
+            val outcome = runBankWrite("PSD2-Zugang anlegen", vault, null) {
+                newId = it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
+            }
+            if (outcome == WriteOutcome.Written && isCurrent(vault)) {
+                newId?.let { id ->
+                    requestSync(
+                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                    )
                 }
             }
         }
@@ -1770,12 +1949,21 @@ class AppViewModel(
 
     private fun failSync(e: Throwable) {
         closeSync()
+        val message = e.message.orEmpty()
+        val reason =
+            if (message.contains("fints.product_id")) {
+                // iOS `AppModel+Sync.swift`: nie der rohe Settings-Schlüssel — klare Anweisung.
+                "Diese Version enthält keine FinTS-Produktregistrierung. Trage deine Registrierung " +
+                    "in den Einstellungen ein oder baue mit dem Release-Skript."
+            } else {
+                errorText("Abruf", e)
+            }
         _state.update {
             it.copy(
                 syncBusy = false,
                 syncChallenge = null,
                 syncFetching = false,
-                error = errorText("Abruf", e),
+                error = reason,
             )
         }
     }
@@ -1799,6 +1987,52 @@ class AppViewModel(
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
+
+    /** Wahr, wenn dieser Bau GiroCrabs FinTS-Registrierung eingebettet hat (Kern-FFI). */
+    val fintsBuiltinAvailable: Boolean =
+        runCatching { fintsBuiltinProductIdAvailable() }.getOrDefault(false)
+
+    init {
+        _state.update { it.copy(fintsBuiltinAvailable = fintsBuiltinAvailable) }
+    }
+
+    /**
+     * Nimmt die eigene FinTS-Produktregistrierung in den Tresor auf (iOS `OwnProductIDField.commit`):
+     * ein leerer Eintrag ändert nichts (die gespeicherte Nummer wird nie angezeigt oder versehentlich
+     * gelöscht), ein gefüllter speichert `fints.product_id` und schaltet auf `own`.
+     */
+    fun commitFintsProductId() {
+        val value = _state.value.fintsProductId.trim()
+        if (value.isEmpty()) return
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Die FinTS-Registrierung braucht einen offenen Tresor.") }
+            return
+        }
+        // Unter lastWrite: die Tests warten darauf wie auf jeden anderen Schreibzugriff, und ein
+        // laufender Abruf/Schreibzugriff bleibt über `activeSync`/`saving` sichtbar.
+        lastWrite = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    vault.setSetting("fints.product_id", value)
+                    vault.setFintsProductIdMode("own")
+                }
+                // iOS `OwnProductIDField`: das getippte Feld wird geleert — die Nummer wird nie
+                // im Klartext angezeigt, auch nicht nach dem Speichern.
+                if (ownVault === vault) {
+                    _state.update { it.copy(fintsProductId = "") }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Nur in den Tresor schreiben, für den der Lauf lief: ein dazwischen adoptierter
+                // Tresor erbt den Fehler nicht (gleiches Muster wie `runWrite`).
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("FinTS-Registrierung speichern", e)) }
+                }
+            }
+        }
+    }
 
     // ---- Derived values ----
 

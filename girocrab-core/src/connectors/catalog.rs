@@ -553,7 +553,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Documents,
         ],
         status: Status::TestingWanted,
-        issues: &[177, 1975],
+        issues: &[177, 960, 1975],
     },
     MatrixEntry {
         name: "Volksbank Kassel Göttingen",

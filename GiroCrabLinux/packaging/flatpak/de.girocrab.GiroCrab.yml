@@ -107,6 +107,8 @@ modules:
       env:
         CARGO_HOME: /run/build/girocrab/cargo
         CARGO_NET_OFFLINE: 'true'
+      secret-env:
+        - GIROCRAB_FINTS_PRODUCT_ID
     build-commands:
       - cargo build --release --locked --offline --manifest-path GiroCrabLinux/Cargo.toml
       - install -Dm755 GiroCrabLinux/target/release/girocrab /app/bin/girocrab

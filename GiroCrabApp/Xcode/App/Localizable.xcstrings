@@ -745,6 +745,17 @@
         }
       }
     },
+    "%lld Abschnitte, %lld Lücken" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld sections, %2$lld gaps"
+          }
+        }
+      }
+    },
     "%lld Belege an „%@“ angehängt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1243,6 +1254,17 @@
         }
       }
     },
+    "%lld Lücken" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld gaps"
+          }
+        }
+      }
+    },
     "%lld Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1386,6 +1408,99 @@
         }
       }
     },
+    "%lld Tage fehlen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld days missing"
+          }
+        }
+      }
+    },
+    "%lld Tage noch offen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tag noch offen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tage noch offen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day still open"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days still open"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld Tage · Tageskurs × heutige Menge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tag · Tageskurs × heutige Menge"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tage · Tageskurs × heutige Menge"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day · daily price × today's quantity"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days · daily price × today's quantity"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Tags löschen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1503,6 +1618,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld transactions imported. For older transactions, choose “Umsätze anzeigen” in the portal and confirm the SMS code – the import then continues automatically."
+          }
+        }
+      }
+    },
+    "%lld Werktage fehlen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld working days missing"
           }
         }
       }
@@ -1672,6 +1798,28 @@
         }
       }
     },
+    "%lld auch im Abruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld also in the fetch"
+          }
+        }
+      }
+    },
+    "%lld auch im Import" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld also in the import"
+          }
+        }
+      }
+    },
     "%lld bereits übernommen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1745,6 +1893,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld failed"
+          }
+        }
+      }
+    },
+    "%lld mit dem Abruftag als Datum angenommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld dated with the fetch day (assumed)"
           }
         }
       }
@@ -2907,6 +3066,17 @@
         }
       }
     },
+    "1 Lücke" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 gap"
+          }
+        }
+      }
+    },
     "1 Monat" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2947,6 +3117,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1 position without a positive value is not drawn and not in the total."
+          }
+        }
+      }
+    },
+    "1 Tag fehlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 day missing"
           }
         }
       }
@@ -3632,6 +3813,27 @@
         }
       }
     },
+    "Abrufzeit" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch time"
+          }
+        }
+      }
+    },
+    "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia Bank (credit card or overnight savings)"
+          }
+        }
+      }
+    },
     "Advanzia Bank (Zugang mein.advanzia.com)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3687,6 +3889,17 @@
         }
       }
     },
+    "Advanzia konnte nicht sicher abgerufen werden. Bitte die Kontoseite öffnen und erneut versuchen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia could not be accessed securely. Please open the account page and try again."
+          }
+        }
+      }
+    },
     "Advanzia konnte nicht sicher abgerufen werden. Bitte die Umsatzübersicht öffnen und erneut versuchen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3716,6 +3929,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Could not prepare Advanzia. Start retrieval again."
+          }
+        }
+      }
+    },
+    "Advanzia meldet ein anderes Konto. Der Import wurde gestoppt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia reports a different account. The import was stopped."
           }
         }
       }
@@ -3848,6 +4072,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Advanzia password"
+          }
+        }
+      }
+    },
+    "Advanzia-Portal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia portal"
           }
         }
       }
@@ -5476,6 +5711,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Other Source…"
+          }
+        }
+      }
+    },
+    "Andere Währung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other currency"
           }
         }
       }
@@ -7720,6 +7966,16 @@
         }
       }
     },
+    "Bankname" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank name"
+          }
+        }
+      }
+    },
     "Bankseite ausblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8617,6 +8873,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Needs a free Enable Banking application of your own"
+          }
+        }
+      }
+    },
+    "Berechnet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculated"
           }
         }
       }
@@ -10129,6 +10396,28 @@
         }
       }
     },
+    "Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Bookings for This Category – Context Menu for Budget Actions"
+          }
+        }
+      }
+    },
+    "Buchungen dieser Kategorie anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Bookings for This Category"
+          }
+        }
+      }
+    },
     "Buchungen dieses Tages zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10906,6 +11195,17 @@
         }
       }
     },
+    "Das Advanzia-Tagesgeldkonto wurde noch nicht erkannt. Öffnen Sie im Bankfenster die Kontoseite; GiroCrab übernimmt die Daten anschließend automatisch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia overnight savings account has not been recognized yet. Open the account page in the bank window; GiroCrab will then import the data automatically."
+          }
+        }
+      }
+    },
     "Das Bild enthält IBAN, Empfänger und Betrag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11115,6 +11415,16 @@
         }
       }
     },
+    "Das erste eingeblendete Element steht ganz links." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first visible item appears at the far left."
+          }
+        }
+      }
+    },
     "Das gespeicherte Passwort ist nicht verfügbar. Melden Sie sich im Bankformular an oder prüfen Sie die Zugangseinstellungen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11287,6 +11597,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Data import"
+          }
+        }
+      }
+    },
+    "Datenlage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data coverage"
+          }
+        }
+      }
+    },
+    "Datenlage konnte nicht geladen werden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data coverage could not be loaded"
+          }
+        }
+      }
+    },
+    "Datenlage …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Data coverage …"
           }
         }
       }
@@ -13960,6 +14303,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This booking"
+          }
+        }
+      }
+    },
+    "Dieses Depot meldet nur seinen Saldo. Ein Verlauf entsteht mit den nächsten Abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This depot only reports its balance. A history builds up with the next fetches."
           }
         }
       }
@@ -17009,6 +17363,17 @@
         }
       }
     },
+    "Fehlende Kurse nachladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reload missing prices"
+          }
+        }
+      }
+    },
     "Fehler" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17974,6 +18339,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Many banks require a TAN for more than 90 days."
+          }
+        }
+      }
+    },
+    "Für welche Tage der Wertverlauf eines Depots Werte hat, woher sie stammen und wo Lücken sind." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Which days of a depot's value history have values, where they come from and where there are gaps."
           }
         }
       }
@@ -20400,6 +20776,16 @@
         }
       }
     },
+    "IBAN / Kontonummer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IBAN / account number"
+          }
+        }
+      }
+    },
     "IBAN Gegenkonto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20620,6 +21006,17 @@
         }
       }
     },
+    "Im Bestand ohne Verlauf (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Held without history (%lld)"
+          }
+        }
+      }
+    },
     "Im Browser anmelden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20781,6 +21178,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Property is hidden, but its loans are still deducted. Without “Deduct loans and cards” the figure stays comparable."
+          }
+        }
+      }
+    },
+    "Import" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import"
           }
         }
       }
@@ -22122,6 +22530,16 @@
         }
       }
     },
+    "Kategoriesummen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Category totals"
+          }
+        }
+      }
+    },
     "Kategorisieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23086,6 +23504,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No previous-day values delivered"
+          }
+        }
+      }
+    },
+    "Keine Wertpapierdepots" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No securities depots"
           }
         }
       }
@@ -24322,6 +24751,16 @@
         }
       }
     },
+    "Kontoinformationen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account information"
+          }
+        }
+      }
+    },
     "Kontoinhaber" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24351,6 +24790,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Account Name"
+          }
+        }
+      }
+    },
+    "Kontonotiz" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account note"
           }
         }
       }
@@ -24472,6 +24921,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Minimize Header"
+          }
+        }
+      }
+    },
+    "Kopfleiste anpassen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize booking header"
+          }
+        }
+      }
+    },
+    "Kopfleiste anpassen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Booking Header…"
           }
         }
       }
@@ -24630,6 +25099,17 @@
         }
       }
     },
+    "Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit cards use mein.advanzia.com, overnight savings accounts use mein.advanziakonto.com. After adding, sign-in runs in the background; only a required approval is shown."
+          }
+        }
+      }
+    },
     "Kreditkartenkonto zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24780,6 +25260,47 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Prices updated"
+          }
+        }
+      }
+    },
+    "Kurse für %lld Tage nachgeladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Kurse für %lld Tag nachgeladen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Kurse für %lld Tage nachgeladen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Prices for %lld day reloaded"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Prices for %lld days reloaded"
+                }
+              }
+            }
           }
         }
       }
@@ -25235,6 +25756,28 @@
         }
       }
     },
+    "Letzter Wert veraltet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last value out of date"
+          }
+        }
+      }
+    },
+    "Letzter Wert vom %@, älter als drei Werktage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last value from %@, older than three working days"
+          }
+        }
+      }
+    },
     "Letztes Jahr" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25444,6 +25987,17 @@
         }
       }
     },
+    "Lädt die Tageskurse der fehlenden Tage nach. Der Depotwert dieser Tage ergibt sich aus Kurs und heutiger Menge; hat sich der Bestand geändert, ist er nur ein Näherungswert. Abgerufene und importierte Werte bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reloads the daily prices of the missing days. The depot value of these days results from the price and today's quantity; if the holding has changed, it is only an approximation. Fetched and imported values stay unchanged."
+          }
+        }
+      }
+    },
     "Lädt einen Wegwerf-Tresor mit fiktiven Konten bei sieben Banken. „Alle abrufen“, TAN-Dialoge und Überweisungen laufen simuliert, ohne Netzwerk. Ihre eigenen Daten bleiben unberührt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25517,6 +26071,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deletes the vault, key, settings and caches on this device and starts over. This cannot be undone."
+          }
+        }
+      }
+    },
+    "Lücke" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gap"
           }
         }
       }
@@ -28592,6 +29157,17 @@
         }
       }
     },
+    "Noch keine Depotwerte, nur Positionen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No depot values yet, positions only"
+          }
+        }
+      }
+    },
     "Noch keine Empfänger" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29178,6 +29754,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Only when the form is empty. The content is read on this device only and is never stored or logged. Fields are filled in only after you confirm in the notice."
+          }
+        }
+      }
+    },
+    "Nur der gemeldete Saldo, kein Verlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reported balance only, no history"
           }
         }
       }
@@ -30658,6 +31245,17 @@
         }
       }
     },
+    "Portal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portal"
+          }
+        }
+      }
+    },
     "Portal-Struktur prüfen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30819,6 +31417,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show the positions of this group or clear the filter"
+          }
+        }
+      }
+    },
+    "Positionen im Bestand" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Positions currently held"
           }
         }
       }
@@ -32691,6 +33300,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Turns off translucent backgrounds. The system accessibility setting takes precedence."
+          }
+        }
+      }
+    },
+    "Schaltflächen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buttons"
           }
         }
       }
@@ -35302,6 +35921,17 @@
         }
       }
     },
+    "Tagesgeld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Overnight savings"
+          }
+        }
+      }
+    },
     "Tagesgeld / Sparen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35911,6 +36541,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Matching"
+          }
+        }
+      }
+    },
+    "Trennbalken" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separator"
+          }
+        }
+      }
+    },
+    "Trennbalken entfernen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Separator"
+          }
+        }
+      }
+    },
+    "Trennbalken hinzufügen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Separator"
           }
         }
       }
@@ -36696,6 +37356,16 @@
         }
       }
     },
+    "Ungeprüft" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecked"
+          }
+        }
+      }
+    },
     "Ungültige Eingabe: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37430,6 +38100,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The history could not be loaded"
+          }
+        }
+      }
+    },
+    "Verlauf ohne Bestand (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "History without holding (%lld)"
           }
         }
       }
@@ -38900,6 +39581,17 @@
         }
       }
     },
+    "Werte in %@ werden getrennt geführt und nicht in die Summe gerechnet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Values in %@ are kept apart and not included in the total."
+          }
+        }
+      }
+    },
     "Wertgegenstand" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39756,6 +40448,16 @@
         }
       }
     },
+    "Zeigt den in den Kontoeinstellungen hinterlegten Namen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the name entered in the account settings."
+          }
+        }
+      }
+    },
     "Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39774,6 +40476,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows below the balance when the account's bank connection was last fetched. The time applies per bank connection, so accounts of the same bank show the same value. Only in the view of a single account and with the header expanded. Also available in the View menu."
+          }
+        }
+      }
+    },
+    "Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows which days of the value history have values and where there are gaps"
           }
         }
       }
@@ -40433,6 +41146,17 @@
         }
       }
     },
+    "Zusammen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Combined"
+          }
+        }
+      }
+    },
     "Zusammenführen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40970,6 +41694,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no domain"
+          }
+        }
+      }
+    },
+    "keine Lücken" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no gaps"
           }
         }
       }
@@ -41705,6 +42440,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "last on %@"
+          }
+        }
+      }
+    },
+    "zuletzt gemeldet am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "last reported on %@"
           }
         }
       }

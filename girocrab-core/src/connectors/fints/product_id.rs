@@ -40,7 +40,8 @@ pub(crate) fn builtin() -> Option<String> {
     if BUILTIN_MASKED.is_empty() {
         return None;
     }
-    let bytes: Vec<u8> = BUILTIN_MASKED
+    // Keep LLVM from constant-folding the XOR loop at opt-level=3 into unmasked bytes.
+    let bytes: Vec<u8> = std::hint::black_box(BUILTIN_MASKED)
         .iter()
         .enumerate()
         .map(|(i, b)| b ^ MASK[i % MASK.len()] ^ (i as u8))

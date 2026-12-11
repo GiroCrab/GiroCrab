@@ -10,7 +10,8 @@ enum AdvanziaAuthMethod: String, CaseIterable, Identifiable, Sendable {
 /// The scripts fill only explicitly saved credentials, never read or fill an OTP.
 enum AdvanziaLoginScripts {
     static let credentials = #"""
-    if (location.origin !== 'https://id.advanzia.com') return false;
+    const expectedOrigin = (typeof origin === 'string') ? origin : 'https://id.advanzia.com';
+    if (location.origin !== expectedOrigin) return false;
     const inputs = Array.from(document.querySelectorAll('input'));
     const isCode = x => x.autocomplete === 'one-time-code' || /(otp|tan|sms|verification|one.?time|(^|_)code)/i.test((x.name || '') + ' ' + (x.id || ''));
     const pwd = inputs.find(x => x.type === 'password' && !x.disabled && !isCode(x));
@@ -27,7 +28,8 @@ enum AdvanziaLoginScripts {
     submit.click(); return true;
     """#
     static let method = #"""
-    if (location.origin !== 'https://id.advanzia.com') return false;
+    const expectedOrigin = (typeof origin === 'string') ? origin : 'https://id.advanzia.com';
+    if (location.origin !== expectedOrigin) return false;
     const normalize = x => (x || '').replace(/\s+/g,' ').trim().toLowerCase();
     const wanted = method === 'sms' ? ['sms-versand','sms'] :
       method === 'app' ? ['authentifizierung über app','authentifizierung ueber app','advanzia app','advanzia-app','freigabe per app','app-freigabe'] : [];
@@ -52,14 +54,16 @@ enum AdvanziaLoginScripts {
 @MainActor
 enum AdvanziaLoginAutomation {
     static func step(webView: WKWebView, loginName: String, password: String?, method: AdvanziaAuthMethod,
-                     loginSubmitted: Bool, methodSelected: Bool) async -> Int {
-        guard AdvanziaSecurity.isLoginURL(webView.url) else { return 0 }
+                     portal: AdvanziaPortal = .card, loginSubmitted: Bool, methodSelected: Bool) async -> Int {
+        guard AdvanziaSecurity.isLoginURL(webView.url, portal: portal) else { return 0 }
         if !loginSubmitted, !loginName.isEmpty, let password, !password.isEmpty {
             if (try? await webView.callAsyncJavaScript(AdvanziaLoginScripts.credentials,
-                arguments: ["username": loginName, "password": password], in: nil, contentWorld: .page) as? Bool) == true { return 1 }
+                arguments: ["username": loginName, "password": password, "origin": portal.loginOrigin],
+                in: nil, contentWorld: .page) as? Bool) == true { return 1 }
         }
         if !methodSelected, (try? await webView.callAsyncJavaScript(AdvanziaLoginScripts.method,
-            arguments: ["method": method.rawValue], in: nil, contentWorld: .page) as? Bool) == true { return 2 }
+            arguments: ["method": method.rawValue, "origin": portal.loginOrigin],
+            in: nil, contentWorld: .page) as? Bool) == true { return 2 }
         return 0
     }
 }

@@ -783,8 +783,42 @@ extension AppModel {
         #endif
     }
 
-    func toggleCollapsed(_ g: UserGroup) {
-        if collapsedUserGroups.contains(g.uuid) { collapsedUserGroups.remove(g.uuid) } else { collapsedUserGroups.insert(g.uuid) }
+    func toggleCollapsed(_ g: UserGroup, recursive: Bool = false) {
+        let shouldCollapse = !collapsedUserGroups.contains(g.uuid)
+        if recursive {
+            let uuids = userGroupSubtree(g.uuid).map(\.uuid)
+            if shouldCollapse { collapsedUserGroups.formUnion(uuids) }
+            else { collapsedUserGroups.subtract(uuids) }
+        } else if shouldCollapse {
+            collapsedUserGroups.insert(g.uuid)
+        } else {
+            collapsedUserGroups.remove(g.uuid)
+        }
+    }
+
+    /// Collapses or expands every account group of the active sidebar grouping mode.
+    func setAllCurrentAccountGroupsCollapsed(_ collapse: Bool) {
+        switch accountView {
+        case .byGroup:
+            let uuids = userGroups.map(\.uuid)
+            if collapse { collapsedUserGroups.formUnion(uuids) } else { collapsedUserGroups.subtract(uuids) }
+        case .byBank:
+            let keys = bankGroups.map(\.id)
+            if collapse { collapsedBankGroups.formUnion(keys) } else { collapsedBankGroups.subtract(keys) }
+        case .byKind:
+            let ids = groups.map(\.id)
+            if collapse { collapsedGroups.formUnion(ids) } else { collapsedGroups.subtract(ids) }
+        }
+    }
+
+    /// Toggles the „Alle Konten“ root row; with `recursive` (Option-click), collapses
+    /// or expands every account group below it as well.
+    func toggleAllAccountsCollapsed(recursive: Bool = false) {
+        let shouldCollapse = !allAccountsCollapsed
+        allAccountsCollapsed = shouldCollapse
+        if recursive {
+            setAllCurrentAccountGroupsCollapsed(shouldCollapse)
+        }
     }
 
     private func run2(_ body: () throws -> Void) {

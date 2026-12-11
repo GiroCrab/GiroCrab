@@ -562,7 +562,7 @@ struct AddBankSheet: View {
     // MARK: - Labels
 
     static func displayName(_ result: BankSearchResult) -> String {
-        result.connector == .advanzia ? String(localized: "Advanzia Bank (Zugang mein.advanzia.com)") : result.name
+        result.connector == .advanzia ? String(localized: "Advanzia Bank (Kreditkarte oder Tagesgeld)") : result.name
     }
 
     static func groupTitle(_ m: BankAccessMode) -> LocalizedStringKey {

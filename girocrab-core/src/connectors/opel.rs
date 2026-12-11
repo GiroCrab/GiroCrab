@@ -18,17 +18,20 @@
 //!                                             -> `contentHead` filter (account, from, to) and the
 //!                                                table `…transactionTable` (10 rows per page)
 //!  POST contentHead (ajax, filter button)     -> filter applied; then the table is asked for
-//!                                                all rows at once (ajax pagination, `_rows`)
+//!                                                its rows page by page (ajax pagination, `_first`
+//!                                                and `_rows`; the bank refuses pages of 100 rows
+//!                                                and more with an `<error>` since 2026-12)
 //!  GET  …/pages/postbox/postbox.jsf           -> tabs "Ungelesen" (default) / "Gelesen",
 //!                                                table `…postboxTable`; POST contentForm +
-//!                                                `…:<row>:rowAction` = the PDF. Downloading an
-//!                                                unread document marks it read.
+//!                                                `…:<row>:rowAction` = the PDF of a row of the
+//!                                                page on display. Downloading an unread document
+//!                                                marks it read.
 //!  POST navForm-right + logoutButton          -> best effort
 //!
 //! The bank delivers no booking ids, so bookings get content ids. Documents
 //! are remembered by date, subject and account.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use async_trait::async_trait;
@@ -46,7 +49,7 @@ use super::{
 };
 use crate::documents::RemoteDocument;
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::models::AccountKind;
 
 const HOST: &str = "ebanking.opel-direktbank.de";
@@ -61,10 +64,20 @@ const POSTBOX: &str = "/eBankingClient/pages/postbox/postbox.jsf";
 const BLZ: &str = "50025000";
 /// Account external refs: `opeldirektbank:<IBAN>`.
 pub(crate) const REF_PREFIX: &str = "opeldirektbank:";
-/// Upper bound for one table request (rows).
+/// Upper bound for the rows of one table (all pages).
 const MAX_ROWS: usize = 5000;
+/// Rows per table request. The bank answers a page of 100 rows or more with
+/// an `IllegalArgumentException` (2026-12); 50 is what it still serves.
+const PAGE_ROWS: usize = 50;
 /// Start of the date range for the Postbox lists.
 const POSTBOX_START: &str = "01.01.2010";
+/// Postbox PDFs per sync (the newest when the vault holds none yet,
+/// otherwise the oldest after the newest stored one).
+const MAX_DOCUMENT_DOWNLOADS: usize = 200;
+/// Downloads between two progress steps (each opens the Postbox anew).
+const BATCH_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
+/// The Postbox tabs, read in this order.
+const TABS: [&str; 2] = ["Ungelesen", "Gelesen"];
 
 static BUTTON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<button\b([^>]*)>").unwrap());
 static POLLER: LazyLock<Regex> = LazyLock::new(|| {
@@ -80,6 +93,11 @@ static TD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<td\b[^>]*>(.*?)</td\s*>").unwrap());
 static ROW_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"id="([^"]+:\d+:rowAction)""#).unwrap());
+/// The hidden download control the row link clicks once the PDF is ready.
+static STREAM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"id="([^"]+:postboxStream)""#).unwrap());
+static PDF_READY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"pdfReady(?:&#34;|&quot;|")\s*:\s*true"#).unwrap());
 static ACCOUNT_ROW: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)ellipsis-wrap">\s*([^<]*?)\s*</span>.*?textGrayPrimary none-display">\s*([^<]*?)\s*<.*?aria-label="Kontostand">([^<]*)<"#)
         .unwrap()
@@ -167,6 +185,11 @@ fn link_with_text(html: &str, label: &str) -> Option<String> {
         }
         attr(&attrs(&c[1]), "id").map(str::to_string)
     })
+}
+
+/// Name of the Postbox download control, `None` if the page has none.
+fn stream_control(html: &str) -> Option<String> {
+    STREAM.captures(html).map(|c| c[1].to_string())
 }
 
 fn view_state(xml: &str) -> Option<String> {
@@ -361,6 +384,9 @@ fn parse_bookings(
 
 #[derive(Debug, Clone, PartialEq)]
 struct PostboxRow {
+    /// Row index in the whole table (`data-ri`): its page must be on display
+    /// to click the row.
+    index: usize,
     /// Name of the row's "Nachricht anzeigen" link.
     link: String,
     date: String,
@@ -379,7 +405,7 @@ impl PostboxRow {
 
 fn parse_postbox(html: &str) -> Vec<PostboxRow> {
     let mut out = Vec::new();
-    for (_, row, c) in table_rows(html) {
+    for (index, row, c) in table_rows(html) {
         if c.len() < 5 {
             continue;
         }
@@ -391,6 +417,7 @@ fn parse_postbox(html: &str) -> Vec<PostboxRow> {
         };
         let account = text(&c[3]);
         out.push(PostboxRow {
+            index,
             link,
             date,
             subject: text(&c[2]),
@@ -429,6 +456,112 @@ fn document_file_name(row: &PostboxRow) -> String {
     format!("{}_{}.pdf", row.date, subject.trim().replace(' ', "_"))
 }
 
+/// The Postbox documents a sync downloads, oldest first: rows of a `wanted`
+/// account (account number → external ref) not `known`, and newer than the
+/// newest document of that account in the vault (`stored_newest`, external
+/// ref → date; an import knows no Postbox keys, so it counts by its date).
+/// On the day of the newest known Postbox document, the others of that day
+/// come too. `catchup` (document fetch switched on again): documents from
+/// that day on come as well, so a gap while it was off is filled even if an
+/// import is newer.
+///
+/// At most [`MAX_DOCUMENT_DOWNLOADS`]: with nothing in the vault the newest
+/// ones, otherwise the oldest ones after the cutoff, so the next sync goes
+/// on from there and none is passed over.
+fn documents_to_fetch(
+    rows: Vec<(&'static str, PostboxRow)>,
+    wanted: &HashMap<String, String>,
+    known: &KnownDocuments,
+    stored_newest: &HashMap<String, String>,
+    catchup: Option<&str>,
+) -> Vec<(&'static str, PostboxRow)> {
+    let account = |r: &PostboxRow| r.account_number.as_ref().and_then(|n| wanted.get(n));
+    let mut newest_known: HashMap<String, String> = HashMap::new();
+    for (_, r) in &rows {
+        if let Some(a) = account(r)
+            && known.contains(&r.key())
+        {
+            let d = newest_known.entry(a.clone()).or_default();
+            if r.date > *d {
+                d.clone_from(&r.date);
+            }
+        }
+    }
+    let newest = |a: &String| newest_known.get(a).max(stored_newest.get(a));
+    let mut seen = HashSet::new();
+    let mut first_fetch = true;
+    let mut out: Vec<(&'static str, PostboxRow)> = rows
+        .into_iter()
+        .filter(|(_, r)| {
+            let Some(a) = account(r) else {
+                return false;
+            };
+            let known_day = newest_known.get(a);
+            let Some(d) = newest(a) else {
+                return !known.contains(&r.key());
+            };
+            first_fetch = false;
+            !known.contains(&r.key())
+                && (r.date > *d
+                    || known_day == Some(&r.date)
+                    || catchup.is_some_and(|c| r.date.as_str() >= c))
+        })
+        .filter(|(_, r)| seen.insert(r.key()))
+        .collect();
+    out.sort_by(|a, b| a.1.date.cmp(&b.1.date));
+    if first_fetch && out.len() > MAX_DOCUMENT_DOWNLOADS {
+        out.drain(..out.len() - MAX_DOCUMENT_DOWNLOADS);
+    }
+    out.truncate(MAX_DOCUMENT_DOWNLOADS);
+    out
+}
+
+/// The Postbox with a tab open: the form with its current state, the table,
+/// its row count and the download control.
+struct OpenPostbox {
+    form: Form,
+    table: String,
+    rows: usize,
+    stream: Option<String>,
+}
+
+/// The step the app shows while the Postbox PDFs download.
+fn progress(done: usize, total: usize) -> Phase {
+    Phase::Pending(Challenge {
+        kind: ChallengeKind::Progress,
+        title: tr("Opel Direktbank: Postbox wird geladen").into(),
+        message: trf("{0} von {1} Dokumenten geladen.", &[&done, &total]),
+        method_name: String::new(),
+        redirect_url: None,
+        image: None,
+        expires_in_seconds: None,
+        poll_interval_seconds: 1,
+    })
+}
+
+/// First row of every page of a table with `rows` rows.
+fn page_starts(rows: usize) -> impl Iterator<Item = usize> {
+    (0..rows.clamp(1, MAX_ROWS)).step_by(PAGE_ROWS)
+}
+
+/// First row of the page that holds row `index`.
+fn page_of(index: usize) -> usize {
+    index / PAGE_ROWS * PAGE_ROWS
+}
+
+/// The content of `table` in a partial response. An `<error>` (the bank
+/// refusing the request) is an error, never an empty table.
+fn table_update(xml: &str, table: &str) -> CoreResult<String> {
+    if xml.contains("<error") {
+        return Err(page_changed());
+    }
+    partial_updates(xml)
+        .into_iter()
+        .find(|(id, _)| id == table)
+        .map(|(_, c)| c)
+        .ok_or_else(invalid)
+}
+
 // ------------------------------------------------------------------ connector
 
 /// One response: final URL, content type and body.
@@ -444,17 +577,44 @@ impl Page {
     }
 }
 
+/// The Postbox download of one sync, prepared right after the login.
+#[derive(Default)]
+struct PostboxFetch {
+    /// Account number → external ref of the accounts whose documents come.
+    wanted: HashMap<String, String>,
+    known: KnownDocuments,
+    /// Still to download (tab, row), oldest first; `total` = how many there were.
+    pending: Vec<(&'static str, PostboxRow)>,
+    total: usize,
+    downloaded: Vec<RemoteDocument>,
+    /// Not everything listed was downloaded (a failure or a cancel ended the
+    /// run).
+    incomplete: bool,
+}
+
 #[derive(Default)]
 pub struct OpelDirektbankConnector {
     client: Option<reqwest::Client>,
     approval: Option<Approval>,
     /// The logout form of the last page.
     logout: Option<(Form, String)>,
+    /// Newest document date per account (external ref) in the vault.
+    stored_newest: HashMap<String, String>,
+    /// `Some` once this sync's Postbox documents were listed.
+    postbox: Option<PostboxFetch>,
 }
 
 impl OpelDirektbankConnector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A connector that knows the newest document date per account in the vault.
+    pub(crate) fn with_stored_newest(stored_newest: HashMap<String, String>) -> Self {
+        Self {
+            stored_newest,
+            ..Self::default()
+        }
     }
 
     fn http(&self) -> CoreResult<&reqwest::Client> {
@@ -570,24 +730,36 @@ impl OpelDirektbankConnector {
         Ok(xml)
     }
 
-    /// Asks a PrimeFaces data table for `rows` rows from 0 on.
-    async fn all_rows(&mut self, form: &Form, table: &str, rows: usize) -> CoreResult<String> {
+    /// Shows the page of a PrimeFaces data table that starts at row `first`
+    /// ([`PAGE_ROWS`] rows) and returns its rows; `form` gets the new view state.
+    async fn table_page(
+        &mut self,
+        form: &mut Form,
+        table: &str,
+        first: usize,
+    ) -> CoreResult<String> {
         let extra = [
             (format!("{table}_pagination"), "true".to_string()),
-            (format!("{table}_first"), "0".to_string()),
-            (
-                format!("{table}_rows"),
-                rows.clamp(10, MAX_ROWS).to_string(),
-            ),
+            (format!("{table}_first"), first.to_string()),
+            (format!("{table}_rows"), PAGE_ROWS.to_string()),
             (format!("{table}_skipChildren"), "true".to_string()),
             (format!("{table}_encodeFeature"), "true".to_string()),
         ];
         let xml = self.ajax(form, table, table, table, &extra).await?;
-        partial_updates(&xml)
-            .into_iter()
-            .find(|(id, _)| id == table)
-            .map(|(_, c)| c)
-            .ok_or_else(invalid)
+        let rows = table_update(&xml, table)?;
+        if let Some(vs) = view_state(&xml) {
+            form.set("javax.faces.ViewState", &vs);
+        }
+        Ok(rows)
+    }
+
+    /// All `rows` rows of a PrimeFaces data table, page by page.
+    async fn all_rows(&mut self, form: &mut Form, table: &str, rows: usize) -> CoreResult<String> {
+        let mut out = String::new();
+        for first in page_starts(rows) {
+            out.push_str(&self.table_page(form, table, first).await?);
+        }
+        Ok(out)
     }
 
     /// Applies the `contentHead` date filter (`from`/`to` DD.MM.YYYY, and
@@ -638,7 +810,7 @@ impl OpelDirektbankConnector {
         if let Some(vs) = head.get("javax.faces.ViewState") {
             form.set("javax.faces.ViewState", vs);
         }
-        self.all_rows(&form, &table, rows).await
+        self.all_rows(&mut form, &table, rows).await
     }
 
     async fn bookings(
@@ -662,9 +834,11 @@ impl OpelDirektbankConnector {
     }
 
     /// The Postbox page with the tab `tab` ("Ungelesen"/"Gelesen") opened for
-    /// the whole date range: `(page, contentForm with current state, rows)`.
-    async fn postbox(&mut self, tab: &str) -> CoreResult<(Form, Vec<PostboxRow>)> {
+    /// the whole date range: `(contentForm with current state, table id, rows
+    /// in the tab)`.
+    async fn open_postbox(&mut self, tab: &str) -> CoreResult<OpenPostbox> {
         let page = self.get(POSTBOX).await?;
+        let stream = stream_control(&page);
         let mut head = form_by_id(&page, "contentHead").ok_or_else(page_changed)?;
         let mut form = form_by_id(&page, "contentForm").ok_or_else(page_changed)?;
         let table = TABLE_ID
@@ -698,13 +872,69 @@ impl OpelDirektbankConnector {
             .captures(&xml)
             .and_then(|c| c[1].parse::<usize>().ok())
             .unwrap_or(MAX_ROWS);
-        let list = self.all_rows(&form, &table, rows).await?;
-        Ok((form, parse_postbox(&list)))
+        Ok(OpenPostbox {
+            form,
+            table,
+            rows,
+            stream,
+        })
     }
 
-    /// Downloads the PDF of `row` from the list state in `form`.
-    async fn download(&mut self, form: &Form, row: &PostboxRow) -> CoreResult<Option<Vec<u8>>> {
-        let page = self.post(&form.action, &form.clicked(&row.link)).await?;
+    /// All rows of the Postbox tab `tab`.
+    async fn postbox(&mut self, tab: &str) -> CoreResult<Vec<PostboxRow>> {
+        let OpenPostbox {
+            mut form,
+            table,
+            rows,
+            ..
+        } = self.open_postbox(tab).await?;
+        Ok(parse_postbox(
+            &self.all_rows(&mut form, &table, rows).await?,
+        ))
+    }
+
+    /// Downloads the PDF of `row` in the tab `tab`. Only a row of the page on
+    /// display can be clicked: its page is shown first. When the list moved
+    /// (a downloaded unread document leaves "Ungelesen"), the row is looked
+    /// up by its content again. `None`: gone, or the bank sent no PDF.
+    async fn download(&mut self, tab: &str, row: &PostboxRow) -> CoreResult<Option<Vec<u8>>> {
+        let OpenPostbox {
+            mut form,
+            table,
+            rows,
+            stream,
+        } = self.open_postbox(tab).await?;
+        let shown = parse_postbox(
+            &self
+                .table_page(&mut form, &table, page_of(row.index))
+                .await?,
+        );
+        let target = match shown.into_iter().find(|r| r.key() == row.key()) {
+            Some(r) => r,
+            None => {
+                let all = parse_postbox(&self.all_rows(&mut form, &table, rows).await?);
+                let Some(r) = all.into_iter().find(|r| r.key() == row.key()) else {
+                    return Ok(None);
+                };
+                self.table_page(&mut form, &table, page_of(r.index)).await?;
+                r
+            }
+        };
+        // The row link asks for the PDF by Ajax; once it is ready, the page
+        // clicks its hidden download control, which sends the file.
+        let xml = self
+            .ajax(&form, &target.link, &target.link, &target.link, &[])
+            .await?;
+        if !PDF_READY.is_match(&xml) {
+            return Ok(None);
+        }
+        if let Some(vs) = view_state(&xml) {
+            form.set("javax.faces.ViewState", &vs);
+        }
+        let Some(control) = stream_control(&xml).or(stream) else {
+            return Err(page_changed());
+        };
+        let page = self.post(&form.action, &form.clicked(&control)).await?;
         if page.content_type.contains("pdf") && page.body.starts_with(b"%PDF") {
             Ok(Some(page.body))
         } else {
@@ -712,64 +942,124 @@ impl OpelDirektbankConnector {
         }
     }
 
-    /// Documents of the accounts in `wanted` (account number → external ref)
-    /// not in `known`. The list is opened anew for every download: a download
-    /// changes the page state (and marks an unread document read).
-    async fn documents(
-        &mut self,
-        wanted: &HashMap<String, String>,
-        known: &mut KnownDocuments,
-    ) -> CoreResult<Vec<RemoteDocument>> {
-        let mut out = Vec::new();
-        for tab in ["Ungelesen", "Gelesen"] {
-            let mut failed: Vec<String> = Vec::new();
-            for _ in 0..200 {
-                let (form, rows) = self.postbox(tab).await?;
-                let next = rows.into_iter().find(|r| {
-                    r.account_number
-                        .as_ref()
-                        .is_some_and(|n| wanted.contains_key(n))
-                        && !known.contains(&r.key())
-                        && !failed.contains(&r.key())
-                });
-                let Some(row) = next else {
-                    break;
-                };
-                let Some(bytes) = self.download(&form, &row).await? else {
-                    failed.push(row.key());
-                    continue;
-                };
-                let account_ref = row
-                    .account_number
-                    .as_ref()
-                    .and_then(|n| wanted.get(n))
-                    .cloned()
-                    .unwrap_or_default();
-                known.insert(row.key());
-                out.push(RemoteDocument {
-                    account_ref,
-                    booking_external_id: None,
-                    title: row.subject.clone(),
-                    doc_type: document_type(&row).into(),
-                    mime_type: "application/pdf".into(),
-                    file_name: document_file_name(&row),
-                    bytes,
-                    source_url: format!("opeldirektbank:postbox:{}", row.key()),
-                    date: row.date.clone(),
-                });
-            }
+    /// Lists the Postbox when this sync fetches documents ("Kontoauszüge
+    /// abrufen" for an account, or its automatic statement fetch is due).
+    async fn prepare_postbox(&mut self, ctx: &ConnectContext) -> CoreResult<()> {
+        let due = |r: &str| match &ctx.documents {
+            Documents::StatementsOnly(only) => only == r,
+            d => d.due_statements().iter().any(|x| x == r),
+        };
+        if !matches!(ctx.documents, Documents::StatementsOnly(_))
+            && ctx.documents.due_statements().is_empty()
+        {
+            return Ok(());
         }
-        Ok(out)
+        let accounts = parse_accounts(&self.get(OVERVIEW).await?)?;
+        let wanted: HashMap<String, String> = accounts
+            .iter()
+            .map(|a| (a.number.clone(), a.external_ref()))
+            .filter(|(_, r)| due(r) && !ctx.skipped_accounts.contains(r))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let mut rows = Vec::new();
+        for tab in TABS {
+            rows.extend(self.postbox(tab).await?.into_iter().map(|r| (tab, r)));
+        }
+        let known = KnownDocuments::from_state(&ctx.state);
+        let pending = documents_to_fetch(
+            rows,
+            &wanted,
+            &known,
+            &self.stored_newest,
+            ctx.documents.catchup_since(),
+        );
+        self.postbox = Some(PostboxFetch {
+            wanted,
+            known,
+            total: pending.len(),
+            pending,
+            ..Default::default()
+        });
+        Ok(())
     }
 
-    async fn after_login(&mut self, page: &Page) -> CoreResult<Phase> {
+    /// After the login: lists the Postbox if documents are due and starts
+    /// their download, else the login is done.
+    async fn logged_in(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        match self.prepare_postbox(ctx).await {
+            Ok(()) => {}
+            // asked for: the failure is the answer
+            Err(e) if matches!(ctx.documents, Documents::StatementsOnly(_)) => return Err(e),
+            // optional: a failed document list never fails the sync
+            Err(_) => self.postbox = None,
+        }
+        Ok(match &self.postbox {
+            Some(p) if !p.pending.is_empty() => progress(0, p.total),
+            _ => Phase::Ready,
+        })
+    }
+
+    /// Downloads PDFs for about [`BATCH_TIME`] and tells how far it is;
+    /// `Ready` once all are there, or when a download brought no PDF or the
+    /// sync was cancelled. Oldest first, and a failure ends the run: what was
+    /// loaded is older than the failed document, so the next sync, which goes
+    /// on after the newest stored one, tries it again.
+    async fn download_batch(&mut self, ctx: &ConnectContext) -> Phase {
+        let Some(mut p) = self.postbox.take() else {
+            return Phase::Ready;
+        };
+        let started = std::time::Instant::now();
+        while !p.pending.is_empty() && started.elapsed() < BATCH_TIME {
+            if ctx.cancelled.is_set() {
+                p.incomplete = true;
+                break;
+            }
+            let (tab, row) = p.pending.remove(0);
+            let Ok(Some(bytes)) = self.download(tab, &row).await else {
+                p.incomplete = true;
+                break;
+            };
+            p.known.insert(row.key());
+            let account_ref = row
+                .account_number
+                .as_ref()
+                .and_then(|n| p.wanted.get(n))
+                .cloned()
+                .unwrap_or_default();
+            p.downloaded.push(RemoteDocument {
+                account_ref,
+                booking_external_id: None,
+                title: row.subject.clone(),
+                doc_type: document_type(&row).into(),
+                mime_type: "application/pdf".into(),
+                file_name: document_file_name(&row),
+                bytes,
+                source_url: format!("opeldirektbank:postbox:{}", row.key()),
+                date: row.date.clone(),
+            });
+        }
+        if p.incomplete {
+            p.pending.clear();
+        }
+        let phase = if p.pending.is_empty() {
+            Phase::Ready
+        } else {
+            progress(p.downloaded.len(), p.total)
+        };
+        self.postbox = Some(p);
+        phase
+    }
+
+    async fn after_login(&mut self, ctx: &ConnectContext, page: &Page) -> CoreResult<Phase> {
         let html = page.html();
         if let Some(step) = approval_step(&html) {
             self.approval = Some(step);
             return Ok(Phase::Challenge(push_challenge()));
         }
         if page.url.path().contains("/pages/") && !is_login_page(&html) {
-            return Ok(Phase::Ready);
+            return self.logged_in(ctx).await;
         }
         if is_login_page(&html) {
             return Err(wrong_credentials());
@@ -806,10 +1096,13 @@ impl BankConnector for OpelDirektbankConnector {
             v.zeroize();
         }
         let page = self.read(sent?).await?;
-        self.after_login(&page).await
+        self.after_login(ctx, &page).await
     }
 
-    async fn respond(&mut self, _ctx: &ConnectContext, _r: ChallengeResponse) -> CoreResult<Phase> {
+    async fn respond(&mut self, ctx: &ConnectContext, _r: ChallengeResponse) -> CoreResult<Phase> {
+        if self.postbox.is_some() {
+            return Ok(self.download_batch(ctx).await);
+        }
         let mut step = self.approval.clone().ok_or(CoreError::SessionClosed)?;
         let xml = self
             .ajax(&step.form, &step.poller, &step.poller, &step.render, &[])
@@ -836,41 +1129,49 @@ impl BankConnector for OpelDirektbankConnector {
                     .map_err(|_| page_changed())?;
                 ensure_host(&path)?;
                 self.get(path.path()).await?;
-                Ok(Phase::Ready)
+                self.logged_in(ctx).await
             }
         }
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let today = super::today();
+        // The Postbox PDFs were downloaded after the login (with progress).
+        let mut out = FetchResult::default();
+        if let Some(p) = self.postbox.take() {
+            out.documents = p.downloaded;
+            out.documents_incomplete = p.incomplete;
+            out.state = p.known.to_state();
+            // only the accounts looked at, and only when all their documents came
+            if !p.incomplete && !matches!(ctx.documents, Documents::StatementsOnly(_)) {
+                out.statements_fetched = p.wanted.into_values().collect();
+            }
+        }
+        // "Kontoauszüge abrufen": documents only.
+        if matches!(ctx.documents, Documents::StatementsOnly(_)) {
+            return Ok(out);
+        }
         let overview = self.get(OVERVIEW).await?;
         let accounts = parse_accounts(&overview)?;
         if accounts.is_empty() {
             return Err(page_changed());
         }
-        let refs: HashMap<String, String> = accounts
-            .iter()
-            .map(|a| (a.number.clone(), a.external_ref()))
-            .collect();
-        let mut known = KnownDocuments::from_state(&ctx.state);
-
-        if let Documents::StatementsOnly(only) = &ctx.documents {
-            let wanted: HashMap<String, String> =
-                refs.into_iter().filter(|(_, r)| r == only).collect();
-            let documents = self.documents(&wanted, &mut known).await?;
-            return Ok(FetchResult {
-                documents,
-                state: known.to_state(),
-                ..Default::default()
-            });
-        }
-
-        let mut out = FetchResult::default();
         for account in &accounts {
             let account_ref = account.external_ref();
             let since = ctx.since_for(&account_ref).to_string();
-            out.transactions
-                .extend(self.bookings(account, &since, &today).await?);
+            // A refused bookings page of one account (an `<error>` from the bank) costs only
+            // that account's bookings: its balance and the other accounts are kept, and the
+            // next sync asks again from its newest stored booking.
+            match self.bookings(account, &since, &today).await {
+                Ok(bookings) => out.transactions.extend(bookings),
+                Err(e @ (CoreError::SessionClosed | CoreError::Authentication { .. })) => {
+                    return Err(e);
+                }
+                Err(_) => out.warnings.push(trf(
+                    "Opel Direktbank: Die Umsätze von Konto {0} konnten nicht gelesen werden, übernommen wurde nur der Kontostand.",
+                    &[&account_ref],
+                )),
+            }
             out.accounts.push(RemoteAccount {
                 external_ref: account_ref,
                 name: format!("Opel Direktbank {}", account.product),
@@ -883,21 +1184,6 @@ impl BankConnector for OpelDirektbankConnector {
                 balance_date: today.clone(),
             });
         }
-
-        let due = ctx.documents.due_statements();
-        if !due.is_empty() {
-            let wanted: HashMap<String, String> =
-                refs.into_iter().filter(|(_, r)| due.contains(r)).collect();
-            // Optional: a failed download never fails the sync. On failure the
-            // ids of what was downloaded so far are dropped with the documents.
-            let mut fetched = known.clone();
-            if let Ok(documents) = self.documents(&wanted, &mut fetched).await {
-                out.documents = documents;
-                out.statements_fetched = due.to_vec();
-                known = fetched;
-            }
-        }
-        out.state = known.to_state();
         Ok(out)
     }
 
@@ -1097,6 +1383,201 @@ mod tests {
         assert!(parse_bookings(&table.replace("- 1,17 €", "n/a"), "a", "2000-01-01").is_err());
     }
 
+    fn statement(index: usize, date: &str, number: &str) -> PostboxRow {
+        PostboxRow {
+            index,
+            link: format!("contentForm:t:postboxTable:{index}:rowAction"),
+            date: date.into(),
+            subject: format!("Kontoauszug {date}"),
+            account: format!("Tagesgeld {number}"),
+            category: "Kontoauszug".into(),
+            account_number: Some(number.into()),
+        }
+    }
+
+    #[test]
+    fn a_later_sync_takes_the_oldest_missing_documents_first() {
+        let wanted: HashMap<String, String> =
+            [("1000000001".to_string(), "opeldirektbank:A".to_string())].into();
+        // 250 statements after the newest one in the vault: this sync loads the
+        // oldest 200, the next one goes on after them, none is passed over
+        let rows: Vec<(&'static str, PostboxRow)> = (0..MAX_DOCUMENT_DOWNLOADS + 50)
+            .map(|i| {
+                let date = format!("2026-{:02}-{:02}", 1 + i / 28 % 12, 1 + i % 28);
+                ("Gelesen", statement(i, &date, "1000000001"))
+            })
+            .collect();
+        let oldest = rows.iter().map(|(_, r)| r.date.clone()).min().unwrap();
+        let stored: HashMap<String, String> =
+            [("opeldirektbank:A".to_string(), "2025-12-31".to_string())].into();
+        let picked = documents_to_fetch(rows, &wanted, &KnownDocuments::default(), &stored, None);
+        assert_eq!(picked.len(), MAX_DOCUMENT_DOWNLOADS);
+        assert_eq!(picked[0].1.date, oldest);
+        assert!(picked.windows(2).all(|w| w[0].1.date <= w[1].1.date));
+    }
+
+    #[test]
+    fn switching_the_fetch_on_again_fills_the_gap() {
+        let wanted: HashMap<String, String> =
+            [("1000000001".to_string(), "opeldirektbank:A".to_string())].into();
+        let rows = vec![
+            ("Gelesen", statement(0, "2026-11-10", "1000000001")),
+            ("Gelesen", statement(1, "2026-10-01", "1000000001")),
+        ];
+        // fetch off since 2026-11-01; an import of 2026-11-20 is the newest
+        // document: the statement of 2026-11-10 still comes
+        let stored: HashMap<String, String> =
+            [("opeldirektbank:A".to_string(), "2026-11-20".to_string())].into();
+        let picked = documents_to_fetch(
+            rows,
+            &wanted,
+            &KnownDocuments::default(),
+            &stored,
+            Some("2026-11-01"),
+        );
+        assert_eq!(
+            picked
+                .iter()
+                .map(|(_, r)| r.date.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-11-10"]
+        );
+    }
+
+    #[test]
+    fn a_sync_loads_only_documents_newer_than_the_vault() {
+        let wanted: HashMap<String, String> = [
+            ("1000000001".to_string(), "opeldirektbank:A".to_string()),
+            ("1000000002".to_string(), "opeldirektbank:B".to_string()),
+        ]
+        .into();
+        // newest first, as the bank lists them; "Gelesen" holds the older ones
+        let rows = || {
+            vec![
+                ("Ungelesen", statement(0, "2026-11-30", "1000000001")),
+                ("Gelesen", statement(0, "2026-10-31", "1000000001")),
+                ("Gelesen", statement(1, "2026-10-31", "1000000002")),
+                ("Gelesen", statement(2, "2026-09-30", "1000000001")),
+                ("Gelesen", statement(3, "2021-07-30", "1000000001")),
+                // an account of another login or a general notice: never
+                ("Gelesen", statement(4, "2026-11-15", "1000000009")),
+            ]
+        };
+        let dates = |rows: Vec<(&'static str, PostboxRow)>| {
+            rows.into_iter()
+                .map(|(_, r)| (r.date, r.account_number.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let none = KnownDocuments::default();
+        // The vault holds the imported statements of A up to September and of
+        // B up to October: only the later ones come, not the whole Postbox
+        // (a real sync downloaded 188 of 211 rows back to 2020, 2026-12).
+        let stored: HashMap<String, String> = [
+            ("opeldirektbank:A".to_string(), "2026-09-30".to_string()),
+            ("opeldirektbank:B".to_string(), "2026-10-31".to_string()),
+        ]
+        .into();
+        assert_eq!(
+            dates(documents_to_fetch(rows(), &wanted, &none, &stored, None)),
+            [
+                ("2026-10-31".to_string(), "1000000001".to_string()),
+                ("2026-11-30".to_string(), "1000000001".to_string()),
+            ]
+        );
+        // one account asked for ("Kontoauszüge abrufen" for B): only its own
+        let only_b: HashMap<String, String> =
+            [("1000000002".to_string(), "opeldirektbank:B".to_string())].into();
+        assert!(documents_to_fetch(rows(), &only_b, &none, &stored, None).is_empty());
+        // remembered as downloaded: not again, and the newest known day decides
+        let mut known = KnownDocuments::default();
+        known.insert(statement(0, "2026-10-31", "1000000001").key());
+        assert_eq!(
+            dates(documents_to_fetch(
+                rows(),
+                &wanted,
+                &known,
+                &HashMap::new(),
+                None
+            )),
+            [
+                ("2026-10-31".to_string(), "1000000002".to_string()),
+                ("2026-11-30".to_string(), "1000000001".to_string()),
+            ]
+        );
+        // nothing in the vault: all of the wanted accounts, oldest first
+        assert_eq!(
+            documents_to_fetch(rows(), &wanted, &none, &HashMap::new(), None).len(),
+            5
+        );
+    }
+
+    #[test]
+    fn downloads_tell_how_far_they_are() {
+        let Phase::Pending(c) = progress(3, 12) else {
+            panic!("progress is a pending step");
+        };
+        assert_eq!(c.kind, ChallengeKind::Progress);
+        assert!(
+            c.message.contains('3') && c.message.contains("12"),
+            "{}",
+            c.message
+        );
+    }
+
+    #[test]
+    fn tables_are_read_in_pages_the_bank_still_serves() {
+        // The "Gelesen" tab of a real Postbox had 211 rows; the bank refuses a
+        // page of 100 rows or more (2026-12), so 211 rows are five pages.
+        const { assert!(PAGE_ROWS < 100) };
+        assert_eq!(page_starts(211).collect::<Vec<_>>(), [0, 50, 100, 150, 200]);
+        assert_eq!(page_starts(3).collect::<Vec<_>>(), [0]);
+        assert_eq!(page_starts(50).collect::<Vec<_>>(), [0]);
+        assert_eq!(page_starts(0).collect::<Vec<_>>(), [0]);
+        assert_eq!(page_starts(usize::MAX).count(), MAX_ROWS / PAGE_ROWS);
+        assert_eq!(
+            (page_of(0), page_of(49), page_of(50), page_of(210)),
+            (0, 0, 50, 200)
+        );
+    }
+
+    #[test]
+    fn a_refused_table_request_is_an_error_not_an_empty_list() {
+        let table = "contentForm:j_idt113:postboxTable";
+        let refused = format!(
+            r#"<partial-response><changes><update id="{table}"><![CDATA[<error><error-name>class java.lang.IllegalArgumentException</error-name><error-message><![CDATA[See your server log for more information]]></error-message></error>]]></update></changes></partial-response>"#
+        );
+        assert!(table_update(&refused, table).is_err());
+        let rows = postbox_row(
+            0,
+            "15.03.2026",
+            "Kontoauszug Nr. 10",
+            "Tagesgeld 1000000001",
+            "Kontoauszug",
+        );
+        let ok = format!(
+            r#"<partial-response><changes><update id="{table}"><![CDATA[{rows}]]></update><update id="j_id1:javax.faces.ViewState:0"><![CDATA[1:2]]></update></changes></partial-response>"#
+        );
+        assert_eq!(parse_postbox(&table_update(&ok, table).unwrap()).len(), 1);
+        assert!(table_update(&ok, "other").is_err());
+    }
+
+    #[test]
+    fn a_ready_pdf_is_fetched_through_the_download_control() {
+        // The row link answers by Ajax; the PDF comes from the hidden control.
+        let page = r##"<form id="contentForm" action="/eBankingClient/pages/postbox/postbox.jsf">
+            <a id="contentForm:j_idt9:postboxStream" href="#" style="display:none"></a></form>"##;
+        assert_eq!(
+            stream_control(page).as_deref(),
+            Some("contentForm:j_idt9:postboxStream")
+        );
+        assert_eq!(stream_control("<div></div>"), None);
+        let ready = r#"<partial-response><changes><extension ln="primefaces" type="args">{&#34;pdfReady&#34;:true}</extension></changes></partial-response>"#;
+        assert!(PDF_READY.is_match(ready));
+        assert!(PDF_READY.is_match(r#"{"pdfReady":true}"#));
+        assert!(!PDF_READY.is_match(r#"{"pdfReady":false}"#));
+        assert!(!PDF_READY.is_match("<partial-response></partial-response>"));
+    }
+
     #[test]
     fn reads_postbox_rows() {
         let table = [
@@ -1125,6 +1606,7 @@ mod tests {
         .join("");
         let rows = parse_postbox(&table);
         assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().map(|r| r.index).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(
             rows[0].link,
             "contentForm:j_idt116:postboxTable:0:rowAction"

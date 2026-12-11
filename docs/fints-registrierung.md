@@ -16,6 +16,8 @@ bietet die App die jeweils andere an. Es gibt keinen stillen Rückfall.
 
 ## Release-Builds (Maintainer)
 
+### macOS und iOS (lokal)
+
 Der Schlüssel liegt im Schlüsselbund des Release-Macs (Service „GiroCrab FinTS Product ID“):
 
 ```bash
@@ -30,9 +32,32 @@ Binary steckt und nicht als Klartext lesbar ist.
 
 - **Stable:** bricht ohne ID ab (nur für Testläufe: `ALLOW_NO_PRODUCT_ID=1`).
 - **Beta und Nightly:** bauen ohne ID mit Warnung; die App weist darauf hin.
-- Beta, Nightly und Stable werden lokal gebaut. Die CI baut ohne ID und braucht kein Secret.
-- Die ID in Logs ausgeben (`set -x`, `echo`) ist tabu. `fints-registrierung.sh scan` (Hook
-  `pre-push` und CI) schlägt an, wenn eine ID-förmige Zuweisung eingecheckt wird.
+
+### Linux (`.deb` und `.flatpak`, Release-Workflow)
+
+Die offiziellen Linux-Pakete werden in `.github/workflows/release.yml` gebaut und nutzen
+denselben Einbettungsmechanismus in `girocrab-core/build.rs`:
+
+1. Der Maintainer hinterlegt die 25-stellige Produkt-ID einmalig als GitHub-Actions-Secret
+   `GIROCRAB_FINTS_PRODUCT_ID` im Repository.
+2. Bei Tag-Pushes und manuellen Releases in `GiroCrab/GiroCrab` prüft
+   `linux-release-preflight`, ob das Flatpak-Manifest des gewählten Tags die ID
+   weiterreicht und ob `scripts/fints-registrierung.sh require` eine 25-stellige ID findet.
+   Erst danach starten die beiden Paket-Builds. Für einen manuellen Neubau muss der Tag
+   die Linux-Registrierung bereits unterstützen.
+3. `linux-debian-package` übergibt die ID an `GiroCrabLinux/packaging/build-deb.sh`
+   und prüft das fertige Paket mit `check-deb`. Das Cargo-Target-Verzeichnis bleibt
+   vom Cache ausgeschlossen, da Cargo den Wert im Build-Fingerprint speichert.
+4. `linux-flatpak-package` reicht die ID über `build-options.secret-env` des
+   `girocrab`-Moduls an die Build-Sandbox weiter und prüft das Bundle mit
+   `check-flatpak`. Der Job verwendet einen separaten Release-Cache.
+
+Normale CI- und Pull-Request-Builds laufen ohne Produkt-ID. Auch Tag-Pushes und manuelle
+Releases in Forks bauen beide Pakete ohne eingebettete ID. Die Prüfung auf die
+GiroCrab-Registrierung läuft ausschließlich bei Releases im Hauptrepository.
+
+Die ID in Logs ausgeben (`set -x`, `echo`) ist tabu. `fints-registrierung.sh scan` (Hook
+`pre-push` und CI) schlägt an, wenn eine ID-förmige Zuweisung eingecheckt wird.
 
 ## Entwickler und Forks
 
@@ -49,5 +74,7 @@ Der Override wirkt nur in Debug-Builds und ersetzt die Einstellung, ohne sie zu 
 
 ## Schlüsselwechsel
 
-Die DK kann eine neue ID ausstellen. `fints-registrierung.sh set`, neu bauen, releasen:
-Nutzer im Modus „builtin“ erhalten sie mit dem Update. Bei einem Leak vorher die DK informieren.
+Die DK kann eine neue ID ausstellen. Auf dem Release-Mac `fints-registrierung.sh set`
+ausführen, das GitHub-Actions-Secret `GIROCRAB_FINTS_PRODUCT_ID` aktualisieren, neu bauen
+und releasen: Nutzer im Modus „builtin“ erhalten sie mit dem Update. Bei einem Leak vorher
+die DK informieren.

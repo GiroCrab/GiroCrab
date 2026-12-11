@@ -274,11 +274,18 @@ fn keep<T>(slot: &mut T, read: Result<T, String>, failed: &mut Option<String>) {
     }
 }
 
-fn toggle_fold(win: &MainWindow, id: &str) {
+fn toggle_fold(win: &MainWindow, id: &str, recursive: bool) {
+    let mode = GroupMode::from_index(win.get_group_mode());
     with_ui(|u| {
-        if !u.folded.remove(id) {
-            u.folded.insert(id.to_string());
-        }
+        let targets = nav::fold_targets(
+            id,
+            &u.accounts,
+            &u.user_groups,
+            &u.categories,
+            mode,
+            recursive,
+        );
+        nav::apply_fold(&mut u.folded, id, &targets);
     });
     render_sidebar(win);
 }
@@ -1519,17 +1526,20 @@ pub fn wire(win: &MainWindow, vault: VaultSlot) {
         let Some(win) = weak.upgrade() else { return };
         let key = key.to_string();
         if let Some(id) = nav::toggle_id(&key) {
-            toggle_fold(&win, id);
+            toggle_fold(&win, id, false);
         } else if let (Some(target), Some(v)) = (Target::parse(&key), vault_of(&slot)) {
             select_target(&win, &v, target);
         }
     });
 
     let weak = win.as_weak();
-    win.on_side_fold(move |key| {
+    win.on_side_fold(move |key, recursive| {
         let Some(win) = weak.upgrade() else { return };
-        if let Some(id) = nav::category_fold_id(&key) {
-            toggle_fold(&win, &id);
+        let key = key.to_string();
+        if let Some(id) = nav::toggle_id(&key) {
+            toggle_fold(&win, id, recursive);
+        } else if let Some(id) = nav::category_fold_id(&key) {
+            toggle_fold(&win, &id, recursive);
         }
     });
 
@@ -1562,11 +1572,7 @@ mod tests {
     use super::*;
 
     fn demo_vault() -> (Arc<Vault>, PathBuf) {
-        let path = std::env::temp_dir().join(format!(
-            "girocrab-win-views-{}-{:?}.sqlite",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let path = crate::test_tmp::path("views.sqlite");
         let vault = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
         vault.seed_demo_data().unwrap();
         (vault, path)

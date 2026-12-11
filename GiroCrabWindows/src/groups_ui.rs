@@ -55,9 +55,13 @@ fn names(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     model(items.into_iter().map(SharedString::from).collect())
 }
 
-/// Closes the dialog and forgets its state when the vault locks.
+/// Closes the dialog and forgets its state when the vault locks, the IBAN field too (#2607).
 pub fn on_lock(win: &MainWindow) {
-    win.global::<GroupsState>().set_open(false);
+    let gs = win.global::<GroupsState>();
+    gs.set_open(false);
+    gs.set_a_iban(SharedString::new());
+    gs.set_a_iban_editable(false);
+    gs.set_a_iban_typed(false);
     with_ui(|u| *u = Ui::default());
 }
 
@@ -140,6 +144,7 @@ fn render(win: &MainWindow, groups: Vec<UserGroup>, accounts: Vec<Account>, sel:
     gs.set_groups(model(g_rows));
     gs.set_accounts(model(a_rows));
     gs.set_a_kind_names(names(groups::kind_labels().into_iter().map(String::from)));
+    gs.set_a_kind_takes_iban(model(groups::kinds_taking_iban()));
     gs.set_a_group_names(names(group_names));
     gs.set_group_armed(false);
     gs.set_connection_armed(false);
@@ -208,6 +213,9 @@ fn fill_account_form(win: &MainWindow, index: usize) {
     });
     gs.set_sel_account(index as i32);
     gs.set_a_owner(a.owner.clone().into());
+    gs.set_a_iban(crate::daily::format_iban(&a.iban).into());
+    gs.set_a_iban_editable(a.iban_editable);
+    gs.set_a_iban_typed(a.iban_editable && !a.iban.is_empty());
     gs.set_a_symbol(a.sf_symbol.clone().into());
     gs.set_a_kind(groups::kind_index(&a.kind));
     gs.set_a_group(group_choice);
@@ -545,6 +553,10 @@ fn wire_accounts(win: &MainWindow) {
         let gs = win.global::<GroupsState>();
         let owner = gs.get_a_owner().trim().to_string();
         let kind = groups::kind_at(gs.get_a_kind());
+        // only for an account the bank delivers without IBAN, by the picked kind (#2607)
+        let iban = groups::offers_iban(&account, kind)
+            .then(|| groups::changed_iban(&gs.get_a_iban(), &account.iban))
+            .flatten();
         let symbol = gs.get_a_symbol().trim().to_string();
         let group_uuid: Option<String> = usize::try_from(gs.get_a_group() - 1)
             .ok()
@@ -559,6 +571,10 @@ fn wire_accounts(win: &MainWindow) {
         job(&win, &v, "Konto gespeichert.", true, move |v| {
             let id = account.id;
             let e = |e: girocrab_core::CoreError| e.to_string();
+            // the typed IBAN first (#2607): refused (another account holds it), nothing else is written
+            if let Some(iban) = iban {
+                v.set_account_iban(id, iban).map_err(e)?;
+            }
             if owner != account.owner {
                 v.set_account_owner(id, owner).map_err(e)?;
             }

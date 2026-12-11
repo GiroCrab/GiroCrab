@@ -713,6 +713,8 @@ fn reimport_folds_the_parts_of_an_earlier_import() {
     let r = reimport();
     assert_eq!(r.bookings_new, 1);
     let whole = one_booking(&v, giro, -10_000);
+    // checked only when every part was
+    assert!(!whole.checked);
     assert_eq!(
         split_lines(&v, whole.id),
         vec![
@@ -736,6 +738,32 @@ fn reimport_folds_the_parts_of_an_earlier_import() {
     assert_eq!(reimport().bookings_new, 0);
     assert_eq!(bookings(&v, giro).len(), left.len());
     assert_eq!(split_lines(&v, whole.id).len(), 2);
+}
+
+/// #877: the split booking an import adds for old parts is checked when every part was.
+#[test]
+fn reimport_checks_the_folded_booking_when_every_part_was() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    for id in pre_877_parts(&v, giro, OLD_PARTS) {
+        v.set_transaction_checked(id, true).unwrap();
+    }
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert!(one_booking(&v, giro, -10_000).checked);
+}
+
+/// Only some parts checked: the folded booking stays unchecked; the parts' check
+/// marks are not handed over one by one.
+#[test]
+fn reimport_leaves_the_folded_booking_unchecked_when_one_part_was_not() {
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, OLD_PARTS);
+    v.set_transaction_checked(ids[0], true).unwrap();
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
+    assert!(!one_booking(&v, giro, -10_000).checked);
 }
 
 /// #877: the bank already delivered the whole booking next to the old parts (the
@@ -960,8 +988,63 @@ INSERT INTO transactions (rowid, local_account_key, account, bankcode, amount, c
   (42, 1, '', '', -100.0, 'EUR', 1772884800, 0, '', 1, 'KARTENZAHLUNG', 'Gutschein', 'Kaufhaus Muster', 0, 0, 0, 1);
 "#;
 
+/// #877: bank bookings a switch of the fetch way marked (`mm-switch-…`) are never taken
+/// for the parts of a split booking, and neither are bookings MoneyMoney no longer has
+/// once the split booking itself is here.
+#[test]
+fn reimport_takes_no_stranger_for_a_part() {
+    // marked by a switch, with a part's date and amount: the split booking comes whole
+    let v = vault();
+    let path = fake_db();
+    let giro = import_giro(&v, &path, true);
+    let whole = one_booking(&v, giro, -10_000);
+    let db = v.db().unwrap();
+    db.execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
+        .unwrap();
+    // one named like the split booking's parts
+    for (ext, cents, name) in [
+        ("mm-switch-k1", -6000, "Kaufhaus Muster"),
+        ("mm-switch-k2", -4000, "Karte 2"),
+    ] {
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, ?2, '2026-03-07', ?3, ?4, 'Kartenzahlung')",
+            params![giro, ext, cents, name],
+        )
+        .unwrap();
+    }
+    drop(db);
+    import_with(&v, &path, |_| {});
+    let live = bookings(&v, giro);
+    assert_eq!(
+        live.iter()
+            .filter(|b| b.external_id.starts_with("mm-switch-k"))
+            .count(),
+        2
+    );
+    assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
+
+    // the split booking imported before (without its splits), bookings with the parts'
+    // date and amount gone from MoneyMoney since: they stay
+    let v = vault();
+    import_with(&v, &fake_db_with(false, LOOKALIKES), |o| {
+        o.import_categories = false
+    });
+    let giro = account_by_name(&v, "Girokonto").id;
+    let strangers: Vec<i64> = bookings(&v, giro)
+        .iter()
+        .filter(|b| b.counterparty.starts_with("Markt "))
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(strangers.len(), 2);
+    import_with(&v, &path, |_| {});
+    let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
+    assert!(strangers.iter().all(|id| live.contains(id)));
+}
+
 /// #877: a booking that is a row of the import itself is never taken for a part: not
-/// when the split booking's own parts were never imported (added in MoneyMoney later),
+/// when the split booking's own parts were never imported (added in MoneyMoney later;
+/// the split booking comes back whole),
 /// and a look-alike of the whole booking does not stop old parts from being kept.
 #[test]
 fn reimport_never_takes_an_imported_booking_for_a_part() {
@@ -984,6 +1067,12 @@ fn reimport_never_takes_an_imported_booking_for_a_part() {
         .execute("DELETE FROM transactions WHERE id = ?1", [whole.id])
         .unwrap();
     import_with(&v, &path, |_| {});
+    // the split booking comes back whole
+    let wholes: Vec<_> = bookings(&v, giro)
+        .into_iter()
+        .filter(|b| b.amount_cents == -10_000 && b.split_count == 2)
+        .collect();
+    assert_eq!(wholes.len(), 1);
     let live: Vec<i64> = bookings(&v, giro).iter().map(|b| b.id).collect();
     assert!(strangers.iter().all(|id| live.contains(id)));
 
@@ -1162,6 +1251,44 @@ fn reimport_folds_parts_whose_texts_changed() {
     assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 1);
     assert_eq!(split_lines(&v, one_booking(&v, giro, -10_000).id).len(), 2);
     assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+
+    // next to the bank's booking with the same texts as the split booking: folded into it
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let renamed = [
+        ("mm-a-0", -6000, "KAUFHAUS MUSTER GMBH", "alt"),
+        ("mm-b-0", -4000, "KAUFHAUS MUSTER GMBH", "alt"),
+    ];
+    let ids = pre_877_parts(&v, giro, &renamed);
+    let bank = bank_duplicate(&v, giro);
+    assert_eq!(import_with(&v, &path, |_| {}).bookings_new, 0);
+    assert_eq!(split_lines(&v, bank).len(), 2);
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+
+    // the same bank booking, marked by a switch of the fetch way (with its fingerprint)
+    let v = vault();
+    let giro = import_giro(&v, &path, true);
+    let ids = pre_877_parts(&v, giro, &renamed);
+    let fp = crate::importers::moneymoney_import::fingerprint(
+        "2026-03-07",
+        -10_000,
+        "",
+        "Kaufhaus Muster",
+        "Einkauf",
+    );
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, import_fp)
+             VALUES (?1, 'mm-switch-bank-2', '2026-03-07', -10000, 'Kaufhaus Muster', 'Einkauf', ?2)",
+            params![giro, fp],
+        )
+        .unwrap();
+    import_with(&v, &path, |_| {});
+    assert!(!bookings(&v, giro).iter().any(|b| ids.contains(&b.id)));
+    let whole = one_booking(&v, giro, -10_000);
+    assert_eq!(whole.external_id, "mm-switch-bank-2");
+    assert_eq!(split_lines(&v, whole.id).len(), 2);
 }
 
 #[test]
@@ -3185,6 +3312,97 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
             "{name}"
         );
     }
+}
+
+/// Banks without FinTS that GiroCrab reaches through their own login (#2695):
+/// by the bank code the bank search routes, else by a brand name of the bank
+/// search (no bank code, or one shared with other brands).
+#[test]
+fn own_logins_are_recognised_by_bank_code_or_brand_name() {
+    for (code, name, kind) in [
+        ("20120700", "Hanseatic Bank", ConnectorKind::HanseaticBank),
+        ("50025000", "Stellantis Bank", ConnectorKind::OpelDirektbank),
+        ("37021548", "Ford Bank", ConnectorKind::FordMoney),
+        ("25410200", "BHW Bausparkasse", ConnectorKind::Bhw),
+        ("50021120", "FIL Fondsbank", ConnectorKind::Ffb),
+        ("50012800", "Alte Leipziger", ConnectorKind::AlteLeipziger),
+        (
+            "62220000",
+            "Schwäbisch Hall",
+            ConnectorKind::SchwaebischHall,
+        ),
+        // Solaris holds the accounts of many brands
+        ("11010100", "Kontist", ConnectorKind::Kontist),
+        ("", "finpension", ConnectorKind::Finpension),
+        ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
+        ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "Advanzia Bank", ConnectorKind::Advanzia),
+        ("", "Opel Bank", ConnectorKind::OpelDirektbank),
+        ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
+        ("", "Go & Grow", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for(code, name), Some(kind), "{code} {name}");
+    }
+}
+
+/// A product word or a namesake is no brand: such a login stays without a
+/// connector rather than getting a wrong one (#2695).
+#[test]
+fn product_words_and_namesakes_get_no_own_login() {
+    for (code, name) in [
+        ("", "Tagesgeld"),
+        ("", "Mastercard"),
+        ("", "Geschäftskonto"),
+        ("", "Bausparen"),
+        ("11010100", "Solaris"),
+        // the Austrian easybank is another bank (#2256)
+        ("", "easybank"),
+        ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
+        ("", "Bitcoin"),
+    ] {
+        assert_eq!(connector_for(code, name), None, "{code} {name}");
+    }
+}
+
+/// Punctuation in the login name does not count: brackets, commas and `&`
+/// neither hide a brand nor make one up (#2834).
+#[test]
+fn own_login_names_with_punctuation_find_their_bank() {
+    for (name, kind) in [
+        ("BHW (Bausparen)", ConnectorKind::Bhw),
+        ("Alte Leipziger, Bausparen", ConnectorKind::AlteLeipziger),
+        ("Ford Money,", ConnectorKind::FordMoney),
+        ("FFB (FIL Fondsbank)", ConnectorKind::Ffb),
+        ("Bondora (Go & Grow)", ConnectorKind::GoAndGrow),
+    ] {
+        assert_eq!(connector_for("", name), Some(kind), "{name}");
+    }
+    for name in ["(Bausparen)", " & "] {
+        assert_eq!(connector_for("", name), None, "{name}");
+    }
+}
+
+/// The preview offers such a login instead of "Nicht verfügbar" (#2695);
+/// PSD2 stays the alternative where the catalogue has the bank.
+#[test]
+fn own_logins_without_fints_are_offered_in_the_preview() {
+    let extra = "
+INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, systemid, local_storage) VALUES
+  (10, 'DE', '20120700', 'kunde', '', 'GEHEIM-10', 'Hanseatic Bank', 'SYS', 'LS'),
+  (11, 'DE', '11010100', 'max@example.com', '', 'GEHEIM-11', 'Kontist', 'SYS', 'LS');
+INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, bic, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) VALUES
+  (10, 10, '', '', 0, '', '', 'EUR', 'GenialCard', 'Max Mustermann', 0, 0, 10, 0, 1, 'GEHEIM'),
+  (11, 11, '', '', 0, '', '', 'EUR', 'Geschäftskonto', 'Max Mustermann', 0, 0, 11, 0, 1, 'GEHEIM');
+";
+    let p = vault()
+        .preview_moneymoney_database(fake_db_with(false, extra), PW.into(), None)
+        .unwrap();
+    let keys = |id: i64| -> Vec<String> {
+        let b = p.banks.iter().find(|b| b.mm_id == id).unwrap();
+        b.connection_options.iter().map(|o| o.key.clone()).collect()
+    };
+    assert_eq!(keys(10), ["hanseatic", "enablebanking:DE:Hanseatic Bank"]);
+    assert_eq!(keys(11), ["kontist"]);
 }
 
 /// A quirion login gets the quirion connector, and its first fetch takes over
@@ -6745,6 +6963,55 @@ fn external_refs_never_change() {
 }
 
 #[test]
+fn own_api_banks_without_fints_entry_map_by_name() {
+    let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (4, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-4', 'Alte Leipziger Bauspar', '', 'SYS', 'LS');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (5, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-5', 'Ford Money Tagesgeld', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (5, 4, 'A4', '', 0, '', 'EUR', 'AlteLeipziger-Konto', 'Max', 1, 0, 5, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (6, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-6', 'Opel Direktbank', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (6, 5, 'A5', '', 0, '', 'EUR', 'Ford-Konto', 'Max', 0, 0, 6, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (8, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-8', 'Advanzia Bank', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (9, 8, 'A9', '', 0, '', 'EUR', 'Advanzia-Karte', 'Max', 0, 0, 9, 0, 1, 'GEHEIM');
+             INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+             VALUES (7, 'DE', '77777777', 'max.m', 'max.m', 'GEHEIM-7', 'Opel Direktbank Tagesgeld', '', 'SYS', 'LS');
+             INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+             VALUES (7, 6, 'A6', '', 0, '', 'EUR', 'Opel-Konto', 'Max', 0, 0, 7, 0, 1, 'GEHEIM');";
+    let path = fake_db_with(false, extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path, PW.into(), None)
+        .unwrap();
+    let kind_of = |name: &str| p.banks.iter().find(|b| b.name == name).unwrap().connector;
+    assert_eq!(
+        kind_of("Alte Leipziger Bauspar"),
+        Some(ConnectorKind::AlteLeipziger)
+    );
+    assert_eq!(
+        kind_of("Ford Money Tagesgeld"),
+        Some(ConnectorKind::FordMoney)
+    );
+    assert_eq!(
+        kind_of("Opel Direktbank"),
+        Some(ConnectorKind::OpelDirektbank)
+    );
+    assert_eq!(
+        kind_of("Opel Direktbank Tagesgeld"),
+        Some(ConnectorKind::OpelDirektbank)
+    );
+    assert_eq!(kind_of("Advanzia Bank"), Some(ConnectorKind::Advanzia));
+    // ohne Treffer bleibt None (PSD2-Vorschlag), wie die Muster-Sparkasse
+    // ohne Verbindungsdaten
+    let sparkasse = p.banks.iter().find(|b| b.mm_id == 3).unwrap();
+    assert_eq!(sparkasse.connector, None);
+}
+
+#[test]
 fn adopt_account_reuses_imported_trade_republic_checking_account_without_iban() {
     let _p_dir = crate::test_support::TempDir::new("girocrab-tr-1114");
     let v = Vault::open(
@@ -8703,5 +8970,35 @@ fn category_edits_that_stay_ambiguous_or_are_empty_stop_the_import() {
             .to_string();
         assert!(err.contains(expected), "{err}");
         assert!(v.list_accounts().unwrap().is_empty(), "nothing is stored");
+    }
+}
+
+/// #931: a category the import creates that took in more than it paid out starts as income
+/// (stamp 0); one that already existed in the vault keeps its role.
+#[test]
+fn created_earning_categories_start_as_income() {
+    for existing in [false, true] {
+        let v = vault();
+        if existing {
+            v.create_category("Gehalt".into(), None, "tag".into(), "".into())
+                .unwrap();
+        }
+        import_with(&v, &fake_db(), |_| {});
+        let cats = v.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        let salary = find("Gehalt");
+        let want = (!existing).then_some(crate::models::CategoryRole::Income);
+        assert_eq!(salary.role, want, "existing={existing}");
+        assert_eq!(find("Supermarkt").role, None);
+        let role_ms: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT role_ms FROM categories WHERE id = ?1",
+                [salary.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(role_ms, 0);
     }
 }

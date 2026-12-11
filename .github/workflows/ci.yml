@@ -181,6 +181,8 @@ jobs:
         with:
           node-version: '24'
       - run: cargo fmt --all -- --check
+      - name: Test FinTS release guards and Debian package verification
+        run: python3 -m unittest scripts.test_fints_registrierung.GuardTests scripts.test_fints_registrierung.DebianTests
       - name: No FinTS product ID in the repo
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies
@@ -217,12 +219,24 @@ jobs:
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts
         run: node --test scripts/test-fnz-portal.cjs scripts/test-quirion-portal.cjs scripts/test-sharinbox-portal.cjs scripts/test-axashareplan-portal.cjs scripts/test-unioninvestment-portal.cjs scripts/test-berghauscie-portal.cjs scripts/test-schwaebisch-hall-portal.cjs scripts/test-advanzia-portal.cjs scripts/test-equateplus-linux.cjs scripts/test-advanzia-linux.cjs scripts/test-portal-cards-linux.cjs
+      - name: Test the bank search of „Bank hinzufügen“ in the Linux app (#2855)
+        run: node --test GiroCrabLinux/scripts/test-add-bank-sheet.mjs
       - name: Test PayPal credentials per login in the Linux AppModel (#1846)
         run: node --test GiroCrabLinux/scripts/test-paypal-logins.mjs
       - name: Test the depot value history functions of the Linux app (#578)
         run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
+      - name: Test the bank-login filter of the Linux documents list (#2816)
+        run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
+      - name: Test the possible duplicates of the Linux app (#1497)
+        run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
+      - name: Test the budget row drilldown of the Linux app (#2500)
+        run: node --test GiroCrabLinux/scripts/test-budget-bookings.mjs
       - name: Test the loan links of split parts in the Linux app (#2345)
         run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
+      - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)
+        run: node --test GiroCrabLinux/scripts/test-qjs-builtins.mjs
+      - name: Test the subscription keys of the Linux app after a price change (#1787)
+        run: node --test GiroCrabLinux/scripts/test-subscription-keys.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
@@ -534,6 +548,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test FinTS Flatpak bundle verification
+        run: python3 -m unittest scripts.test_fints_registrierung.FlatpakTests
       # The image ships the KDE runtimes preinstalled; updating them renames directories of
       # the image's lower overlayfs layer, which fails with "Invalid cross-device link"
       # (seen on the x86_64 runners). A full copy lives in the writable layer.

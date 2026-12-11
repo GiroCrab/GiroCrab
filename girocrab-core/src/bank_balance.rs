@@ -1,0 +1,69 @@
+//! The last bank-reported account balance (#2602). Keep its provenance separate
+//! from the display balance: imports and locally calculated values write that too.
+use std::collections::HashMap;
+
+use rusqlite::{Connection, params};
+
+use crate::error::CoreResult;
+
+pub(crate) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS bank_balance_observations (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    fetched_ms INTEGER NOT NULL,
+    balance_date TEXT NOT NULL,
+    balance_cents INTEGER NOT NULL,
+    currency TEXT NOT NULL
+);";
+
+pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
+    conn.execute(
+        "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
+         SELECT id, ?2, balance_date, balance_cents, currency FROM accounts WHERE id = ?1
+         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = max(fetched_ms + 1, excluded.fetched_ms),
+             balance_date = excluded.balance_date, balance_cents = excluded.balance_cents,
+             currency = excluded.currency",
+        params![id, ms],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> CoreResult<u32> {
+    let mut read = conn.prepare(
+        "SELECT b.account_id, b.fetched_ms, b.balance_date, b.balance_cents, b.currency
+         FROM other.bank_balance_observations b JOIN other.accounts a ON a.id = b.account_id
+         WHERE a.deleted_ms IS NULL AND a.connection_id IS NOT NULL AND a.balance_derived = 0
+           AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency)",
+    )?;
+    let mut rows = read.query([])?;
+    let mut changed = 0;
+    while let Some(row) = rows.next()? {
+        let Some(&id) = ids.get(&row.get::<_, i64>(0)?) else {
+            continue;
+        };
+        let ms: i64 = row.get(1)?;
+        let date: String = row.get(2)?;
+        let cents: i64 = row.get(3)?;
+        let currency: String = row.get(4)?;
+        // A tie on the fetch clock has the same winner in both merge directions.
+        let won = conn.execute(
+            "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
+             SELECT id, ?2, ?3, ?4, ?5 FROM accounts
+              WHERE id = ?1 AND deleted_ms IS NULL AND balance_derived = 0
+                AND connection_id IS NOT NULL AND currency = ?5
+             ON CONFLICT(account_id) DO UPDATE SET fetched_ms = excluded.fetched_ms,
+                 balance_date = excluded.balance_date, balance_cents = excluded.balance_cents,
+                 currency = excluded.currency
+             WHERE (excluded.fetched_ms, excluded.balance_date, excluded.balance_cents)
+                 > (fetched_ms, balance_date, balance_cents)",
+            params![id, ms, date, cents, currency],
+        )?;
+        if won > 0 {
+            changed += conn.execute(
+                "UPDATE accounts SET balance_date = ?2, balance_cents = ?3, available_credit_cents = NULL
+                 WHERE id = ?1 AND (balance_date <> ?2 OR balance_cents <> ?3)",
+                params![id, date, cents],
+            )? as u32;
+        }
+    }
+    Ok(changed)
+}

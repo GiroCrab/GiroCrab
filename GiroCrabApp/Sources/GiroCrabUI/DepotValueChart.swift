@@ -13,6 +13,10 @@ struct DepotValueChart: View {
     var period: ClosedRange<Date>?
     /// The ISO day under the pointer.
     @State private var hoveredDay: String?
+    /// On a dark header band the line is white, like the booking list's balance chart.
+    @Environment(\.onHeaderBand) private var onBand
+    private var ink: Color { onBand ? .white : Theme.accent }
+    private static let bandAreaFill = LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom)
 
     var body: some View {
         let segments = DepotValueHistory.segments(DepotValueHistory.drawn(points))
@@ -27,22 +31,22 @@ struct DepotValueChart: View {
                             AreaMark(x: .value("Datum", day), yStart: .value("Basis", domain.lowerBound),
                                      yEnd: .value("Wert", euros), series: .value("Fläche", index))
                                 .interpolationMethod(.stepEnd)
-                                .foregroundStyle(Theme.chartAreaFill)
+                                .foregroundStyle(onBand ? AnyShapeStyle(Self.bandAreaFill) : AnyShapeStyle(Theme.chartAreaFill))
                         }
                         LineMark(x: .value("Datum", day), y: .value("Wert", euros), series: .value("Abschnitt", index))
                             .interpolationMethod(.stepEnd)
                             .lineStyle(StrokeStyle(lineWidth: 2, dash: segment.isPartial ? [4, 3] : []))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(ink)
                     }
                 }
             }
             if let hovered, let hoveredDay, let day = DateText.parseISODay(hoveredDay) {
                 RuleMark(x: .value("Datum", day))
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(BandText.tertiary)
                     .lineStyle(StrokeStyle(lineWidth: 1))
                 PointMark(x: .value("Datum", day), y: .value("Wert", Double(hovered.valueCents) / 100))
                     .symbolSize(40)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(ink)
             }
         }
         .chartYScale(domain: domain)
@@ -109,7 +113,7 @@ struct DepotValueChart: View {
         if let hovered, let first = points.first {
             let change = DepotValueHistory.change(of: hovered, since: first)
             HStack(spacing: 6) {
-                Text(DateText.medium(hoveredDay ?? hovered.date)).foregroundStyle(Theme.secondary)
+                Text(DateText.medium(hoveredDay ?? hovered.date)).foregroundStyle(BandText.secondary)
                 Text(Money.format(hovered.valueCents, currency: currency)).fontWeight(.semibold)
                 if let change {
                     Text("\(Money.signed(change.cents, currency: currency))\(change.percent.map { " (\(DepotFormat.percent($0, signed: true, digits: 1)))" } ?? "")")

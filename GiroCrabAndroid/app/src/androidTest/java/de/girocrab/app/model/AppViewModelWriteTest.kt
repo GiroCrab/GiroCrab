@@ -1,25 +1,38 @@
 package de.girocrab.app.model
 
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import de.girocrab.app.model.Category
-import de.girocrab.app.model.CategoryRole
-import de.girocrab.app.model.CategoryRoleChoice
+import androidx.test.platform.app.InstrumentationRegistry
+import de.girocrab.app.MainActivity
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
+import java.io.File
+import de.girocrab.app.model.Category
+import de.girocrab.app.model.CategoryRole
+import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,6 +77,7 @@ class AppViewModelWriteTest {
     private class RecordingVault(
         private val answer: (String) -> VaultSnapshot = { VaultSnapshot() },
         private val failOn: String? = null,
+        private val beforeWriteBackup: () -> Unit = {},
     ) : OwnVault {
         val calls = mutableListOf<String>()
         var reloads = 0
@@ -81,7 +95,15 @@ class AppViewModelWriteTest {
             if (failOn == "writeBackup") throw IllegalStateException("Schreibfehler im Test")
             backupPath = destPath
             backupPassword = password
+            beforeWriteBackup()
+            File(destPath).writeText("Test-Sicherung")
         }
+
+        override fun setSetting(key: String, value: String) =
+            write("setSetting($key, $value)")
+
+        override fun setFintsProductIdMode(mode: String) =
+            write("setFintsProductIdMode($mode)")
 
         override fun restoreBackup(backupPath: String, password: String) {
             if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
@@ -198,6 +220,12 @@ class AppViewModelWriteTest {
             return banks.toList()
         }
 
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             write("beginSync($connectionId, $secret, $demo)")
             return object : SyncRun {
@@ -278,6 +306,64 @@ class AppViewModelWriteTest {
         await(vm)
 
         assertEquals(listOf("setCategoryRole(7, null)"), vault.calls)
+    }
+
+    /** iOS `OwnProductIDField.commit`: der Eintrag wird gespeichert und auf `own` geschaltet. */
+    @Test
+    fun theOwnFintsRegistrationReachesTheCoreAsSettingAndMode() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId(" 12AB-3 ")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals(
+            listOf("setSetting(fints.product_id, 12AB-3)", "setFintsProductIdMode(own)"),
+            vault.calls,
+        )
+    }
+
+    /** Ein leerer Eintrag ändert nichts — die gespeicherte Nummer wird nie versehentlich gelöscht. */
+    @Test
+    fun anEmptyRegistrationChangesNothing() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId("   ")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals("leerer Eintrag: kein Schreibzugriff", emptyList<String>(), vault.calls)
+    }
+
+    /** Nach dem Sperren bleibt die Build-Eigenschaft bestehen: Einstellungen zeigen keine falsche Warnung. */
+    @Test
+    fun theBuildAvailabilitySurvivesALock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val before = vm.state.value.fintsBuiltinAvailable
+
+        vm.lock(); await(vm)
+
+        assertEquals("gesperrt: der Status bleibt", before, vm.state.value.fintsBuiltinAvailable)
+    }
+
+    /** Nach dem Speichern ist der getippte Entwurf weg — die Nummer wird nie im Klartext angezeigt. */
+    @Test
+    fun aCommittedRegistrationLeavesTheDraft() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId("12AB-3")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals("der Entwurf ist nach dem Speichern geleert", "", vm.state.value.fintsProductId)
     }
 
     @Test
@@ -389,6 +475,26 @@ class AppViewModelWriteTest {
         assertEquals("Testbank", row.displayName)
         assertEquals("demo", row.loginName)
         assertEquals(ConnectorKind.FinTS, row.connector)
+        assertNull(vm.state.value.error)
+    }
+
+    /**
+     * iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
+     * `addConnectionStored` → `requestSync`): die Oberfläche fragt dann frisch nach der PIN.
+     * Android durfte den Zugang nicht still stehen lassen — „hinzugefügt, aber nichts passiert".
+     */
+    @Test
+    fun afterAddingABankTheFirstSyncIsAskedFor() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "demo")
+        await(vm)
+
+        val askedFor = vm.state.value.syncPinFor
+        assertNotNull("nach dem Anlegen wartet die PIN-Abfrage", askedFor)
+        assertEquals("Testbank", askedFor!!.displayName)
         assertNull(vm.state.value.error)
     }
 
@@ -603,64 +709,130 @@ class AppViewModelWriteTest {
         )
     }
 
-    /** #2687: the password has to reach the core, otherwise the file is not protected by it. */
     @Test
-    fun aBackupGoesThroughTheCoreWithThePassword() {
-        val vm = AppViewModel()
-        val vault = RecordingVault()
-        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+    fun exportSurvivesRecreationBeforeTheResultAndDuringTheWrite() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val destination = File.createTempFile("test-export-", ".girocrab-backup", app.cacheDir)
+        val writeStarted = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        val vault = RecordingVault(beforeWriteBackup = {
+            writeStarted.countDown()
+            check(allowFinish.await(15, TimeUnit.SECONDS)) { "Export was not released" }
+        })
+        val intent = Intent(app, MainActivity::class.java).putExtra("skip_intro", true)
+        try {
+            ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+                try {
+                    lateinit var vm: AppViewModel
+                    lateinit var job: Job
+                    scenario.onActivity { activity ->
+                        vm = ViewModelProvider(activity)[AppViewModel::class.java]
+                        vm.adoptOwnVault(VaultSnapshot(), vault)
+                        assertTrue(vm.prepareBackupExport("geheim1234"))
+                    }
 
-        var done = false
-        var message: String? = "not called"
-        runBlocking {
-            vm.writeBackup("/tmp/sicherung.girocrab-backup", "geheim1234") { m -> done = true; message = m }?.join()
+                    scenario.recreate()
+                    scenario.onActivity { activity ->
+                        assertSame(vm, ViewModelProvider(activity)[AppViewModel::class.java])
+                        job = checkNotNull(vm.finishBackupExport(Uri.fromFile(destination), app))
+                    }
+                    assertTrue("the first writer entered the core", writeStarted.await(5, TimeUnit.SECONDS))
+
+                    scenario.recreate()
+                    scenario.onActivity { activity ->
+                        val retained = ViewModelProvider(activity)[AppViewModel::class.java]
+                        assertSame(vm, retained)
+                        assertTrue(retained.backup.value.busy)
+                        assertFalse(retained.prepareBackupExport("anderes1234"))
+                        assertFalse(retained.prepareBackupRestore())
+                        assertTrue(retained.backup.value.problem.orEmpty().contains("bereits"))
+                    }
+
+                    allowFinish.countDown()
+                    runBlocking { job.join() }
+                    assertFalse(vm.backup.value.busy)
+                    assertTrue(vm.backup.value.problem.orEmpty().contains("bereits"))
+                    assertEquals("geheim1234", vault.backupPassword)
+                    assertEquals("Test-Sicherung", destination.readText())
+                    assertFalse(File(checkNotNull(vault.backupPath)).exists())
+                } finally {
+                    allowFinish.countDown()
+                }
+            }
+        } finally {
+            destination.delete()
         }
-
-        assertTrue("the callback must arrive", done)
-        assertNull("a successful write reports no problem", message)
-        assertEquals("/tmp/sicherung.girocrab-backup", vault.backupPath)
-        assertEquals("geheim1234", vault.backupPassword)
     }
 
     @Test
-    fun aFailedBackupReportsTheCoresReason() {
+    fun aFailedBackupReportsTheCoresReason() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val destination = File.createTempFile("test-export-", ".girocrab-backup", app.cacheDir)
         val vm = AppViewModel()
         val vault = RecordingVault(failOn = "writeBackup")
-        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        try {
+            withContext(Dispatchers.Main) {
+                vm.adoptOwnVault(VaultSnapshot(), vault)
+                assertTrue(vm.prepareBackupExport("geheim1234"))
+                checkNotNull(vm.finishBackupExport(Uri.fromFile(destination), app))
+            }.join()
 
-        var message: String? = null
-        runBlocking { vm.writeBackup("/tmp/x", "geheim1234") { message = it }?.join() }
-
-        // A local val: `message` is assigned inside the callback, so it cannot be smart-cast.
-        val text = message
-        assertNotNull("a failed backup must not stay silent", text)
-        assertTrue("unexpected message: $text", text!!.contains("Sicherung nicht erstellt"))
-        assertTrue("the core's reason belongs in the message: $text", text.contains("Schreibfehler im Test"))
+            assertFalse(vm.backup.value.busy)
+            assertTrue(vm.backup.value.problem.orEmpty().contains("Schreibfehler im Test"))
+            assertEquals(0L, destination.length())
+        } finally {
+            destination.delete()
+        }
     }
 
     @Test
-    fun restoringNeedsAnOpenVaultAndSaysSo() {
+    fun cancellingTheDestinationPickerLetsASecondExportStart() = runBlocking(Dispatchers.Main) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val vm = AppViewModel()
-
-        var message: String? = null
-        val job = vm.restoreBackup("/tmp/x", "geheim1234") { message = it }
-
-        assertNull("nothing to run without a vault", job)
-        assertTrue("unexpected message: $message", message!!.contains("Kein Tresor geöffnet"))
+        assertTrue(vm.prepareBackupExport("geheim1234"))
+        assertNull(vm.finishBackupExport(null, app))
+        assertFalse(vm.backup.value.busy)
+        assertTrue(vm.prepareBackupExport("anderes1234"))
+        assertNull(vm.finishBackupExport(null, app))
     }
 
     @Test
-    fun aRestoreHandsThePasswordToTheCore() {
-        val vm = AppViewModel()
+    fun aRestoreHandsThePasswordToTheCoreAndLocksTheVault() = runBlocking {
         val vault = RecordingVault()
-        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
-
-        var message: String? = "not called"
-        runBlocking { vm.restoreBackup("/tmp/sicherung.girocrab-backup", "geheim1234") { message = it }?.join() }
-
-        assertNull("a successful restore reports no problem", message)
-        assertEquals("/tmp/sicherung.girocrab-backup", vault.restorePath)
+        val vm = AppViewModel()
+        withContext(Dispatchers.Main) { vm.adoptOwnVault(VaultSnapshot(), vault) }
+        stageAndRestore(vm)
+        assertNull(vm.backup.value.problem)
         assertEquals("geheim1234", vault.restorePassword)
+        assertFalse(File(checkNotNull(vault.restorePath)).exists())
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    @Test
+    fun restoringNeedsAnOpenVaultAndSaysSo() = runBlocking {
+        val vm = AppViewModel()
+        stageAndRestore(vm)
+        assertTrue(vm.backup.value.problem.orEmpty().contains("Kein Tresor geöffnet"))
+    }
+
+    private suspend fun stageAndRestore(vm: AppViewModel) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
+        try {
+            source.writeText("Test-Sicherung")
+            withContext(Dispatchers.Main) {
+                assertTrue(vm.prepareBackupRestore())
+                checkNotNull(vm.stageBackupRestore(Uri.fromFile(source), app))
+            }.join()
+            assertTrue(vm.backup.value.busy)
+            assertEquals(source.name, vm.backup.value.restoreFileName)
+            withContext(Dispatchers.Main) {
+                checkNotNull(vm.restoreBackup("geheim1234"))
+            }.join()
+            assertFalse(vm.backup.value.busy)
+        } finally {
+            source.delete()
+        }
     }
 
     private fun booking(

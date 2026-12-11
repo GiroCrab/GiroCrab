@@ -14,12 +14,16 @@ enum UnionInvestmentScripts {
       const pageOrigin = 'https://anlegen.meindepot.union-investment.de';
       if (location.origin !== pageOrigin || window.__gcUnion) return;
       const origin = 'https://service.meindepot.union-investment.de';
-      const prefixes = ['/customer-functional-service/', '/anlageziel-functional-service/', '/postbox'];
+      // The mailbox runs on its own host of the portal.
+      const postboxOrigin = 'https://service-prod-cluster.meindepot.union-investment.de';
+      const prefixes = ['/customer-functional-service/', '/anlageziel-functional-service/'];
+      const postbox = '/postbox-functional-service';
+      const originOf = path => path.startsWith(postbox) ? postboxOrigin : prefixes.some(p => path.startsWith(p)) ? origin : null;
       const nativeFetch = window.fetch;
       let authorization = null;
       const trusted = url => {
         try { const u = new URL(url, location.href);
-          return u.origin === origin && prefixes.some(p => u.pathname.startsWith(p));
+          return u.origin === originOf(u.pathname);
         } catch { return false; }
       };
       const remember = (url, headers) => {
@@ -55,14 +59,17 @@ enum UnionInvestmentScripts {
       const request = async (path, accept = 'application/json, text/plain, */*', read = r => r) => {
         if (location.origin !== pageOrigin || !authorization)
           throw new Error('Union Investment: Bitte erneut anmelden.');
-        if (!prefixes.some(p => path.startsWith(p)) || path.includes('://') || path.includes('..'))
+        if (!originOf(path) || path.includes('://') || path.includes('..'))
           throw new Error('Union Investment: Ungültiger Abruf.');
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 30000);
         try {
-          const r = await nativeFetch.call(window, origin + path, {
+          const r = await nativeFetch.call(window, originOf(path) + path, {
             method: 'GET', credentials: 'omit', redirect: 'error',
             headers: {'Authorization':authorization, 'Accept':accept}, signal:controller.signal
+          }).catch(e => {
+            // WebKit only says "Load failed": name the request (no ids, no query).
+            throw new Error('Union Investment: Anfrage ' + path.split('?')[0].replace(/\d+/g, '#') + ' gescheitert (' + e.name + ').');
           });
           if (!r.ok) {
             if (r.status === 401 || r.status === 403) authorization = null;
@@ -72,9 +79,9 @@ enum UnionInvestmentScripts {
         } finally { clearTimeout(timeout); }
       };
       const json = (path, accept) => request(path, accept, r => r.json());
-      const attachment = /^\/postbox\/depot\/(\d+)\/message\/(\d+)\/attachment\/(\d+)$/;
+      const attachment = /^\/postbox-functional-service\/depot\/(\d+)\/message\/(\d+)\/attachment\/(\d+)$/;
       // letters to the depot owner that belong to no depot
-      const ownerAttachment = /^\/postbox\/user\/depotowner\/(\d+)\/message\/(\d+)\/attachment\/(\d+)$/;
+      const ownerAttachment = /^\/postbox-functional-service\/user\/depotowner\/(\d+)\/message\/(\d+)\/attachment\/(\d+)$/;
       const base64 = bytes => {
         let binary = '';
         for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -106,7 +113,7 @@ enum UnionInvestmentScripts {
         },
         // Mailbox (INBOX) metadata only: the page lists 20 messages per request.
         documents: async () => {
-          const depots = await json('/postbox/depots');
+          const depots = await json(postbox + '/depots');
           if (!Array.isArray(depots)) throw new Error('Union Investment: Ungültige Postbox.');
           const numbers = new Map(depots.map(d => [d.depotIndex, d.daskaStammdepotNr]));
           const docs = [];
@@ -114,7 +121,7 @@ enum UnionInvestmentScripts {
           const problem = reason => problems.set(reason, (problems.get(reason) || 0) + 1);
           let offset = 0, total = Infinity;
           for (let page = 0; page < 200 && offset < total; page++) {
-            const data = await json('/postbox?folder=INBOX&offset=' + offset + '&refresh=' + (offset === 0) + '&maxResults=20');
+            const data = await json(postbox + '?folder=INBOX&offset=' + offset + '&refresh=' + (offset === 0) + '&maxResults=20');
             if (!Array.isArray(data.messages) || !Number.isSafeInteger(data.total)) throw new Error('Union Investment: Ungültige Postbox.');
             total = data.total;
             if (data.messages.length === 0) break;

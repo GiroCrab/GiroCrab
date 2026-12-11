@@ -87,7 +87,7 @@ keine Kurse je Stück (außer Menge und Kurs eines Abrufs), keine berechneten We
 die man den Wert zurückrechnen könnte, und die angebundenen Banken melden nur den aktuellen Wert. Der Verlauf entsteht
 deshalb aus Punkten: je Abruf der gemeldete Depotwert mit seinem Stichtag, dazu die Historie eines Datenbank-Imports.
 Eine Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
-Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte).
+Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte; Ausnahme: das Nachladen von Krypto-Kursen, unten).
 
 Zwei Schichten (`girocrab-core/src/depot_values.rs`, `depot_values/`):
 
@@ -162,8 +162,8 @@ depot_values(
     Verkauf und Neukauf); eine 0 nur nach einem Wert und nur die erste einer Folge (ein geschlossenes Depot meldet
     weiter 0).
   - Werte in einer anderen Währung als der des Depots bleiben draußen.
-- `prices` und die Güten `reconstructed` / `estimated` sind für berechnete Werte reserviert; heute entsteht nur
-  `observed`. Mehrere Quellen für denselben Tag liegen nebeneinander. Angezeigt wird je Tag die beste: erst nach Güte,
+- `prices` mit der Güte `estimated` entsteht nur durch das Nachladen eines Krypto-Depots (unten); `reconstructed` ist
+  weiter reserviert, sonst entsteht `observed`. Mehrere Quellen für denselben Tag liegen nebeneinander. Angezeigt wird je Tag die beste: erst nach Güte,
   dann `fetch` vor `import` vor `prices`.
 - Ein weiches Löschen eines Imports (damit andere Geräte ihn nicht zurückbringen) gibt es noch nicht.
 
@@ -204,6 +204,17 @@ Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht al
 - Sonderfälle: ein bestätigter Wert 0 ist ein Tag (verkauft), eine unbestätigte 0 hinterlässt keinen; `date_assumed`
   zählt als Tag und wird ausgewiesen; ein Depot ohne Beobachtungen ist `balance_only`.
 
+**Krypto-Kurse nachladen** (`Vault::backfill_crypto_history(account_id)`, `crypto/backfill.rs`): Eine Kursquelle für
+Verläufe bleibt ausgeschlossen, außer für Krypto-Depots in Euro: dort holt die Funktion für die Lücken der Datenlage
+(neueste zuerst, höchstens 60 Tage je Lauf) den Tageskurs jedes gehaltenen Kürzels (`/v2/prices/<TICKER>-EUR/spot?date=`,
+dieselbe Quelle wie „Kurse aktualisieren“; die Anfrage nennt nur Kürzel und Tag, nie Mengen) und berechnet den Depotwert
+als Summe aus **heutiger Menge × Tageskurs**. Gespeichert wird je Tag eine Beobachtung `source = 'prices'` (Zeitstempel
+= Mittag des Tages, ein zweiter Lauf fügt nichts hinzu), abgeleitet als `depot_values.quality = 'estimated'`. Ein
+abgerufener oder importierter Wert desselben Tages gewinnt immer (`series` sortiert nach Güte). Ein Tag ohne Kurs für
+alle Kürzel bleibt offen. Mengenänderungen der Vergangenheit sind nicht bekannt: der Wert ist ein Näherungswert (echter Kurs, angenommene Menge) und wird in
+der Datenlage als „Berechnet“ getrennt gezeigt. Positionsverläufe entstehen so nicht.
+
 **Demo** (`--demo-seed`): Das Welt-Depot hat ein Jahr lückenloser Abruf-Werte mit Positionen und einer vor 60 Tagen
-verkauften Position, das Einzeltitel-Depot beginnt erst vor 120 Tagen (Teilsumme in der Summe), das Krypto-Depot hat
-Lücken von ein bis drei Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.
+verkauften Position, einer drei Wochen nicht gemeldeten Position und einer importierten Reihe in USD, das Einzeltitel-Depot
+beginnt erst vor 120 Tagen (Teilsumme in der Summe, eine Position ohne Verlauf), das Krypto-Depot hat wenige Lücken von ein
+bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.

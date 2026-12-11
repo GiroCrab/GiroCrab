@@ -256,6 +256,35 @@ fn a_reference_shows_up_like_a_stored_document() {
     );
 }
 
+/// The search finds a reference by its account's name and bank, also on an archived
+/// account (#2714), like a stored document (#2814).
+#[test]
+fn a_reference_is_found_by_account_and_bank_name() {
+    let dir = TempDir::new("links-search-account");
+    let v = open(&dir, "v.db");
+    let acc = seed(&v, &["T1"]);
+    exec(
+        &v,
+        &format!(
+            "UPDATE accounts SET name = 'Plus Sparbrief', bank_name = 'Beispielbank', \
+             archived_unix = 1 WHERE id = {acc}"
+        ),
+    );
+    v.attach_document_link(id_of(&v, "T1"), URL.into(), String::new())
+        .unwrap();
+    let found = |q: &str| {
+        v.list_all_documents(DocumentFilter {
+            search: Some(q.into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .len()
+    };
+    assert_eq!(found("Sparbrief"), 1);
+    assert_eq!(found("beispielbank"), 1);
+    assert_eq!(found("Girokonto"), 0);
+}
+
 #[test]
 fn a_given_title_is_kept() {
     let dir = TempDir::new("links-title");
@@ -1131,7 +1160,10 @@ fn files_of_a_booking_keep_their_order_when_a_reference_joins() {
     let pdf = crate::documents::simple_pdf(&["Rechnung".into()]);
     v.attach_document_to_booking(t1, "ohne.pdf".into(), pdf.clone())
         .unwrap();
-    v.attach_document_to_booking(t1, "frueher.pdf".into(), pdf)
+    // dasselbe Blatt zweimal an einer Buchung ist seit #2803 eine Kopie; der Test braucht
+    // für die Ordnung nur zwei Dateien mit eigenem Datum
+    let second = crate::documents::simple_pdf(&["Rechnunh".into()]);
+    v.attach_document_to_booking(t1, "frueher.pdf".into(), second)
         .unwrap();
     exec(
         &v,
@@ -1363,4 +1395,43 @@ fn moves_and_partner_lookups_use_their_indexes() {
     );
     assert!(partner.contains("tx_import_fp"), "{partner}");
     assert!(!partner.contains("tx_account_category"), "{partner}");
+}
+
+/// #2714: the account menu of a bank connection uses the same rule as the document list.
+#[test]
+fn connection_account_ids_follow_the_document_filter() {
+    let dir = crate::test_support::TempDir::new("girocrab-docs-same-bank-menu");
+    let v = Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![8u8; 32],
+    )
+    .unwrap();
+    let (conn, own, imported) = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, bank_code)
+                 VALUES ('demo', 'Bank', '12030000')",
+            [],
+        )
+        .unwrap();
+        let conn = db.last_insert_rowid();
+        let add = |ext: &str, conn: Option<i64>, iban: &str| {
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, connection_id, iban)
+                     VALUES ((SELECT id FROM account_groups), ?1, ?1, ?2, ?3)",
+                params![ext, conn, iban],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let own = add("own", Some(conn), "DE02120300000000202051");
+        let imported = add("imp", None, "DE02120300000000202099");
+        add("other", None, "DE89370400440532013000");
+        (conn, own, imported)
+    };
+    let mut ids = v.document_connection_account_ids(conn).unwrap();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![own, imported]);
 }

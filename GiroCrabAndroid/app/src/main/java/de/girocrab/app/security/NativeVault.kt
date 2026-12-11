@@ -58,6 +58,12 @@ interface OwnVault : AutoCloseable {
     /** Writes a password-protected copy of this vault — the same format the desktop uses. */
     fun writeBackup(destPath: String, password: String)
 
+    /** Persists an app setting inside the vault (e.g. `fints.product_id`). */
+    fun setSetting(key: String, value: String)
+
+    /** Chooses the FinTS registration the core sends: `builtin`, `own`, or empty = not decided. */
+    fun setFintsProductIdMode(mode: String)
+
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
 
@@ -85,6 +91,16 @@ interface OwnVault : AutoCloseable {
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String, bankCode: String): Long =
         addBankConnection(connector, displayName, loginName)
+    /**
+     * Legt einen PSD2-Zugang über Enable Banking an (`add_enable_banking_connection`). [aspsp]
+     * ist der Enable-Banking-Bankname, [country] der ISO-Ländercode — beides kommt aus dem
+     * Kern-Verzeichnis (`search_banks`). Der Schlüssel lautet `enablebanking:<land>:<aspsp>`;
+     * ohne die beiden Angaben wäre der Zugang anonym und der Abruf wüsste nicht, welche Bank
+     * gemeint ist (#2848 Review).
+     */
+    fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String): Long =
+        throw UnsupportedOperationException("addEnableBankingConnection läuft hier nicht über den Kern")
+
 
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
@@ -212,6 +228,23 @@ interface OwnVault : AutoCloseable {
      */
     fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
 
+    /**
+     * Same fetch as [beginSync] for the background (Stufe 3, `Vault::begin_quiet_sync`): nothing in
+     * it may ask the user — the PostBox fetch stays out and the fetch itself asks for no TAN. A bank
+     * that still wants a code makes the session fail; the caller then says "manually fetch instead".
+     * Same [secret] rule as [beginSync]: empty means the PIN stored in the vault.
+     */
+    fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun
+
+    /**
+     * Same fetch as [beginSync] for a single account of its login (Stufe 3, `Vault::begin_account_sync`,
+     * the Apple client's „<Konto> abrufen"): only this account's balance and bookings are fetched and
+     * stored, the login's other accounts stay as they are. An account the bank does not know under
+     * its own ref (imported, not yet taken over) gets a full sync of the login instead — the core
+     * decides that, not the app.
+     */
+    fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun
+
     /** Löscht eine Kategorie samt Unterkategorien; ihre Buchungen werden unkategorisiert. */
     fun deleteCategory(categoryId: Long)
 
@@ -276,6 +309,30 @@ class NativeVaultOpener {
     fun defaultVaultPath(filesDir: File): String =
         File(File(filesDir, "vaults"), "girocrab.sqlcipher").path
 
+    /**
+     * Frischer 32-Byte-Master-Schlüssel aus dem Kern (`generate_master_key`, FFI-exportiert) —
+     * der Weg, mit dem auch der Apple-Client seinen ersten Tresor anlegt: erster Unlock mit
+     * leerer Datei erzeugt Schlüssel und Tresor, ohne den Tresor-Manager.
+     *
+     * Es wird nichts gespeichert und nichts geöffnet: [VaultUnlocker] umwickelt den Schlüssel
+     * mit dem Cipher, den der biometrische Prompt authentifiziert hat ([VaultKeyStore.storeWrapped]),
+     * und öffnet dann die noch fehlende Datei.
+     */
+    fun generateMasterKey(): ByteArray {
+        val key = try {
+            uniffi.girocrab_core.generateMasterKey()
+        } catch (e: Throwable) {
+            throw IllegalStateException(
+                "Schlüsselerzeugung nicht möglich (${e.javaClass.simpleName}: ${e.message})",
+                e,
+            )
+        }
+        require(key.size == MASTER_KEY_BYTES) {
+            "master key must be $MASTER_KEY_BYTES bytes, was ${key.size}"
+        }
+        return key
+    }
+
     // --- reflection plumbing -------------------------------------------------------------
 
     /**
@@ -320,6 +377,14 @@ class NativeVaultOpener {
 
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
+        }
+
+        override fun setSetting(key: String, value: String) {
+            callWith("setSetting", key, value)
+        }
+
+        override fun setFintsProductIdMode(mode: String) {
+            callWith("setFintsProductIdMode", mode)
         }
 
         override fun createOfflineAccount(
@@ -513,6 +578,10 @@ class NativeVaultOpener {
             displayName,
             loginName,
         ) as? Long ?: throw IllegalStateException("addBankConnectionWithBankCode did not return an id")
+        override fun addEnableBankingConnection(aspsp: String, country: String, displayName: String, loginName: String): Long =
+            callWith("addEnableBankingConnection", aspsp, country, displayName, loginName) as? Long
+                ?: throw IllegalStateException("addEnableBankingConnection did not return an id")
+
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
@@ -603,6 +672,18 @@ class NativeVaultOpener {
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginQuietSync", connectionId, secret, demo)
+                ?: throw IllegalStateException("beginQuietSync did not return a session")
+            return CoreSyncRun(session as CoreSyncSession)
+        }
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            val session = callWith("beginAccountSync", accountId, secret, demo)
+                ?: throw IllegalStateException("beginAccountSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
