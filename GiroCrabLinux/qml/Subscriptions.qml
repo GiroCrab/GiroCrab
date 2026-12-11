@@ -78,6 +78,8 @@ QtObject {
                  baseKey: d.baseKey ?? null, lastAmountCents: d.lastAmountCents ?? null, accountId: d.accountId ?? null,
                  siblingKeys: Array.isArray(d.siblingKeys) ? d.siblingKeys.slice() : null, name: d.name ?? null }
     }
+    /// SubscriptionDetails.displayName: the own name of a detected series when one is set (#2026), else `detected`.
+    function displayName(d, detected) { const own = (d.name || "").trim(); return own !== "" ? own : detected }
     /// Only the set fields, keys sorted like JSONEncoder(.sortedKeys) of the Mac.
     function encodeDetails(d) {
         const out = {}
@@ -464,7 +466,7 @@ QtObject {
     /// subscriptionItems: marked series that are still detected, plus the manual entries.
     readonly property var items: {
         const out = AppModel.recurring.filter(s => data.entries[s.series_key] !== undefined).map(s => makeItem({
-            id: s.series_key, name: s.name, amountCents: s.amount_cents, group: groupOf(s.interval), interval: s.interval,
+            id: s.series_key, name: displayName(data.entries[s.series_key], s.name), amountCents: s.amount_cents, group: groupOf(s.interval), interval: s.interval,
             customCount: s.custom_dates.length, currency: accountCurrency(s.account_id), accountId: s.account_id,
             categorySymbol: s.category_symbol, nextDue: s.next_due, lastDate: s.last_date, series: s, manual: null,
             details: data.entries[s.series_key] }))
