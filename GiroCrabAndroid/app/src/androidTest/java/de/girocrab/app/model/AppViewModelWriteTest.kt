@@ -28,7 +28,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -638,6 +637,9 @@ class AppViewModelWriteTest {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        // Der Reload aus dem Annehmen liest den Fake VOR dem Commit (Modus "") und würde
+        // `useOwnFintsId` sonst nach dem Commit wieder auf false ziehen — erst auswarten.
+        runBlocking { vm.settingsLoad?.join() }
 
         vm.setOwnFintsId(true)
         vm.setFintsProductId("0987654321")
