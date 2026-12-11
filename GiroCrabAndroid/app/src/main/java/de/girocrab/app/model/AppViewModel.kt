@@ -24,6 +24,7 @@ import de.girocrab.app.ui.screens.SepaTransferDraft
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +87,8 @@ data class AppUiState(
     /** Teile des Abrufs, die nicht gelaufen sind — sichtbar, nicht nur im Log. */
     val syncWarnings: List<String> = emptyList(),
     val fintsProductId: String = "",
+    /** Wahr, wenn dieser Bau die offizielle GiroCrab-Registrierung einbindet (CI-/Eigen-Bauten: falsch). */
+    val fintsBuiltinAvailable: Boolean = false,
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
      * [AppViewModel.PREVIEW_LIMIT]). Empty in demo, which has no core to ask (#1880).
@@ -408,7 +411,9 @@ class AppViewModel(
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData) }
+            // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
+            // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
+            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
         }
     }
 
@@ -1951,12 +1956,21 @@ class AppViewModel(
 
     private fun failSync(e: Throwable) {
         closeSync()
+        val message = e.message.orEmpty()
+        val reason =
+            if (message.contains("fints.product_id")) {
+                // iOS `AppModel+Sync.swift`: nie der rohe Settings-Schlüssel — klare Anweisung.
+                "Diese Version enthält keine FinTS-Produktregistrierung. Trage deine Registrierung " +
+                    "in den Einstellungen ein oder baue mit dem Release-Skript."
+            } else {
+                errorText("Abruf", e)
+            }
         _state.update {
             it.copy(
                 syncBusy = false,
                 syncChallenge = null,
                 syncFetching = false,
-                error = errorText("Abruf", e),
+                error = reason,
             )
         }
     }
@@ -1980,6 +1994,52 @@ class AppViewModel(
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
+
+    /** Wahr, wenn dieser Bau GiroCrabs FinTS-Registrierung eingebettet hat (Kern-FFI). */
+    val fintsBuiltinAvailable: Boolean =
+        runCatching { fintsBuiltinProductIdAvailable() }.getOrDefault(false)
+
+    init {
+        _state.update { it.copy(fintsBuiltinAvailable = fintsBuiltinAvailable) }
+    }
+
+    /**
+     * Nimmt die eigene FinTS-Produktregistrierung in den Tresor auf (iOS `OwnProductIDField.commit`):
+     * ein leerer Eintrag ändert nichts (die gespeicherte Nummer wird nie angezeigt oder versehentlich
+     * gelöscht), ein gefüllter speichert `fints.product_id` und schaltet auf `own`.
+     */
+    fun commitFintsProductId() {
+        val value = _state.value.fintsProductId.trim()
+        if (value.isEmpty()) return
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Die FinTS-Registrierung braucht einen offenen Tresor.") }
+            return
+        }
+        // Unter lastWrite: die Tests warten darauf wie auf jeden anderen Schreibzugriff, und ein
+        // laufender Abruf/Schreibzugriff bleibt über `activeSync`/`saving` sichtbar.
+        lastWrite = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    vault.setSetting("fints.product_id", value)
+                    vault.setFintsProductIdMode("own")
+                }
+                // iOS `OwnProductIDField`: das getippte Feld wird geleert — die Nummer wird nie
+                // im Klartext angezeigt, auch nicht nach dem Speichern.
+                if (ownVault === vault) {
+                    _state.update { it.copy(fintsProductId = "") }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Nur in den Tresor schreiben, für den der Lauf lief: ein dazwischen adoptierter
+                // Tresor erbt den Fehler nicht (gleiches Muster wie `runWrite`).
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("FinTS-Registrierung speichern", e)) }
+                }
+            }
+        }
+    }
 
     // ---- Derived values ----
 

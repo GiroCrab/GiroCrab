@@ -44,6 +44,14 @@ class AppViewModelRuleTest {
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
+
+        override fun setSetting(key: String, value: String) {
+            throw UnsupportedOperationException("setSetting not wired in this test")
+        }
+
+        override fun setFintsProductIdMode(mode: String) {
+            throw UnsupportedOperationException("setFintsProductIdMode not wired in this test")
+        }
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =

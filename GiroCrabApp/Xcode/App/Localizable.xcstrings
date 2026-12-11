@@ -1419,6 +1419,88 @@
         }
       }
     },
+    "%lld Tage noch offen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tag noch offen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tage noch offen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day still open"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days still open"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld Tage · Tageskurs × heutige Menge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tag · Tageskurs × heutige Menge"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tage · Tageskurs × heutige Menge"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld day · daily price × today's quantity"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld days · daily price × today's quantity"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Tags löschen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3731,6 +3813,27 @@
         }
       }
     },
+    "Abrufzeit" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch time"
+          }
+        }
+      }
+    },
+    "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia Bank (credit card or overnight savings)"
+          }
+        }
+      }
+    },
     "Advanzia Bank (Zugang mein.advanzia.com)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3786,6 +3889,17 @@
         }
       }
     },
+    "Advanzia konnte nicht sicher abgerufen werden. Bitte die Kontoseite öffnen und erneut versuchen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia could not be accessed securely. Please open the account page and try again."
+          }
+        }
+      }
+    },
     "Advanzia konnte nicht sicher abgerufen werden. Bitte die Umsatzübersicht öffnen und erneut versuchen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3815,6 +3929,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Could not prepare Advanzia. Start retrieval again."
+          }
+        }
+      }
+    },
+    "Advanzia meldet ein anderes Konto. Der Import wurde gestoppt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia reports a different account. The import was stopped."
           }
         }
       }
@@ -3947,6 +4072,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Advanzia password"
+          }
+        }
+      }
+    },
+    "Advanzia-Portal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanzia portal"
           }
         }
       }
@@ -7830,6 +7966,16 @@
         }
       }
     },
+    "Bankname" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank name"
+          }
+        }
+      }
+    },
     "Bankseite ausblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8727,6 +8873,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Needs a free Enable Banking application of your own"
+          }
+        }
+      }
+    },
+    "Berechnet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculated"
           }
         }
       }
@@ -10239,6 +10396,28 @@
         }
       }
     },
+    "Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Bookings for This Category – Context Menu for Budget Actions"
+          }
+        }
+      }
+    },
+    "Buchungen dieser Kategorie anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Bookings for This Category"
+          }
+        }
+      }
+    },
     "Buchungen dieses Tages zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11016,6 +11195,17 @@
         }
       }
     },
+    "Das Advanzia-Tagesgeldkonto wurde noch nicht erkannt. Öffnen Sie im Bankfenster die Kontoseite; GiroCrab übernimmt die Daten anschließend automatisch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia overnight savings account has not been recognized yet. Open the account page in the bank window; GiroCrab will then import the data automatically."
+          }
+        }
+      }
+    },
     "Das Bild enthält IBAN, Empfänger und Betrag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11221,6 +11411,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sharing via iCloud Keychain requires a signed release build of GiroCrab and is not available in this version. The option stays off. Copy the vault key manually instead (“Copy vault key”) and paste it on the other device."
+          }
+        }
+      }
+    },
+    "Das erste eingeblendete Element steht ganz links." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first visible item appears at the far left."
           }
         }
       }
@@ -17163,6 +17363,17 @@
         }
       }
     },
+    "Fehlende Kurse nachladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reload missing prices"
+          }
+        }
+      }
+    },
     "Fehler" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20565,6 +20776,16 @@
         }
       }
     },
+    "IBAN / Kontonummer" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IBAN / account number"
+          }
+        }
+      }
+    },
     "IBAN Gegenkonto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22305,6 +22526,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Import categories (%lld)"
+          }
+        }
+      }
+    },
+    "Kategoriesummen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Category totals"
           }
         }
       }
@@ -24520,6 +24751,16 @@
         }
       }
     },
+    "Kontoinformationen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account information"
+          }
+        }
+      }
+    },
     "Kontoinhaber" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24549,6 +24790,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Account Name"
+          }
+        }
+      }
+    },
+    "Kontonotiz" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account note"
           }
         }
       }
@@ -24670,6 +24921,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Minimize Header"
+          }
+        }
+      }
+    },
+    "Kopfleiste anpassen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize booking header"
+          }
+        }
+      }
+    },
+    "Kopfleiste anpassen …" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Booking Header…"
           }
         }
       }
@@ -24828,6 +25099,17 @@
         }
       }
     },
+    "Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit cards use mein.advanzia.com, overnight savings accounts use mein.advanziakonto.com. After adding, sign-in runs in the background; only a required approval is shown."
+          }
+        }
+      }
+    },
     "Kreditkartenkonto zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24978,6 +25260,47 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Prices updated"
+          }
+        }
+      }
+    },
+    "Kurse für %lld Tage nachgeladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Kurse für %lld Tag nachgeladen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Kurse für %lld Tage nachgeladen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Prices for %lld day reloaded"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Prices for %lld days reloaded"
+                }
+              }
+            }
           }
         }
       }
@@ -25660,6 +25983,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Downloads the PDFs of the library (confirmations, statements, tax certificates). Documents that are already stored are skipped."
+          }
+        }
+      }
+    },
+    "Lädt die Tageskurse der fehlenden Tage nach. Der Depotwert dieser Tage ergibt sich aus Kurs und heutiger Menge; hat sich der Bestand geändert, ist er nur ein Näherungswert. Abgerufene und importierte Werte bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reloads the daily prices of the missing days. The depot value of these days results from the price and today's quantity; if the holding has changed, it is only an approximation. Fetched and imported values stay unchanged."
           }
         }
       }
@@ -30911,6 +31245,17 @@
         }
       }
     },
+    "Portal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portal"
+          }
+        }
+      }
+    },
     "Portal-Struktur prüfen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32955,6 +33300,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Turns off translucent backgrounds. The system accessibility setting takes precedence."
+          }
+        }
+      }
+    },
+    "Schaltflächen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buttons"
           }
         }
       }
@@ -35566,6 +35921,17 @@
         }
       }
     },
+    "Tagesgeld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Overnight savings"
+          }
+        }
+      }
+    },
     "Tagesgeld / Sparen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36175,6 +36541,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Matching"
+          }
+        }
+      }
+    },
+    "Trennbalken" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Separator"
+          }
+        }
+      }
+    },
+    "Trennbalken entfernen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Separator"
+          }
+        }
+      }
+    },
+    "Trennbalken hinzufügen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Separator"
           }
         }
       }
@@ -36956,6 +37352,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Unused …"
+          }
+        }
+      }
+    },
+    "Ungeprüft" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecked"
           }
         }
       }
@@ -40038,6 +40444,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the balance after each transaction and at the end of the day. For multiple accounts, it totals euro accounts excluding investments and loans. Same-day transaction order can differ from the statement."
+          }
+        }
+      }
+    },
+    "Zeigt den in den Kontoeinstellungen hinterlegten Namen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the name entered in the account settings."
           }
         }
       }

@@ -99,6 +99,12 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
+        override fun setSetting(key: String, value: String) =
+            write("setSetting($key, $value)")
+
+        override fun setFintsProductIdMode(mode: String) =
+            write("setFintsProductIdMode($mode)")
+
         override fun restoreBackup(backupPath: String, password: String) {
             if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
             restorePath = backupPath
@@ -307,6 +313,64 @@ class AppViewModelWriteTest {
         await(vm)
 
         assertEquals(listOf("setCategoryRole(7, null)"), vault.calls)
+    }
+
+    /** iOS `OwnProductIDField.commit`: der Eintrag wird gespeichert und auf `own` geschaltet. */
+    @Test
+    fun theOwnFintsRegistrationReachesTheCoreAsSettingAndMode() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId(" 12AB-3 ")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals(
+            listOf("setSetting(fints.product_id, 12AB-3)", "setFintsProductIdMode(own)"),
+            vault.calls,
+        )
+    }
+
+    /** Ein leerer Eintrag ändert nichts — die gespeicherte Nummer wird nie versehentlich gelöscht. */
+    @Test
+    fun anEmptyRegistrationChangesNothing() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId("   ")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals("leerer Eintrag: kein Schreibzugriff", emptyList<String>(), vault.calls)
+    }
+
+    /** Nach dem Sperren bleibt die Build-Eigenschaft bestehen: Einstellungen zeigen keine falsche Warnung. */
+    @Test
+    fun theBuildAvailabilitySurvivesALock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val before = vm.state.value.fintsBuiltinAvailable
+
+        vm.lock(); await(vm)
+
+        assertEquals("gesperrt: der Status bleibt", before, vm.state.value.fintsBuiltinAvailable)
+    }
+
+    /** Nach dem Speichern ist der getippte Entwurf weg — die Nummer wird nie im Klartext angezeigt. */
+    @Test
+    fun aCommittedRegistrationLeavesTheDraft() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setFintsProductId("12AB-3")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals("der Entwurf ist nach dem Speichern geleert", "", vm.state.value.fintsProductId)
     }
 
     @Test

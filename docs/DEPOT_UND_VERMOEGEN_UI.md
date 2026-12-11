@@ -154,7 +154,8 @@ Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft 
 teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
 Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
 die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über
-`model.vaultOffMain` (`DepotHistoryCoverageModel`). Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
+`model.vaultOffMain` (`DepotHistoryCoverageModel`). Bei einem Krypto-Depot mit Lücken bietet der Depotabschnitt „Fehlende Kurse nachladen“ (lädt die echten Tageskurse der Lücken nach; der Depotwert dieser Tage ist
+Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
 `--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
 
 ## Regeln für Änderungen

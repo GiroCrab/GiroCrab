@@ -309,6 +309,8 @@ const SLOW_LOCK: Duration = Duration::from_millis(50);
 /// was waited for or held longer than `SLOW_LOCK`.
 pub(crate) struct DbGuard<'a> {
     conn: MutexGuard<'a, Connection>,
+    /// `total_changes()` when the lock was taken: what the holder wrote counts for its thread.
+    changes_at_start: u64,
     #[cfg(debug_assertions)]
     since: Instant,
     #[cfg(debug_assertions)]
@@ -328,10 +330,30 @@ impl DerefMut for DbGuard<'_> {
     }
 }
 
-#[cfg(debug_assertions)]
+thread_local! {
+    static THREAD_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Rows changed through any vault while the current thread held its lock. A front end
+/// compares it before and after its own calls on the GUI thread to notice that they wrote,
+/// without waiting for the vault lock and without counting writes of other threads (a sync
+/// running in the background) or switching vaults (#2710).
+pub fn thread_write_count() -> u64 {
+    THREAD_WRITES.with(|w| w.get())
+}
+
 impl Drop for DbGuard<'_> {
     fn drop(&mut self) {
+        let wrote = self
+            .conn
+            .total_changes()
+            .saturating_sub(self.changes_at_start);
+        if wrote > 0 {
+            THREAD_WRITES.with(|w| w.set(w.get() + wrote));
+        }
+        #[cfg(debug_assertions)]
         let held = self.since.elapsed();
+        #[cfg(debug_assertions)]
         if held > SLOW_LOCK {
             eprintln!(
                 "vault: lock held {} ms by {}",
@@ -359,6 +381,7 @@ impl Vault {
             );
         }
         Ok(DbGuard {
+            changes_at_start: conn.total_changes(),
             conn,
             #[cfg(debug_assertions)]
             since: Instant::now(),
@@ -1082,6 +1105,37 @@ mod stamp_tests {
         b.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
             .unwrap();
         assert_ne!(before, stamp(&a));
+    }
+
+    /// #2710: the Linux app compares `thread_write_count` around its own calls on the GUI
+    /// thread. It moves with a write on this thread, not with a read, and never with a write
+    /// another thread makes (a sync in the background) on the same vault.
+    #[test]
+    fn thread_write_count_counts_this_threads_writes_only() {
+        let dir = crate::test_support::TempDir::new("gc-thread-writes");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![5u8; 32]).unwrap();
+        let before = thread_write_count();
+        let other = Arc::clone(&v);
+        std::thread::spawn(move || {
+            other
+                .db()
+                .unwrap()
+                .execute("INSERT INTO account_groups(name) VALUES ('B')", [])
+                .unwrap();
+        })
+        .join()
+        .unwrap();
+        v.list_accounts().unwrap();
+        assert_eq!(
+            thread_write_count(),
+            before,
+            "a read and another thread's write"
+        );
+        v.db()
+            .unwrap()
+            .execute("INSERT INTO account_groups(name) VALUES ('A')", [])
+            .unwrap();
+        assert_eq!(thread_write_count(), before + 1);
     }
 }
 

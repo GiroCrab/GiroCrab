@@ -1568,6 +1568,8 @@ fn run(
     preserve_categories: bool,
     preserve_notes: bool,
 ) -> CoreResult<Stats> {
+    // categories created from here on may start as income (#931)
+    let last_category = Vault::last_category_id(conn)?;
     let mut st = Stats {
         total: rows.len() as u32,
         ..Default::default()
@@ -1636,6 +1638,7 @@ fn run(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
+    Vault::seed_income_roles(conn, Some(last_category))?;
     Ok(st)
 }
 
@@ -4439,5 +4442,28 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             assert_eq!(again, id);
         }
         assert_eq!(role_of(), None);
+    }
+
+    /// #931: an earning category the export creates starts as income (stamp 0), a spending
+    /// one and a category that existed before the import keep theirs.
+    #[test]
+    fn created_earning_categories_start_as_income() {
+        let (_dir, v) = vault();
+        let old = v
+            .create_category("Erstattungen".into(), None, "tag".into(), "".into())
+            .unwrap();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie\n\
+                   01.01.2030;Kunde;Rechnung 1;400,00;Nebenjob\n\
+                   02.01.2030;Laden;Material;-50,00;Nebenjob\n\
+                   03.01.2030;Bäcker;Brötchen;-5,00;Essen\n\
+                   04.01.2030;Versand;Rücksendung;20,00;Erstattungen\n";
+        v.import_moneymoney_data(csv.as_bytes().to_vec(), "n.csv".into(), None, true, true)
+            .unwrap();
+        let cats = v.list_categories(None, None).unwrap();
+        let find = |name: &str| cats.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(find("Nebenjob").role, Some(CategoryRole::Income));
+        assert_eq!(find("Essen").role, None);
+        assert_eq!(find("Erstattungen").id, old);
+        assert_eq!(find("Erstattungen").role, None);
     }
 }

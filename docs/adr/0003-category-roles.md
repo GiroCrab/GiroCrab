@@ -111,6 +111,14 @@ came out even, keeps its role. Both imports, of a database and of exported files
 for the categories they create. Otherwise their income would count as refunds, so the rules
 and the update come in the same release.
 
+Sub-categories inherit the role, so a category gets `Income` only if every sub-category that
+inherits from it and has bookings also took in more than it paid out, in each currency. A
+sub-category with a role of its own (also a chosen `Consumption`), and everything that inherits
+from it, does not count and keeps its role. Only the topmost category that qualifies gets the
+role; its sub-categories keep inheriting. The parts of a split booking count toward the
+category of their part. Example: `Nebeneinkünfte` with `Vermietung` (takes in more) and
+`Material` (pays out more) keeps its role; `Vermietung` gets `Income` on its own.
+
 ### Who set a role, and which one wins
 
 - `categories.role_ms` stamps the last change of the role, like the other `*_ms` columns.

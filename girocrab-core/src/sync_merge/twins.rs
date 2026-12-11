@@ -745,6 +745,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::user_groups::pass_bank_label_on(conn, twin, bank)?;
     // and its archive state with the #998 mark, by the merge's rule (#1691)
     crate::user_groups::pass_archive_on(conn, twin, bank)?;
+    // and the terms of a loan, the same way (#2247)
+    crate::loans::conditions::pass_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
     // unmoved loan links on the deleted twin's bookings may affect manual loan balances (#2345)
     crate::loans::refresh_all(conn)?;
