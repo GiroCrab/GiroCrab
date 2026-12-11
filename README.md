@@ -238,65 +238,17 @@ Kurz: `girocrab-core` (Rust, per UniFFI) enthält Tresor, Regeln, Händler-Erken
 ### Unterstützte Banken & Schnittstellen
 
 <!-- sync:connectors:start -->
-| Bank | Schnittstelle | Umsätze | Salden | Depot | Depot-Aktivitäten | Überweisung | Dauerauftrag | PDF/Postfach | Status |
-|---|---|---|---|---|---|---|---|---|---|
-| Advanzia Bank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht [#177](https://github.com/GiroCrab/GiroCrab/issues/177) [#960](https://github.com/GiroCrab/GiroCrab/issues/960) [#1975](https://github.com/GiroCrab/GiroCrab/issues/1975) |
-| AirPlus Corporate Card | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
-| Alte Leipziger (Bausparen) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | ✅ Verifiziert |
-| Amazon Bestellungen | Web-Portal | ✓ | – | – | – | – | – | – | 🧪 Test gesucht |
-| AXA Mitarbeiter Shareplan | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
-| Ayvens Bank | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
-| Berghaus & Cie (Weindepot) | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
-| BHW Bausparkasse | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
-| BW-Bank Kreditkarte (Kartenservice online) | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
-| Consorsbank (Online-Archiv, inoffiziell) | Web-Portal | – | – | – | – | – | – | ✓ | ✅ Verifiziert |
-| easybank (ehem. Barclays) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
-| Edenred | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
-| EquatePlus | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
-| FFB (FIL Fondsbank) | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | 🧪 Test gesucht |
-| Finpension | Web-Portal | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#300](https://github.com/GiroCrab/GiroCrab/issues/300) [#1068](https://github.com/GiroCrab/GiroCrab/issues/1068) |
-| FNZ Bank | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
-| Ford Money | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
-| Go & Grow | Web-Portal | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| Hanseatic Bank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
-| Monefit SmartSaver | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
-| Opel Direktbank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
-| quirion | Web-Portal | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verifiziert |
-| Raisin / WeltSparen | Web-Portal | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
-| Schwäbisch Hall (Bausparen) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
-| Sharinbox (Société Générale) | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Test gesucht |
-| Trade Republic | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Mit Einschränkungen |
-| Uberspace | Web-Portal | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| Union Investment | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Test gesucht |
-| Volkswagen Bank | Web-Portal | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen |
-| 1822direkt | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verifiziert |
-| Consorsbank | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
-| FinTS-Bank (BLZ + URL) | FinTS 3.0 | ✓ | ✓ | ✓ | – | ✓ | – | ✓ | ✅ Verifiziert |
-| flatex (flatexDEGIRO Bank) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
-| ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
-| Miles & More Kreditkarte (Deutsche Bank) | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| Volksbank Kassel Göttingen | FinTS 3.0 | ✓ | ✓ | ✓ | – | ✓ | – | ✓ | ✅ Verifiziert |
-| Bitcoin Core | REST-API | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
-| Bitcoin-Wallet (xpub/ypub/zpub) | REST-API | – | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
-| bunq | REST-API | ✓ | ✓ | – | – | ✓ | – | ✓ | ✅ Verifiziert |
-| comdirect | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
-| Interactive Brokers (IBKR) | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
-| Kontist | REST-API | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| PayPal | REST-API | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
-| Scalable Capital | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
-| Amazon Visa | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| American Express | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| Bank Norwegian | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| C24 | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| ING Business | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
-| N26 | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| PayPal (DE) | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| Revolut | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
-| Weitere Banken per PSD2 (Enable Banking) | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen |
+**Web-Portal:** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), Amazon Bestellungen, [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Union Investment](docs/unioninvestment-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
+
+**FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS-Bank (BLZ + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), Volksbank Kassel Göttingen
+
+**REST-API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, [Scalable Capital](docs/scalable-capital-connector.md)
+
+**Enable Banking (PSD2):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, N26, PayPal (DE), Revolut, Weitere Banken per PSD2 (Enable Banking)
 
 Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-URL anbinden (2.010 Institute im FinTS-Verzeichnis); europäische PSD2-Banken über Enable Banking mit einer eigenen, kostenlosen Anwendung.
 
-<sub>✅ mit echten Konten getestet · 🧪 implementiert, Rückmeldungen aus der Praxis willkommen (Issue verlinkt) · ⚠️ bekannte Einschränkungen · ✓ umgesetzt · – nicht umgesetzt. Bei FinTS hängen Depot und PDF-Kontoauszüge vom Angebot der jeweiligen Bank ab. Depot: Positionen; Depot-Aktivitäten: Käufe, Verkäufe und Ausschüttungen als eigene Einträge. Anlageklasse und Instrument ermittelt GiroCrab für jedes Depot selbst, einige Konnektoren übernehmen sie von der Bank.</sub>
+Alle Funktionen und der Teststatus je Bank: [docs/connectors.md](docs/connectors.md).
 <!-- sync:connectors:end -->
 
 quirion: Einrichtung, technische Details und geprüfter Umfang stehen in [docs/quirion-connector.md](docs/quirion-connector.md).
@@ -543,65 +495,17 @@ your bank directly. Optional iCloud sync exchanges an encrypted snapshot via you
 ### Supported Banks & Interfaces
 
 <!-- sync:connectors:start -->
-| Bank | Interface | Transactions | Balances | Securities | Securities activity | Transfers | Standing orders | PDF/post box | Status |
-|---|---|---|---|---|---|---|---|---|---|
-| Advanzia Bank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted [#177](https://github.com/GiroCrab/GiroCrab/issues/177) [#960](https://github.com/GiroCrab/GiroCrab/issues/960) [#1975](https://github.com/GiroCrab/GiroCrab/issues/1975) |
-| AirPlus Corporate Card | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
-| Alte Leipziger (Bausparen) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | ✅ Verified |
-| Amazon orders | Web-Portal | ✓ | – | – | – | – | – | – | 🧪 Testing wanted |
-| AXA Mitarbeiter Shareplan | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
-| Ayvens Bank | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
-| Berghaus & Cie (Weindepot) | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
-| BHW Bausparkasse | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
-| BW-Bank Kreditkarte (Kartenservice online) | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
-| Consorsbank (Online-Archiv, inoffiziell) | Web-Portal | – | – | – | – | – | – | ✓ | ✅ Verified |
-| easybank (ehem. Barclays) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
-| Edenred | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
-| EquatePlus | Web-Portal | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
-| FFB (FIL Fondsbank) | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | 🧪 Testing wanted |
-| Finpension | Web-Portal | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#300](https://github.com/GiroCrab/GiroCrab/issues/300) [#1068](https://github.com/GiroCrab/GiroCrab/issues/1068) |
-| FNZ Bank | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
-| Ford Money | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
-| Go & Grow | Web-Portal | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| Hanseatic Bank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
-| Monefit SmartSaver | Web-Portal | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
-| Opel Direktbank | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
-| quirion | Web-Portal | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verified |
-| Raisin / WeltSparen | Web-Portal | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
-| Schwäbisch Hall (Bausparen) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
-| Sharinbox (Société Générale) | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Testing wanted |
-| Trade Republic | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Limited |
-| Uberspace | Web-Portal | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| Union Investment | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Testing wanted |
-| Volkswagen Bank | Web-Portal | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited |
-| 1822direkt | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verified |
-| Consorsbank | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |
-| FinTS bank (bank code + URL) | FinTS 3.0 | ✓ | ✓ | ✓ | – | ✓ | – | ✓ | ✅ Verified |
-| flatex (flatexDEGIRO Bank) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |
-| ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
-| Miles & More Kreditkarte (Deutsche Bank) | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| Volksbank Kassel Göttingen | FinTS 3.0 | ✓ | ✓ | ✓ | – | ✓ | – | ✓ | ✅ Verified |
-| Bitcoin Core | REST-API | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
-| Bitcoin-Wallet (xpub/ypub/zpub) | REST-API | – | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
-| bunq | REST-API | ✓ | ✓ | – | – | ✓ | – | ✓ | ✅ Verified |
-| comdirect | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
-| Interactive Brokers (IBKR) | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
-| Kontist | REST-API | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| PayPal | REST-API | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
-| Scalable Capital | REST-API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
-| Amazon Visa | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| American Express | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| Bank Norwegian | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| C24 | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| ING Business | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
-| More banks via PSD2 (Enable Banking) | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited |
-| N26 | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| PayPal (DE) | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| Revolut | Enable Banking (PSD2) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
+**Web-Portal:** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), Amazon orders, [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Union Investment](docs/unioninvestment-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
+
+**FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS bank (bank code + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), Volksbank Kassel Göttingen
+
+**REST-API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, [Scalable Capital](docs/scalable-capital-connector.md)
+
+**Enable Banking (PSD2):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, More banks via PSD2 (Enable Banking), N26, PayPal (DE), Revolut
 
 Further German banks with FinTS 3.0 (PIN/TAN) can be connected via bank code and FinTS URL (2,010 institutions in the FinTS directory); European PSD2 banks via Enable Banking with your own free application.
 
-<sub>✅ tested with real accounts · 🧪 implemented, feedback from real accounts welcome (issue linked) · ⚠️ known limitations · ✓ implemented · – not implemented. For FinTS, securities and PDF statements depend on what the individual bank offers. Securities: positions; securities activity: buys, sells and distributions as entries of their own. GiroCrab works out asset class and instrument for every depot itself; some connectors take them over from the bank.</sub>
+All features and the test status of every bank: [docs/connectors.md](docs/connectors.md).
 <!-- sync:connectors:end -->
 
 Adding a bank usually takes under 100 lines – start from

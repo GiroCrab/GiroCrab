@@ -842,6 +842,148 @@ fn chiptan_functions_prefer_qr_then_manual() {
     assert_eq!(codes, ["910", "911", "912"]);
 }
 
+/// Records the security function of each message (HNSHK), other segments by name.
+fn sec_func_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HNSHK" => format!("HNSHK {}", s.get(2, 0)),
+        id => id.to_string(),
+    }
+}
+
+/// A synchronised chipTAN login at a Sparkasse (#1641) with its last TAN method.
+fn chiptan_login(sec_func: &str, chosen: bool) -> serde_json::Value {
+    let mut state = state_with_functions(
+        sec_func,
+        &[
+            ("913", "chipTAN-QR"),
+            ("912", "chipTAN-USB"),
+            ("911", "chipTAN optisch"),
+            ("910", "chipTAN manuell"),
+        ],
+    );
+    state["tan_function_chosen"] = chosen.into();
+    state
+}
+
+/// `begin` with the TAN method chosen in the login's settings (`""` = automatic); returns the
+/// connector and the security function of each message sent.
+async fn begin_with_choice(
+    state: serde_json::Value,
+    choice: &str,
+    replies: Vec<&'static str>,
+) -> (FinTsConnector, Vec<String>) {
+    let (url, seen) = mock_bank_with(replies, sec_func_label);
+    let mut ctx = test_ctx();
+    ctx.state = state.into();
+    for (key, value) in [
+        ("fints.url.50010517", url.as_str()),
+        ("fints.product_id", "TESTPRODUCT"),
+        ("fints.tan_function.1", choice),
+    ] {
+        ctx.settings
+            .insert(key.into(), SecretString::new(value.into()));
+    }
+    let mut c = FinTsConnector::new("50010517");
+    assert!(matches!(c.begin(&ctx).await.unwrap(), Phase::Ready));
+    let sent = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|ids| ids.iter().find_map(|i| i.strip_prefix("HNSHK ")))
+        .map(String::from)
+        .collect();
+    (c, sent)
+}
+
+/// The TAN generator reads no QR code (#2047): the method chosen for the login goes before the
+/// automatic order, and "Automatisch" (or a method the bank no longer offers) gives it back.
+#[tokio::test]
+async fn chosen_tan_method_goes_first_until_automatic_is_chosen_again() {
+    let (c, sent) = begin_with_choice(chiptan_login("913", false), "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert_eq!(
+        (c.st.sec_func.as_str(), c.st.tan_method_name.as_str()),
+        ("910", "chipTAN manuell")
+    );
+    let chosen = serde_json::to_value(&c.st).unwrap();
+
+    let (c, sent) = begin_with_choice(chosen.clone(), "", vec![ACCEPT]).await;
+    assert_eq!(sent, ["913"]);
+    assert!(!c.st.tan_function_chosen);
+    let (_, sent) = begin_with_choice(chosen, "920", vec![ACCEPT]).await;
+    assert_eq!(sent, ["913"], "920 is not offered: automatic");
+
+    // without a choice, a method the 9110 retry settled on stays (#1692)
+    let (_, sent) = begin_with_choice(chiptan_login("910", false), "", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+}
+
+/// The 9110 retry stays (#1641): the chosen method is its first try, and again at the next login.
+#[tokio::test]
+async fn refused_chosen_tan_method_falls_back_and_is_tried_first_next_time() {
+    let (c, sent) = begin_with_choice(
+        chiptan_login("913", false),
+        "910",
+        vec![REJECT_9110, ACCEPT],
+    )
+    .await;
+    assert_eq!(sent, ["910", "913"]);
+    assert_eq!(c.st.sec_func, "913");
+
+    let persisted = serde_json::to_value(&c.st).unwrap();
+    let (c, sent) = begin_with_choice(persisted, "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert_eq!(c.st.sec_func, "910");
+}
+
+/// A one-step fallback the bank forced on the previous method (9010) does not swallow a new
+/// choice: it is tried in two steps; the same method again keeps the fallback (#2047).
+#[tokio::test]
+async fn chosen_tan_method_leaves_a_one_step_fallback_of_the_previous_one() {
+    let mut one_step = chiptan_login("913", false);
+    one_step["single_step"] = true.into();
+    let (c, sent) = begin_with_choice(one_step.clone(), "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert!(!c.st.single_step);
+
+    one_step["sec_func"] = "910".into();
+    one_step["tan_function_chosen"] = true.into();
+    let (c, sent) = begin_with_choice(one_step, "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["999"]);
+    assert!(c.st.single_step);
+}
+
+/// The first sync of a login takes the chosen method from the bank's list (#2047).
+#[test]
+fn first_sync_takes_the_chosen_tan_method() {
+    let mut c = FinTsConnector::new("52090000");
+    c.tan_function_override = "910".into();
+    c.learn_bpd(&reply(
+        b"HIRMS:3:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:913:912:911:910'",
+    ));
+    assert_eq!(c.st.sec_func, "910");
+    assert!(c.st.tan_function_chosen);
+}
+
+/// The choice lists the bank's methods in its order, without the optical and USB ones GiroCrab
+/// cannot show (#2047); a method without a name is named by its code.
+#[test]
+fn offered_tan_methods_leave_out_what_cannot_be_shown() {
+    let mut state = chiptan_login("913", false);
+    state["tan_functions"][0][1] = "".into();
+    assert_eq!(
+        offered_tan_functions(&state.into()),
+        [
+            (
+                "913".to_string(),
+                crate::i18n::trf("TAN-Verfahren {0}", &[&"913"])
+            ),
+            ("910".to_string(), "chipTAN manuell".to_string()),
+        ]
+    );
+    assert!(offered_tan_functions(&serde_json::json!({}).into()).is_empty());
+}
+
 /// Sparkasse Münsterland Ost's TAN parameters (#1641): the chipTAN functions only in HITANS v6,
 /// v7 describes nothing but pushTAN 2.0 (923), which this user is not allowed.
 const SPARKASSE_HITANS: &str = "HITANS:20:6:4+1+1+1+J:N:0:910:2:HHD1.3.0:::chipTAN manuell:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1:911:2:HHD1.3.2OPT:HHDOPT1:1.3.2:chipTAN optisch:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1:912:2:HHD1.3.2USB:HHDUSB1:1.3.2:chipTAN-USB:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1:913:2:Q1S:Secoder_UC:1.2.0:chipTAN-QR:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1'HITANS:21:7:4+1+1+1+N:N:0:923:2:pushTAN-cas:Decoupled::pushTAN 2.0:::Aufforderung:2048:J:2:N:0:0:N:N:00:2:N:5:180:1:1:J:J'HIRMS:22:2:4+3920::Zugelassene Zwei-Schritt-Verfahren:913:912:911:910'";
@@ -1092,6 +1234,19 @@ fn process_variant_one_method_is_not_chosen_while_another_exists() {
         format!("{BIW_HITANS}HIRMS:3:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:906'").as_bytes(),
     ));
     assert_eq!(only.st.sec_func, "906");
+}
+
+/// Back to "Automatisch" after choosing the process-variant-1 method (#2047): the automatic pick
+/// passes it over as on the first sync, also from the saved state.
+#[test]
+fn automatic_after_a_chosen_process_variant_one_method_picks_another() {
+    let mut c = FinTsConnector::new("10130800");
+    c.tan_function_override = "906".into();
+    c.learn_bpd(&reply(format!("{BIW_HITANS}{BIW_3920}").as_bytes()));
+    assert_eq!(c.st.sec_func, "906");
+    let mut next = two_step_connector("", serde_json::to_value(&c.st).unwrap());
+    next.apply_tan_function_choice();
+    assert_eq!(next.st.sec_func, "907");
 }
 
 #[tokio::test]
