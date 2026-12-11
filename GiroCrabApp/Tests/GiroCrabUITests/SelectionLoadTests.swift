@@ -65,6 +65,27 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertTrue(model.selectionSettled)
     }
 
+    /// #2781: the chart's currency changes with its points, not with the click. While another
+    /// selection loads, the dollar series still on screen keeps its dollar label.
+    func testChartCurrencyChangesWithTheShownHistoryNotWithTheRequestedSelection() async throws {
+        model.selectionPlaceholderDelay = .seconds(60)
+        let usd = try XCTUnwrap(model.vault).createOfflineAccount(name: "Dollar (2781)", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(usd)
+        model.reloadAccounts()
+        model.sidebarSelection = .account(usd)
+        XCTAssertEqual(model.historyCurrency, "USD")
+        let dollars = model.history
+
+        model.interactiveSidebarSelection = .allAccounts
+        XCTAssertFalse(model.selectionSettled, "the load is running")
+        XCTAssertEqual(model.history, dollars)
+        XCTAssertEqual(model.historyCurrency, "USD", "the dollar series is still shown")
+        for _ in 0..<1500 where !model.selectionSettled { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(model.selectionSettled)
+        XCTAssertNotEqual(model.history, dollars)
+        XCTAssertEqual(model.historyCurrency, "EUR")
+    }
+
     func testCategoryFilterCanExcludeSubcategoriesAcrossSelections() async throws {
         let child = try XCTUnwrap(model.categories.first { $0.sfSymbol == "cart" && $0.parentId != nil })
         let parentID = try XCTUnwrap(child.parentId)
