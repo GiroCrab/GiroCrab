@@ -2658,6 +2658,11 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
         .unwrap();
     let card = account_by_name(&v, "Amazon Visa");
     assert_eq!(card.connection_id, Some(conn.id));
+    let original_booking: i64 = v.db().unwrap().query_row(
+        "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
+        [card.id],
+        |r| r.get(0),
+    ).unwrap();
     assert_eq!(bookings(&v, card.id).len(), 1);
 
     // archived, then deleted: as the last account, the connection goes too
@@ -2680,6 +2685,12 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
     let revived = account_by_name(&v, "Amazon Visa");
     assert_eq!(revived.id, card.id, "the same account, revived");
     assert_eq!(bookings(&v, revived.id).len(), 1, "bookings back with it");
+    let restored_booking: i64 = v.db().unwrap().query_row(
+        "SELECT id FROM transactions WHERE account_id = ?1 ORDER BY id LIMIT 1",
+        [revived.id],
+        |r| r.get(0),
+    ).unwrap();
+    assert_eq!(restored_booking, original_booking, "the original booking is restored");
 
     // the web login reports the card without an IBAN and without a number: the
     // fetch takes the revived account over instead of adding a second one.
@@ -2708,6 +2719,7 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
         .filter(|a| a.kind == AccountKind::CreditCard && a.connection_id == Some(conn.id))
         .collect();
     assert_eq!(cards.len(), 1, "one card, not a twin");
+    assert_eq!(cards[0].id, card.id, "the fetch kept the original account");
     // the fetched booking is the imported one (same day, amount, counterparty):
     // it must be adopted, not inserted a second time
     assert_eq!(
@@ -2948,6 +2960,7 @@ fn amazon_visa_adopted_then_deleted_then_reimported_is_not_duplicated() {
         .filter(|a| a.kind == AccountKind::CreditCard && a.connection_id == Some(conn.id))
         .collect();
     assert_eq!(cards.len(), 1, "one card, not a twin");
+    assert_eq!(cards[0].id, card.id, "the fetch kept the original account");
     assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
 }
 
@@ -9541,6 +9554,7 @@ fn revived_card_keeps_its_reference_even_without_connections() {
     v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
         .unwrap();
     let revived = account_by_name(&v, "Amazon Visa");
+    assert_eq!(revived.id, card.id, "the same account, revived");
     let own_ref: String = v
         .db()
         .unwrap()
