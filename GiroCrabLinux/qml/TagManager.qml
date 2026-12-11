@@ -208,8 +208,8 @@ QtObject {
     function afterTagEdit() {
         TagsModel.reload()
         AppModel.reloadBookings()
-        const s = AppModel.stickyBooking
-        if (s !== null) AppModel.stickyBooking = AppModel.freshBooking(s) || s
+        // renames write outside `run()`
+        AppModel.refreshHeldBookings()
     }
 
     /// releaseVaultState: another vault (demo / own, lock, reset) closes the sheet; its draft
