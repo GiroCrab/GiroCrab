@@ -234,6 +234,15 @@ Item {
                         onActivated: MerchantLogos.setProvider(currentValue)
                     }
                 }
+                // SettingsView.swift › „Logos in der Depotansicht“ (#2231): vault setting `logos.positions`,
+                // on by default, only with a provider
+                SettingsFormRow {
+                    label: qsTr("Logos in der Depotansicht")
+                    Switch { enabled: MerchantLogos.onlineLogos
+                             checked: MerchantLogos.positionLogosSetting
+                             onToggled: AppModel.saveSetting("logos.positions", checked ? "1" : "0")
+                             Accessible.name: qsTr("Logos in der Depotansicht") }
+                }
                 Button {
                     text: qsTr("Logo-Cache leeren")
                     onClicked: MerchantLogos.clearLogoCache()
