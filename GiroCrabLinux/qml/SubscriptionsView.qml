@@ -25,7 +25,9 @@ Rectangle {
         return Subscriptions.items.filter(i => Subscriptions.statusMatches(statusFilter, i) && Subscriptions.kindMatches(kindFilter, i)
             && !(prefs.hideEnded && i.isEnded && statusFilter !== "inactive")
             && (rhythmFilter === "" || i.group === rhythmFilter)
-            && (q === "" || i.name.toLowerCase().indexOf(q) >= 0 || i.details.note.toLowerCase().indexOf(q) >= 0))
+            && (q === "" || i.name.toLowerCase().indexOf(q) >= 0 || i.details.note.toLowerCase().indexOf(q) >= 0
+                // a renamed series is still found by the name the detection gave it (#2026)
+                || (i.series !== null && i.series.name.toLowerCase().indexOf(q) >= 0)))
     }
     /// The list flattened: kind header, group header, rows.
     readonly property var entries: {
@@ -107,6 +109,10 @@ Rectangle {
                     onClicked: filterMenu.popup()
                     ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Art, Turnus und Status filtern")
                 }
+                Button {
+                    text: qsTr("Abo hinzufügen …"); icon.name: SF.icon("plus")
+                    onClicked: Subscriptions.showAdd = true
+                }
             }
             // MARK: totals of the active subscriptions
             ColumnLayout {
@@ -137,8 +143,9 @@ Rectangle {
                        font.pixelSize: Theme.title3; font.weight: Font.DemiBold; color: Theme.text }
                 Text { Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: Math.min(420, view.width - 40)
                        horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; font.pixelSize: Theme.body; color: Theme.secondary
-                       text: parent.allEmpty ? qsTr("Markiere eine Serie unter „Wiederkehrende Buchungen“ über ihr Menü als Abo.")
+                       text: parent.allEmpty ? qsTr("Wähle erkannte wiederkehrende Buchungen aus oder lege ein Abo von Hand an. Verträge beim selben Anbieter erscheinen nur dann als eigene Einträge, wenn sich ihre Beträge deutlich unterscheiden.")
                                              : qsTr("Kein Abo passt zu Suche und Filtern.") }
+                Button { visible: parent.allEmpty; Layout.alignment: Qt.AlignHCenter; text: qsTr("Abo hinzufügen …"); onClicked: Subscriptions.showAdd = true }
             }
 
             // MARK: list
@@ -261,4 +268,5 @@ Rectangle {
     }
 
     Component { id: rowComponent; SubscriptionRow {} }
+    SubscriptionAddSheet {}
 }

@@ -15,7 +15,7 @@ use crate::i18n::{tr, trf};
 use crate::sync_log::{SyncLogOutcome, SyncLogSource};
 use crate::vault::Vault;
 
-const SPOT_URL: &str = "https://api.coinbase.com/v2/prices";
+pub(super) const SPOT_URL: &str = "https://api.coinbase.com/v2/prices";
 
 /// What [`Vault::refresh_crypto_prices`] did.
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
@@ -30,13 +30,13 @@ pub struct CryptoPriceRefresh {
 }
 
 /// One ticker's spot price, or that the source does not know the ticker.
-enum Spot {
+pub(super) enum Spot {
     Price(f64),
     Unknown,
 }
 
 /// `{"data":{"amount":"56537.74","base":"BTC","currency":"EUR"}}` → 56537.74.
-fn parse_spot(body: &str, symbol: &str) -> CoreResult<f64> {
+pub(super) fn parse_spot(body: &str, symbol: &str) -> CoreResult<f64> {
     // no ticker in the text: it reaches the toast and the Abrufprotokoll and says what is held
     let bad = || CoreError::Network {
         message: tr("Unerwartete Antwort der Kurs-API").into(),
@@ -54,10 +54,21 @@ fn parse_spot(body: &str, symbol: &str) -> CoreResult<f64> {
 }
 
 async fn fetch_spot(client: &reqwest::Client, symbol: &str) -> CoreResult<Spot> {
-    let resp = client
-        .get(format!("{SPOT_URL}/{symbol}-EUR/spot"))
-        .send()
-        .await?;
+    fetch_spot_at(client, symbol, None).await
+}
+
+/// The spot price of `symbol` on `date` (`YYYY-MM-DD`; today's when `None`). The request names
+/// only the ticker and the day.
+pub(super) async fn fetch_spot_at(
+    client: &reqwest::Client,
+    symbol: &str,
+    date: Option<&str>,
+) -> CoreResult<Spot> {
+    let url = match date {
+        Some(d) => format!("{SPOT_URL}/{symbol}-EUR/spot?date={d}"),
+        None => format!("{SPOT_URL}/{symbol}-EUR/spot"),
+    };
+    let resp = client.get(url).send().await?;
     match resp.status().as_u16() {
         200 => {
             let body = crate::connectors::read_text_limited(resp).await?;
@@ -103,7 +114,7 @@ pub(super) fn store_prices(conn: &Connection, quotes: &[Quote]) -> CoreResult<u3
     Ok(fresh.len() as u32)
 }
 
-fn client() -> CoreResult<reqwest::Client> {
+pub(super) fn client() -> CoreResult<reqwest::Client> {
     Ok(crate::connectors::client_builder(std::time::Duration::from_secs(15)).build()?)
 }
 
@@ -178,7 +189,7 @@ impl Vault {
 impl Vault {
     /// A price fetch in the Abrufprotokoll (no bank connection). Logging never
     /// fails the fetch: a log that cannot be written is left out.
-    fn log_price_fetch(&self, outcome: SyncLogOutcome, message: String, imported: u32) {
+    pub(super) fn log_price_fetch(&self, outcome: SyncLogOutcome, message: String, imported: u32) {
         let _ = self.log_sync(None, SyncLogSource::Manual, outcome, message, imported);
     }
 

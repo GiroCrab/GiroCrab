@@ -7,6 +7,9 @@ import QtQuick.Controls
 // a divider (Picker › Divider).
 ComboBox {
     id: control
+    /// Index from which the entries are personal (account names) and covered in privacy mode and reports;
+    /// -1: none. Entries before it (e.g. „Alle Konten“) stay readable.
+    property int sensitiveFrom: -1
     delegate: AppMenuItem {
         required property var model
         required property var modelData
@@ -23,5 +26,6 @@ ComboBox {
         font.weight: isHeader ? Font.DemiBold : Font.Normal
         highlighted: control.highlightedIndex === index && !isHeader
         hoverEnabled: control.hoverEnabled
+        Sensitive { when: control.sensitiveFrom >= 0 && index >= control.sensitiveFrom }
     }
 }
