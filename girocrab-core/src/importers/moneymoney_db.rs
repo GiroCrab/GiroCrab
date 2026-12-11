@@ -4844,7 +4844,14 @@ impl ImportCtx<'_> {
                 // fetch then takes it over (by IBAN or as the only card of its kind) and
                 // renames it again. One under the import's reference keeps it, also when
                 // another source went into it: its reference names that one's account.
-                ensure_external_ref_available(self.conn, ext, *account_id)?;
+                let replaces_reference: bool = self.conn.query_row(
+                    "SELECT external_ref NOT LIKE 'moneymoney-db:%' FROM accounts WHERE id = ?1",
+                    [account_id],
+                    |r| r.get(0),
+                )?;
+                if replaces_reference {
+                    ensure_external_ref_available(self.conn, ext, *account_id)?;
+                }
                 self.conn.execute(
                     "UPDATE accounts SET connection_id = ?1,
                             external_ref = CASE WHEN external_ref LIKE 'moneymoney-db:%'
