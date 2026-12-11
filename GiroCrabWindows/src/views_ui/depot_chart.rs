@@ -20,6 +20,32 @@ pub struct Point {
     pub date: String,
     pub value_cents: i64,
     pub covered: u32,
+    pub total: u32,
+    /// `DepotValuePoint::coverage_changed`: other depots stand behind the sum than the day before.
+    pub changed: bool,
+}
+
+fn same_coverage(a: &Point, b: &Point) -> bool {
+    let a_full = a.total > 0 && a.covered == a.total;
+    let b_full = b.total > 0 && b.covered == b.total;
+    if a_full && b_full {
+        return true;
+    }
+    a.covered == b.covered && a.total == b.total
+}
+
+/// The line breaks between two consecutive days: the coverage changes (also at the same count,
+/// when other depots stand behind the sum), or days are missing after a partial sum (a sum over
+/// depots leaves out the days on which no depot had a value, #2781).
+fn is_break(prev: &Point, next: &Point) -> bool {
+    if next.changed || !same_coverage(prev, next) {
+        return true;
+    }
+    let day = |iso: &str| {
+        crate::cockpit::parse_iso(iso).map(|(y, m, d)| crate::cockpit::days_from_civil(y, m, d))
+    };
+    prev.covered < prev.total
+        && matches!((day(&prev.date), day(&next.date)), (Some(a), Some(b)) if b - a > 1)
 }
 
 /// Series of the last loaded depot, keyed by its account id: written by the load worker,
@@ -55,12 +81,15 @@ pub fn in_range<'a>(points: &'a [Point], start: Option<&str>) -> &'a [Point] {
     }
 }
 
-/// Line of the series; `None` for an empty one. A change in the number of covered depots
-/// starts a new stroke (no false growth when a depot's first value comes in); a stroke of a
-/// single day is drawn as a short dash.
+/// Line of the series; `None` for one without a value. A change in the number of covered depots
+/// or days without a value start a new stroke (`is_break`: no false growth when a depot's first
+/// value comes in); a stroke of a single day is drawn as a short dash. A day on which the depot
+/// was not covered (an unpriced crypto holding) is unknown, not 0: it keeps its place on the
+/// time axis but is neither drawn nor part of the value range. A covered 0 is a value.
 pub fn chart(points: &[Point]) -> Option<Chart> {
-    let lo = points.iter().map(|p| p.value_cents).min()?;
-    let hi = points.iter().map(|p| p.value_cents).max()?;
+    let valued = || points.iter().filter(|p| p.covered > 0);
+    let lo = valued().map(|p| p.value_cents).min()?;
+    let hi = valued().map(|p| p.value_cents).max()?;
     let (bottom, top) = if lo == hi {
         let pad = (hi.abs() / 10).max(100);
         (lo - pad, hi + pad)
@@ -80,8 +109,12 @@ pub fn chart(points: &[Point]) -> Option<Chart> {
     let mut path = String::new();
     let mut start = 0;
     while start < n {
+        if points[start].covered == 0 {
+            start += 1;
+            continue;
+        }
         let mut end = start + 1;
-        while end < n && points[end].covered == points[start].covered {
+        while end < n && points[end].covered > 0 && !is_break(&points[end - 1], &points[end]) {
             end += 1;
         }
         if end - start == 1 {
@@ -104,19 +137,25 @@ pub fn chart(points: &[Point]) -> Option<Chart> {
     })
 }
 
-/// "Stand …" of the last day; the change only within the last stretch of equal coverage.
+/// "Stand …" of the last day with a value (a day without one is unknown, not 0); the change only
+/// within the last unbroken stretch of equal coverage.
 pub fn readout(
     points: &[Point],
     money: &dyn Fn(i64) -> String,
     date: &dyn Fn(&str) -> String,
 ) -> String {
-    let Some(last) = points.last() else {
+    let Some(end) = points.iter().rposition(|p| p.covered > 0) else {
         return "Keine Werte im Zeitraum".into();
     };
-    let from = points
-        .iter()
-        .rposition(|p| p.covered != last.covered)
-        .map_or(0, |i| i + 1);
+    let points = &points[..=end];
+    let last = &points[end];
+    let from = (1..points.len())
+        .rev()
+        .find(|&i| {
+            let p = &points[i - 1];
+            p.covered != last.covered || p.total != last.total || is_break(p, &points[i])
+        })
+        .unwrap_or(0);
     let first = &points[from];
     let mut s = format!("Stand {}: {}", date(&last.date), money(last.value_cents));
     if first.date != last.date {
@@ -217,10 +256,16 @@ mod tests {
     }
 
     fn pt(date: &str, value_cents: i64, covered: u32) -> Point {
+        pt_cov(date, value_cents, covered, 2)
+    }
+
+    fn pt_cov(date: &str, value_cents: i64, covered: u32, total: u32) -> Point {
         Point {
             date: date.into(),
             value_cents,
             covered,
+            total,
+            changed: false,
         }
     }
 
@@ -285,5 +330,104 @@ mod tests {
         assert_eq!(range_period(0), Period::Month);
         assert_eq!(range_period(1), Period::Year);
         assert_eq!(range_period(2), Period::All);
+    }
+
+    #[test]
+    fn full_coverage_stays_continuous_without_false_loss_delta_when_archived_depot_leaves() {
+        let points = [
+            pt_cov("2026-10-01", 500, 2, 2),
+            pt_cov("2026-10-02", 520, 2, 2),
+            pt_cov("2026-10-03", 100, 1, 1),
+            pt_cov("2026-10-04", 130, 1, 1),
+        ];
+        let c = chart(&points).unwrap();
+        assert_eq!(c.path.matches('M').count(), 1);
+        // Delta stays within the (1, 1) stretch rather than reporting a fake loss across 2/2 -> 1/1.
+        let s = readout(&points, &|c: i64| c.to_string(), &|d: &str| d.to_string());
+        assert_eq!(s, "Stand 2026-10-04: 130 · Veränderung seit 2026-10-03: 30");
+        // Single day after archive: no false loss delta against the pre-archive 2/2 stretch.
+        let s_one = readout(&points[..3], &|c: i64| c.to_string(), &|d: &str| {
+            d.to_string()
+        });
+        assert_eq!(s_one, "Stand 2026-10-03: 100");
+    }
+
+    #[test]
+    fn a_day_without_coverage_is_unknown_not_zero() {
+        let plain = |c: i64| c.to_string();
+        let same = |d: &str| d.to_string();
+        // an unpriced crypto holding: totals on two days (1/1), no value on the third (0/1)
+        let unknown = [
+            pt_cov("2026-03-01", 80_000, 1, 1),
+            pt_cov("2026-03-02", 82_000, 1, 1),
+            pt_cov("2026-03-03", 0, 0, 1),
+        ];
+        let c = chart(&unknown).unwrap();
+        assert_eq!((c.bottom_cents, c.top_cents), (80_000, 82_000));
+        assert_eq!(
+            c.path, "M 0.0 100.0 L 500.0 0.0",
+            "the unknown day is not drawn"
+        );
+        assert_eq!(
+            readout(&unknown, &plain, &same),
+            "Stand 2026-03-02: 82000 · Veränderung seit 2026-03-01: 2000"
+        );
+        assert_eq!(chart(&unknown[2..]), None);
+        assert_eq!(
+            readout(&unknown[2..], &plain, &same),
+            "Keine Werte im Zeitraum"
+        );
+        // a covered 0 (everything sold) is a value: drawn and read out
+        let sold = [
+            pt_cov("2026-03-01", 80_000, 1, 1),
+            pt_cov("2026-03-02", 0, 1, 1),
+        ];
+        let c = chart(&sold).unwrap();
+        assert_eq!((c.bottom_cents, c.top_cents), (0, 80_000));
+        assert_eq!(c.path, "M 0.0 0.0 L 1000.0 100.0");
+        assert!(readout(&sold, &plain, &same).starts_with("Stand 2026-03-02: 0 "));
+    }
+
+    #[test]
+    fn days_without_a_value_break_the_line_and_the_change() {
+        let plain = |c: i64| c.to_string();
+        let same = |d: &str| d.to_string();
+        // 1/2 on March 1, nothing on March 2 (0/2, left out by the core), 1/2 again on March 3
+        let gap = [
+            pt_cov("2026-03-01", 50_000, 1, 2),
+            pt_cov("2026-03-03", 60_000, 1, 2),
+        ];
+        assert_eq!(chart(&gap).unwrap().path.matches('M').count(), 2);
+        assert_eq!(readout(&gap, &plain, &same), "Stand 2026-03-03: 60000");
+        // day after day the same partial sum is one stroke, with its change
+        let daily = [
+            pt_cov("2026-03-01", 10_000, 1, 2),
+            pt_cov("2026-03-02", 10_500, 1, 2),
+        ];
+        assert_eq!(chart(&daily).unwrap().path.matches('M').count(), 1);
+        assert_eq!(
+            readout(&daily, &plain, &same),
+            "Stand 2026-03-02: 10500 · Veränderung seit 2026-03-01: 500"
+        );
+        // Monday depot A alone (1/2), Tuesday A without a value and depot B's first (1/2 again)
+        let mut handoff = [
+            pt_cov("2026-03-02", 50_000, 1, 2),
+            pt_cov("2026-03-03", 60_000, 1, 2),
+        ];
+        assert_eq!(chart(&handoff).unwrap().path.matches('M').count(), 1);
+        handoff[1].changed = true;
+        assert_eq!(chart(&handoff).unwrap().path.matches('M').count(), 2);
+        assert_eq!(readout(&handoff, &plain, &same), "Stand 2026-03-03: 60000");
+        // a sparse, fully covered series (1/1) stays one stroke
+        let sparse = [
+            pt_cov("2026-03-01", 100, 1, 1),
+            pt_cov("2026-03-05", 120, 1, 1),
+            pt_cov("2026-03-12", 130, 1, 1),
+        ];
+        assert_eq!(chart(&sparse).unwrap().path.matches('M').count(), 1);
+        assert_eq!(
+            readout(&sparse, &plain, &same),
+            "Stand 2026-03-12: 130 · Veränderung seit 2026-03-01: 30"
+        );
     }
 }

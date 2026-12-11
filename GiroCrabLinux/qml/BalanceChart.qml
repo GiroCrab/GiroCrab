@@ -12,11 +12,20 @@ import QtQuick.Controls
 Item {
     id: chart
     property var points: []
+    /// Currency of the points (AppModel.historyCurrency: one account its own, a sum EUR).
+    property string currency: "EUR"
     signal selectDay(string day)
+    /// Emitted on click with the represented period (`startDay === endDay` in line mode,
+    /// full bucket span in bar mode).
+    signal selectRange(string startDay, string endDay)
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, "" = none).
+    property string selectedDate: ""
     /// Hovered day (line) or bar (bars), -1 = none.
     property int hovered: -1
     /// Follows the booking list (#593); off for a Sachwert's own history.
     property bool follows: true
+    /// Publishes hover day to StreamFollow for the booking list (#593); off in WealthView.
+    property bool publishesHover: true
 
     /// What this chart draws: the header shows the pie and hides the chart itself (#634),
     /// so everything but bars is the line here (also for Sachwerte, which have no pie).
@@ -64,10 +73,10 @@ Item {
         const trim = (s) => s.indexOf(Fmt.locale.decimalPoint) >= 0 ? s.replace(new RegExp("\\" + Fmt.locale.decimalPoint + "?0+$"), "") : s
         if (Math.abs(e) < 1e6) {
             const r = sig(e)
-            return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + " €"
+            return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + " " + Fmt.currencySymbol(currency)
         }
         const r = sig(e / 1e6)
-        return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + (Fmt.english ? "M" : " Mio.") + " €"
+        return trim(Number(r.v).toLocaleString(Fmt.locale, "f", r.decimals)) + (Fmt.english ? "M" : " Mio.") + " " + Fmt.currencySymbol(currency)
     }
     FontMetrics { id: metrics; font.pixelSize: Theme.caption2; font.features: { "tnum": 1 } }
     /// Fixed minimum width (50 pt × text size), so changing values never shift the plot.
@@ -155,6 +164,20 @@ Item {
         for (let i = points.length - 1; i >= 0; i--) if (points[i].date <= day) return i
         return 0
     }
+    /// Index of the pinned `selectedDate` (day or bar), -1 when unset or outside the plotted span.
+    readonly property int selectedIndex: {
+        const day = selectedDate
+        if (!day || !count) return -1
+        if (isBars) {
+            if (day < bars[0].start || day > bars[bars.length - 1].last) return -1
+            for (let i = bars.length - 1; i >= 0; i--)
+                if (day >= bars[i].start && day <= bars[i].last) return i
+            return -1
+        }
+        if (day < points[0].date || day > points[points.length - 1].date) return -1
+        for (let i = points.length - 1; i >= 0; i--) if (points[i].date <= day) return i
+        return 0
+    }
     /// Marker, readout and highlighted bar: the hovered element, else the followed one.
     readonly property int active: hovered >= 0 ? hovered : followed
 
@@ -163,11 +186,12 @@ Item {
     onIsBarsChanged: hovered = -1
     onUnitChanged: hovered = -1
     // the booking list highlights the day under the pointer (#593)
-    onHoveredChanged: StreamFollow.chartHoverDay = hovered < 0 || hovered >= count ? ""
-                                                   : isBars ? bars[hovered].last : points[hovered].date
+    onHoveredChanged: if (publishesHover) StreamFollow.chartHoverDay = hovered < 0 || hovered >= count ? ""
+                                                                     : isBars ? bars[hovered].last : points[hovered].date
     onVisibleChanged: if (!visible) hovered = -1
-    Component.onDestruction: StreamFollow.chartHoverDay = ""
+    Component.onDestruction: if (publishesHover) StreamFollow.chartHoverDay = ""
     onActiveChanged: canvas.requestPaint()
+    onSelectedIndexChanged: canvas.requestPaint()
     onDrawnChanged: canvas.requestPaint()
     onBarsChanged: canvas.requestPaint()
     onStatsChanged: canvas.requestPaint()
@@ -229,6 +253,15 @@ Item {
                     ctx.arcTo(x, top, x + r, top, r)
                     ctx.fill()
                 })
+                if (chart.selectedIndex >= 0 && chart.selectedIndex < chart.bars.length) {
+                    const sx = chart.xAt(chart.selectedIndex)
+                    ctx.save()
+                    ctx.fillStyle = Theme.withAlpha(Theme.accent, 0.10)
+                    ctx.fillRect(sx, 0, chart.slot, base)
+                    ctx.strokeStyle = Theme.accent; ctx.lineWidth = 1.5
+                    ctx.strokeRect(sx + 0.75, 0.75, Math.max(2, chart.slot - 1.5), Math.max(2, base - 1.5))
+                    ctx.restore()
+                }
                 return
             }
             const line = chart.drawn
@@ -241,6 +274,18 @@ Item {
             ctx.beginPath()
             chart.traceMonotone(ctx, line)
             ctx.strokeStyle = Theme.withAlpha(Theme.accent, 0.8); ctx.lineWidth = 1.5; ctx.stroke()
+            // persistent indicator for the pinned Stichtag
+            if (chart.selectedIndex >= 0 && chart.selectedIndex < chart.points.length) {
+                const sx = chart.xAt(chart.selectedIndex)
+                const sy = chart.yAt(chart.points[chart.selectedIndex].balance_cents)
+                ctx.save()
+                ctx.strokeStyle = Theme.withAlpha(Theme.accent, 0.75); ctx.lineWidth = 1.5
+                ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, base); ctx.stroke()
+                ctx.fillStyle = Theme.accent
+                ctx.beginPath(); ctx.arc(sx, sy, 4.5, 0, 2 * Math.PI); ctx.fill()
+                ctx.strokeStyle = Theme.card; ctx.lineWidth = 1.5; ctx.stroke()
+                ctx.restore()
+            }
             // marker(in:proxy:geo:): the hovered day, else the day at the top of the list
             if (chart.active >= 0 && chart.active < chart.points.length) {
                 const x = chart.xAt(chart.active)
@@ -346,23 +391,29 @@ Item {
                    text: readout.visible ? chart.title(chart.active) : "" }
             Text { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                    color: readout.cents < 0 ? Theme.outflow : Theme.text
-                   text: readout.visible ? (chart.isBars ? "Ø " : "") + Fmt.money(readout.cents) : ""
+                   text: readout.visible ? (chart.isBars ? "Ø " : "") + Fmt.money(readout.cents, chart.currency) : ""
                    Sensitive { amounts: true } }
         }
+    }
+    function accessibleDescription(idx, isBarsMode, pts, barList, cur, redacted, label) {
+        const len = isBarsMode ? barList.length : pts.length
+        if (idx < 0 || idx >= len || redacted) return ""
+        return isBarsMode
+            ? qsTr("%1: Ø %2, Ende %3").arg(label).arg(Fmt.money(barList[idx].average, cur)).arg(Fmt.money(barList[idx].closing, cur))
+            : label + ": " + Fmt.money(pts[idx].balance_cents, cur)
     }
     Accessible.role: Accessible.Chart
     Accessible.name: qsTr("Saldoverlauf")
     // the readout's element: the hovered one, else the day the list follows
-    Accessible.description: active < 0 || active >= count || (AppModel.effectiveRedaction & AppModel.redactAmounts) !== 0 ? ""
-        : isBars ? qsTr("%1: Ø %2, Ende %3").arg(title(active)).arg(Fmt.money(bars[active].average)).arg(Fmt.money(bars[active].closing))
-                 : title(active) + ": " + Fmt.money(points[active].balance_cents)
+    Accessible.description: accessibleDescription(active, isBars, points, bars, currency,
+        (AppModel.effectiveRedaction & AppModel.redactAmounts) !== 0, title(active))
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         function index(x) {
             if (!chart.count) return -1
-            if (chart.isBars) return Math.max(0, Math.min(chart.count - 1, Math.floor(x / Math.max(1, chart.slot))))
+            if (chart.isBars) return chart.slot > 0 ? Math.max(0, Math.min(chart.count - 1, Math.floor(x / chart.slot))) : -1
             return Math.max(0, Math.min(chart.count - 1, Math.round(x / Math.max(1, chart.plotWidth) * (chart.count - 1))))
         }
         onPositionChanged: m => chart.hovered = index(m.x)
@@ -370,7 +421,12 @@ Item {
         onClicked: m => {
             if (m.button === Qt.RightButton) { styleMenu.popup(); return }
             const i = index(m.x)
-            if (i >= 0) chart.selectDay(chart.isBars ? chart.bars[i].last : chart.points[i].date)
+            if (i >= 0) {
+                const startDay = chart.isBars ? chart.bars[i].start : chart.points[i].date
+                const endDay = chart.isBars ? chart.bars[i].last : chart.points[i].date
+                chart.selectDay(endDay)
+                chart.selectRange(startDay, endDay)
+            }
         }
     }
     // styleMenu: right click switches between line and bars right at the chart

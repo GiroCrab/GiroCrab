@@ -56,7 +56,7 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   und das Lesen des Snapshots außerhalb des Main-Threads. Der Gesamtvergleich der Oberflächen
   (iOS 44 Views gegen Android 7 Screens) steht unten unter „Funktionelle Lücken gegen iOS".
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
-  R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label fällt nach Stufe 2.
+  R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
 
 ## Ist-Stand im Einzelnen
 
@@ -138,7 +138,8 @@ NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresors
 Empfängervorschläge (#2536) und die Rollenauswahl der Kategorien (#931) sind auf `main`; Buchungsfelder,
 Tag-/Kategorieverwaltung, Regeln (#2309) und Überweisungen (#2311) gehen über die Kern-API und werden
 nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Die Einstellungen (#2657)
-liegen als Review vor — nach dem Merge fallen das Alpha-Label und der Alpha-Hinweis im README.
+liegen als Review vor — ihr Merge schließt die Schreibpfade ab, aber Alpha-Label und Alpha-Hinweis
+im README bleiben bis zur Feature-Parität mit iOS.
 
 **Stufe 3 — Konten.** *Teilweise auf main.* 3.1 (Zugänge lesen, anlegen, löschen, #2659) und der
 einfache Abruf über `begin_sync` samt TAN-Pfaden (#2660) sind gemergt — ein aus dem Desktop
@@ -178,7 +179,8 @@ geschlossenen PR #1375):
    `docs/`, die Arbeitsblöcke als Issues (siehe `CONTRIBUTING.md` › „Größere Vorhaben &
    Vorab-Spezifikation").
 2. **Release-Zug.** Android bleibt in Stufe 1–2 ein eigenes Alpha-APK-Artefakt; macOS hängt am
-   Sparkle-Appcast, iOS an App Store/TestFlight. Das Alpha-Label fällt nach Abschluss von Stufe 2.
+   Sparkle-Appcast, iOS an App Store/TestFlight. Das Alpha-Label fällt erst mit der
+   Feature-Parität zu iOS (#1431), nicht schon mit Abschluss von Stufe 2.
 3. **Stufe 1 nur lesend.** Ja — erst Build-Pipeline, Keystore und Lesepfad stabil, dann Schreibpfade.
 
 ## Funktionelle Lücken gegen iOS
@@ -300,8 +302,9 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
   nichts, sonst gälte eine nie gewählte Rolle als gewählt). → Issue #1430
 - **Abschluss Stufe 1/2:**
   - [x] `SECURITY.md` nennt Android mit Schlüsselablage (Keystore) und Import.
-  - [ ] Alpha-Hinweis im README entfernen — nach dem Merge von #2656 und #2657. (#2656 ist drin,
-        #2657 steht noch in Review.)
+  - [ ] Alpha-Hinweis im README entfernen — **erst bei Feature-Parität mit iOS** (alle
+        Lückenblöcke 4.1–4.8 aus #1431 sind umgesetzt), nicht schon nach dem Merge von
+        #2656/#2657. Bis dahin bleibt der Hinweis als ehrliche Erwartung stehen.
   - [ ] Diese Seite nach dem Merge von #2656/#2657 auf den dann aktuellen Stand ziehen.
         (#2656 ist gemergt; die 7.12.-Nachträge oben sind der erste Teil davon.)
 
@@ -315,8 +318,8 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
 1. **#2657 abschließen.** Einstellungen über den Kern — der letzte Schreibpfad von Stufe 2.
    Beide Review-Befunde sind umgesetzt (Anzeige-Randfall über Änderungszähler, Produkt-ID-Reload
    nach gescheitertem Bank-Insert); offen sind die Bestätigung der Runde, ein instrumentierter
-   Neulauf (der letzte brach an einem Maven-Netzwerkfehler) und der Merge. Danach Alpha-Label
-   und README-Hinweis ziehen.
+   Neulauf (der letzte brach an einem Maven-Netzwerkfehler) und der Merge. Damit ist Stufe 2
+   abgeschlossen — Alpha-Label und README-Hinweis bleiben bis zur Feature-Parität mit iOS (#1431).
 2. **Quiet-Sync und Abruf je Konto (Stufe 3).** `begin_quiet_sync` und `begin_account_sync`
    anbinden — dieselbe Sync-Session-Maschine wie #2660, wiederverwendbare TAN-/Prompt-Pfade,
    danach neu lesen. Quiet-Sync braucht zusätzlich die Android-Bausteine für „im Hintergrund

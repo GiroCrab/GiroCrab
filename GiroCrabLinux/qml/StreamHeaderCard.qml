@@ -199,6 +199,7 @@ Card {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 72
                 points: card.chartPoints
+                currency: AppModel.historyCurrency
                 follows: !card.isTangible
                 onSelectDay: day => AppModel.jumpToDay(day)
             }

@@ -38,6 +38,20 @@ pub(crate) fn local_date(ts: Timestamp) -> Date {
     TimeZone::system().to_datetime(ts).date()
 }
 
+/// The date a Unix timestamp in seconds falls on in the system time zone, or `None` if out of range.
+pub(crate) fn local_date_from_unix(secs: i64) -> Option<Date> {
+    Timestamp::from_second(secs).ok().map(local_date)
+}
+
+/// Last calendar day an archived account still contributes to aggregate historical charts (#2781):
+/// the day before its archive date, clamped before `today` so an account archived today (or with
+/// a future timestamp) leaves today's aggregate chart point immediately, matching `Account.in_total`.
+pub(crate) fn archive_last_day(archived_unix: Option<i64>, today: Date) -> Option<Date> {
+    let ts = archived_unix?;
+    let arch = local_date_from_unix(ts).map_or(today, |d| d.min(today));
+    arch.yesterday().ok()
+}
+
 /// The date a Unix timestamp falls on in UTC.
 pub(crate) fn utc_date(ts: Timestamp) -> Date {
     TimeZone::UTC.to_datetime(ts).date()
@@ -285,5 +299,28 @@ mod tests {
         for word in ["marketing", "Maintal", "Augen", "Junior", "decimal", ""] {
             assert_eq!(month_from_name(word), None, "{word}");
         }
+    }
+
+    #[test]
+    fn unix_seconds_map_to_local_date() {
+        let now = ZonedDateTime::now();
+        assert_eq!(
+            local_date_from_unix(now.timestamp().as_second()),
+            Some(now.date())
+        );
+        assert_eq!(local_date_from_unix(i64::MAX), None);
+        // Archiving today or in the future ends aggregate inclusion on yesterday.
+        let t = now.date();
+        let y = t.yesterday().unwrap();
+        assert_eq!(archive_last_day(None, t), None);
+        assert_eq!(
+            archive_last_day(Some(now.timestamp().as_second()), t),
+            Some(y)
+        );
+        assert_eq!(
+            archive_last_day(Some(now.timestamp().as_second() + 10 * 86_400), t),
+            Some(y)
+        );
+        assert_eq!(archive_last_day(Some(i64::MAX), t), Some(y));
     }
 }
