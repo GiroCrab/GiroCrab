@@ -10,6 +10,8 @@ use crate::error::CoreResult;
 use crate::models::{AccountKind, ConnectorKind};
 use crate::vault::Vault;
 
+mod depots;
+
 /// Documents across three accounts, with origin and booking link varied independently.
 fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
     // account, title, document type, days ago, bank document, linked counterparty
@@ -2835,10 +2837,17 @@ impl Vault {
                     value_date: date,
                     value_cents: cents,
                 };
-            for (key, start, vol, weekends, seed) in [
-                ("demo-depot", 0.55_f64, 0.0065_f64, false, 0x51F1_5EED_u64),
-                ("demo-einzeltitel", 0.72, 0.011, false, 0xA11C_E5ED),
-                ("demo-krypto", 0.60, 0.03, true, 0xC0FF_EE5D),
+            for (key, start, vol, dip, weekends, seed) in [
+                (
+                    "demo-depot",
+                    0.70_f64,
+                    0.0065_f64,
+                    0.22,
+                    false,
+                    0x51F1_5EED_u64,
+                ),
+                ("demo-einzeltitel", 0.62, 0.011, 0.28, false, 0xA11C_E5ED),
+                ("demo-krypto", 0.25, 0.03, 0.45, true, 0xC0FF_EE5D),
             ] {
                 let id = acc_ids[key];
                 let end: i64 = tx.query_row(
@@ -2853,7 +2862,7 @@ impl Vault {
                     let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                     rows.collect::<Result<_, _>>()?
                 };
-                let levels = demo_depot_levels(seed, start, vol, weekends, today);
+                let levels = demo_depot_levels(seed, start, vol, dip, weekends, today);
                 let value_at =
                     |ago: i64| -> i64 { (end as f64 * levels[ago as usize]).round() as i64 };
                 let day = |ago: i64| crate::dates::iso(today - crate::dates::days(ago));
@@ -3117,12 +3126,20 @@ impl Vault {
     }
 }
 
-/// A deterministic, natural-looking path of a depot's value over the last 365 days: `levels[ago]` is
-/// the value `ago` days back relative to today (`levels[0]` is 1.0, so the history ends exactly at
-/// the depot's balance). Daily moves are random with a volatility that changes every few weeks,
-/// now and then a sharp drop that recovers a little, a drift towards today's value (`start` is the
-/// share of today's value a year back), and standing values on weekends unless `weekends`.
-fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Date) -> Vec<f64> {
+/// A deterministic, natural-looking path of a depot's value over the demo history
+/// (`depots::HISTORY_DAYS`): `levels[ago]` is the value `ago` days back relative to today
+/// (`levels[0]` is 1.0, so the history ends exactly at the depot's balance). Daily moves are random
+/// with a volatility that changes every few weeks, now and then a sharp drop that recovers a little,
+/// a weak stretch of some months (`dip`: how deep, in log terms) and its recovery, a drift so the
+/// path starts at exactly `start` of today's value, and standing values on weekends unless `weekends`.
+fn demo_depot_levels(
+    seed: u64,
+    start: f64,
+    vol: f64,
+    dip: f64,
+    weekends: bool,
+    today: Date,
+) -> Vec<f64> {
     use jiff::civil::Weekday;
     let mut state = seed;
     let mut next = move || -> f64 {
@@ -3134,19 +3151,37 @@ fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Dat
         z ^= z >> 31;
         (z >> 11) as f64 / (1u64 << 53) as f64
     };
-    const DAYS: usize = 365;
-    let trades = |ago: usize| {
-        weekends
-            || !matches!(
-                (today - crate::dates::days(ago as i64)).weekday(),
-                Weekday::Saturday | Weekday::Sunday
-            )
+    const DAYS: usize = depots::HISTORY_DAYS;
+    let open: Vec<bool> = (0..=DAYS)
+        .map(|ago| {
+            weekends
+                || !matches!(
+                    (today - crate::dates::days(ago as i64)).weekday(),
+                    Weekday::Saturday | Weekday::Sunday
+                )
+        })
+        .collect();
+    let trades = |ago: usize| open[ago];
+    // the weak stretch: falling from 840 to 720 days back, recovered 470 days back (0 to 1)
+    let weak = |ago: usize| {
+        let a = ago as f64;
+        let x = if !(470.0..840.0).contains(&a) {
+            0.0
+        } else if a >= 720.0 {
+            (840.0 - a) / 120.0
+        } else {
+            (a - 470.0) / 250.0
+        };
+        x * x * (3.0 - 2.0 * x)
     };
-    let active = (0..=DAYS).filter(|&a| trades(a)).count().max(1);
+    let active = (0..DAYS).filter(|&a| trades(a)).count().max(1);
     let drift = -start.ln() / active as f64;
-    // log value from a year back (index DAYS) to today (index 0), before scaling
+    // log value from the start (index DAYS) to today (index 0), before scaling
     let mut w = vec![0.0_f64; DAYS + 1];
-    let (mut regime, mut regime_left, mut rebound) = (1.0_f64, 0_u32, 0_u32);
+    let (mut regime, mut regime_left, mut rebound, mut weak_before) = (1.0_f64, 0_u32, 0_u32, 0.0);
+    // the random part is pulled back towards the trend a little each day, so over the years the
+    // path wanders around it instead of away from it
+    let (mut trend, mut noise) = (0.0_f64, 0.0_f64);
     for ago in (0..DAYS).rev() {
         let mut r = 0.0;
         if trades(ago) {
@@ -3156,16 +3191,31 @@ fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Dat
             }
             regime_left -= 1;
             let gauss = (next() + next() + next() + next() - 2.0) * 3.0_f64.sqrt();
-            r = drift + regime * vol * gauss;
+            let mut step = regime * vol * gauss - 0.02 * noise;
             if next() < 0.007 {
-                r -= (3.0 + 4.0 * next()) * vol;
+                step -= (3.0 + 4.0 * next()) * vol;
                 rebound = 6;
             } else if rebound > 0 {
-                r += 0.5 * vol;
+                step += 0.5 * vol;
                 rebound -= 1;
             }
+            // no day moves by more than about a seventh, also on the volatile crypto path
+            r = (drift + step).clamp(-0.15, 0.15) - dip * (weak(ago) - weak_before);
+            weak_before = weak(ago);
+            trend += drift;
+            noise = w[ago + 1] + r + dip * weak(ago) - trend;
         }
         w[ago] = w[ago + 1] + r;
+    }
+    // pin the start: spread the miss over the trading days, so the path begins at exactly `start`
+    // of today's value and weekends stay flat
+    let miss = start.ln() - (w[DAYS] - w[0]);
+    let mut seen = 0_usize;
+    for ago in (0..DAYS).rev() {
+        if trades(ago) {
+            seen += 1;
+        }
+        w[ago] -= miss * seen as f64 / active as f64;
     }
     let today_log = w[0];
     w.iter().map(|x| (x - today_log).exp()).collect()
@@ -3555,27 +3605,36 @@ mod tests {
     #[test]
     fn the_demo_value_paths_end_at_today_and_look_like_markets() {
         let today = jiff::civil::date(2026, 11, 17); // a Tuesday
-        let calm = demo_depot_levels(7, 0.55, 0.0065, false, today);
-        assert_eq!(calm.len(), 366);
+        let calm = demo_depot_levels(7, 0.55, 0.0065, 0.2, false, today);
+        let n = depots::HISTORY_DAYS;
+        assert_eq!(calm.len(), n + 1);
         assert_eq!(calm[0], 1.0, "ends exactly at today's value");
         assert_eq!(
             calm,
-            demo_depot_levels(7, 0.55, 0.0065, false, today),
+            demo_depot_levels(7, 0.55, 0.0065, 0.2, false, today),
             "deterministic"
         );
         // standing values on weekends (13 Nov 2026 is a Friday: 14th and 15th repeat it)
         assert_eq!(calm[3], calm[4]);
         assert_eq!(calm[2], calm[3]);
         // no market on weekends is a stretch of equal values; crypto trades every day
-        let crypto = demo_depot_levels(9, 0.6, 0.03, true, today);
+        let crypto = demo_depot_levels(9, 0.6, 0.03, 0.4, true, today);
         assert_ne!(crypto[3], crypto[4]);
         // it moves: many changes of direction, no jump of a fifth in one day, a plausible start
         for path in [&calm, &crypto] {
             let moves: Vec<f64> = path.windows(2).map(|w| w[0].ln() - w[1].ln()).collect();
             let turns = moves.windows(2).filter(|m| m[0] * m[1] < 0.0).count();
-            assert!(turns > 80, "{turns} turns");
+            assert!(turns > 400, "{turns} turns");
             assert!(moves.iter().all(|m| m.abs() < 0.2));
-            assert!(path[365] > 0.2 && path[365] < 1.5, "start {}", path[365]);
+        }
+        // it starts where asked, and has a weak stretch of some months that recovers
+        assert!((calm[n] - 0.55).abs() < 1e-9 && (crypto[n] - 0.6).abs() < 1e-9);
+        for path in [&calm, &crypto] {
+            let (before, low, after) = (path[860], path[720], path[450]);
+            assert!(
+                low < before * 0.9 && low < after * 0.9,
+                "{before} {low} {after}"
+            );
         }
     }
 
