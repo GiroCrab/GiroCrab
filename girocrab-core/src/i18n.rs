@@ -337,6 +337,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Unvollständige oder zu große Umsatzantwort." => {
             "Incomplete or oversized transaction response."
         }
+        "Die Import-Referenz ist bereits einem anderen Konto zugeordnet. Es wurde nichts importiert." => {
+            "The import reference is already assigned to another account. Nothing was imported."
+        }
         "Widersprüchliche Buchungsreferenz." => "Conflicting transaction reference.",
         "Zugangsbezeichnung" => "Connection label",
         "Der Dokumentenabruf ist für diesen Zugang ausgeschaltet." => {
