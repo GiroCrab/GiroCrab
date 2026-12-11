@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest an idea or improvement for GiroCrab
+title: "[Feature] <short summary>"
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ Do **not** attach real bank data, screenshots with real bookings or credentials.
+
+        Tip: search existing issues first — your idea may already be tracked.
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client(s) concerned
+      options:
+        - iOS
+        - macOS
+        - Windows
+        - Linux
+        - Android
+        - All platforms / core
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what is missing or awkward today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / workarounds you use today
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to (help) implement this (see CONTRIBUTING.md)
