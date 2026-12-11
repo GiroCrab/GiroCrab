@@ -16,8 +16,9 @@ Item {
         MerchantLogos.version
         return MerchantLogos.domainLogo(domain)
     }
-    /// The logo is there: a caller with its own fallback (AccountRow) shows the tile only then.
-    readonly property bool loaded: !!logo
+    /// The logo is there and Qt could decode it (a truncated image passes the core's header check):
+    /// a caller with its own fallback (AccountRow) shows the tile only then.
+    readonly property bool loaded: !!logo && image.status === Image.Ready
     /// `.task(id: domain + model.logoProvider)`
     readonly property string taskID: domain === "" ? "" : domain + "|" + MerchantLogos.provider + "|" + MerchantLogos.epoch
     onTaskIDChanged: if (taskID !== "") MerchantLogos.requestDomain(domain)
@@ -26,12 +27,13 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: tile.px * 0.28
-        color: tile.logo ? "white" : Theme.neutralTile
-        border.width: tile.logo ? 1 : 0
+        color: tile.loaded ? "white" : Theme.neutralTile
+        border.width: tile.loaded ? 1 : 0
         border.color: Theme.border
     }
     Image {
-        visible: !!tile.logo
+        id: image
+        visible: tile.loaded
         anchors.fill: parent
         anchors.margins: tile.px * 0.12
         source: tile.logo ? tile.logo.url : ""
@@ -41,7 +43,7 @@ Item {
         smooth: true; mipmap: true
     }
     SFIcon {
-        visible: !tile.logo
+        visible: !tile.loaded
         anchors.centerIn: parent
         symbol: tile.symbol
         size: tile.px * 0.5
