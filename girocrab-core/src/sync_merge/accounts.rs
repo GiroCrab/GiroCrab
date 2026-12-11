@@ -141,8 +141,12 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
             None => {
                 conn.execute(
                     "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol,
-                         state_json, last_sync_unix, created_ms, deleted_ms)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                         state_json, last_sync_unix, created_ms, deleted_ms, sync_key, login_ms, sync_origins)
+                     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9, COALESCE(sync_key, ?10), login_ms,
+                         CASE WHEN sync_origins = '[]' THEN
+                             json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?10))
+                             ELSE sync_origins END
+                     FROM other.bank_connections WHERE id = ?11",
                     params![
                         connector,
                         name,
@@ -153,7 +157,9 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                         if deleted.is_some() { SecretJson::from_text("{}".into()) } else { state },
                         last,
                         created,
-                        deleted
+                        deleted,
+                        key,
+                        oid
                     ],
                 )?;
                 let id = conn.last_insert_rowid();
