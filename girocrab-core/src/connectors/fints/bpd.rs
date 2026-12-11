@@ -5,7 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::syntax::Segment;
-use super::{BankReply, FinTsConnector, UpdAccount, debit, sepa, standing_order, transfer};
+use super::{
+    BankReply, FinTsConnector, FinTsState, UpdAccount, debit, sepa, standing_order, transfer,
+};
 
 /// Versions of each business transaction this client implements.
 const IMPLEMENTED: &[(&str, &[u32])] = &[
@@ -190,6 +192,31 @@ fn choose_tan_function(
     allowed.first().cloned().unwrap_or_else(|| "999".into())
 }
 
+/// chipTAN optical (flicker code) and USB/Bluetooth: GiroCrab cannot show their challenge
+/// (#1641), so the user cannot choose them (#2047).
+const UNSHOWABLE_TAN_FUNCTIONS: [&str; 2] = ["911", "912"];
+
+/// The TAN methods a FinTS login's state lists for the user's choice (#2047): those the bank
+/// allowed at the last sync (code, name), in the bank's order, without the ones GiroCrab cannot
+/// show. A method HITANS gives no name is named by its code. Empty before the first sync.
+pub(crate) fn offered_tan_functions(state: &crate::secret::SecretJson) -> Vec<(String, String)> {
+    let Ok(st) = state.decode::<FinTsState>() else {
+        return Vec::new();
+    };
+    st.tan_functions
+        .into_iter()
+        .filter(|(code, _)| !UNSHOWABLE_TAN_FUNCTIONS.contains(&code.as_str()))
+        .map(|(code, name)| {
+            let name = if name.trim().is_empty() {
+                crate::i18n::trf("TAN-Verfahren {0}", &[&code])
+            } else {
+                name
+            };
+            (code, name)
+        })
+        .collect()
+}
+
 /// Structural trace of the TAN parameters (HITANS/HIPINS, TAN media classes) for the
 /// `GIROCRAB_DEPOT_DEBUG=1` log. Bank-wide parameters and method names only; the TAN media
 /// entries (card numbers, device names) are reduced to class and status.
@@ -349,6 +376,33 @@ impl FinTsConnector {
             ordered.push((pick, name));
         }
         ordered
+    }
+
+    /// The TAN method the user chose for this login (#2047) goes first while the bank allows it;
+    /// a 9110 retry starts from it. Without a choice, or once the bank no longer offers it, a
+    /// method the choice had set gives way to the automatic pick.
+    pub(super) fn apply_tan_function_choice(&mut self) {
+        let names: HashMap<String, String> = self.st.tan_functions.iter().cloned().collect();
+        let pick = if names.contains_key(&self.tan_function_override) {
+            self.tan_function_override.clone()
+        } else if self.st.tan_function_chosen && !names.is_empty() {
+            let codes: Vec<String> = self
+                .st
+                .tan_functions
+                .iter()
+                .map(|(c, _)| c.clone())
+                .collect();
+            choose_tan_function(&codes, &names, &self.st.tan_methods)
+        } else {
+            return;
+        };
+        self.st.tan_function_chosen = pick == self.tan_function_override;
+        if pick != self.st.sec_func {
+            self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
+            self.st.sec_func = pick;
+            // a new function: the bank may take HKTAN in the init again (#1641)
+            self.st.init_without_hktan = false;
+        }
     }
 
     pub(super) fn learn_bpd(&mut self, reply: &BankReply) {
@@ -648,12 +702,17 @@ impl FinTsConnector {
             if !allowed.is_empty()
                 && (self.st.sec_func.is_empty() || !allowed.contains(&self.st.sec_func))
             {
-                // Prefer app based / decoupled methods.
-                let pick = choose_tan_function(
-                    if usable.is_empty() { &allowed } else { &usable },
-                    &names,
-                    &self.st.tan_methods,
-                );
+                // The user's choice (#2047), else app based / decoupled methods first.
+                let pick = if allowed.contains(&self.tan_function_override) {
+                    self.tan_function_override.clone()
+                } else {
+                    choose_tan_function(
+                        if usable.is_empty() { &allowed } else { &usable },
+                        &names,
+                        &self.st.tan_methods,
+                    )
+                };
+                self.st.tan_function_chosen = pick == self.tan_function_override;
                 self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
                 self.st.sec_func = pick;
                 // a new function: the bank may take HKTAN in the init again (#1641)

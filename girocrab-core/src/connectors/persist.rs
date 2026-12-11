@@ -3064,11 +3064,16 @@ impl Vault {
                     SecretString::new(first.to_string()),
                 );
             }
-            let tm_key = format!("fints.tan_medium.{connection_id}");
-            if let Some(v) = Vault::setting_inner(&db, &tm_key)?
-                && !v.trim().is_empty()
-            {
-                settings.insert(tm_key, SecretString::new(v));
+            // this login's TAN medium and chosen TAN method (#2047)
+            for key in [
+                format!("fints.tan_medium.{connection_id}"),
+                fints::tan_function_key(connection_id),
+            ] {
+                if let Some(v) = Vault::setting_inner(&db, &key)?
+                    && !v.trim().is_empty()
+                {
+                    settings.insert(key, SecretString::new(v));
+                }
             }
             // this login's own Enable Banking application, if it has one (#824)
             crate::vault::enable_banking_apps::overlay(&db, connection_id, &mut settings)?;
