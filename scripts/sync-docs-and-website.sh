@@ -44,17 +44,19 @@ fi
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: not a stable version: '$VERSION'" >&2; exit 1; }
 echo "==> Sync target version: $VERSION (mode: $MODE)"
 
-# --- README (+ docs/assets) ------------------------------------------------------------------
+# --- README (+ docs/connectors.md, docs/assets) ----------------------------------------------
 if [ "$DO_README" -eq 1 ]; then
-  echo "==> README.md"
+  echo "==> README.md, docs/connectors.md"
   git -C "$ROOT" fetch -q origin main
   git -C "$ROOT" worktree add -q --detach "$TMP/repo" "$BASE_REF"
   python3 -I "$PY" readme "$TMP/repo" --version "$VERSION"
-  if git -C "$TMP/repo" diff --quiet; then
+  # The generator creates docs/connectors.md when it is missing; stage it so the diff and commit see it.
+  git -C "$TMP/repo" add docs/connectors.md
+  if git -C "$TMP/repo" diff --quiet HEAD; then
     echo "    README.md already up to date"
   else
-    git -C "$TMP/repo" --no-pager diff --stat
-    git -C "$TMP/repo" --no-pager diff
+    git -C "$TMP/repo" --no-pager diff --stat HEAD
+    git -C "$TMP/repo" --no-pager diff HEAD
     if [ "$MODE" = push ]; then
       git -C "$TMP/repo" checkout -q -B chore/sync-docs
       git -C "$TMP/repo" commit -q -am "docs: README an Release $VERSION und Konnektor-Katalog angleichen
@@ -66,7 +68,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
       else
         (cd "$TMP/repo" && gh pr create --base main --head chore/sync-docs \
           --title "docs: README an Release $VERSION angleichen" \
-          --body "Automatisch erzeugt von \`scripts/sync-docs-and-website.sh\`: Versionsangaben und Konnektor-Liste (aus \`catalog.rs\`) im README.
+          --body "Automatisch erzeugt von \`scripts/sync-docs-and-website.sh\`: Versionsangaben, die Konnektor-Übersicht im README und \`docs/connectors.md\` (aus \`catalog.rs\`).
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)")
       fi

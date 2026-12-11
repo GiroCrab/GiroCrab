@@ -48,6 +48,19 @@ CREATE INDEX IF NOT EXISTS booking_documents_info ON booking_documents(
     length(pdf_bytes), source_url, created_at);
 "#;
 
+/// "Is a document stored under this `source_url`?" – `source_url != ''` repeats
+/// the condition of the partial index `booking_documents_source`; without it
+/// SQLite can't use that index for a bound value and scans the whole table,
+/// reading past every stored file (`source_url` comes after the blob), once per
+/// looked-up document.
+pub(crate) const DOCUMENT_EXISTS_SQL: &str =
+    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
+
+/// Is a document stored under `source_url`?
+pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
+    Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [source_url], |r| r.get(0))?)
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DocumentInfo {
@@ -1875,6 +1888,28 @@ mod tests {
         assert_eq!(safe_name("Beleg 1.pdf"), "Beleg_1.pdf");
     }
 
+    /// Every lookup by a bound `source_url` must use the partial index
+    /// `booking_documents_source`, not scan the table (and with it every stored PDF).
+    #[test]
+    fn lookups_by_source_url_use_the_source_index() {
+        let path_dir = crate::test_support::TempDir::new("gc-docs-source-plan");
+        let path = path_dir.join("v.db");
+        let v = Vault::open(path.to_string_lossy().into(), vec![5u8; 32]).unwrap();
+        let db = v.db().unwrap();
+        let one: &[&dyn rusqlite::ToSql] = &[&"fnz:1:abc"];
+        let two: &[&dyn rusqlite::ToSql] = &[&1i64, &"tr:1:abc"];
+        let three: &[&dyn rusqlite::ToSql] = &[&1i64, &"tr:1:abc", &1i64];
+        let lookups = [
+            (DOCUMENT_EXISTS_SQL, one),
+            (crate::connectors::LINK_RECEIPT_BOOKING_SQL, three),
+            (crate::connectors::ASSIGN_DOCUMENT_ACCOUNT_SQL, two),
+        ];
+        for (sql, params) in lookups {
+            let plan = query_plan(&db, sql, params);
+            assert!(plan.contains("booking_documents_source"), "{sql}: {plan}");
+            assert!(!plan.contains("SCAN booking_documents"), "{sql}: {plan}");
+        }
+    }
     /// The document list must come from the covering index: a table scan
     /// reads through every stored PDF to reach the columns behind the blob.
     #[test]
