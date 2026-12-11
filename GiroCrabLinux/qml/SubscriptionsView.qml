@@ -25,7 +25,9 @@ Rectangle {
         return Subscriptions.items.filter(i => Subscriptions.statusMatches(statusFilter, i) && Subscriptions.kindMatches(kindFilter, i)
             && !(prefs.hideEnded && i.isEnded && statusFilter !== "inactive")
             && (rhythmFilter === "" || i.group === rhythmFilter)
-            && (q === "" || i.name.toLowerCase().indexOf(q) >= 0 || i.details.note.toLowerCase().indexOf(q) >= 0))
+            && (q === "" || i.name.toLowerCase().indexOf(q) >= 0 || i.details.note.toLowerCase().indexOf(q) >= 0
+                // a renamed series is still found by the name the detection gave it (#2026)
+                || (i.series !== null && i.series.name.toLowerCase().indexOf(q) >= 0)))
     }
     /// The list flattened: kind header, group header, rows.
     readonly property var entries: {

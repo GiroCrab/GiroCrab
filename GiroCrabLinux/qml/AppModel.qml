@@ -208,9 +208,29 @@ QtObject {
         dropMultiSelection()
         // AppModel.swift › sidebarSelection: a category with its own default period switches
         // to it; that load covers the selection too (#425).
-        const saved = sidebarSelection.startsWith("category:") ? categoryPeriod(Number(sidebarSelection.slice(9))) : null
+        // the budget drilldown brings its own month instead (#2500)
+        const budget = periodOnCategorySelection
+        periodOnCategorySelection = ""
+        const saved = budget !== "" ? budget : sidebarSelection.startsWith("category:") ? categoryPeriod(Number(sidebarSelection.slice(9))) : null
         if (saved !== null && saved !== period) { selectionNeeds.recurring = true; period = saved; return }
         reloadSelection(false)
+    }
+    /// Period the next category selection shows instead of the category's own (`keepsPeriodOnCategorySelection`).
+    property string periodOnCategorySelection: ""
+    /// PlanningUI.swift › showBudgetBookings (#2500): the bookings a monthly budget counts, the category with its
+    /// subcategories in the month the budget is measured for (the core sums the subcategories too, so the list
+    /// has to show them, or list and budget figure cover different bookings). Not saved as the category's period.
+    function showBudgetBookings(categoryID) {
+        const now = new Date()
+        const month = "month:" + now.getFullYear() + ":" + (now.getMonth() + 1)
+        const sel = "category:" + categoryID
+        const wasExcluded = !ListFilters.includeSubcategories
+        ListFilters.suspendsReloads = true
+        ListFilters.includeSubcategories = true
+        ListFilters.suspendsReloads = false
+        if (sidebarSelection !== sel) { periodOnCategorySelection = month; sidebarSelection = sel }
+        else if (period !== month) period = month
+        else if (wasExcluded) reloadAfterFilterChange()
     }
     property string scope: "All"               // BookingScope
     // AppModel+Loading.swift › reloadListInBackground: the scope narrows the same view, a Strg+A

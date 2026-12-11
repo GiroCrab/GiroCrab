@@ -273,7 +273,7 @@ extension DepotDetailView {
             // paged or resized while this load ran: its plans are of the page it started with
             if page != planPage || months != planPageSize { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if model.options.demoSheetName == "datenlage", !demoSheetShown {
+            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }

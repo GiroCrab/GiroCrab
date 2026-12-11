@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS depot_values (
 ";
 
 pub(crate) const QUALITY_OBSERVED: &str = "observed";
+pub(crate) const QUALITY_ESTIMATED: &str = "estimated";
 
 /// A securities depot whose values are derived: the one place that decides which accounts have
 /// a value history (a Sachwerte account has its own value series).
@@ -139,7 +140,11 @@ pub(crate) fn rebuild(
             account_id,
             observations::day_text(d.day),
             d.source,
-            QUALITY_OBSERVED,
+            if d.source == observations::SOURCE_PRICES {
+                QUALITY_ESTIMATED
+            } else {
+                QUALITY_OBSERVED
+            },
             d.value_cents,
             d.observed_ms
         ])?;
