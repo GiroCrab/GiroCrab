@@ -224,6 +224,7 @@ impl FinTsConnector {
         // not pull a current account's request beyond the 90 days banks serve without a TAN.
         let since = stored_since(ctx.since_for(label), &today(), self.st.caz_storage_days);
         let (from, to) = request_period(&since);
+        super::pending_diagnostic::request(label, self.version("HKCAZ"), &format, &from, &to);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
         let mut closing = None;
@@ -240,11 +241,18 @@ impl FinTsConnector {
             let seg = self.hkcaz(acc, &format, &from, &to, touchdown.as_deref());
             let r = self.request(ctx, "HKCAZ", seg).await?;
             for s in r.all("HICAZ") {
+                super::pending_diagnostic::reply_segment(label, &s.elements);
                 // element 3: booked camt documents (one or more binaries)
                 for v in s.element(3) {
                     if let syntax::Value::Binary(xml) = v {
                         // raw @len@ slice, decoded as the XML's own encoding (UTF-8) – never via the Latin-1 envelope
                         let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
+                            label,
+                            "Buchungsteil (Element 3)",
+                            t.len(),
+                            rep.pending.len(),
+                        );
                         txs.extend(t);
                         add_pending(rep.pending);
                         if let Some(cents) = rep.closing_balance_cents {
@@ -258,10 +266,14 @@ impl FinTsConnector {
                 // element 4: not yet booked entries (one camt document)
                 for v in s.element(4) {
                     if let syntax::Value::Binary(xml) = v {
-                        add_pending(camt::parse_notbooked(
-                            &crate::text::decode_xml_bytes(xml),
+                        let p = camt::parse_notbooked(&crate::text::decode_xml_bytes(xml), label);
+                        super::pending_diagnostic::document(
                             label,
-                        ));
+                            "Vormerkungsteil (Element 4)",
+                            0,
+                            p.len(),
+                        );
+                        add_pending(p);
                     }
                 }
             }
@@ -516,7 +528,9 @@ impl FinTsConnector {
         let mut touchdown: Option<String> = None;
         // a failing page drops the PDFs read so far: their receipt codes go with them
         let receipts_before = self.st.pending_receipts.len();
-        for _page in 0..12 {
+        let kti = (pdf_only && v >= 2) || (!pdf_only && v >= 5);
+        for page in 0..12 {
+            super::statements_diagnostic::request(label, tx, v, kti, page);
             // HKEKA: account, format 3 (PDF), number, year, max entries.
             // HKEKP: account, number, year, max entries (always PDF).
             let mut b = SegmentBuilder::new(tx, 3, v).raw(&acct);
@@ -530,10 +544,12 @@ impl FinTsConnector {
             let r = match self.request(ctx, tx, b.build()).await {
                 Ok(r) => r,
                 Err(e) => {
+                    super::statements_diagnostic::failed(label, tx, &e);
                     self.st.pending_receipts.truncate(receipts_before);
                     return Err(e);
                 }
             };
+            let pdfs_before = docs.len();
             for s in r.all(&reply_id) {
                 crate::depot_debug::log(&format!(
                     "statements: {reply_id} v{} layout: {}",
@@ -588,6 +604,7 @@ impl FinTsConnector {
                     }
                 }
             }
+            super::statements_diagnostic::reply(label, tx, &r, &reply_id, docs.len() - pdfs_before);
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {
                 break;
@@ -597,6 +614,7 @@ impl FinTsConnector {
             "statements: {tx} v{v} delivered {} PDF(s)",
             docs.len()
         ));
+        self.diagnose_statement_overview(ctx, acc, label).await;
         Ok(docs)
     }
 
