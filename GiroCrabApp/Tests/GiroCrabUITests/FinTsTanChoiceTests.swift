@@ -31,6 +31,26 @@ final class FinTsTanChoiceTests: XCTestCase {
         XCTAssertEqual(model.revealSetting(AppModel.finTsTanChoiceKey(login)), "")
     }
 
+    /// The sheet's draft: a change is seen, a failed write keeps it for the next try, nothing
+    /// unchanged is written.
+    func testDraftStaysChangedUntilItIsStored() {
+        var draft = TanChoiceDraft("913")
+        XCTAssertFalse(draft.changed)
+        XCTAssertTrue(draft.save { _ in XCTFail("nothing changed"); return false })
+
+        draft.value = "910"
+        XCTAssertTrue(draft.changed)
+        XCTAssertFalse(draft.save { _ in false })
+        XCTAssertEqual(draft.value, "910")
+        XCTAssertTrue(draft.changed, "a failed write is not stored")
+
+        var written: [String] = []
+        XCTAssertTrue(draft.save { written.append($0); return true })
+        XCTAssertEqual(written, ["910"])
+        XCTAssertFalse(draft.changed)
+        XCTAssertEqual(draft.stored, "910")
+    }
+
     func testAWriteThatFailsReportsIt() {
         model.releaseVaultState()   // what `lock()` does; the demo itself never locks
         XCTAssertFalse(model.setFinTsTanChoice(login, "910"))
