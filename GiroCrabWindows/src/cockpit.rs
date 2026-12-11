@@ -45,7 +45,7 @@ pub fn parse_iso(iso: &str) -> Option<(i32, u32, u32)> {
 }
 
 /// Days since 1970-01-01 (proleptic Gregorian, Howard Hinnant's algorithm).
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+pub(crate) fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let y = i64::from(if m <= 2 { y - 1 } else { y });
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

@@ -511,7 +511,7 @@ struct StreamHeaderCard: View {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.history, usesLargerAxisLabels: usesLargerBalanceAxes,
+            BalanceChart(points: model.history, currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
                          preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }
@@ -1302,10 +1302,22 @@ struct BalanceChart: View {
     @Environment(\.onHeaderBand) private var onBand
     private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
+    /// Currency of the points (the header chart: `AppModel.historyCurrency`).
+    var currency = "EUR"
     var usesLargerAxisLabels = false
     var preferredChartHeight: CGFloat? = nil
-    /// Click on a day (jump to its bookings).
+    /// Click on a day (jump to its bookings or pin a reference date).
     var onSelect: ((Date) -> Void)? = nil
+    /// Click callback receiving the represented date range `(start, last)` (same day in line mode,
+    /// full bucket span in bar mode). Takes precedence over `onSelect` when set.
+    var onSelectRange: ((Date, Date) -> Void)? = nil
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`, e.g. Wealth Stichtag).
+    var selectedDate: String? = nil
+    /// Custom VoiceOver hint/action labels when selecting a date does something other than jumping to bookings.
+    var selectAccessibilityHint: String? = nil
+    var selectAccessibilityAction: LocalizedStringKey = "Buchungen dieses Tages zeigen"
+    /// Optional callback invoked when Esc is pressed on the focused chart while no hover readout is active.
+    var onEscape: (() -> Void)? = nil
     /// Day or bar under the mouse pointer. Only the overlay and the accessibility value read it,
     /// each in a view of its own: a hover step redraws the marker without re-running `body`,
     /// where Charts re-evaluates every mark (up to ~1800 on long histories, every frame).
@@ -1541,16 +1553,16 @@ struct BalanceChart: View {
             return String(localized: "Keine Daten")
         }
         let d = Date.FormatStyle.dateTime.day().month(.wide)
-        let cur = model.balanceCurrency
+        let cur = currency
         return String(localized: "Von \(Money.format(first.cents, currency: cur)) am \(first.date.formatted(d)) auf \(Money.format(last.cents, currency: cur)) am \(last.date.formatted(d)). Tiefststand \(Money.format(low.cents, currency: cur)) am \(low.date.formatted(d)), Höchststand \(Money.format(high.cents, currency: cur)) am \(high.date.formatted(d)).")
     }
 
     private var currentValue: String {
         if drawStyle == .bars, let b = hover.bar {
-            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: model.balanceCurrency)), Ende \(Money.format(b.closingCents, currency: model.balanceCurrency))")
+            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
         }
         guard let h = hover.point else { return summary }
-        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: model.balanceCurrency))"
+        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: currency))"
     }
 
     private func barTitle(_ b: BalanceBucket) -> String {
@@ -1582,16 +1594,22 @@ struct BalanceChart: View {
 
     private func clearHover() { hover.point = nil; hover.bar = nil }
 
-    /// Jumps to the bookings of the hovered day / bar; false if nothing is hovered.
+    private var hasSelectionHandler: Bool { onSelect != nil || onSelectRange != nil }
+
+    private func emitSelection(start: Date, last: Date) {
+        if let onSelectRange { onSelectRange(start, last) } else { onSelect?(last) }
+    }
+
+    /// Jumps to the bookings (or selects the Stichtag) of the hovered day / bar; false if nothing is hovered.
     @discardableResult private func selectHovered() -> Bool {
-        guard let onSelect else { return false }
+        guard hasSelectionHandler else { return false }
         switch drawStyle {
         case .bars:
             guard let b = hover.bar else { return false }
-            onSelect(b.last)
+            emitSelection(start: b.start, last: b.last)
         default:
             guard let h = hover.point else { return false }
-            onSelect(h.date)
+            emitSelection(start: h.date, last: h.date)
         }
         return true
     }
@@ -1601,7 +1619,7 @@ struct BalanceChart: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Saldoverlauf")
             .modifier(HoverObservers(hover: hover, value: { currentValue }))
-            .accessibilityHint(onSelect == nil ? "" : String(localized: "Pfeiltasten wählen einen Tag, Eingabe zeigt seine Buchungen."))
+            .accessibilityHint(!hasSelectionHandler ? "" : (selectAccessibilityHint ?? String(localized: "Pfeiltasten wählen einen Tag, Eingabe zeigt seine Buchungen.")))
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: step(1)
@@ -1609,8 +1627,8 @@ struct BalanceChart: View {
                 @unknown default: break
                 }
             }
-            .accessibilityAction(named: "Buchungen dieses Tages zeigen") { selectHovered() }
-            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: model.balanceCurrency))
+            .accessibilityAction(named: selectAccessibilityAction) { selectHovered() }
+            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency))
     }
 
     @ViewBuilder private var interactiveChart: some View {
@@ -1630,7 +1648,12 @@ struct BalanceChart: View {
         .onChange(of: axisLabelScale) { _, _ in syncXStride() }
         .onChange(of: style) { _, _ in clearHover() }
         .onChange(of: barUnit) { _, _ in hover.bar = nil }
-        .onDisappear { model.chartHoverDay = nil }
+        .onDisappear {
+            model.chartHoverDay = nil
+            #if os(macOS)
+            model.chartHasKeyboardFocus = false
+            #endif
+        }
         .contextMenu { styleMenu }
         #if os(macOS)
         .focusable(interactions: .edit)
@@ -1639,9 +1662,13 @@ struct BalanceChart: View {
         .onKeyPress(.rightArrow) { step(1); return .handled }
         .onKeyPress(.return) { selectHovered() ? .handled : .ignored }
         .onKeyPress(.escape) {
-            guard hover.point != nil || hover.bar != nil else { return .ignored }
-            clearHover()
-            return .handled
+            let hadHover = hover.point != nil || hover.bar != nil
+            if hadHover { clearHover() }
+            if let onEscape {
+                onEscape()
+                return .handled
+            }
+            return hadHover ? .handled : .ignored
         }
         .onChange(of: chartFocused) { _, focused in
             if !focused { clearHover() }
@@ -1662,6 +1689,33 @@ struct BalanceChart: View {
     }
 
     // MARK: line
+
+    /// Pinned reference point when `selectedDate` lies inside the plotted span.
+    private func selectedPoint(in all: [Point]) -> Point? {
+        guard let selectedDate, let date = DateText.date(selectedDate),
+              let first = all.first, let last = all.last,
+              date >= first.date, date <= last.date else { return nil }
+        return all.last { $0.date <= date } ?? all.first
+    }
+
+    /// Persistent indicator for the pinned `selectedDate` in the line chart overlay.
+    @ViewBuilder private func selectedLineMarker(in all: [Point], proxy: ChartProxy, geo: GeometryProxy) -> some View {
+        if let m = selectedPoint(in: all), let plot = proxy.plotFrame,
+           let x = proxy.position(forX: Self.dayMiddle(m.date)), let y = proxy.position(forY: m.euros) {
+            let frame = geo[plot]
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(ink.opacity(0.75))
+                    .frame(width: 1.5, height: frame.height)
+                    .offset(x: frame.minX + x - 0.75, y: frame.minY)
+                Circle().fill(ink)
+                    .overlay(Circle().stroke(Theme.card, lineWidth: 1.5))
+                    .frame(width: 9, height: 9)
+                    .offset(x: frame.minX + x - 4.5, y: frame.minY + y - 4.5)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .allowsHitTesting(false)
+        }
+    }
 
     /// Marker for the hovered day, else the day at the top of the scrolled list. Drawn in the
     /// overlay, outside the chart's marks, so moving it does not rebuild the line.
@@ -1729,6 +1783,7 @@ struct BalanceChart: View {
         .chartXAxis { xAxis(span: xSpan) }
         .chartOverlay { proxy in
             GeometryReader { geo in
+                selectedLineMarker(in: pts, proxy: proxy, geo: geo)
                 ObservationScope { marker(in: pts, proxy: proxy, geo: geo) }
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onContinuousHover { phase in
@@ -1742,10 +1797,10 @@ struct BalanceChart: View {
                         }
                     }
                     .onTapGesture { location in
-                        guard let onSelect, let plot = proxy.plotFrame,
+                        guard hasSelectionHandler, let plot = proxy.plotFrame,
                               let nearest = Self.day(atX: location.x - geo[plot].origin.x, proxy: proxy, in: pts)
                         else { return }
-                        onSelect(nearest.date)
+                        emitSelection(start: nearest.date, last: nearest.date)
                     }
             }
         }
@@ -1792,6 +1847,7 @@ struct BalanceChart: View {
         .chartXAxis { xAxis(span: xSpan, centered: barUnit != .day) }
         .chartOverlay { proxy in
             GeometryReader { geo in
+                selectedBarMarker(in: bars, unit: barUnit, proxy: proxy, geo: geo)
                 ObservationScope { barHighlight(in: bars, unit: barUnit, proxy: proxy, geo: geo) }
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onContinuousHover { phase in
@@ -1806,13 +1862,39 @@ struct BalanceChart: View {
                         }
                     }
                     .onTapGesture { location in
-                        guard let onSelect, let plot = proxy.plotFrame,
+                        guard hasSelectionHandler, let plot = proxy.plotFrame,
                               let date: Date = proxy.value(atX: location.x - geo[plot].origin.x),
                               let hit = Self.bar(at: date, in: bars, unit: barUnit)
                         else { return }
-                        onSelect(hit.last)
+                        emitSelection(start: hit.start, last: hit.last)
                     }
             }
+        }
+    }
+
+    private func selectedBar(in bars: [BalanceBucket], unit: BalanceBarUnit) -> BalanceBucket? {
+        guard let selectedDate, let date = DateText.date(selectedDate),
+              let first = bars.first, let last = bars.last,
+              date >= first.start, date <= last.last else { return nil }
+        return Self.bar(at: date, in: bars, unit: unit)
+    }
+
+    /// Persistent outline marking the bar that contains `selectedDate`.
+    @ViewBuilder private func selectedBarMarker(in bars: [BalanceBucket], unit: BalanceBarUnit,
+                                                proxy: ChartProxy, geo: GeometryProxy) -> some View {
+        if let b = selectedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
+           let x0 = proxy.position(forX: b.start),
+           let x1 = unit.end(after: b.start).flatMap({ proxy.position(forX: $0) }) {
+            let frame = geo[plot]
+            let left = min(max(0, x0), frame.width)
+            let right = min(max(left, x1), frame.width)
+            RoundedRectangle(cornerRadius: 2.5)
+                .strokeBorder(ink, lineWidth: 1.5)
+                .background(RoundedRectangle(cornerRadius: 2.5).fill(ink.opacity(0.10)))
+                .frame(width: max(4, right - left), height: frame.height)
+                .offset(x: frame.minX + left, y: frame.minY)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(false)
         }
     }
 
@@ -1907,7 +1989,7 @@ struct BalanceChart: View {
             AxisValueLabel {
                 if let d = v.as(Double.self) {
                     // fixed minimum width: changing values never shift the plot sideways
-                    Text(verbatim: Self.compactEuros(d, currency: model.balanceCurrency))
+                    Text(verbatim: Self.compactEuros(d, currency: currency))
                         .sensitive(.amounts)
                         .appFont(.caption2, monospacedDigit: true)
                         .foregroundStyle(BandText.tertiary)
@@ -2014,7 +2096,7 @@ struct BalanceChart: View {
                 .appFont(.caption2)
                 .foregroundStyle(BandText.secondary)
                 .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
-            Text(verbatim: prefix + Money.format(cents, currency: model.balanceCurrency))
+            Text(verbatim: prefix + Money.format(cents, currency: currency))
                 .sensitive(.amounts)
                 .appFont(.caption, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(cents < 0 ? Theme.outflow : Theme.text)
