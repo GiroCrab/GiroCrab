@@ -312,4 +312,40 @@ struct WealthSnapshotViewData {
               let prev = gregorian.date(byAdding: .year, value: -1, to: d) else { return isoDate }
         return DateText.iso(prev)
     }
+
+    /// Production loader used by `WealthView.loadSnapshot()`: fetches the historical snapshot off
+    /// the main actor and projects it against the current live accounts.
+    @MainActor
+    static func load(date: String, from model: AppModel) async throws -> Self? {
+        let loaded = try await model.vaultOffMain { vault in
+            try vault.wealthSnapshotOn(date: date, accountIds: [])
+        }
+        return loaded.map { Self(snapshot: $0, liveAccounts: model.allAccounts) }
+    }
+}
+
+/// Production `.task(id:)` identity for `WealthView`'s pinned snapshot reload: changing any input
+/// triggers a fresh `WealthSnapshotViewData.load` while `selectedDate` stays fixed.
+enum WealthSnapshotTaskKey: Equatable {
+    case live
+    case historical(date: String, accounts: [WealthSnapshotViewData.AccountFingerprint],
+                    vaultRevision: Int, classificationVersion: Int, syncStamp: String,
+                    retryToken: Int, offlineRevision: Int, assetRevision: Int)
+
+    @MainActor
+    static func make(selectedDate: String?, model: AppModel, syncStamp: String, retryToken: Int) -> Self {
+        guard let selectedDate else { return .live }
+        // a manual booking moved to another day or an older Sachwert valuation changes neither
+        // balance nor count: their own revisions
+        return .historical(
+            date: selectedDate,
+            accounts: WealthSnapshotViewData.accountsFingerprint(model.allAccounts),
+            vaultRevision: model.vaultRevision,
+            classificationVersion: model.assetClassificationVersion,
+            syncStamp: syncStamp,
+            retryToken: retryToken,
+            offlineRevision: model.offlineStore.changeRevision,
+            assetRevision: model.assetStore.changeRevision
+        )
+    }
 }

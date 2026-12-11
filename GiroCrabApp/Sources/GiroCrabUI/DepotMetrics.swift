@@ -270,6 +270,19 @@ struct DepotPosition: Identifiable, Equatable {
         HoldingFigures.clipboardLine(holding, hidesQuantity: hidesQuantity, hidesPrice: hidesPrice, hidesValue: hidesValue)
     }
 
+    /// Footer totals over `positions`: excludes rows with `hidesValue` from the value sum, returning
+    /// `nil` for `valueCents` when every displayed row hides its value (keeping `0` for empty or
+    /// genuinely zero-valued lists) and `nil` for `share` when displayed rows carry no shares.
+    static func footerTotals(_ positions: [Self]) -> (valueCents: Int64?, share: Double?) {
+        let valued = positions.filter { !$0.hidesValue }
+        let valueCents: Int64? = (positions.isEmpty || !valued.isEmpty)
+            ? valued.reduce(Int64(0)) { $0 + $1.holding.valueCents }
+            : nil
+        let shares = valued.compactMap(\.share)
+        let share: Double? = positions.isEmpty ? 0.0 : (shares.isEmpty ? nil : shares.reduce(0.0, +))
+        return (valueCents, share)
+    }
+
     /// `gainOf` decides where the gain comes from: securities use the bank's figure or the cost price
     /// (`HoldingFigures.gain`), Sachwerte their own purchase data.
     static func make(_ assets: [ClassifiedAsset], gain gainOf: (ClassifiedAsset) -> HoldingFigures.Gain? = { HoldingFigures.gain($0) },

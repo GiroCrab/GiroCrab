@@ -362,19 +362,31 @@ final class WealthSummaryTests: XCTestCase {
                           "owner and name must be compared as separate fields")
     }
 
-    func testEditingAnOlderSachwertValuationReloadsAPinnedSnapshot() throws {
+    func testEditingAnOlderSachwertValuationReloadsAPinnedSnapshot() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let account = try XCTUnwrap(model.allAccounts.first { model.isTangible($0.id) })
         let house = try XCTUnwrap(model.assetItems(account.id).first { $0.setup.priceSource == "manual" && $0.values.count > 2 })
         // a valuation beneath the newest one: today's value and the account balance stay
         let older = house.values[1]
+        let stichtag = older.date
         let fingerprint = WealthSnapshotViewData.accountsFingerprint(model.allAccounts)
-        let revision = model.assetStore.changeRevision
+        let keyBefore = WealthSnapshotTaskKey.make(selectedDate: stichtag, model: model, syncStamp: "", retryToken: 0)
+        let loadedBefore = try await WealthSnapshotViewData.load(date: stichtag, from: model)
+        var shown = try XCTUnwrap(loadedBefore)
+        let beforeBalance = try XCTUnwrap(shown.accounts.first { $0.id == account.id }).balanceCents
+
         try model.changeAssets { try $0.setAssetValue(itemId: house.id, date: older.date, valueCents: older.valueCents + 1_000_00) }
         XCTAssertEqual(model.assetItems(account.id).first { $0.id == house.id }?.holding.valueCents, house.holding.valueCents)
         XCTAssertEqual(WealthSnapshotViewData.accountsFingerprint(model.allAccounts), fingerprint,
                        "today's balance stays: the accounts alone do not show the edit")
-        XCTAssertNotEqual(model.assetStore.changeRevision, revision, "the edit must change the snapshot reload key")
+        let keyAfter = WealthSnapshotTaskKey.make(selectedDate: stichtag, model: model, syncStamp: "", retryToken: 0)
+        XCTAssertNotEqual(keyAfter, keyBefore, "the production snapshot task key must change so WealthView reloads")
+        if keyAfter != keyBefore {
+            let loadedAfter = try await WealthSnapshotViewData.load(date: stichtag, from: model)
+            shown = try XCTUnwrap(loadedAfter)
+        }
+        let afterBalance = try XCTUnwrap(shown.accounts.first { $0.id == account.id }).balanceCents
+        XCTAssertEqual(afterBalance, beforeBalance + 1_000_00, "the reloaded pinned snapshot reflects the edited valuation")
     }
 
     func testAStichtagWithoutAnyKnownValueShowsNoTotalInsteadOfZero() throws {
@@ -447,26 +459,29 @@ final class WealthSummaryTests: XCTestCase {
         func setup(_ date: String) -> ManualBookingSetup {
             ManualBookingSetup(bookingDate: date, amountCents: -10_00, counterparty: "Kiosk", purpose: "", categoryId: nil, note: "")
         }
-        func balance(on date: String) async throws -> Int64 {
-            let snap = try await model.vaultOffMain { try $0.wealthSnapshotOn(date: date, accountIds: [cash.id]) }
-            return try XCTUnwrap(snap?.accounts.first).balanceCents
-        }
         let stichtag = day(2)
         let id = try model.saveManualBooking(accountId: cash.id, bookingId: nil, setup: setup(day(0)))
         for _ in 0..<300 where model.account(for: cash.id)?.balanceCents != cash.balanceCents - 10_00 {
             try await Task.sleep(for: .milliseconds(10))
         }
         let fingerprint = WealthSnapshotViewData.accountsFingerprint(model.allAccounts)
-        let revision = model.offlineStore.changeRevision
-        let before = try await balance(on: stichtag)
+        let keyBefore = WealthSnapshotTaskKey.make(selectedDate: stichtag, model: model, syncStamp: "", retryToken: 0)
+        let loadedBefore = try await WealthSnapshotViewData.load(date: stichtag, from: model)
+        var shown = try XCTUnwrap(loadedBefore)
+        let before = try XCTUnwrap(shown.accounts.first { $0.id == cash.id }).balanceCents
 
         // only the date changes: the booking moves from today to before the Stichtag
         try model.saveManualBooking(accountId: cash.id, bookingId: id, setup: setup(day(4)))
-        let after = try await balance(on: stichtag)
-        XCTAssertEqual(after, before - 10_00, "the booking now counts on the Stichtag")
         XCTAssertEqual(WealthSnapshotViewData.accountsFingerprint(model.allAccounts), fingerprint,
                        "balance, booking count and balance date stay: the accounts alone do not show the edit")
-        XCTAssertNotEqual(model.offlineStore.changeRevision, revision, "the edit must change the snapshot reload key")
+        let keyAfter = WealthSnapshotTaskKey.make(selectedDate: stichtag, model: model, syncStamp: "", retryToken: 0)
+        XCTAssertNotEqual(keyAfter, keyBefore, "the production snapshot task key must change so WealthView reloads")
+        if keyAfter != keyBefore {
+            let loadedAfter = try await WealthSnapshotViewData.load(date: stichtag, from: model)
+            shown = try XCTUnwrap(loadedAfter)
+        }
+        let after = try XCTUnwrap(shown.accounts.first { $0.id == cash.id }).balanceCents
+        XCTAssertEqual(after, before - 10_00, "the reloaded pinned snapshot reflects the moved booking")
     }
 
     func testSnapshotToggleAndBarRangeToggleBehavior() throws {
@@ -929,5 +944,32 @@ final class WealthSummaryTests: XCTestCase {
         let expectedPercent = (Double(dropped.valueCents) / 100_000.0 - 1.0) * 100.0
         XCTAssertEqual(DepotValueHistory.yValue(on: dropped.date, in: points, unit: .amount), expectedAmount)
         XCTAssertEqual(try XCTUnwrap(DepotValueHistory.yValue(on: dropped.date, in: points, unit: .percent)), expectedPercent, accuracy: 1e-9)
+    }
+
+    func testPositionsFooterTotalsHideUnavailableRowsAndKeepGenuineZero() throws {
+        let cls = AssetClassification(securityKey: nil, assetClass: .commodity, assetClassSource: .rule,
+                                      instrument: .directHolding, instrumentSource: .rule)
+        func pos(_ id: Int64, _ name: String, value: Int64, hidden: Bool) -> DepotPosition {
+            let h = Holding(isin: "", wkn: "", name: name, quantity: 1, currentPriceCents: value,
+                            purchasePriceCents: 0, valueCents: value)
+            let a = ClassifiedAsset(holding: h, classification: cls, assetItemId: id)
+            return DepotPosition(id: "\(id)", asset: a, basis: .perUnit, gain: nil,
+                                 share: hidden || value == 0 ? nil : 1.0, hidesPrice: hidden, hidesValue: hidden)
+        }
+
+        // Only unvalued historical row remains (e.g. direct property hidden): footer shows unavailable ("–"), not 0,00 € / 0.0%
+        let unvaluedOnly = DepotPosition.footerTotals([pos(1, "Gold", value: 0, hidden: true)])
+        XCTAssertNil(unvaluedOnly.valueCents)
+        XCTAssertNil(unvaluedOnly.share)
+
+        // Genuine zero-valued holding stays 0,00 €
+        let genuineZero = DepotPosition.footerTotals([pos(2, "Restwert", value: 0, hidden: false)])
+        XCTAssertEqual(genuineZero.valueCents, 0)
+        XCTAssertNil(genuineZero.share)
+
+        // Mix of valued + unvalued sums only the valued rows
+        let mixed = DepotPosition.footerTotals([pos(3, "Bild", value: 50_000, hidden: false), pos(1, "Gold", value: 0, hidden: true)])
+        XCTAssertEqual(mixed.valueCents, 50_000)
+        XCTAssertEqual(try XCTUnwrap(mixed.share), 1.0, accuracy: 1e-9)
     }
 }

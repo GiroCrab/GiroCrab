@@ -717,27 +717,8 @@ struct WealthView: View {
     }
     #endif
 
-    private enum SnapshotTaskKey: Equatable {
-        case live
-        case historical(date: String, accounts: [WealthSnapshotViewData.AccountFingerprint],
-                        vaultRevision: Int, classificationVersion: Int, syncStamp: String,
-                        retryToken: Int, offlineRevision: Int, assetRevision: Int)
-    }
-
-    private var snapshotTaskKey: SnapshotTaskKey {
-        guard let selectedDate else { return .live }
-        // a manual booking moved to another day or an older Sachwert valuation changes neither
-        // balance nor count: their own revisions
-        return .historical(
-            date: selectedDate,
-            accounts: WealthSnapshotViewData.accountsFingerprint(model.allAccounts),
-            vaultRevision: model.vaultRevision,
-            classificationVersion: model.assetClassificationVersion,
-            syncStamp: syncStamp,
-            retryToken: snapshotRetryToken,
-            offlineRevision: model.offlineStore.changeRevision,
-            assetRevision: model.assetStore.changeRevision
-        )
+    private var snapshotTaskKey: WealthSnapshotTaskKey {
+        WealthSnapshotTaskKey.make(selectedDate: selectedDate, model: model, syncStamp: syncStamp, retryToken: snapshotRetryToken)
     }
 
     private func loadSnapshot() async {
@@ -757,14 +738,12 @@ struct WealthView: View {
         }
         defer { slowTask.cancel() }
         do {
-            let loaded = try await model.vaultOffMain { vault in
-                try vault.wealthSnapshotOn(date: target, accountIds: [])
-            }
+            let loaded = try await WealthSnapshotViewData.load(date: target, from: model)
             guard !Task.isCancelled, selectedDate == target else { return }
             slowTask.cancel()
             withAnimation(.easeInOut(duration: 0.22)) {
                 if let loaded {
-                    snapshotData = WealthSnapshotViewData(snapshot: loaded, liveAccounts: model.allAccounts)
+                    snapshotData = loaded
                     snapshotError = nil
                 } else {
                     snapshotData = nil

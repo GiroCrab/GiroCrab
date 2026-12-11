@@ -523,8 +523,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     // MARK: footer
 
     private var footer: some View {
-        let value = positions.reduce(Int64(0)) { $0 + $1.holding.valueCents }
-        let share = positions.reduce(0.0) { $0 + ($1.share ?? 0) }
+        let totals = DepotPosition.footerTotals(positions)
         // from the rows' own gains: merged positions and Sachwerte carry theirs
         let gain = DepotMetrics.unrealized(positions.map(\.gain))
         return VStack(alignment: .leading, spacing: 4) {
@@ -534,9 +533,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Spacer()
                 if wide {
                     // the same column widths as the rows above, so every total sits under its column
-                    Text(Money.format(value, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.text)
+                    Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
+                        .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
                         .frame(width: valueW, alignment: .trailing)
-                    Text(DepotFormat.percent(share * 100, digits: 1)).sensitive(.amounts).foregroundStyle(Theme.secondary)
+                    Text(totals.share.map { DepotFormat.percent($0 * 100, digits: 1) } ?? "–").sensitive(.amounts)
+                        .foregroundStyle(totals.share == nil ? Theme.tertiary : Theme.secondary)
                         .frame(width: shareW, alignment: .trailing)
                     // amount and percentage like the rows above; the percentage is the sum over the sum of costs
                     VStack(alignment: .trailing, spacing: 1) {
@@ -547,7 +548,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     .frame(width: gainW, alignment: .trailing)
                     Color.clear.frame(width: editW, height: 1)
                 } else {
-                    Text(Money.format(value, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.text)
+                    Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
+                        .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
                 }
             }
             .appFont(.callout, weight: .semibold, monospacedDigit: true)

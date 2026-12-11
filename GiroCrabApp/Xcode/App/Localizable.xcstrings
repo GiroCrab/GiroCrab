@@ -18371,7 +18371,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For %lld tangible assets accounts, some items have no valuation on %@ (counted without a value in the totals):"
+            "value" : "For %lld tangible asset accounts, some items have no valuation on %@ (counted without a value in the totals):"
           }
         }
       }
@@ -18415,7 +18415,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For 1 tangible assets account, some items have no valuation on %@ (counted without a value in the totals):"
+            "value" : "For 1 tangible asset account, some items have no valuation on %@ (counted without a value in the totals):"
           }
         }
       }
