@@ -193,11 +193,13 @@ extension AppModel {
     /// Setting key per login: "Alle Konten abrufen" also opens this login's browser sign-in.
     static func syncAllPortalKey(_ connectionID: Int64) -> String { "sync.all_includes_portal.\(connectionID)" }
 
-    /// A login that signs in through a browser window (card portal, …) and can join
-    /// "Alle Konten abrufen" when switched on in its sheet (Abruf). Advanzia runs its own
-    /// workflow, which does not report back to the batch.
+    /// An interactive login that can join "Alle Konten abrufen" when switched on in its
+    /// sheet (Abruf). FNZ remains a normal direct/PIN sync: its browser login is only the
+    /// fallback already offered by the manual flow. Advanzia has its own workflow.
     func offersSyncAllPortal(_ connection: BankConnection) -> Bool {
-        usesPortal(connection) && !usesFileImport(connection) && connection.connector != .advanzia
+        let fnzBrowserFallback = connection.connector == .fnz && !Self.isMagicDemoLogin(connection.loginName)
+        return (usesPortal(connection) || fnzBrowserFallback)
+            && !usesFileImport(connection) && connection.connector != .advanzia
     }
 
     /// Off by default; stored in the vault like the login's sync interval.
@@ -217,11 +219,15 @@ extension AppModel {
         }
     }
 
-    /// The logins of "Alle Konten abrufen" in order: those that sync unattended first, then
-    /// the browser-login ones switched on for it, each opening its window in turn.
+    /// The logins of "Alle Konten abrufen": ordinary syncs first, then the interactive
+    /// logins explicitly opted in. FNZ is started through requestSyncChecked just like a
+    /// manual update, so its direct PIN flow remains the primary path.
     func syncAllConnections() -> [BankConnection] {
         let live = connections.filter { !$0.allAccountsArchived }
-        let unattended = live.filter { supportsSyncSchedule($0) && syncSchedule($0.id) != AutoSync.never }
+        let unattended = live.filter {
+            supportsSyncSchedule($0) && syncSchedule($0.id) != AutoSync.never
+                && !(offersSyncAllPortal($0) && syncAllIncludesPortal($0.id))
+        }
         return unattended + live.filter { offersSyncAllPortal($0) && syncAllIncludesPortal($0.id) }
     }
 

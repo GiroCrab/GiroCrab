@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::dates::{iso, now_ms, parse_iso, today};
+use crate::dates::{archive_last_day, iso, now_ms, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::*;
@@ -348,6 +348,7 @@ fn validate(s: &AssetItemSetup) -> CoreResult<AssetItemSetup> {
 #[derive(Debug, Clone)]
 struct Loaded {
     id: i64,
+    uuid: String,
     account_id: i64,
     name: String,
     source: String,
@@ -462,7 +463,7 @@ fn load_items(
 ) -> CoreResult<Vec<Loaded>> {
     let mut items: Vec<Loaded> = {
         let mut st = conn.prepare(
-            "SELECT id, account_id, name, price_source, weight_grams, purity_permille, interpolation,
+            "SELECT id, uuid, account_id, name, price_source, weight_grams, purity_permille, interpolation,
                     purchase_date, purchase_price_cents, note, symbol
                FROM asset_items
               WHERE (?1 IS NULL OR account_id = ?1) AND (?2 IS NULL OR id = ?2) AND deleted_ms IS NULL
@@ -473,16 +474,17 @@ fn load_items(
         let rows = st.query_map(params![account_id, item_id], |r| {
             Ok(Loaded {
                 id: r.get(0)?,
-                account_id: r.get(1)?,
-                name: r.get(2)?,
-                source: r.get(3)?,
-                weight_grams: r.get(4)?,
-                purity_permille: r.get(5)?,
-                interpolation: AssetInterpolation::parse(&r.get::<_, String>(6)?),
-                purchase_date: r.get(7)?,
-                purchase_price_cents: r.get(8)?,
-                note: r.get(9)?,
-                symbol: r.get(10)?,
+                uuid: r.get(1)?,
+                account_id: r.get(2)?,
+                name: r.get(3)?,
+                source: r.get(4)?,
+                weight_grams: r.get(5)?,
+                purity_permille: r.get(6)?,
+                interpolation: AssetInterpolation::parse(&r.get::<_, String>(7)?),
+                purchase_date: r.get(8)?,
+                purchase_price_cents: r.get(9)?,
+                note: r.get(10)?,
+                symbol: r.get(11)?,
                 quantities: vec![],
                 values: vec![],
             })
@@ -611,13 +613,15 @@ fn to_item(
 
 // ------------------------------------------------------------------ accounts
 
+const TANGIBLE_WHERE: &str = "connection_id IS NULL AND external_ref LIKE 'tangible-%' AND kind = 'brokerage' AND deleted_ms IS NULL";
+
 /// A Sachwerte account whose kind the user changed (e.g. to cash) is an
 /// ordinary account afterwards: its balance comes from its bookings and
 /// opening balance, not from asset items.
 pub(crate) fn tangible_account_ids(conn: &Connection) -> CoreResult<Vec<i64>> {
-    let mut st = conn.prepare(
-        "SELECT id FROM accounts WHERE connection_id IS NULL AND external_ref LIKE 'tangible-%' AND kind = 'brokerage' AND deleted_ms IS NULL ORDER BY id",
-    )?;
+    let mut st = conn.prepare(&format!(
+        "SELECT id FROM accounts WHERE {TANGIBLE_WHERE} ORDER BY id"
+    ))?;
     let rows = st.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -625,7 +629,7 @@ pub(crate) fn tangible_account_ids(conn: &Connection) -> CoreResult<Vec<i64>> {
 pub(crate) fn is_tangible(conn: &Connection, account_id: i64) -> CoreResult<bool> {
     Ok(conn
         .query_row(
-            "SELECT 1 FROM accounts WHERE id = ?1 AND connection_id IS NULL AND external_ref LIKE 'tangible-%' AND kind = 'brokerage' AND deleted_ms IS NULL",
+            &format!("SELECT 1 FROM accounts WHERE id = ?1 AND {TANGIBLE_WHERE}"),
             [account_id],
             |_| Ok(()),
         )
@@ -713,17 +717,56 @@ pub(crate) fn holdings(conn: &Connection, account_id: i64) -> CoreResult<Vec<Hol
     Ok(out)
 }
 
+/// Items held on `day` (`YYYY-MM-DD`) per tangible account, sorted largest value first.
+pub(crate) fn items_on(
+    conn: &Connection,
+    account_ids: &[i64],
+    day: &str,
+) -> CoreResult<HashMap<i64, Vec<(String, AssetItem)>>> {
+    let wanted: HashSet<i64> = account_ids.iter().copied().collect();
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let prices = Prices::load(conn)?;
+    let fetched = fetched_ranges(conn)?;
+    let items = load_items(conn, None, None)?;
+    let mut out: HashMap<i64, Vec<(String, AssetItem)>> = HashMap::new();
+    for it in &items {
+        if !wanted.contains(&it.account_id) {
+            continue;
+        }
+        let item = to_item(it, &prices, &fetched, day);
+        if item.holding.quantity > 0.0 {
+            out.entry(it.account_id)
+                .or_default()
+                .push((it.uuid.clone(), item));
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| {
+            b.1.holding
+                .value_cents
+                .cmp(&a.1.holding.value_cents)
+                .then_with(|| a.1.holding.name.cmp(&b.1.holding.name))
+        });
+    }
+    Ok(out)
+}
+
 /// Daily value of the Sachwerte accounts among `account_ids` for the days
-/// `start..=end` (ascending), or `None` when none of them is one. Used by
-/// `balance_history`; a valuation for securities depots can plug in here.
+/// `start..=end` (ascending), or `None` when none of them contributes to the
+/// window. Used by `balance_history`. When `apply_archive_cutoff` is true
+/// (aggregate queries), archived Sachwerte accounts contribute `0` from their
+/// archive date on (#2781).
 pub(crate) fn value_series(
     conn: &Connection,
     account_ids: &[i64],
     start: Date,
     end: Date,
+    apply_archive_cutoff: bool,
 ) -> CoreResult<Option<Vec<i64>>> {
     let tangible: HashSet<i64> = tangible_account_ids(conn)?.into_iter().collect();
-    let wanted: HashSet<i64> = account_ids
+    let mut wanted: HashSet<i64> = account_ids
         .iter()
         .copied()
         .filter(|id| tangible.contains(id))
@@ -731,6 +774,32 @@ pub(crate) fn value_series(
     if wanted.is_empty() {
         return Ok(None);
     }
+    let archived: HashMap<i64, String> = if apply_archive_cutoff {
+        let mut st = conn.prepare(&format!(
+            "SELECT id, archived_unix FROM accounts WHERE {TANGIBLE_WHERE} AND archived_unix IS NOT NULL"
+        ))?;
+        let mut cutoffs = HashMap::new();
+        for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (id, ts) = row?;
+            if !wanted.contains(&id) {
+                continue;
+            }
+            match archive_last_day(Some(ts), end) {
+                Some(last) if last >= start => {
+                    cutoffs.insert(id, iso(last));
+                }
+                _ => {
+                    wanted.remove(&id);
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        cutoffs
+    } else {
+        HashMap::new()
+    };
     let prices = Prices::load(conn)?;
     let items: Vec<Loaded> = load_items(conn, None, None)?
         .into_iter()
@@ -740,7 +809,17 @@ pub(crate) fn value_series(
     let mut day = start;
     while day <= end {
         let key = iso(day);
-        out.push(items.iter().map(|i| i.value_at(&key, &prices)).sum());
+        out.push(
+            items
+                .iter()
+                .filter(|i| {
+                    archived
+                        .get(&i.account_id)
+                        .is_none_or(|last| key.as_str() <= last.as_str())
+                })
+                .map(|i| i.value_at(&key, &prices))
+                .sum(),
+        );
         let Ok(next) = day.tomorrow() else { break };
         day = next;
     }
