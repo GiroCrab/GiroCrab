@@ -553,14 +553,15 @@ Rectangle {
                 // „Kompakt“ (#542): no day headers, the date stands in each row
                 height: modelData.type === "header" ? (BookingPrefs.density === "compact" ? 0 : dayGap + dayHeader.height)
                       : modelData.type === "account" ? 14 + accountHeader.height : row.height
-                /// The first day sits one card gap below the cards (ViewLayout.cardGap, #603).
-                readonly property int dayGap: index === list.firstDayIndex ? 4 : 14
+                /// The first day sits one card gap below the cards (ViewLayout.cardGap, #603);
+                /// after that the days follow each other without a gap, like a table.
+                readonly property int dayGap: index === list.firstDayIndex ? 4 : 0
 
                 DayHeader {
                     id: dayHeader
                     visible: item.modelData.type === "header" && BookingPrefs.density !== "compact"
                     day: item.modelData.type === "header" ? item.modelData.day : null
-                    x: 20; y: item.dayGap; width: item.width - 40
+                    y: item.dayGap; width: item.width
                 }
                 NewBookingsCardHeader {
                     id: accountHeader
@@ -572,8 +573,9 @@ Rectangle {
                     id: row
                     visible: item.modelData.type === "row"
                     booking: item.modelData.type === "row" ? item.modelData.booking : null
-                    isLast: !!item.modelData.isLast
-                    x: 20; width: item.width - 40
+                    striped: item.modelData.row % 2 === 1
+                    // „Neue Umsätze“: inset under its account header, unstriped (NewBookingsCards, .macStreamInset())
+                    x: compact || stream.isNewBookings ? 20 : 0; width: item.width - 2 * x
                 }
             }
             }
@@ -590,27 +592,27 @@ Rectangle {
                 required property string bookingJson
                 required property bool dayStart
                 required property bool dayEnd
-                required property real daySum
                 readonly property var b: loaded && bookingJson !== "" ? JSON.parse(bookingJson) : null
                 readonly property bool compact: BookingPrefs.density === "compact"
                 readonly property bool showsHeader: dayStart && !compact && b !== null
-                readonly property int dayGap: index === 0 ? 4 : 14
+                readonly property int dayGap: index === 0 ? 4 : 0
                 readonly property real headerHeight: showsHeader ? dayGap + pagedHeader.height : 0
                 width: list.width
                 height: headerHeight + (b !== null ? pagedRow.height : stream.skeletonHeight)
                 DayHeader {
                     id: pagedHeader
                     visible: pd.showsHeader
-                    day: pd.b ? { date: pd.b.booking_date, sum: pd.daySum } : null
-                    x: 20; y: pd.dayGap; width: pd.width - 40
+                    day: pd.b ? { date: pd.b.booking_date } : null
+                    y: pd.dayGap; width: pd.width
                 }
                 DayCardRow {
                     id: pagedRow
                     visible: pd.b !== null
                     onHeightChanged: if (pd.b !== null && height > 0) stream.skeletonHeight = Math.round(stream.skeletonHeight * 0.9 + height * 0.1)
                     booking: pd.b
-                    isLast: pd.dayEnd
-                    x: 20; y: pd.headerHeight; width: pd.width - 40
+                    // every entry of the model is a booking: its index counts the rows
+                    striped: pd.index % 2 === 1
+                    x: compact ? 20 : 0; y: pd.headerHeight; width: pd.width - 2 * x
                 }
                 // skeleton: grey bars in the card, the shared shimmer running across
                 SkeletonRow {
@@ -828,31 +830,26 @@ Rectangle {
         }
     }
 
+    // BookingListView.swift › DayHeader: a flat band with a line above and below
     component DayHeader: Rectangle {
         id: dh
         property var day
         /// The day the balance chart's marker points to (#593): accent dot, accent text, tinted.
         readonly property bool marked: day !== null && day !== undefined && StreamFollow.highlightDay === day.date
-        readonly property color fill: marked ? Qt.tint(Theme.card, Theme.withAlpha(Theme.accent, 0.12)) : Theme.card
-        height: 40
-        color: fill
-        radius: 12
-        border.color: Theme.border
-        Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: parent.height / 2; color: dh.fill
-                    Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
-                    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border } }
+        height: 32
+        color: marked ? Qt.tint(Theme.dayBand, Theme.withAlpha(Theme.accent, 0.12)) : Theme.dayBand
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Theme.border }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
         RowLayout {
             anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 16
             spacing: 8
             Rectangle { visible: dh.marked; width: 7; height: 7; radius: 3.5; color: Theme.accent }
-            Text { text: day ? Fmt.dayHeader(day.date) : ""; font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: dh.marked ? Theme.accent : Theme.text; Layout.fillWidth: true }
-            Text { text: day ? Fmt.signed(day.sum) : ""; font.pixelSize: Theme.subheadline + 1; font.features: { "tnum": 1 }; color: day && day.sum > 0 ? Theme.inflow : Theme.secondary; Sensitive { amounts: true } }
+            Text { text: day ? Fmt.dayHeader(day.date) : ""; font.pixelSize: Theme.subheadline; font.weight: Font.DemiBold; color: dh.marked ? Theme.accent : Theme.secondary; Layout.fillWidth: true }
             // end-of-day balance (#577): exact, whatever the order within the day
             Text {
                 readonly property string balance: day ? ListBalances.days[day.date] || "" : ""
                 visible: balance !== ""
-                text: qsTr("Saldo %1").arg(balance)
+                text: qsTr("Tagessaldo %1").arg(balance)
                 font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
                 HoverHandler { id: dayBalanceHover }
                 ToolTip.visible: dayBalanceHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Kontostand am Ende des Tages")
@@ -866,7 +863,8 @@ Rectangle {
     component DayCardRow: Item {
         id: dc
         property var booking
-        property bool isLast
+        /// odd row of the list: the alternate tint
+        property bool striped
         readonly property bool selected: booking !== null && !!AppModel.selectedBookingIDs[booking.id]
         readonly property bool compact: BookingPrefs.density === "compact"
         readonly property bool card: !compact
@@ -883,46 +881,25 @@ Rectangle {
             AppModel.selectBooking(dc.booking.id, toggle, extend, true)
         }
 
-        // background: rounded only at the bottom of the day's last row
+        // row stripes, like a ledger (BookingListView.swift › rowBackground)
         Rectangle {
             visible: dc.card
             anchors.fill: parent
-            color: Theme.card
-            radius: dc.isLast ? 12 : 0
-            border.color: Theme.border
-            Rectangle { visible: dc.isLast; anchors.top: parent.top; width: parent.width; height: 12; color: Theme.card
-                        Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: Theme.border }
-                        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.border } }
-            Rectangle { visible: !dc.isLast; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                        anchors.topMargin: 0; anchors.bottomMargin: 0; anchors.leftMargin: 1; anchors.rightMargin: 1; color: Theme.card }
+            color: dc.striped ? Theme.rowAlternate : Theme.row
         }
         // not booked yet ("vorgemerkt"): light diagonal hatching under the row, as on the Mac
         Canvas {
             id: pendingHatch
             visible: dc.booking !== null && !!dc.booking.is_pending
-            readonly property bool rounded: dc.isLast && dc.card
-            anchors.fill: parent; anchors.margins: dc.card ? 1 : 0
-            anchors.bottomMargin: rounded ? 4 : 0
+            anchors.fill: parent
             readonly property color lineColor: Theme.withAlpha(Theme.secondary, 0.14)
             onLineColorChanged: requestPaint()
             onWidthChanged: requestPaint()
             onHeightChanged: requestPaint()
             onVisibleChanged: if (visible) requestPaint()
-            onRoundedChanged: requestPaint()
             onPaint: {
                 const ctx = getContext("2d")
                 ctx.reset()
-                // the day's last row is rounded at the bottom: keep the lines inside
-                const r = rounded ? 10 : 0
-                ctx.beginPath()
-                ctx.moveTo(0, 0)
-                ctx.lineTo(width, 0)
-                ctx.lineTo(width, height - r)
-                ctx.arcTo(width, height, width - r, height, r)
-                ctx.lineTo(r, height)
-                ctx.arcTo(0, height, 0, height - r, r)
-                ctx.closePath()
-                ctx.clip()
                 ctx.strokeStyle = lineColor
                 ctx.lineWidth = 1
                 ctx.beginPath()
@@ -934,9 +911,7 @@ Rectangle {
             }
         }
         Rectangle {
-            anchors.fill: parent; anchors.margins: dc.card ? 1 : 0
-            anchors.bottomMargin: dc.isLast && dc.card ? 4 : 0
-            radius: dc.isLast && dc.card ? 10 : 0
+            anchors.fill: parent
             color: dc.selected ? Theme.selection : "transparent"
         }
         BookingRow { id: row; width: parent.width; booking: dc.booking }
@@ -948,8 +923,9 @@ Rectangle {
         }
         Rectangle { anchors.fill: parent; visible: rowDrop.containsDrag; color: "transparent"; border.color: Theme.accent; border.width: 2; radius: 6 }
         Rectangle {
-            visible: !dc.isLast || dc.compact
-            x: dc.compact ? 14 : 64; width: parent.width - x - (dc.compact ? 0 : 1); height: 1
+            // „Kompakt“: a hairline below each row; the table rows are told apart by their tint
+            visible: dc.compact
+            x: 14; width: parent.width - x; height: 1
             anchors.bottom: parent.bottom; color: Theme.withAlpha(Theme.border, 0.7)
         }
         MouseArea {
