@@ -198,15 +198,11 @@ extension AppModel {
         // charts and the dashboard follow too; otherwise only the list markers and the refund card change.
         refundRevision &+= 1
         if netRefundsInStats { invalidateTotals(); reloadDashboard() }
-        if let id = stickyBooking?.id, let pin = pinVault() {
-            let generation = listGeneration
-            let fresh = try? await pin.run { try Self.refundBookings(in: $0, ids: [id])[id] }
-            if isCurrent(pin), generation == listGeneration, stickyBooking?.id == id, let fresh {
-                stickyBooking = fresh
-                if let index = bookings.firstIndex(where: { $0.id == id }) { bookings[index] = fresh }
-            }
-        }
+        // written off the main thread: the inspector's booking (also one kept outside the list) is read again (#2710)
+        refreshHeldBookings()
         startSelectionLoad(keepingShown: true)
+        // the refund card shows the new link when the caller's await returns
+        await heldReadTask?.value
     }
 
     /// Einstellungen › Allgemein › Auswertungen „Erstattungen mit der Ursprungsbuchung verrechnen“ (#714). Queued behind
