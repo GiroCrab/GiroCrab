@@ -193,7 +193,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `displaydoc` | `0.2.7` | `MIT OR Apache-2.0` | [Repo](https://github.com/yaahc/displaydoc) (Jane Lusby <jlusby@yaah.dev>) |
 | `document-features` | `0.2.12` | `MIT OR Apache-2.0` | [Repo](https://github.com/slint-ui/document-features) (Slint Developers <info@slint.dev>) |
 | `dunce` | `1.0.5` | `CC0-1.0 OR MIT-0 OR Apache-2.0` | [Repo](https://gitlab.com/kornelski/dunce) (Kornel <kornel@geekhood.net>) |
-| `ecdsa` | `0.17.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/signatures) (RustCrypto Developers) |
+| `ecdsa` | `0.17.1` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/signatures) (RustCrypto Developers) |
 | `ed25519` | `3.0.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/signatures) (RustCrypto Developers) |
 | `ed25519-dalek` | `3.0.0` | `BSD-3-Clause` | [Repo](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) (isis lovecruft <isis@patternsinthevoid.net>, Tony Arcieri <b) |
 | `elliptic-curve` | `0.14.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/traits) (RustCrypto Developers) |

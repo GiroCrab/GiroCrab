@@ -169,6 +169,8 @@ enum Period: Hashable, Identifiable {
     var title: String {
         switch self {
         case .all: return String(localized: "Gesamter Zeitraum")
+        // the chart chips' "3J" (`ChartPeriodChips`): whole years by name
+        case .days(let n) where n >= 730 && n % 365 == 0: return String(localized: "\(n / 365) Jahre")
         case .days(let n): return String(localized: "\(n) Tage")
         case .months12: return String(localized: "12 Monate")
         case .sinceSalary: return String(localized: "Seit letztem Gehalt")
@@ -208,6 +210,14 @@ enum Period: Hashable, Identifiable {
         case .year(let y): return span(y, 1, 12)
         }
     }
+}
+
+/// The held bookings a list load reads along with its page (#2710): their ids and the
+/// `heldReadGeneration` when the load started; `found` nil = not read.
+struct HeldRead: Sendable {
+    let ids: [Int64]
+    let generation: Int
+    var found: [Booking]?
 }
 
 /// One query of the sidebar sums: a period range and the filters.

@@ -363,6 +363,9 @@ pub(crate) struct Capture {
     /// The portal's own booking list was among the responses (Edenred): even when
     /// none of its entries counts (all declined), the visible table is not read instead.
     pub bookings_listed: bool,
+    /// Amex: the portal's transaction list said the period has no charges at all
+    /// (`total_count` 0, empty list). Only a verdict when nothing else held a booking.
+    pub period_empty: bool,
     pub balance: Option<(String, i64)>,
 }
 
@@ -650,6 +653,18 @@ fn text_of(v: &Value, key: &str) -> String {
     x.and_then(value_text).unwrap_or_default()
 }
 
+/// Amex: the portal's transaction list (`financials/transactions`,
+/// `{"status", "total_count", "transactions": [...]}`) reports a period without
+/// charges: `total_count` is 0 and the list is empty. A summary that merely carries
+/// an empty `transactions` array, or a page past the end (`total_count` > 0), is no
+/// verdict.
+fn amex_period_empty(v: &Value) -> bool {
+    v.get("transactions")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+        && v.get("total_count").and_then(Value::as_u64) == Some(0)
+}
+
 pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut c = Capture::default();
     let mut cards = HashMap::new();
@@ -674,6 +689,10 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
                 }
                 None => v,
             },
+            ConnectorKind::AmericanExpress => {
+                c.period_empty |= amex_period_empty(&v);
+                v
+            }
             _ => v,
         };
         walk(&v, kind, false, &mut c);
@@ -1881,11 +1900,19 @@ impl Vault {
         parsed: Vec<Parsed>,
         holds: Vec<Parsed>,
         balance: Option<i64>,
+        listed_empty: bool,
     ) -> Result<SyncSummary, CoreError> {
         let (kind, name) = self.portal_connection(connection_id)?;
         // Edenred: the balance alone is worth storing (a card without bookings)
         let balance_only = kind == ConnectorKind::Edenred && balance.is_some();
-        if parsed.is_empty() && !balance_only && (holds.is_empty() || balance.is_none()) {
+        // Amex: the portal's own list says there is nothing in the period and no other
+        // source held a booking or a hold: a complete fetch ("0 neue Buchungen"), not an
+        // unreadable page
+        if parsed.is_empty()
+            && !balance_only
+            && !listed_empty
+            && (holds.is_empty() || balance.is_none())
+        {
             return Err(CoreError::InvalidInput {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
@@ -2009,6 +2036,7 @@ impl Vault {
             pending,
             pending_listed,
             bookings_listed,
+            period_empty,
             ..
         } = capture;
         let from_json = parsed.len();
@@ -2027,7 +2055,11 @@ impl Vault {
             pending_listed,
             balance.is_some()
         ));
-        self.import_parsed(connection_id, parsed, pending, balance)
+        let listed_empty = kind == ConnectorKind::AmericanExpress
+            && period_empty
+            && parsed.is_empty()
+            && pending.is_empty();
+        self.import_parsed(connection_id, parsed, pending, balance, listed_empty)
     }
 
     /// How many bookings `import_portal_capture` would extract right now (nothing is stored).
@@ -2054,6 +2086,17 @@ impl Vault {
         if n == 0 && kind == ConnectorKind::Edenred && c.balance.is_some() {
             n = 1;
         }
+        // Amex: a period the portal lists as empty still completes the fetch, so the
+        // sheet imports and closes instead of waiting with "0 erkannt" (like the Edenred
+        // card without bookings above). Only when the table and the pending list are
+        // empty too: a pending charge without a balance is no booking to close on.
+        if n == 0
+            && kind == ConnectorKind::AmericanExpress
+            && c.period_empty
+            && c.pending.is_empty()
+        {
+            n = 1;
+        }
         Ok(n as u32)
     }
 
@@ -2068,7 +2111,7 @@ impl Vault {
     ) -> Result<SyncSummary, CoreError> {
         let (kind, _) = self.portal_connection(connection_id)?;
         let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(connection_id, parsed, Vec::new(), None)
+        self.import_parsed(connection_id, parsed, Vec::new(), None, false)
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -3385,6 +3428,122 @@ mod hold_tests {
         .unwrap();
         // login page / summary only: nothing posted captured yet, no verdict
         assert!(open_holds(&v, conn, &body(&[], Some(&[]))).is_empty());
+    }
+
+    /// The portal's transaction list of a period without charges is a complete fetch:
+    /// the sheet imports it (nothing new) instead of waiting with "0 erkannt".
+    #[test]
+    fn an_empty_amex_period_completes_the_fetch() {
+        let (v, conn, _dir) = vault();
+        sync(
+            &v,
+            conn,
+            &body(&[posted("R1", "2026-11-21", "31,82", "SHOP A")], None),
+        )
+        .unwrap();
+        let last_sync = |v: &Vault| -> Option<i64> {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT last_sync_unix FROM bank_connections WHERE id = ?1",
+                    [conn],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        sql(&v, "UPDATE bank_connections SET last_sync_unix = 1");
+        let empty = r#"{"status":"success","total_count":0,"transactions":[]}"#;
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![empty.into()], "[]".into())
+                .unwrap(),
+            1,
+            "an empty period counts, so the sheet imports and closes"
+        );
+        let summary = sync(&v, conn, empty).expect("an empty period is no error");
+        assert_eq!(summary.transactions_imported, 0);
+        assert!(last_sync(&v) > Some(1), "the fetch is recorded");
+        assert_eq!(ids(&v).len(), 1, "earlier bookings stay");
+        // a summary with an empty array but without the list's own fields is no verdict,
+        // nor is a page past the end of a list that has charges
+        for no_verdict in [
+            r#"{"summary":{},"transactions":[]}"#,
+            r#"{"status":"success","total_count":42,"transactions":[]}"#,
+        ] {
+            assert_eq!(
+                v.clone()
+                    .preview_portal_capture(conn, vec![no_verdict.into()], "[]".into())
+                    .unwrap(),
+                0,
+                "{no_verdict}"
+            );
+            assert!(sync(&v, conn, no_verdict).is_err(), "{no_verdict}");
+        }
+        // the file import keeps rejecting a statement without bookings
+        assert!(
+            v.clone()
+                .import_statement(conn, "leer.csv".into(), Vec::new(), String::new())
+                .is_err()
+        );
+    }
+
+    /// An empty period is a verdict only when no other source holds a booking: the
+    /// visible table is still read, and a pending charge without a balance (nothing to
+    /// store it with) keeps the fetch from completing.
+    #[test]
+    fn an_empty_amex_period_does_not_hide_other_sources() {
+        let (v, conn, _dir) = vault();
+        let empty = r#"{"status":"success","total_count":0,"transactions":[]}"#;
+        let table = r#"[["13.11.2026","Bistro","-9,90"]]"#;
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![empty.into()], table.into())
+                .unwrap(),
+            1
+        );
+        let summary = v
+            .clone()
+            .import_portal_capture(conn, vec![empty.into()], table.into())
+            .unwrap();
+        assert_eq!(summary.transactions_imported, 1, "the table row is stored");
+
+        let p = pending("P1", "2026-12-08", "1,87", "SHOP B");
+        let pending_only = format!(
+            r#"{{"status":"success","total_count":0,"transactions":[],"pending_transactions":[{p}]}}"#
+        );
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![pending_only.clone()], "[]".into())
+                .unwrap(),
+            0
+        );
+        assert!(
+            sync(&v, conn, &pending_only).is_err(),
+            "the hold is not dropped"
+        );
+    }
+
+    /// Stored holds survive a fetch of an empty period: they are matched or discarded
+    /// via the sheet (`portal_open_holds`), never by this import.
+    #[test]
+    fn an_empty_amex_period_keeps_stored_holds() {
+        let (v, conn, _dir) = vault();
+        let p = pending("P1", "2026-12-08", "1,87", "SHOP B");
+        sync(
+            &v,
+            conn,
+            &body(&[posted("R1", "2026-11-21", "31,82", "SHOP A")], Some(&[p])),
+        )
+        .unwrap();
+        let before = ids(&v);
+        assert_eq!(before.len(), 2, "one booking, one hold");
+        sync(
+            &v,
+            conn,
+            r#"{"status":"success","total_count":0,"transactions":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(&v), before);
     }
 
     #[test]
