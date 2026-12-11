@@ -13664,6 +13664,17 @@
         }
       }
     },
+    "Die Summe aller Konten steht darunter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The total of all accounts is shown below."
+          }
+        }
+      }
+    },
     "Die Systemsprache wurde geändert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18769,6 +18780,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Total"
+          }
+        }
+      }
+    },
+    "Gesamt aller Konten %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total of all accounts %@"
           }
         }
       }
@@ -35371,6 +35393,17 @@
         }
       }
     },
+    "Summe aller Konten, die in die Gesamtsumme zählen – auch Festgeld, Bausparen, Depots und Kredite, wie „Alle Konten“ in der Seitenleiste. Nur die Hauptwährung: Konten in anderen Währungen sind nicht enthalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sum of all accounts that count towards the total, including time deposits, building savings, securities accounts and loans, like “All accounts” in the sidebar. Base currency only: accounts in other currencies are not included."
+          }
+        }
+      }
+    },
     "Summe der Ein- und Ausgänge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43551,6 +43584,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Save” writes directly to Downloads. “Save as…” asks for a location."
+          }
+        }
+      }
+    },
+    "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Available” counts current, savings, card, payment-service and cash accounts and order accounts that are counted, without time deposits, building savings, securities accounts and loans."
           }
         }
       }

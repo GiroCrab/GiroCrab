@@ -1614,6 +1614,20 @@ extension AppModel {
         return headerBalanceUnsplit
     }
 
+    /// „Alle Konten“ (#2560): „Verfügbar“ counts only everyday accounts, the sidebar row every account in the total
+    /// (Festgeld, Bausparen, Depots, loans too). The header shows that second figure below „Verfügbar“ whenever it
+    /// differs, so both numbers can be told apart. Base currency only, like the header total (#569).
+    var headerOverallTotal: Int64? {
+        switch shownSelection {
+        case .allAccounts, .none: break
+        default: return nil
+        }
+        guard !isOrderSelection, let hb = headerBalance else { return nil }
+        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
+        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        return split.cents
+    }
+
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {
         // A group's or all accounts' total covers every account: no figure while accounts are filtered (#357).
         switch shownSelection {
