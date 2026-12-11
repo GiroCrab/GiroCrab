@@ -33,12 +33,23 @@ gleich anfühlen:
    Sparplan-Käufen der Aktivitäten erkannt (Text „Sparplan“ oder der englische Ereigniscode `savings_plan`), im Raster
    von „Sparpläne & Perks“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
-   „Monatlich investiert“ ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu 50 € sind 100 €);
-   ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Es ist die Rate des letzten
-   Monats, kein Durchschnitt; „Investiert im Zeitraum“ daneben summiert die Ausführungen der gezeigten Monate. Läuft ein
-   Plan mehrmals im Monat, nennt die Zeile die Tage („am 16., 26.“, ab vier Ausführungen „4× im Monat“). Das Raster zeigt immer eine Seite von
-   Monaten (6, auf dem iPhone 4); die Pfeile darüber blättern zurück (`end_offset_months`). Eine frühere Seite wird zu
-   ihrem letzten Monat gerechnet: nur was bis dahin lief, zählt für Rate und „aktiv“. Eine Position mit Wertverlauf hat einen
+   Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
+   Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
+   Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
+   Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
+   Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
+   gestapelt je Plan. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
+   höchstens 120 Monate). Ein vergangener Zeitraum wird zu seinem letzten Monat gerechnet: nur was bis dahin lief, zählt
+   für Rate und „aktiv“. Die monatliche Sparrate ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu
+   50 € sind 100 €); ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Läuft ein
+   Plan mehrmals im Monat, nennt die Zeile die Tage („am 16., 26.“, ab vier Ausführungen „4× im Monat“). Das Raster
+   zeigt so viele Monate des Zeitraums, wie neben der Karte „Anteil an der Sparrate“ (`DepotPlanShareCard`: Balken und
+   Liste mit Rate und Anteil je aktivem Plan, gleiche Farben wie im Kopf) passen (12, 9 oder 6; schmal steht die Karte
+   darunter, auf dem iPhone 4 Monate), zuerst die neuesten. Hat der Zeitraum mehr Monate, blättern Pfeile darin
+   (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
+   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Perks“
+   (kontoübergreifend aus den Buchungen der Geldkonten, mit Perks) zeigt der Reiter nur dieses Depot, aus seinen
+   Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
    Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
    Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Klassifizierung bearbeiten“ und „Einstandskurs
