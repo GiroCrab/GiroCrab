@@ -33,7 +33,7 @@ fn instrument_of(key: Option<String>) -> Option<InstrumentKind> {
 }
 
 /// All user choices of the vault, keyed by security key: one query per call, not one per position.
-fn user_overrides(db: &Connection) -> CoreResult<HashMap<String, ClassificationValues>> {
+pub(crate) fn user_overrides(db: &Connection) -> CoreResult<HashMap<String, ClassificationValues>> {
     let mut q = db.prepare(
         "SELECT security_key, asset_class_override, instrument_override
          FROM security_classifications",
@@ -50,6 +50,77 @@ fn user_overrides(db: &Connection) -> CoreResult<HashMap<String, ClassificationV
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub(crate) fn classify_tangible_item(
+    uuid: &str,
+    price_source: &str,
+    overrides: &HashMap<String, ClassificationValues>,
+) -> AssetClassification {
+    let key = format!("asset:{uuid}");
+    let user = overrides.get(&key).cloned().unwrap_or_default();
+    // Automatically priced items are precious metals; everything else needs a choice.
+    let metal = price_source != "manual";
+    let (asset_class, asset_class_source) = match user.asset_class {
+        Some(v) => (v, ClassificationSource::User),
+        None if metal => (AssetClass::Commodity, ClassificationSource::Rule),
+        None => (AssetClass::Unclassified, ClassificationSource::Unknown),
+    };
+    let (instrument, instrument_source) = match user.instrument {
+        Some(v) => (v, ClassificationSource::User),
+        None => (InstrumentKind::DirectHolding, ClassificationSource::Rule),
+    };
+    AssetClassification {
+        security_key: Some(key),
+        asset_class,
+        asset_class_source,
+        instrument,
+        instrument_source,
+    }
+}
+
+pub(crate) struct HoldingMeta {
+    pub wkn: String,
+    pub name: String,
+    pub imported: ClassificationValues,
+    pub direct_crypto: bool,
+}
+
+/// Current holdings' metadata keyed by `depot_values::observations::position_key`.
+pub(crate) fn holding_metadata_map(
+    db: &Connection,
+    account_id: i64,
+) -> CoreResult<HashMap<String, HoldingMeta>> {
+    let mut q = db.prepare(
+        "SELECT h.isin, h.wkn, h.name, c.asset_class, c.instrument, COALESCE(c.direct_crypto, 0)
+         FROM holdings h LEFT JOIN holding_classifications c ON c.holding_id = h.id
+         WHERE h.account_id = ?1",
+    )?;
+    let rows = q.query_map([account_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            ClassificationValues {
+                asset_class: class_of(r.get(3)?),
+                instrument: instrument_of(r.get(4)?),
+            },
+            r.get::<_, bool>(5)?,
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (isin, wkn, name, imported, direct_crypto) = row?;
+        if let Some(key) = crate::depot_values::observations::position_key(&isin, &name) {
+            map.entry(key).or_insert(HoldingMeta {
+                wkn,
+                name,
+                imported,
+                direct_crypto,
+            });
+        }
+    }
+    Ok(map)
+}
+
 fn tangible_assets(vault: &Vault, account_id: i64) -> CoreResult<Vec<ClassifiedAsset>> {
     let items = vault.list_asset_items(account_id)?;
     let db = vault.db()?;
@@ -63,28 +134,10 @@ fn tangible_assets(vault: &Vault, account_id: i64) -> CoreResult<Vec<ClassifiedA
         let Some(uuid) = uuids.get(&item.id) else {
             continue;
         };
-        let key = format!("asset:{uuid}");
-        let user = overrides.get(&key).cloned().unwrap_or_default();
-        // Automatically priced items are precious metals; everything else needs a choice.
-        let metal = item.setup.price_source != "manual";
-        let (asset_class, asset_class_source) = match user.asset_class {
-            Some(v) => (v, ClassificationSource::User),
-            None if metal => (AssetClass::Commodity, ClassificationSource::Rule),
-            None => (AssetClass::Unclassified, ClassificationSource::Unknown),
-        };
-        let (instrument, instrument_source) = match user.instrument {
-            Some(v) => (v, ClassificationSource::User),
-            None => (InstrumentKind::DirectHolding, ClassificationSource::Rule),
-        };
+        let classification = classify_tangible_item(uuid, &item.setup.price_source, &overrides);
         out.push(ClassifiedAsset {
             holding: item.holding,
-            classification: AssetClassification {
-                security_key: Some(key),
-                asset_class,
-                asset_class_source,
-                instrument,
-                instrument_source,
-            },
+            classification,
             asset_item_id: Some(item.id),
         });
     }

@@ -273,7 +273,7 @@ extension DepotDetailView {
             // paged or resized while this load ran: its plans are of the page it started with
             if page != planPage || months != planPageSize { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if model.options.demoSheetName == "datenlage", !demoSheetShown {
+            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }
@@ -369,7 +369,7 @@ extension DepotDetailView {
             },
             accessory: {
                 AssetValueChart(content: valuationHistory, currency: currency,
-                                footnote: DepotValueHistory.footnote)
+                                footnote: DepotValueHistory.footnote, periodControl: .depot)
             },
             actions: {
                 #if os(macOS)
@@ -452,7 +452,7 @@ extension DepotDetailView {
             } else {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
-                                    copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
+                                    copyAll: { model.copyHoldings(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
                     .valueHistory(available: { data.valuePosition($0) != nil },
                                   open: { p in
                                       guard let v = data.valuePosition(p) else { return }
