@@ -7625,6 +7625,17 @@
         }
       }
     },
+    "Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic: GiroCrab picks the method. A chosen method applies as long as the bank offers it."
+          }
+        }
+      }
+    },
     "Automatische Erkennung wiederherstellen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23799,6 +23810,17 @@
         }
       }
     },
+    "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No selectable methods known. The next sync updates the list."
+          }
+        }
+      }
+    },
     "Keinem Darlehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27692,6 +27714,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab stays in the Dock after you close its window. If the menu bar is enabled, GiroCrab keeps running with the Dock icon off."
+          }
+        }
+      }
+    },
+    "Nach dem ersten Abruf wählbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available after the first sync."
           }
         }
       }
@@ -36016,6 +36049,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TAN medium / device name (optional, e.g. for Postbank BestSign)"
+          }
+        }
+      }
+    },
+    "TAN-Verfahren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TAN Method"
           }
         }
       }
