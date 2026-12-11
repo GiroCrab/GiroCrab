@@ -369,7 +369,7 @@ extension DepotDetailView {
             },
             accessory: {
                 AssetValueChart(content: valuationHistory, currency: currency,
-                                footnote: DepotValueHistory.footnote)
+                                footnote: DepotValueHistory.footnote, periodControl: .depot)
             },
             actions: {
                 #if os(macOS)

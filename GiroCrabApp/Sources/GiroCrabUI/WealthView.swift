@@ -600,13 +600,15 @@ struct WealthView: View {
         let depotCurrencies = s.depots.map(\.currency)
         let depotChart = AssetValueChart(content: depotChartContent, currency: DepotValueHistory.chartCurrency(depotCurrencies),
                                          footnote: DepotValueHistory.footnote,
-                                         excludedNote: DepotValueHistory.excludedNote(depotCurrencies))
+                                         excludedNote: DepotValueHistory.excludedNote(depotCurrencies),
+                                         periodControl: .depot)
         // title (and the period of the securities tab) stay on the left on every width
         let heading = VStack(alignment: .leading, spacing: 6) {
             if scope != .all { Text(scope.title).appFont(.title3, weight: .semibold).foregroundStyle(Theme.text) }
             if scope == .securities {
                 HStack(spacing: 12) {
-                    PeriodMenuButton(forDepot: true)
+                    // with depots, the chart's period chips choose the period
+                    if s.depots.isEmpty { PeriodMenuButton(forDepot: true) }
                     #if os(macOS)
                     if !coverageDepotIds.isEmpty { Button { coverageShown = true } label: {
                         Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1)

@@ -1194,6 +1194,8 @@ private extension View {
 struct PeriodMenuButton: View {
     @Environment(AppModel.self) private var model
     var forDepot = false
+    /// Next to the chart's period chips (`ChartPeriodChips`): only the calendar while a chip names the period.
+    var iconOnly = false
 
     var body: some View {
         @Bindable var model = model
@@ -1218,8 +1220,13 @@ struct PeriodMenuButton: View {
         } label: {
             // Single period control (GitHub #102): the menu is the only selector,
             // so it always shows the active range.
-            Label(forDepot ? model.depotPeriodTitle : model.shownPeriod.title, systemImage: "calendar")
-                .lineLimit(1)
+            let title = forDepot ? model.depotPeriodTitle : model.shownPeriod.title
+            if iconOnly {
+                Image(systemName: "calendar").accessibilityLabel(Text("Weitere Zeiträume, aktuell: \(title)"))
+            } else {
+                Label(title, systemImage: "calendar")
+                    .lineLimit(1)
+            }
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
