@@ -558,6 +558,11 @@ extension AppModel {
     }
 
     /// The connection's bank delivers documents (the switch is offered only then).
+    /// TAN methods the bank allowed FinTS login `id` at its last sync (#2047); empty before it.
+    func finTsTanFunctions(_ id: Int64) -> [FinTsTanFunction] {
+        (try? vault?.fintsTanFunctions(connectionId: id)) ?? []
+    }
+
     func documentsFetchSupported(_ id: Int64) -> Bool {
         (try? vault?.documentsFetchSupported(connectionId: id)) ?? false
     }

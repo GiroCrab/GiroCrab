@@ -7559,6 +7559,17 @@
         }
       }
     },
+    "Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic: GiroCrab picks the method. A chosen method applies as long as the bank offers it."
+          }
+        }
+      }
+    },
     "Automatische Erkennung wiederherstellen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27531,6 +27542,17 @@
         }
       }
     },
+    "Nach dem ersten Abruf wählbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available after the first sync."
+          }
+        }
+      }
+    },
     "Nach dieser Spalte sortieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35818,6 +35840,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TAN medium / device name (optional, e.g. for Postbank BestSign)"
+          }
+        }
+      }
+    },
+    "TAN-Verfahren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TAN Method"
           }
         }
       }

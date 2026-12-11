@@ -157,6 +157,11 @@ struct ConnectionEditSheet: View {
     @State private var tanMedium = ""
     private var isFinTs: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) }
     private var tanMediumKey: String { "fints.tan_medium.\(connection.id)" }
+    /// TAN method chosen for this login, "" = automatic (#2047), and the bank's methods to choose from.
+    @State private var tanFunction = ""
+    @State private var initialTanFunction = ""
+    @State private var tanFunctions: [FinTsTanFunction] = []
+    private var tanFunctionKey: String { "fints.tan_function.\(connection.id)" }
     /// Application-ID / key: shown and saved for this login only (#824).
     private static let ebIDKey = "enablebanking.application_id"
     private static let ebPemKey = "enablebanking.private_key_pem"
@@ -366,6 +371,17 @@ struct ConnectionEditSheet: View {
                         // (Deutsche Bank / Postbank BestSign, error 9210).
                         TextField("TAN-Medium", text: $tanMedium, prompt: Text("Optional"))
                             .autocorrectionDisabled()
+                        // The bank's methods are known after the first sync (#2047).
+                        Picker("TAN-Verfahren", selection: $tanFunction) {
+                            Text("Automatisch").tag("")
+                            ForEach(tanFunctions, id: \.code) { Text($0.name).tag($0.code) }
+                        }
+                        .disabled(tanFunctions.isEmpty)
+                        .help("Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet.")
+                        if tanFunctions.isEmpty {
+                            Text("Nach dem ersten Abruf wählbar.")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
                     }
                     if documentsSupported {
                         Toggle("Dokumente abrufen", isOn: $documentsFetch)
@@ -836,6 +852,7 @@ struct ConnectionEditSheet: View {
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
+        if isFinTs, tanFunction != initialTanFunction { return true }
         if documentsSupported, documentsFetch != initialDocumentsFetch { return true }
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
         if syncSchedule != initialSyncSchedule { return true }
@@ -931,7 +948,14 @@ struct ConnectionEditSheet: View {
         initialPortalInSyncAll = portalInSyncAll
         fullHistory = model.pendingFullHistory(connection.id)
         initialFullHistory = fullHistory
-        if isFinTs { tanMedium = model.revealSetting(tanMediumKey) }
+        if isFinTs {
+            tanMedium = model.revealSetting(tanMediumKey)
+            tanFunctions = model.finTsTanFunctions(connection.id)
+            let chosen = model.revealSetting(tanFunctionKey)
+            // a method the bank no longer offers counts as automatic, as in the core
+            tanFunction = tanFunctions.contains { $0.code == chosen } ? chosen : ""
+            initialTanFunction = tanFunction
+        }
         if savesPortalLogin {
             let storedUser = model.revealSetting(AppModel.portalLoginKey(connection.id))
             portalUser = connection.connector == .amazonVisa ? login : storedUser
@@ -1039,11 +1063,13 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
+            if tanFunction != initialTanFunction { model.saveSetting(tanFunctionKey, tanFunction) }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialTanFunction = tanFunction
         if connection.connector == .amazonVisa { portalUser = l }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin
