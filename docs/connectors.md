@@ -35,7 +35,7 @@ Aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.py`), bitte nicht von Hand
 | [Trade Republic](trade-republic-connector.md) | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Mit Einschränkungen |
 | [Uberspace](uberspace-connector.md) | Web-Portal | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | [Union Investment](unioninvestment-connector.md) | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Test gesucht |
-| [Volkswagen Bank](volkswagen-bank-connector.md) | Web-Portal | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen |
+| [Volkswagen Bank](volkswagen-bank-connector.md) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | ⚠️ Mit Einschränkungen |
 | 1822direkt | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verifiziert |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
 | FinTS-Bank (BLZ + URL) | FinTS 3.0 | ✓ | ✓ | ✓ | – | ✓ | – | ✓ | ✅ Verifiziert |
@@ -97,7 +97,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [Trade Republic](trade-republic-connector.md) | Web-Portal | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Limited |
 | [Uberspace](uberspace-connector.md) | Web-Portal | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | [Union Investment](unioninvestment-connector.md) | Web-Portal | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Testing wanted |
-| [Volkswagen Bank](volkswagen-bank-connector.md) | Web-Portal | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited |
+| [Volkswagen Bank](volkswagen-bank-connector.md) | Web-Portal | ✓ | ✓ | – | – | – | – | ✓ | ⚠️ Limited |
 | 1822direkt | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verified |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |
 | FinTS bank (bank code + URL) | FinTS 3.0 | ✓ | ✓ | ✓ | – | ✓ | – | ✓ | ✅ Verified |

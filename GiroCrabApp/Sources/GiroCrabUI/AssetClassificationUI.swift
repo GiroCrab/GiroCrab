@@ -331,6 +331,8 @@ struct WealthClassRow: Identifiable {
     var identifier = ""
     /// Cash and card rows: the account's kind, which decides their liquidity grade.
     var kind: AccountKind? = nil
+    /// False for a Sachwert without a valuation on the shown past day: its 0 is unknown, no figure.
+    var valueKnown = true
     var liquidity: LiquidityGrade {
         kind.flatMap(LiquidityGrade.of) ?? .of(classification, tangible: scope == .tangibles)
     }
@@ -360,7 +362,16 @@ struct WealthClassRow: Identifiable {
         case .account, .assetClass, .accountKind: .of(classification.assetClass)
         }
     }
-    static func make(_ s: WealthSummary, assets: [Int64: [ClassifiedAsset]]) -> [Self] {
+    /// Sum of the rows, nil when there are rows and none of them has a known value: a group of
+    /// unvalued Sachwerte has no total, a genuine 0 stays a figure. `allMissing`: every account
+    /// behind the rows is missing on the shown past day, so there are no rows and no total either.
+    static func knownCents(_ rows: [Self], allMissing: Bool = false) -> Int64? {
+        if allMissing { return nil }
+        return rows.isEmpty || rows.contains(where: \.valueKnown) ? rows.reduce(0) { $0 + $1.cents } : nil
+    }
+
+    /// `unvalued`: Sachwerte (item ids) without a valuation on the shown past day.
+    static func make(_ s: WealthSummary, assets: [Int64: [ClassifiedAsset]], unvalued: Set<Int64> = []) -> [Self] {
         func c(_ asset: AssetClass, source: ClassificationSource = .rule) -> AssetClassification {
             AssetClassification(securityKey: nil, assetClass: asset, assetClassSource: source, instrument: .unclassified, instrumentSource: .unknown)
         }
@@ -371,7 +382,8 @@ struct WealthClassRow: Identifiable {
                 let items = assets[account.id] ?? []
                 rows += items.enumerated().map { index, item in
                     Self(id: "asset:\(account.id):\(index)", name: item.holding.name, accountName: account.name, cents: item.holding.valueCents, scope: scope, classification: item.classification,
-                         quantity: item.holding.quantity, identifier: item.holding.isin.isEmpty ? item.holding.wkn : item.holding.isin)
+                         quantity: item.holding.quantity, identifier: item.holding.isin.isEmpty ? item.holding.wkn : item.holding.isin,
+                         valueKnown: !(item.assetItemId.map(unvalued.contains) ?? false))
                 }
                 let remainder = account.balanceCents - items.reduce(0) { $0 + $1.holding.valueCents }
                 if remainder != 0 {

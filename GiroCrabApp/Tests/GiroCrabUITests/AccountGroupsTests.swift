@@ -469,6 +469,52 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertTrue(model.bookings.allSatisfy { $0.accountId == visa.id })
     }
 
+    /// #2781: a group whose only active account is in dollars plots that account, also next to an
+    /// archived euro account, and labels the chart in dollars; the list's sums stay in EUR.
+    func testGroupChartOfOneActiveDollarAccountIsLabelledInDollars() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar (2781)", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(usd)
+        model.reloadAccounts()
+        let eur = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.currency == "EUR" && $0.inTotal })
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Reise (2781)", moving: usd))
+        model.moveAccount(eur.id, to: uuid)
+        model.setAccountArchived(eur, true)
+        XCTAssertNil(model.errorMessage)
+
+        model.sidebarSelection = .userGroup(uuid)
+        XCTAssertEqual(model.historyRequest.ids, [usd])
+        XCTAssertEqual(model.historyCurrency, "USD", "the chart shows the dollar account's own series")
+        XCTAssertEqual(model.balanceCurrency, "EUR", "list and KPIs cover both accounts: the EUR sum")
+
+        model.sidebarSelection = .allAccounts
+        XCTAssertFalse(model.historyRequest.ids.contains(usd), "the EUR overview never plots dollars")
+        XCTAssertEqual(model.historyCurrency, "EUR")
+    }
+
+    /// The header of a group with several currencies shows the core's EUR sum, also with an order
+    /// account that is out of the total (its evidence value counts in a group's sum, #337).
+    func testMixedCurrencyGroupHeaderShowsTheCoresSums() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar (569)", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(usd)
+        model.reloadAccounts()
+        let eur = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.currency == "EUR" && $0.inTotal && $0.balanceCents != 0 })
+        let order = try account(.order)
+        XCTAssertFalse(order.inTotal)
+        XCTAssertNotEqual(order.balanceCents, 0)
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Gemischt (569)", moving: eur.id))
+        model.moveAccount(usd, to: uuid)
+        model.moveAccount(order.id, to: uuid)
+        XCTAssertNil(model.errorMessage)
+
+        model.sidebarSelection = .userGroup(uuid)
+        let g = try group(uuid)
+        XCTAssertEqual(g.balanceCents, eur.balanceCents + order.balanceCents)
+        XCTAssertEqual(model.headerTotalSplit?.others.map(\.currency), ["USD"])
+        XCTAssertEqual(model.headerBalance?.cents, g.balanceCents)
+    }
+
     // MARK: view switch & per-device state
 
     func testViewChoiceAndCollapseStatePersist() throws {
