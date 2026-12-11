@@ -966,9 +966,11 @@ QtObject {
                 sec.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === sec.bookings.length - 1, key: "b" + b.id }))
             }
         } else {
+            // `row` counts the bookings over the whole list: odd ones get the alternate tint
+            let row = 0
             for (const d of days) {
                 items.push({ type: "header", day: d, key: "d" + d.date })
-                d.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === d.bookings.length - 1, key: "b" + b.id }))
+                d.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === d.bookings.length - 1, row: row++, key: "b" + b.id }))
             }
         }
         streamItems = items
