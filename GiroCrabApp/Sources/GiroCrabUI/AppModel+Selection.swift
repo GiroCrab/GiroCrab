@@ -396,6 +396,7 @@ extension AppModel {
                 self.salaryCycle = cycle
                 cycleLoaded = true
                 let filter = self.listFilter
+                let held = self.heldReadRequest
                 let (from, to) = self.periodRange
                 let chart = self.historyRequest
                 let categoryChart = self.categoryHistoryRequest
@@ -425,7 +426,9 @@ extension AppModel {
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
-                    let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
+                    let history = chart.aggregate
+                        ? try vault.balanceHistoryAggregate(accountIds: chart.ids, days: chart.days)
+                        : try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []
@@ -433,7 +436,8 @@ extension AppModel {
                     let otherCurrencies = try categoryChart.map {
                         try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
                     } ?? []
-                    return (orders: orders, page: page, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, pill: pill, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
+                    let read = Self.readHeld(held, in: vault)
+                    return (orders: orders, page: page, held: read, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, pill: pill, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
                 }
                 // A newer selection or a synchronous reload cancelled this request.
                 guard !Task.isCancelled else { return }
@@ -445,7 +449,7 @@ extension AppModel {
                 // the summaries first: running and day balances read their
                 // currency while the page publishes (review #1471)
                 self.orderCurrencySummaries = loaded.orders
-                self.publish(loaded.page, filter: filter)
+                self.publish(loaded.page, filter: filter, held: loaded.held)
                 // a booking that stays selected keeps its id, so its observer does not ask again: the suggestion
                 // reads the published booking (its category may have changed, also when a search replaced a sync's reload)
                 self.loadCategorySuggestion(keepShown: true)
@@ -472,7 +476,7 @@ extension AppModel {
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
-                self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
+                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
@@ -846,18 +850,12 @@ extension AppModel {
         guard let vault else { return }
         runCore { try vault.setBookingSalaryFlag(bookingId: booking.id, flag: flag) }
         // keep the edited booking selected even if it leaves the period
-        if selectedBookingID == booking.id { stickyBooking = freshBooking(booking) }
+        if selectedBookingID == booking.id { keepSticky(booking) }
         refreshSalaryCycle()
         if period == .sinceSalary { reloadCategories(); reloadHistory() }
         reloadBookings()
     }
 
-    /// Re-reads one booking from the vault by its id (independent of the list filter and of
-    /// the date and account the held copy shows); nil when it is gone.
-    func freshBooking(_ b: Booking) -> Booking? {
-        guard let vault else { return nil }
-        return (try? vault.listBookingsByIds(ids: [b.id]))?.first
-    }
 
     // MARK: - Keyboard navigation
 

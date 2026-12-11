@@ -138,7 +138,7 @@ extension AppModel {
         let previous = part.loanAccountId
         guard previous != loanId else { return }
         do {
-            try vault.setSplitPartLoan(transactionId: booking.id, partUuid: part.uuid, loanAccountId: loanId)
+            try rereadingHeld { try vault.setSplitPartLoan(transactionId: booking.id, partUuid: part.uuid, loanAccountId: loanId) }
         } catch {
             errorMessage = describe(error)
             return
@@ -151,7 +151,7 @@ extension AppModel {
             um.registerUndo(withTarget: self) { m in m.assignLoan(previous, to: updated, of: booking) }
             um.setActionName(String(localized: "Darlehenszuordnung"))
         }
-        // update loaded rows and any sticky inspector booking right away (#2345)
+        // update the loaded rows right away (#2345); the inspector's booking was read again after the write (#2710)
         patchLoadedRows([booking.id]) { b in
             if let i = b.parts.firstIndex(where: { $0.uuid == part.uuid }) {
                 b.parts[i].loanAccountId = loanId

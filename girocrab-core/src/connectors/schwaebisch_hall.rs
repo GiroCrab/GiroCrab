@@ -495,7 +495,7 @@ impl Vault {
         }
         let docs: Vec<Value> = serde_json::from_str(&documents_json).map_err(|_| invalid())?;
         let db = self.db()?;
-        let mut known = db.prepare("SELECT 1 FROM booking_documents WHERE source_url = ?1")?;
+        let mut known = db.prepare(crate::documents::DOCUMENT_EXISTS_SQL)?;
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
         for doc in docs {
@@ -504,10 +504,9 @@ impl Vault {
                 continue;
             }
             if seen.insert(id.clone())
-                && known
-                    .query_row([document_source(connection_id, &id)], |_| Ok(()))
-                    .optional()?
-                    .is_none()
+                && !known.query_row([document_source(connection_id, &id)], |r| {
+                    r.get::<_, bool>(0)
+                })?
             {
                 pending.push(doc.to_string());
             }
