@@ -2416,8 +2416,40 @@ impl Vault {
                     }),
             );
         }
+        let banks = if request.columns.bank {
+            // `bank_name`, else the connection name (mirrors the sidebar's bank grouping).
+            let mut banks = HashMap::new();
+            let mut stmt = db.prepare(
+                "SELECT a.id, a.bank_name, IFNULL(c.display_name, '') FROM accounts a
+                 LEFT JOIN bank_connections c
+                    ON c.id = a.connection_id AND c.deleted_ms IS NULL
+                 WHERE a.deleted_ms IS NULL",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for entry in rows {
+                let (id, bank_name, display_name) = entry?;
+                let bank = bank_name.trim();
+                banks.insert(
+                    id,
+                    if bank.is_empty() {
+                        display_name.trim().to_string()
+                    } else {
+                        bank.to_string()
+                    },
+                );
+            }
+            banks
+        } else {
+            HashMap::new()
+        };
         Ok(crate::export::render_booking_csv(
-            bookings, &request, balances, lines,
+            bookings, &request, balances, lines, banks,
         ))
     }
 
