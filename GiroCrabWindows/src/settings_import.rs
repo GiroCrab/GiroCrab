@@ -335,10 +335,12 @@ pub struct CsvOptions {
     pub note: bool,
     pub iban: bool,
     pub running_balance: bool,
+    pub value_date: bool,
+    pub bank: bool,
 }
 
-/// Maps the switches onto the core's CSV columns (daily balance, tags, value
-/// date and bank are not offered here).
+/// Maps the switches onto the core's CSV columns (daily balance and tags are not
+/// offered here).
 pub fn csv_columns(o: CsvOptions) -> girocrab_core::export::ExportCsvColumns {
     girocrab_core::export::ExportCsvColumns {
         category: o.category,
@@ -347,9 +349,24 @@ pub fn csv_columns(o: CsvOptions) -> girocrab_core::export::ExportCsvColumns {
         running_balance: o.running_balance,
         iban: o.iban,
         tags: false,
-        value_date: false,
-        bank: false,
+        value_date: o.value_date,
+        bank: o.bank,
     }
+}
+
+/// The account ids an export writes (#2400). `include_archived` false drops the
+/// archived ones — except for a scope of a single account: a right-clicked account
+/// (archived or not) always exports itself, the switch is not offered for it. The
+/// result must not be handed to the core empty: an empty `account_ids` filter
+/// means "every account".
+pub fn export_ids(ids: &[i64], archived: &[i64], include_archived: bool) -> Vec<i64> {
+    if include_archived || ids.len() == 1 {
+        return ids.to_vec();
+    }
+    ids.iter()
+        .copied()
+        .filter(|id| !archived.contains(id))
+        .collect()
 }
 
 /// Comparison key for file names as NTFS sees them: each character uppercased on its own,
@@ -873,14 +890,46 @@ mod tests {
             note: true,
             iban: true,
             running_balance: true,
+            value_date: true,
+            bank: true,
         });
         assert!(on.category && on.note && on.iban && on.running_balance);
+        assert!(on.value_date && on.bank);
         assert!(!on.daily_balance && !on.tags);
         let only_iban = csv_columns(CsvOptions {
             iban: true,
             ..Default::default()
         });
         assert!(only_iban.iban && !only_iban.running_balance && !only_iban.category);
+    }
+
+    #[test]
+    fn value_date_and_bank_default_off_and_toggle_alone() {
+        // both default off, like the macOS export sheet (#2400)
+        let off = csv_columns(CsvOptions::default());
+        assert!(!off.value_date && !off.bank);
+        // each one maps on its own, without the other
+        let value_date = csv_columns(CsvOptions {
+            value_date: true,
+            ..Default::default()
+        });
+        assert!(value_date.value_date && !value_date.bank);
+        let bank = csv_columns(CsvOptions {
+            bank: true,
+            ..Default::default()
+        });
+        assert!(bank.bank && !bank.value_date);
+    }
+
+    #[test]
+    fn include_archived_switch_filters_the_export_ids() {
+        // on keeps the archived accounts, like the booking list
+        assert_eq!(export_ids(&[1, 2, 3], &[3], true), vec![1, 2, 3]);
+        // off drops them
+        assert_eq!(export_ids(&[1, 2, 3], &[3], false), vec![1, 2]);
+        assert_eq!(export_ids(&[1, 2], &[1, 2], false), Vec::<i64>::new());
+        // a right-clicked single account exports itself even when it is archived
+        assert_eq!(export_ids(&[7], &[7], false), vec![7]);
     }
 
     #[test]

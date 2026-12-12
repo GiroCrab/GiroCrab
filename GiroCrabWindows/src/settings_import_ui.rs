@@ -18,6 +18,7 @@ use girocrab_core::{BookingFilter, ConnectorKind, SettingEntry, Vault};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::announcements::{self, Announcement};
+use crate::nav::ExportScope;
 use crate::settings_import::{self as view, Line};
 use crate::{MainWindow, SettingsImportState, SiRow, german_date, money, privacy_on};
 
@@ -34,6 +35,11 @@ struct Ui {
     targets: Vec<Option<i64>>,
     /// Accounts in the export menu: (id, name).
     accounts: Vec<(i64, String)>,
+    /// Multi-account export scope preselected by a sidebar right-click (#2400);
+    /// `None` = the account dropdown.
+    scope: Option<ExportScope>,
+    /// Scope waiting for the dialog's account load; applied once it arrives.
+    pending: Option<ExportScope>,
     amazon_ids: Vec<i64>,
     file: Option<PathBuf>,
     db_path: Option<String>,
@@ -106,6 +112,11 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_backup_repeat(SharedString::new());
     gs.set_setting_value(SharedString::new());
     gs.set_net_refunds(false);
+    gs.set_scope_label(SharedString::new());
+    gs.set_scope_count(0);
+    gs.set_scope_has_archived(false);
+    gs.set_any_archived(false);
+    gs.set_include_archived(true);
     if let Some(c) = with_ui(|u| u.cancel.clone()) {
         c.store(true, Ordering::SeqCst);
     }
@@ -335,9 +346,11 @@ fn wire_open(win: &MainWindow) {
     let weak = win.as_weak();
     gs.on_request(move || {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+            with_ui(|u| u.pending = None);
             return;
         };
         if privacy_on(&win) {
+            with_ui(|u| u.pending = None);
             return;
         }
         let gs = win.global::<SettingsImportState>();
@@ -376,6 +389,11 @@ fn wire_open(win: &MainWindow) {
                 ));
                 gs.set_amazon(0);
                 gs.set_status(SharedString::new());
+                gs.set_any_archived(accounts.iter().any(|a| a.archived_unix.is_some()));
+                // A sidebar right-click preselects its scope instead of the first account (#2400).
+                if let Some(scope) = with_ui(|u| u.pending.take()) {
+                    apply_export_scope(win, &accounts, scope);
+                }
                 with_ui(|u| {
                     u.targets = targets;
                     u.accounts = accounts.iter().map(|a| (a.id, a.name.clone())).collect();
@@ -716,9 +734,11 @@ fn update_period_hint(win: &MainWindow) {
 }
 
 /// One account's bookings in the period as CSV text (built by the core) and their count.
+/// `ids` may hold several accounts of one export scope (#2400): the core sorts them
+/// into one file.
 fn account_csv(
     v: &Vault,
-    id: i64,
+    ids: &[i64],
     (from, to): &Period,
     opts: view::CsvOptions,
     with_balance: bool,
@@ -726,7 +746,7 @@ fn account_csv(
     let file = v
         .export_booking_csv(BookingCsvRequest {
             filter: BookingFilter {
-                account_ids: vec![id],
+                account_ids: ids.to_vec(),
                 date_from: from.clone(),
                 date_to: to.clone(),
                 ..Default::default()
@@ -737,6 +757,35 @@ fn account_csv(
         })
         .map_err(|e| e.to_string())?;
     Ok((file.text, file.booking_count as usize))
+}
+
+/// Shows `scope` as the export scope of the dialog (#2400). A single account just
+/// selects itself in the dropdown (CAMT.053 works for it too, and the "Archivierte
+/// Konten einbeziehen" switch is not offered for it); a multi-account scope replaces
+/// the dropdown until "Konto wählen" switches back.
+fn apply_export_scope(win: &MainWindow, accounts: &[girocrab_core::Account], scope: ExportScope) {
+    let gs = win.global::<SettingsImportState>();
+    if scope.ids.len() == 1 {
+        if let Some(i) = accounts.iter().position(|a| a.id == scope.ids[0]) {
+            gs.set_acc(i as i32);
+        }
+        return;
+    }
+    gs.set_scope_label(scope.label.clone().into());
+    gs.set_scope_count(scope.ids.len() as i32);
+    gs.set_scope_has_archived(!scope.archived.is_empty());
+    // on by default, like the booking list
+    gs.set_include_archived(true);
+    with_ui(|u| u.scope = Some(scope));
+}
+
+/// Opens the Export tab with the right-clicked sidebar row's scope preselected (#2400).
+/// The scope is applied when the dialog's account load arrives.
+pub fn open_export_scope(win: &MainWindow, scope: ExportScope) {
+    with_ui(|u| u.pending = Some(scope));
+    let gs = win.global::<SettingsImportState>();
+    gs.invoke_request();
+    gs.set_tab(1);
 }
 
 fn wire_export(win: &MainWindow) {
@@ -750,18 +799,45 @@ fn wire_export(win: &MainWindow) {
     });
 
     let weak = win.as_weak();
+    gs.on_scope_clear(move || {
+        if let Some(win) = weak.upgrade() {
+            let gs = win.global::<SettingsImportState>();
+            gs.set_scope_label(SharedString::new());
+            gs.set_scope_count(0);
+            gs.set_scope_has_archived(false);
+            with_ui(|u| u.scope = None);
+        }
+    });
+
+    let weak = win.as_weak();
     gs.on_export_csv(move || {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
             return;
         };
         let gs = win.global::<SettingsImportState>();
-        // `None` = one file per account in a chosen folder.
-        let target = if gs.get_per_account() {
-            export_period(&win).map(|p| (None, p))
+        let include_archived = gs.get_include_archived();
+        let per_account = gs.get_per_account();
+        // Account ids of the active scope (#2400), already filtered by the "Archivierte
+        // Konten einbeziehen" switch; `None` = no scope: the dropdown (combined) or
+        // every account (per-account).
+        let scope_ids = with_ui(|u| {
+            u.scope
+                .as_ref()
+                .map(|s| view::export_ids(&s.ids, &s.archived, include_archived))
+        });
+        if scope_ids.as_ref().is_some_and(Vec::is_empty) {
+            return set_status(&win, "Kein aktives Konto in der Auswahl.");
+        }
+        // What the export writes: `None` = one file per account (of the scope when one
+        // is active, else of every account), `Some(ids)` = one combined file.
+        let target = if per_account {
+            export_period(&win).map(|p| (scope_ids, p))
+        } else if let Some(ids) = scope_ids {
+            export_period(&win).map(|p| (Some(ids), p))
         } else {
-            export_account(&win).map(|(id, p)| (Some(id), p))
+            export_account(&win).map(|(id, p)| (Some(vec![id]), p))
         };
-        let (id, period) = match target {
+        let (ids, period) = match target {
             Ok(x) => x,
             Err(e) => return set_status(&win, e),
         };
@@ -770,6 +846,8 @@ fn wire_export(win: &MainWindow) {
             note: gs.get_col_note(),
             iban: gs.get_col_iban(),
             running_balance: gs.get_col_running_balance(),
+            value_date: gs.get_col_value_date(),
+            bank: gs.get_col_bank(),
         };
         let with_balance = gs.get_col_balance();
         spawn(
@@ -777,8 +855,8 @@ fn wire_export(win: &MainWindow) {
             "Wird exportiert …",
             move || {
                 let today = view::today(now_secs());
-                if let Some(id) = id {
-                    let (csv, n) = account_csv(&v, id, &period, opts, with_balance)?;
+                if let Some(ids) = ids {
+                    let (csv, n) = account_csv(&v, &ids, &period, opts, with_balance)?;
                     let name = view::export_file_name("csv", &today);
                     let path = save_file("Umsätze exportieren", &name)
                         .ok_or("Export abgebrochen.".to_string())?;
@@ -787,14 +865,22 @@ fn wire_export(win: &MainWindow) {
                 }
                 // Current accounts, not the menu cache: an import in this dialog may have
                 // created an archive account since it was opened.
-                let accounts: Vec<(i64, String)> = v
-                    .list_accounts()
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .map(|a| (a.id, a.name))
+                let listed = v.list_accounts().map_err(|e| e.to_string())?;
+                let accounts: Vec<(i64, String)> = listed
+                    .iter()
+                    // the "Archivierte Konten einbeziehen" switch (#2400); a scope's
+                    // archived ids are already filtered out above
+                    .filter(|a| include_archived || a.archived_unix.is_none())
+                    .filter(|a| ids.as_ref().is_none_or(|scope| scope.contains(&a.id)))
+                    .map(|a| (a.id, a.name.clone()))
                     .collect();
                 if accounts.is_empty() {
-                    return Err("Kein Konto vorhanden.".to_string());
+                    return Err(if listed.is_empty() {
+                        "Kein Konto vorhanden."
+                    } else {
+                        "Kein aktives Konto in der Auswahl."
+                    }
+                    .to_string());
                 }
                 let dir = pick_dir("Ordner für die CSV-Dateien wählen")
                     .ok_or("Export abgebrochen.".to_string())?;
@@ -802,7 +888,8 @@ fn wire_export(win: &MainWindow) {
                 let files = view::per_account_file_names(&names, &today, |f| dir.join(f).exists());
                 let mut total = 0;
                 for ((id, _), name) in accounts.iter().zip(&files) {
-                    let (csv, n) = account_csv(&v, *id, &period, opts, with_balance)?;
+                    let (csv, n) =
+                        account_csv(&v, std::slice::from_ref(id), &period, opts, with_balance)?;
                     write_new(&dir, name, csv.as_bytes())?;
                     total += n;
                 }
@@ -821,6 +908,13 @@ fn wire_export(win: &MainWindow) {
         let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
             return;
         };
+        if privacy_on(&win) {
+            return set_status(&win, "Im Privatmodus ist der Export gesperrt.");
+        }
+        // A scope from a sidebar right-click holds several accounts (#2400).
+        if with_ui(|u| u.scope.is_some()) {
+            return set_status(&win, "CAMT.053 gilt nur für ein einzelnes Konto.");
+        }
         let (id, (from, to)) = match export_account(&win) {
             Ok(x) => x,
             Err(e) => return set_status(&win, e),

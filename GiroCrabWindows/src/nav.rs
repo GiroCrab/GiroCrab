@@ -124,6 +124,76 @@ pub fn booking_filter(target: Target) -> BookingFilter {
     f
 }
 
+/// What a right-clicked sidebar row exports (#2400): the row's label, the account ids
+/// behind it and the archived ones among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportScope {
+    pub label: String,
+    pub ids: Vec<i64>,
+    /// Archived account ids within `ids` (empty = none): the export's "Archivierte
+    /// Konten einbeziehen" switch drops them when it is off.
+    pub archived: Vec<i64>,
+}
+
+/// A right-clicked sidebar row's export scope (#2400): a single account, a group header
+/// of the active mode (user group, bank, account type, "Ohne Gruppe") or "Alle Konten".
+/// `None` = the row exports nothing (Neue Umsätze, Vermögen, Kategorien, sections) or no
+/// longer exists. Rows resolve as in an unfiltered sidebar: folding and the search box do
+/// not narrow the scope.
+pub fn export_scope(
+    key: &str,
+    accounts: &[Account],
+    groups: &[UserGroup],
+    mode: GroupMode,
+) -> Option<ExportScope> {
+    let scope_of = |label: String, members: &[&Account]| ExportScope {
+        label,
+        ids: members.iter().map(|a| a.id).collect(),
+        archived: members
+            .iter()
+            .filter(|a| a.archived_unix.is_some())
+            .map(|a| a.id)
+            .collect(),
+    };
+    match Target::parse(key) {
+        Some(Target::AllAccounts) => Some(scope_of(
+            "Alle Konten".into(),
+            &accounts.iter().collect::<Vec<_>>(),
+        )),
+        Some(Target::Account(id)) => accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| scope_of(a.name.clone(), &[a])),
+        _ => {
+            // group header of the active mode: `toggle:g:<uuid>` or `toggle:g:<label>`
+            let id = key.strip_prefix("toggle:g:")?;
+            let visible: Vec<&Account> = accounts.iter().collect();
+            let rows = grouped(&visible, groups, mode);
+            for (gi, (label, group, members)) in rows.iter().enumerate() {
+                let gid = match group {
+                    Some(g) => g.uuid.as_str(),
+                    None => label.trim(),
+                };
+                if gid != id {
+                    continue;
+                }
+                // like the row's sum: the group's accounts plus those of its sub-groups
+                let depth = 1 + (label.len() - label.trim_start().len()) as i32 / 2;
+                let mut all: Vec<&Account> = members.clone();
+                for (sub_label, _, sub_members) in rows[gi + 1..].iter() {
+                    let sub_depth = 1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
+                    if sub_depth <= depth {
+                        break;
+                    }
+                    all.extend(sub_members.iter().copied());
+                }
+                return Some(scope_of(label.trim().to_string(), &all));
+            }
+            None
+        }
+    }
+}
+
 /// Row kinds as Slint sees them (`SideRow.kind`).
 pub mod kind {
     pub const ITEM: i32 = 0;
@@ -963,6 +1033,75 @@ mod tests {
         assert_eq!(GroupMode::from_index(1), GroupMode::Banks);
         assert_eq!(GroupMode::from_index(2), GroupMode::Kind);
         assert_eq!(GroupMode::from_index(9), GroupMode::Groups);
+    }
+
+    #[test]
+    fn export_scope_resolves_the_right_clicked_row() {
+        let mut giro = account(1, "Giro", "Zeta Bank", AccountKind::Checking, 1);
+        giro.user_group_uuid = Some("u1".into());
+        let mut alt = account(2, "Altes Giro", "Zeta Bank", AccountKind::Checking, 2);
+        alt.archived_unix = Some(1);
+        let tagesgeld = account(3, "Tagesgeld", "alpha Bank", AccountKind::Savings, 3);
+        let mut spar = account(4, "Sparplan", "alpha Bank", AccountKind::Savings, 4);
+        spar.user_group_uuid = Some("u2".into());
+        let cash = account(5, "Bargeld", "", AccountKind::Cash, 5);
+        let accounts = [giro, alt, tagesgeld, spar, cash];
+        let mut ohne = user_group("", "Ohne Gruppe", None, 0, true, &[]);
+        ohne.is_ungrouped = true;
+        let groups = [
+            user_group("u1", "Alltag", None, 0, true, &[]),
+            user_group("u2", "Sparen", Some("u1"), 1, true, &[]),
+            ohne,
+        ];
+
+        // single account: a right-clicked archived one exports itself
+        let a = export_scope("acct:2", &accounts, &groups, GroupMode::Groups).unwrap();
+        assert_eq!(a.label, "Altes Giro");
+        assert_eq!(a.ids, vec![2]);
+        assert_eq!(a.archived, vec![2]);
+
+        // user group folder: its accounts plus the sub-group's
+        let g = export_scope("toggle:g:u1", &accounts, &groups, GroupMode::Groups).unwrap();
+        assert_eq!(g.label, "Alltag");
+        assert_eq!(g.ids, vec![1, 4]);
+        assert!(g.archived.is_empty());
+
+        // "Ohne Gruppe" (empty uuid of the trailing entry)
+        let o = export_scope("toggle:g:", &accounts, &groups, GroupMode::Groups).unwrap();
+        assert_eq!(o.label, "Ohne Gruppe");
+        assert_eq!(o.ids, vec![2, 3, 5]);
+
+        // bank group
+        let b = export_scope("toggle:g:Zeta Bank", &accounts, &groups, GroupMode::Banks).unwrap();
+        assert_eq!(b.label, "Zeta Bank");
+        assert_eq!(b.ids, vec![1, 2]);
+        assert_eq!(b.archived, vec![2]);
+
+        // account-type group
+        let k = export_scope("toggle:g:Sparkonten", &accounts, &groups, GroupMode::Kind).unwrap();
+        assert_eq!(k.label, "Sparkonten");
+        assert_eq!(k.ids, vec![3, 4]);
+
+        // "Alle Konten": every account, the archived one flagged
+        let all = export_scope("all", &accounts, &groups, GroupMode::Groups).unwrap();
+        assert_eq!(all.label, "Alle Konten");
+        assert_eq!(all.ids, vec![1, 2, 3, 4, 5]);
+        assert_eq!(all.archived, vec![2]);
+
+        // rows without accounts export nothing
+        for key in [
+            "new",
+            "wealth",
+            "cat:3",
+            "toggle:accounts",
+            "toggle:g:missing",
+            "acct:99",
+        ] {
+            assert!(
+                export_scope(key, &accounts, &groups, GroupMode::Groups).is_none(),
+                "{key}"
+            );
+        }
     }
 
     #[test]
