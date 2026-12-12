@@ -537,6 +537,12 @@ extension DepotDetailView {
                                       guard let v = data.valuePosition(p) else { return }
                                       historyRequest = PositionHistoryRequest(accountId: account.id, position: v)
                                   })
+                    .activities(show: { p in
+                        query = p.identifier
+                        activityFilter = .all
+                        activityYear = nil
+                        model.depotTab = .activities
+                    })
                 if crypto {
                     // the positions are kept by hand: their purchase price is part of the position
                     table.ownPositions(edit: { model.cryptoStore.editor = .edit(accountId: account.id, $0) },

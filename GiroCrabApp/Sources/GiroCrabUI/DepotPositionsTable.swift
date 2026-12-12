@@ -11,6 +11,7 @@ import GiroCrabCore
 struct DepotPositionsTable<RowMenu: View>: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    @Environment(\.reportRedaction) private var redaction
     let positions: [DepotPosition]
     /// Positions of the whole inventory (the rows shown may be a search result).
     let totalCount: Int
@@ -62,6 +63,15 @@ struct DepotPositionsTable<RowMenu: View>: View {
     func ownPositions(edit: @escaping (DepotPosition) -> Void, delete: @escaping (DepotPosition) -> Void) -> Self {
         var copy = self
         copy.ownPositionEdit = (edit, delete)
+        return copy
+    }
+
+    /// Where the table's screen has an activity list: jump there, filtered to the position.
+    private var activities: ((DepotPosition) -> Void)?
+
+    func activities(show: @escaping (DepotPosition) -> Void) -> Self {
+        var copy = self
+        copy.activities = show
         return copy
     }
 
@@ -131,7 +141,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
             sortButton("Position", .name, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
             label("Menge / Einheit").frame(width: qtyW, alignment: .trailing)
             label("Kurs").frame(width: priceW, alignment: .trailing)
-            sortButton("Marktwert", .value, alignment: .trailing).frame(width: valueW, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                sortButton("Marktwert", .value, alignment: .trailing)
+                if anyDay { sortButton("Vortag", .day, alignment: .trailing) }
+            }
+            .frame(width: valueW, alignment: .trailing)
             label("Anteil").frame(width: shareW, alignment: .trailing)
             sortButton("GuV € / %", .gain, alignment: .trailing).frame(width: gainW, alignment: .trailing)
             Color.clear.frame(width: editW, height: 1)
@@ -154,6 +168,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Picker("Sortieren nach", selection: Binding(get: { sort.key }, set: { sort = DepotSort(key: $0, ascending: $0 == .name) })) {
                     Text("Marktwert").tag(DepotSortKey.value)
                     Text("GuV").tag(DepotSortKey.gain)
+                    if anyDay { Text("Vortag").tag(DepotSortKey.day) }
                     Text("Name").tag(DepotSortKey.name)
                 }
                 Divider()
@@ -171,11 +186,25 @@ struct DepotPositionsTable<RowMenu: View>: View {
         switch sort.key {
         case .value: String(localized: "Marktwert")
         case .gain: String(localized: "GuV")
+        case .day: String(localized: "Vortag")
         case .name: String(localized: "Name")
         }
     }
 
     // MARK: rows
+
+    private var anyDay: Bool { positions.contains { $0.day != nil } }
+
+    /// "EK 82,26 €", nil without a cost price; a percentage for bonds, like the price.
+    private func costText(_ p: DepotPosition) -> String? {
+        let cents = p.holding.purchasePriceCents
+        guard cents > 0, !p.hidesPrice else { return nil }
+        return p.basis == .percentOfNominal ? DepotFormat.percent(Double(cents) / 100) : Money.format(cents, currency: currency)
+    }
+
+    private func dayText(_ d: HoldingFigures.Day) -> String {
+        "\(Money.signed(d.cents, currency: currency)) · \(DepotFormat.percent(d.percent, signed: true))"
+    }
 
     private func nameBlock(_ p: DepotPosition) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -252,11 +281,25 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 }
             }
             .frame(width: qtyW, alignment: .trailing)
-            Text(priceText(p)).sensitive(.amounts).frame(width: priceW, alignment: .trailing)
-            Text(valueText(p)).sensitive(.amounts)
-                .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
-                .frame(width: valueW, alignment: .trailing)
-                .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(priceText(p)).sensitive(.amounts)
+                if let cost = costText(p) {
+                    Text("EK \(cost)").sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.tertiary)
+                        .help("Einstandskurs")
+                }
+            }
+            .frame(width: priceW, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(valueText(p)).sensitive(.amounts)
+                    .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
+                    .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
+                if let day = p.day {
+                    Text(DepotFormat.percent(day.percent, signed: true)).sensitive(.amounts)
+                        .appFont(.caption2, monospacedDigit: true).foregroundStyle(DepotFormat.tint(day.cents))
+                        .help(redaction.masking(dayText(day), .amounts))
+                }
+            }
+            .frame(width: valueW, alignment: .trailing)
             Text(shareText(p)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: shareW, alignment: .trailing)
             gainBlock(p, alignment: .trailing).frame(width: gainW, alignment: .trailing)
             rowButtons(p).frame(width: editW)
@@ -384,6 +427,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
             if let native = p.holding.nativeCurrency(accountCurrency: currency), let cents = p.holding.nativeValueCents {
                 line("Marktwert (Handelswährung)", Money.format(cents, currency: native))
             }
+            if let cost = costText(p) { line("Einstandskurs", cost) }
+            if let day = p.day { line("Veränderung zum Vortag", dayText(day), tint: DepotFormat.tint(day.cents)) }
             line("Anteil", shareText(p))
             if let g = p.gain {
                 line("GuV", [Money.signed(g.cents, currency: currency), g.percent.map { DepotFormat.percent($0, signed: true) }]
@@ -520,6 +565,9 @@ struct DepotPositionsTable<RowMenu: View>: View {
         }
         rowMenu(p)
         IsinCopyMenuItem(isin: p.holding.isin)
+        if let activities, !p.identifier.isEmpty {
+            Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
+        }
         if let isin = ETFSite.isin(for: p) {
             ETFLinkMenu(isin: isin) { Label("ETF-Informationen öffnen", systemImage: "arrow.up.right.square") }
         }

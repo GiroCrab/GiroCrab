@@ -61,6 +61,27 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [3, 1, 2])
     }
 
+    // MARK: day change and cost price per position
+
+    func testMergedPositionAddsDayChangeOnlyWhenComplete() {
+        func asset(value: Int64, prev: Int64?, cost: Int64) -> ClassifiedAsset {
+            var h = Holding(isin: "IE00B4L5Y983", wkn: "", name: "X", quantity: 1, currentPriceCents: value,
+                            purchasePriceCents: cost, valueCents: value)
+            h.prevDayValueCents = prev
+            return ClassifiedAsset(holding: h, classification: AssetClassification(
+                securityKey: h.isin, assetClass: .equity, assetClassSource: .rule, instrument: .etf, instrumentSource: .rule),
+                assetItemId: nil)
+        }
+        let both = DepotPosition.merged(DepotPosition.make([asset(value: 1_100, prev: 1_000, cost: 900),
+                                                            asset(value: 900, prev: 1_000, cost: 900)]))[0]
+        XCTAssertEqual(both.day, HoldingFigures.Day(cents: 0, previousValueCents: 2_000))
+        XCTAssertEqual(both.holding.purchasePriceCents, 900)
+        let partial = DepotPosition.merged(DepotPosition.make([asset(value: 1_100, prev: 1_000, cost: 900),
+                                                               asset(value: 900, prev: nil, cost: 800)]))[0]
+        XCTAssertNil(partial.day)
+        XCTAssertEqual(partial.holding.purchasePriceCents, 0)
+    }
+
     // MARK: ETF pages
 
     func testETFLinksCarryOnlyAValidISIN() {

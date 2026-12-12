@@ -107,6 +107,7 @@ enum HoldingFigures {
     struct Day: Equatable {
         var cents: Int64
         var previousValueCents: Int64
+        var percent: Double { Double(cents) / Double(previousValueCents) * 100 }
     }
 
     /// Change against the previous day. Only from the bank's previous-day value (or P&L); a previous
@@ -233,7 +234,7 @@ enum DepotMetrics {
 // MARK: positions
 
 enum DepotSortKey: String, CaseIterable, Identifiable {
-    case value, gain, name
+    case value, gain, day, name
     var id: String { rawValue }
 }
 
@@ -262,6 +263,8 @@ struct DepotPosition: Identifiable, Equatable {
     /// No valuation on the shown day (a Sachwert without a price on a past day): the value is
     /// unknown, not 0.
     var hidesValue = false
+    /// Change of this position against the previous day; nil where unknown.
+    var day: HoldingFigures.Day?
     /// An item the user named himself (Sachwert): its name is personal data.
     var isOwnItem: Bool { asset.assetItemId != nil }
     var holding: Holding { asset.holding }
@@ -307,7 +310,8 @@ struct DepotPosition: Identifiable, Equatable {
                                  share: hidesValue(a) ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
                                  hidesPrice: hidesPrice(a),
                                  hidesQuantity: hidesQuantity(a),
-                                 hidesValue: hidesValue(a))
+                                 hidesValue: hidesValue(a),
+                                 day: hidesValue(a) ? nil : HoldingFigures.dayChange(h))
         }
     }
 
@@ -331,6 +335,12 @@ struct DepotPosition: Identifiable, Equatable {
             h.valueCents = group.reduce(0) { $0 + $1.holding.valueCents }
             h.prevDayValueCents = nil
             h.profitLossPurchaseCents = nil
+            h.profitLossPrevDayCents = nil
+            // one cost price for the row only where every depot has the same
+            if group.contains(where: { $0.holding.purchasePriceCents != h.purchasePriceCents }) { h.purchasePriceCents = 0 }
+            let days = group.compactMap(\.day)
+            let day = days.count != group.count ? nil : HoldingFigures.Day(
+                cents: days.reduce(0) { $0 + $1.cents }, previousValueCents: days.reduce(0) { $0 + $1.previousValueCents })
             let gains = group.compactMap(\.gain)
             let gain = gains.isEmpty ? nil : HoldingFigures.Gain(
                 cents: gains.reduce(0) { $0 + $1.cents }, costCents: gains.reduce(0) { $0 + $1.costCents },
@@ -341,7 +351,8 @@ struct DepotPosition: Identifiable, Equatable {
                 basis: lead.basis, gain: gain, share: shares.isEmpty ? nil : shares.reduce(0, +),
                 hidesPrice: group.contains(where: \.hidesPrice),
                 hidesQuantity: group.contains(where: \.hidesQuantity),
-                hidesValue: group.contains(where: \.hidesValue)))
+                hidesValue: group.contains(where: \.hidesValue),
+                day: day))
         }
         return out
     }
@@ -363,6 +374,8 @@ struct DepotPosition: Identifiable, Equatable {
         case .name: return items.sorted { sort.ascending ? name($0, $1) : name($1, $0) }
         case .value: return items.sorted { ordered($0, $1) { $0.hidesValue ? nil : $0.holding.valueCents } }
         case .gain: return items.sorted { ordered($0, $1) { $0.gain?.cents } }
+        // by percent, the figure the column shows
+        case .day: return items.sorted { ordered($0, $1) { $0.day?.percent } }
         }
     }
 

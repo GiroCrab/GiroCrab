@@ -157,6 +157,11 @@ Zeile) und einen Kontextmenü-Eintrag zu justETF, extraETF und Finanzfluss (`ETF
 Browser; die Website erhält dabei die ISIN, sonst nichts aus dem Tresor. Die App selbst ruft nichts ab. Im Privatmodus
 gesperrt.
 
+**Je Position:** Unter dem Kurs steht der Einstandskurs („EK“), unter dem Marktwert die Veränderung zum Vortag in
+Prozent (Betrag im Tooltip und in den Details); nach ihr lässt sich sortieren. Fehlt der Wert, steht nichts da. Über
+Depots zusammengefasste Zeilen zeigen beides nur, wenn es für alle Teile vorliegt (Einstandskurs: überall gleich). Im
+Depot führt „Aktivitäten anzeigen“ (Kontextmenü) zur Aktivitätenliste, gefiltert auf die ISIN.
+
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:
