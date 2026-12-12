@@ -30,7 +30,19 @@
 //! - Quiet background syncs (`ctx.prompt.is_none()`) never submit
 //!   `DEVICE_REGISTRATION` or trigger a pushTAN.
 //! - Only trust cookies (`DeviceID`, `IF_SPKDE*`) and downloaded row ids are
-//!   persisted (inside `FinTsState.postfach`), never session cookies.
+//!   persisted (inside `FinTsState.postfach`), never session cookies. The
+//!   filter is by cookie *name* (a heuristic), not by cookie type.
+//! - Documents obey the same account filter whether they come from a matched
+//!   row or from an unmatched file (bundles, name-resolved PDFs): they are
+//!   stored only for wanted, non-skipped accounts.
+//!
+//! Security notes:
+//! - The persisted `DeviceID` cookie together with the PIN replaces the
+//!   pushTAN approval for later mailbox logins. It is stored encrypted in the
+//!   vault (`SecretJson`), like the other connection secrets.
+//! - Every interactive login ticks "Gerät speichern", so it registers a new
+//!   trusted device in the customer's online banking (visible in the bank's
+//!   device list). Quiet background syncs never do this.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -932,13 +944,21 @@ impl<'a> Runner<'a> {
 
     fn row_wanted(&self, ctx: &ConnectContext, row: &InboxRow) -> bool {
         match self.classify_row(row) {
-            RowAccount::Assigned(ref r) => {
-                self.wanted_refs.contains(r.as_str())
-                    && !ctx.skipped_accounts.iter().any(|s| s == r)
-            }
+            RowAccount::Assigned(ref r) => self.account_ref_wanted(ctx, r),
             RowAccount::General => !self.wanted_refs.is_empty(),
             RowAccount::UnresolvedNamed => false,
         }
+    }
+
+    /// Whether a document destined for `account_ref` may be stored. An empty
+    /// ref is a general (unassigned) document, which needs at least one
+    /// wanted account; a named ref must be wanted and not skipped.
+    fn account_ref_wanted(&self, ctx: &ConnectContext, account_ref: &str) -> bool {
+        if account_ref.is_empty() {
+            return !self.wanted_refs.is_empty();
+        }
+        self.wanted_refs.contains(account_ref)
+            && !ctx.skipped_accounts.iter().any(|s| s == account_ref)
     }
 
     /// Bulk-downloads `rows` belonging to `inbox_page`:
@@ -1003,14 +1023,19 @@ impl<'a> Runner<'a> {
             self.follow_binary(ctx, r).await?
         };
 
-        extract_documents(
+        let (mut docs, covered) = extract_documents(
             self.blz,
             self.accounts,
             self.default_account,
             &raw.bytes,
             &raw.content_type,
             rows,
-        )
+        )?;
+        // Files without a matching row (bundles, unmatched PDFs) resolve their
+        // account from the file name; they must obey the same wanted/skipped
+        // filter as rows (`row_wanted`).
+        docs.retain(|d| self.account_ref_wanted(ctx, &d.account_ref));
+        Ok((docs, covered))
     }
 
     async fn follow_binary(&self, ctx: &ConnectContext, mut resp: Binary) -> CoreResult<Binary> {
