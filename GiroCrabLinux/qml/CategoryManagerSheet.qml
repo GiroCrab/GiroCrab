@@ -52,10 +52,24 @@ Sheet {
             if (!sheet.visible) return
             const now = AppModel.categories.map(c => c.id)
             const added = now.find(id => sheet.knownIDs.indexOf(id) < 0)
-            if (added !== undefined) sheet.selection = added
-            else if (sheet.selection !== null && now.indexOf(sheet.selection) < 0) sheet.selection = now.length ? now[0] : null
+            // first: saving a pending edit below changes the categories again
             sheet.knownIDs = now
+            if (added !== undefined) sheet.select(added)
+            else if (sheet.selection !== null && now.indexOf(sheet.selection) < 0) sheet.selection = now.length ? now[0] : null
         }
+    }
+    /// Another category in the form: the edits of the current one are saved first.
+    function select(id) {
+        detail.commitAll()
+        selection = id
+    }
+    /// Up/down in the list: the neighbouring row of the shown tree.
+    function step(delta) {
+        const i = rows.findIndex(c => c.id === selection)
+        const next = Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i + delta)))
+        if (rows.length === 0) return
+        select(rows[next].id)
+        list.positionViewAtIndex(next, ListView.Contain)
     }
 
     ColumnLayout {
@@ -110,6 +124,12 @@ Sheet {
                         boundsBehavior: Flickable.StopAtBounds
                         model: sheet.rows
                         ScrollBar.vertical: AppScrollBar {}
+                        // keyboard: Tab into the list, up/down choose the category in the form
+                        activeFocusOnTab: true
+                        Keys.onUpPressed: sheet.step(-1)
+                        Keys.onDownPressed: sheet.step(1)
+                        Accessible.role: Accessible.List
+                        Accessible.name: qsTr("Kategorien")
                         delegate: Rectangle {
                             id: row
                             required property var modelData
@@ -117,10 +137,11 @@ Sheet {
                             width: ListView.view.width
                             height: 28
                             color: isSelected ? Theme.selection : "transparent"
+                            border.color: isSelected && list.activeFocus ? Theme.accent : "transparent"
                             Accessible.role: Accessible.ListItem
                             Accessible.name: AppModel.masking(modelData.name, AppModel.redactLabels)
                             Accessible.selected: isSelected
-                            TapHandler { onTapped: { detail.commitAll(); sheet.selection = row.modelData.id } }
+                            TapHandler { onTapped: sheet.select(row.modelData.id) }
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 8 + row.modelData.depth * 16; anchors.rightMargin: 8
@@ -243,7 +264,8 @@ Sheet {
             if (!c || nameField.text === loadedName) return
             const t = nameField.text.trim()
             if (t === "") { nameField.text = c.edit_name; loadedName = c.edit_name; return }
-            if (t !== c.edit_name) AppModel.renameCategory(c.id, t)
+            // a rejected name stays as a draft (the error shows), so Enter or closing tries again
+            if (t !== c.edit_name && !AppModel.renameCategory(c.id, t)) return
             nameField.text = t; loadedName = t
         }
         /// Writes the budget only if it was edited here; anything but an amount above zero is put back.
