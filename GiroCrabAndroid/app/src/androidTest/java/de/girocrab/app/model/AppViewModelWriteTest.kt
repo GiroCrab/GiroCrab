@@ -259,8 +259,19 @@ class AppViewModelWriteTest {
         var fintsMode = ""
 
         override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = settings
-        override fun getSetting(key: String): String? = "geheim:$key"
-        override fun setSetting(key: String, value: String) = write("setSetting($key, $value)")
+        override fun getSetting(key: String): String? = tanStored[key] ?: "geheim:$key"
+        override fun setSetting(key: String, value: String) {
+            write("setSetting($key, $value)")
+            if (key.startsWith("fints.tan_function.")) tanStored[key] = value
+        }
+
+        // „TAN-Verfahren" (#2047): die Verfahren des letzten Abrufs, die gespeicherte Wahl, der Schlüssel.
+        var tanMethods: List<TanMethod> = emptyList()
+        val tanStored = mutableMapOf<String, String>()
+        var connectionKeys: Map<Long, String> = emptyMap()
+
+        override fun fintsTanFunctions(connectionId: Long): List<TanMethod> = tanMethods
+        override fun connectionKey(connectionId: Long): String = connectionKeys[connectionId] ?: "fints:12345678"
         override fun fintsProductIdMode(): String = fintsMode
         override fun setFintsProductIdMode(mode: String) {
             fintsMode = mode
@@ -809,6 +820,81 @@ class AppViewModelWriteTest {
         assertEquals(listOf("deleteBankConnection(7)"), vault.calls)
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
     }
+
+    /**
+     * „TAN-Verfahren" (#2047): eine Wahl, die die Bank nicht mehr anbietet, zeigt der Dialog als
+     * „Automatisch" — so wählt auch der Kern beim nächsten Abruf.
+     */
+    @Test
+    fun aTanChoiceTheBankNoLongerOffersShowsAsAutomatic() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            tanMethods = listOf(TanMethod("921", "pushTAN"))
+            tanStored[TanChoice.key(7)] = "942"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.openTanChoice(finTsLogin(lastSyncUnix = 1))
+        runBlocking { vm.tanLoad?.join() }
+
+        val choice = vm.state.value.tanChoice
+        assertNotNull("der Dialog ist offen", choice)
+        assertEquals("", choice!!.stored)
+        assertEquals(listOf(TanMethod("921", "pushTAN")), choice.offered)
+        assertFalse(choice.keyFile)
+    }
+
+    /** Speichern schreibt `fints.tan_function.<id>` und schließt den Dialog erst danach. */
+    @Test
+    fun savingATanChoiceWritesTheSettingAndCloses() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { tanMethods = listOf(TanMethod("921", "pushTAN")) }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        vm.openTanChoice(finTsLogin())
+        runBlocking { vm.tanLoad?.join() }
+
+        vm.saveTanChoice("921")
+        await(vm)
+
+        assertEquals(listOf("setSetting(fints.tan_function.7, 921)"), vault.calls)
+        assertNull("der Dialog ist zu", vm.state.value.tanChoice)
+        assertNull(vm.state.value.error)
+    }
+
+    /** Scheitert das Schreiben, bleibt der Dialog mit der Meldung offen. */
+    @Test
+    fun aFailedTanChoiceKeepsTheDialogOpen() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "setSetting").apply { tanMethods = listOf(TanMethod("921", "pushTAN")) }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        vm.openTanChoice(finTsLogin())
+        runBlocking { vm.tanLoad?.join() }
+
+        vm.saveTanChoice("921")
+        await(vm)
+
+        assertNotNull("der Dialog bleibt offen", vm.state.value.tanChoice)
+        assertNotNull("mit einer Meldung", vm.state.value.error)
+        assertFalse(vm.state.value.saving)
+    }
+
+    /** Ein Zugang mit Schlüsseldatei (RAH-10) braucht keine TAN; der Dialog sagt das. */
+    @Test
+    fun aKeyFileLoginHasNoTanChoice() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { connectionKeys = mapOf(7L to "fints:12345678:rah10") }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.openTanChoice(finTsLogin())
+        runBlocking { vm.tanLoad?.join() }
+
+        assertTrue(vm.state.value.tanChoice!!.keyFile)
+    }
+
+    private fun finTsLogin(lastSyncUnix: Long? = null) = BankConnection(
+        id = 7, connector = ConnectorKind.FinTS, connectorLabel = "FinTS", displayName = "Testbank",
+        loginName = "demo", lastSyncUnix = lastSyncUnix,
+    )
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test

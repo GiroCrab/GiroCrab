@@ -71,6 +71,8 @@ data class AppUiState(
      * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
      */
     val bankConnections: List<BankConnection> = emptyList(),
+    /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
+    val tanChoice: TanChoice? = null,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -190,6 +192,10 @@ class AppViewModel(
     var banksLoad: Job? = null
         private set
 
+    /** Das Lesen von „TAN-Verfahren" (#2047); Tests warten darauf. */
+    var tanLoad: Job? = null
+        private set
+
     /** Bookings after scope, search and filter, newest first. */
     val visibleBookings: StateFlow<List<Booking>> = _state
         .map { filterBookings(it) }
@@ -287,6 +293,7 @@ class AppViewModel(
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
+                    tanChoice = if (sameHandle) it.tanChoice else null,
                 )
             }
         }
@@ -360,7 +367,7 @@ class AppViewModel(
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
-                    bankConnections = emptyList(),
+                    bankConnections = emptyList(), tanChoice = null,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
@@ -1574,6 +1581,88 @@ class AppViewModel(
             runBankWrite("Bankzugang löschen", vault) { it.deleteBankConnection(connectionId) }
         }
     }
+
+    /**
+     * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
+     * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
+     */
+    fun openTanChoice(conn: BankConnection) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        tanLoad = viewModelScope.launch {
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    val offered = vault.fintsTanFunctions(conn.id)
+                    val stored = vault.getSetting(TanChoice.key(conn.id)).orEmpty()
+                    Result.success(
+                        TanChoice(
+                            connectionId = conn.id,
+                            displayName = conn.displayName,
+                            synced = conn.lastSyncUnix != null,
+                            offered = offered,
+                            stored = TanChoice.shown(stored, offered),
+                            keyFile = vault.connectionKey(conn.id).endsWith(":rah10"),
+                        ),
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (cleared || ownVault !== vault) return@launch
+            read.fold(
+                // Eine alte Meldung gehört nicht in den neuen Dialog.
+                onSuccess = { choice -> _state.update { it.copy(tanChoice = choice, error = null) } },
+                onFailure = { e -> _state.update { it.copy(error = errorText("TAN-Verfahren lesen", e)) } },
+            )
+        }
+    }
+
+    /**
+     * Speichert die Wahl ("" = automatisch) als `fints.tan_function.<id>` und liest sie zurück.
+     * Erst dann schließt der Dialog; scheitert es, bleibt er mit der Meldung und dem Entwurf offen.
+     */
+    fun saveTanChoice(code: String) {
+        val choice = _state.value.tanChoice ?: return
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            writeLock.withLock {
+                _state.update { it.copy(saving = true, error = null) }
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        val key = TanChoice.key(choice.connectionId)
+                        vault.setSetting(key, code)
+                        check(vault.getSetting(key).orEmpty() == code) { "TAN-Verfahren nicht gespeichert." }
+                        Result.success(Unit)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                if (cleared || ownVault !== vault) {
+                    _state.update { it.copy(saving = false) }
+                    return@withLock
+                }
+                saved.fold(
+                    onSuccess = { _state.update { it.copy(saving = false, tanChoice = null) } },
+                    onFailure = { e ->
+                        _state.update { it.copy(saving = false, error = errorText("TAN-Verfahren speichern", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    fun closeTanChoice() = _state.update { it.copy(tanChoice = null, error = null) }
 
     /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
     private fun bankVault(): OwnVault? =
