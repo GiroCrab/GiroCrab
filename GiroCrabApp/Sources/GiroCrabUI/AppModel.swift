@@ -321,6 +321,8 @@ public final class AppModel {
     /// Segmented control of the wealth view (shown in the toolbar instead of the booking scope).
     var assetClassificationVersion = 0
     var wealthScope: WealthScope = .all
+    /// Vermögen › Wertpapiere shows the distributions instead of the holdings.
+    var wealthShowsDistributions = false
 
     /// Categories that hold bookings of `scope` (nil = the filter shows every category); the sidebar
     /// lists only these while a filter is on, so no category is picked that leaves the list empty.
@@ -1269,6 +1271,7 @@ public final class AppModel {
             case "vermoegen", "vermögen", "wealth": sidebarSelection = .wealth
             case "vermoegen-cash": sidebarSelection = .wealth; wealthScope = .cash
             case "vermoegen-wertpapiere": sidebarSelection = .wealth; wealthScope = .securities
+            case "vermoegen-ausschuettungen": sidebarSelection = .wealth; wealthScope = .securities; wealthShowsDistributions = true
             case "vermoegen-sachwerte": sidebarSelection = .wealth; wealthScope = .tangibles
             default: break
             }
@@ -1281,6 +1284,7 @@ public final class AppModel {
                 } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
                     sidebarSelection = .account(a.id)
                     if options.depotTab == "activities" { depotTab = .activities }
+                    if options.depotTab == "distributions" { depotTab = .distributions }
                     if options.depotTab == "plans" { depotTab = .plans }
                     selectedBookingID = bookings.first?.id
                 } else if let g = userGroups.first(where: { $0.name.lowercased().contains(q) && !$0.isUngrouped }) {

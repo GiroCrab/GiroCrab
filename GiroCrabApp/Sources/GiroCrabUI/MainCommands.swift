@@ -140,7 +140,9 @@ struct BookingCommands: Commands {
             Button("Vorherige Buchung") { model.moveSelection(-1) }
                 .keyboardShortcut(.upArrow, modifiers: [.command, .control])
             Divider()
-            ForEach(Array(BookingScope.ordered.enumerated()), id: \.offset) { i, s in
+            ForEach(0..<model.presentation.shortcutCount, id: \.self) { i in
+                // a depot has four tabs, a booking list three scopes: ⌘4 exists only in the depot
+                let s = BookingScope.ordered.indices.contains(i) ? BookingScope.ordered[i] : .all
                 Button(model.presentation.menuTitle(index: i, scope: s)) { model.applyScopeShortcut(index: i, scope: s) }
                     .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
             }

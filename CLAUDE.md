@@ -108,7 +108,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
     simulator slice (`./build-xcframework.sh`, not `--no-sim`). A new tab or page gets a test in `NavigationTests.swift`
     (helpers in `NavigationSupport.swift`).
   - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
-    `--demo-seed --view <alle|vermoegen|vermoegen-cash|vermoegen-wertpapiere|vermoegen-sachwerte|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
+    `--demo-seed --view <alle|vermoegen|vermoegen-cash|vermoegen-wertpapiere|vermoegen-ausschuettungen|vermoegen-sachwerte|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
     `--pick <merchant|document|asset|pending|split>`, `--demo-sheet` (`sidebar`: iPad with the sidebar open), `--demo-logos <duckduckgo|google>` (logo provider on), `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (`general|banks|merchants|security` also on
     iOS/iPadOS; `documents|external` macOS only) (`LaunchOptions.swift`, `AppModel.swift`
     `initialView`). Anything else: write an XCUITest.

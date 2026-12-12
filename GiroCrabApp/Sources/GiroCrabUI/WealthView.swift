@@ -402,6 +402,9 @@ struct WealthView: View {
         activeSnapshot?.lacksAllGrossData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds) ?? false
     }
     @State private var coverageShown = false
+    /// Year of the distributions page (nil: every year); its own, not the depot period.
+    @State private var distributionYear: Int? = Calendar.current.component(.year, from: Date())
+    @State private var distributionState = DistributionsState()
 
     @State private var ownerFilter = WealthOwnerFilter.all
     /// Every live counted account: what is loaded, and what the owner choices are built from.
@@ -514,13 +517,20 @@ struct WealthView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Vermögen").appFont(.title2, weight: .semibold).lineLimit(1)
                     WealthScopePicker()
+                    if scope == .securities { securitiesPagePicker }
                 }
                 #else
                 HStack {
                     Text("Vermögen").appFont(.title2, weight: .semibold)
                     Spacer()
+                    if scope == .securities { securitiesPagePicker }
                 }
                 #endif
+                if showsDistributions {
+                    // booked payments of the live depots: a chosen Stichtag does not apply here
+                    ownerChips(d)
+                    distributionsPage(d)
+                } else {
                 if displayMode.showsBreakdown {
                     ownerChips(d)
                 }
@@ -529,6 +539,7 @@ struct WealthView: View {
                     snapshotFailedCard(message)
                 }
                 wealthContent(s, d, liveScope: d.liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -951,6 +962,29 @@ struct WealthView: View {
             .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1))
             .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    // MARK: distributions
+
+    private var showsDistributions: Bool { scope == .securities && model.wealthShowsDistributions }
+
+    /// "Bestand" or "Ausschüttungen" in the securities tab, like the tabs of a depot.
+    private var securitiesPagePicker: some View {
+        Picker("Seite", selection: Binding(get: { model.wealthShowsDistributions }, set: { model.wealthShowsDistributions = $0 })) {
+            Text("Bestand").tag(false)
+            Text("Ausschüttungen").tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
+    private func distributionsPage(_ d: Derived) -> some View {
+        let depots = d.liveScope.depots
+        let ids = Set(depots.map(\.id))
+        let shown = securityTransactions.filter { ids.contains($0.accountId) }
+        let paying = Set(shown.filter { $0.direction == .dividend }.map(\.accountId))
+        return DistributionsView(accountIds: depots.map(\.id).sorted(), transactions: shown, assets: depots.flatMap { classified[$0.id] ?? [] }, state: distributionState,
+                                 silentDepots: depots.filter { !paying.contains($0.id) }.map(\.name),
+                                 wide: wide, year: $distributionYear)
     }
 
     // MARK: owner filter
@@ -1573,7 +1607,8 @@ struct WealthView: View {
             let (from, to) = model.depotPeriodRange
             DepotMetricGrid(
                 tiles: DepotKPIs.securities(assets: heldAssets(d), transactions: securityTransactions.filter { ids.contains($0.accountId) },
-                                            currency: "EUR", periodTitle: model.depotPeriodTitle, from: from, to: to),
+                                            currency: "EUR", periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                            showDistributions: { model.wealthShowsDistributions = true }),
                 wide: wide)
         } else if scope == .tangibles {
             DepotMetricGrid(

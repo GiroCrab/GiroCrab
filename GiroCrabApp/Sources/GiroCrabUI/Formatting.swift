@@ -330,6 +330,7 @@ enum DateText {
     private static let full = make(template: "EEEEdMMMMyyyy")
     private static let monthShort = make(template: "MMMyy")
     private static let monthOnly = make(template: "MMM")
+    private static let monthAndYear = make(template: "MMMMyyyy")
 
     /// Parsed ISO days. `DateFormatter` needs ~50 µs per string, and the balance
     /// chart parses every day of up to 15 years on each render.
@@ -397,6 +398,10 @@ enum DateText {
     /// "Jun" – month name without year (compact tables).
     static func monthName(_ ym: String) -> String {
         date(ym + "-01").map { monthOnly.string(from: $0) } ?? ym
+    }
+    /// "2026-05" -> "Mai 2026"
+    static func monthYear(_ ym: String) -> String {
+        date(ym + "-01").map { monthAndYear.string(from: $0) } ?? ym
     }
     static func monthLabel(_ ym: String) -> String {
         date(ym + "-01").map { monthShort.string(from: $0) } ?? ym

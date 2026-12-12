@@ -150,6 +150,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     /// A securities depot has no pay cycle, so its period menu hides "since last salary".
     var periodForDepot = false
     var valueHelp: LocalizedStringKey?
+    /// Name, subtitle and value only: no chart, no period menu, no fold button (a depot's "Ausschüttungen"
+    /// tab, which has its own period and figures). A header the user folded stays folded.
+    var plain = false
     let subtitle: () -> Subtitle
     let valueNote: () -> ValueNote
     /// The chart below the value (an `AssetValueChart`): finished data, no query of its own.
@@ -163,6 +166,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         valueLabel: String,
         periodForDepot: Bool = false,
         valueHelp: LocalizedStringKey? = nil,
+        plain: Bool = false,
         @ViewBuilder subtitle: @escaping () -> Subtitle,
         @ViewBuilder valueNote: @escaping () -> ValueNote,
         @ViewBuilder accessory: @escaping () -> Accessory,
@@ -174,6 +178,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.valueLabel = valueLabel
         self.periodForDepot = periodForDepot
         self.valueHelp = valueHelp
+        self.plain = plain
         self.subtitle = subtitle
         self.valueNote = valueNote
         self.accessory = accessory
@@ -195,20 +200,20 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 HStack(alignment: .firstTextBaseline) {
                     valueBlock.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !compactHeader {
+                if !compactHeader && !plain {
                     accessory()
                 }
-                footer
+                if !plain { footer }
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     titleBlock
                     Spacer(minLength: 8)
                     valueBlock
                 }
-                if !compactHeader {
+                if !compactHeader && !plain {
                     accessory()
                 }
-                footer
+                if !plain { footer }
             }
         }
         .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
@@ -228,7 +233,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         HStack(alignment: compactHeader ? .center : .top, spacing: 8) {
             // Minimise the header: more room for the content (GitHub #358); the chart goes away with it.
             // Left of the title, like in the cash views' header, so the button stays in one place (#1536).
-            CardChevron(collapsed: $compactHeader, customTitle: compactTitle)
+            if !plain { CardChevron(collapsed: $compactHeader, customTitle: compactTitle) }
             VStack(alignment: .leading, spacing: 3) {
                 if compactHeader, !stacked, !compactLine.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

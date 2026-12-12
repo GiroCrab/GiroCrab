@@ -70,16 +70,38 @@ enum DepotFormat {
 /// Toolbar switch (macOS) / header switch (iOS) of the depot view.
 struct DepotTabPicker: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     var body: some View {
+        #if os(iOS)
+        if sizeClass == .compact {
+            // iPhone: the four full titles are wider than the screen; the bar scrolls sideways instead of
+            // shortening a title, so every tab keeps its name
+            // It runs to the screen edges, so the next tab shows at the edge and the bar reads as scrollable;
+            // it opens at the end that holds the chosen tab.
+            ScrollView(.horizontal, showsIndicators: false) { picker.fixedSize() }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .contentMargins(.horizontal, 20, for: .scrollContent)
+                .padding(.horizontal, -20)
+                .defaultScrollAnchor(model.depotTab == .positions || model.depotTab == .activities ? .leading : .trailing)
+        } else {
+            picker
+        }
+        #else
+        picker.fixedSize()
+        #endif
+    }
+
+    private var picker: some View {
         @Bindable var model = model
-        Picker("Ansicht", selection: $model.depotTab) {
+        return Picker("Ansicht", selection: $model.depotTab) {
             ForEach(DepotTab.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .fixedSize()
-        .help("Positionen, Wertpapieraktivitäten oder Sparpläne (⌘1, ⌘2, ⌘3)")
+        .help("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (⌘1, ⌘2, ⌘3, ⌘4)")
     }
 }
 
@@ -92,6 +114,9 @@ struct DepotDetailView: View {
     let account: Account
 
     @State private var load: DepotLoadState = .loading
+    /// Year of the distributions tab (nil: every year); its own, not the depot period.
+    @State private var distributionYear: Int? = Calendar.current.component(.year, from: Date())
+    @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0
     @State private var query = ""
     @State private var sort = DepotSort()
@@ -144,7 +169,9 @@ struct DepotDetailView: View {
             header: { header },
             metrics: { wide in
                 // the plans tab has its figures in the header line
-                if let data, model.depotTab != .plans { metrics(data, wide: wide) }
+                if let data, model.depotTab != .plans, !showsDistributions { metrics(data, wide: wide) }
+                // the distributions chart sits on the header band like the other tabs' figures; the rest below it
+                if let data, showsDistributions { distributions(data, wide: wide, part: .chart) }
             },
             analysis: {
                 if let data, model.depotTab == .positions, !data.assets.isEmpty { analysisSection(data) }
@@ -160,7 +187,7 @@ struct DepotDetailView: View {
         // the request names a position of this vault: another vault (demo / own) closes the sheet
         .onChange(of: model.vaultRevision) { purchaseRequest = nil }
         .task(id: loadKey) { await reload() }
-        .onChange(of: account.id) { activityYear = nil; planGridBack = 0 }
+        .onChange(of: account.id) { activityYear = nil; planGridBack = 0; distributionState.pickedMonth = nil }
         // the year menu offers only the years of the period: a new period drops a year it no longer holds
         .onChange(of: model.depotPeriodTitle) { activityYear = nil }
         // the plans follow the period (the chart chips)
@@ -196,8 +223,8 @@ struct DepotDetailView: View {
         case .activities:
             csvDocument = CSVFileDocument(data: Data(DepotCSV.activities(shownActivities(data), currency: currency).utf8))
             csvFilename = DepotCSV.filename(account: account.name, kind: "Aktivitaeten", year: activityYear)
-        case .plans:
-            return   // the plans have no export
+        case .distributions, .plans:
+            return   // no export of their own (the activities export the distributions)
         }
         showCSVExporter = true
     }
@@ -250,12 +277,18 @@ extension DepotDetailView {
                 switch model.depotTab {
                 case .positions: positionsTab(data, wide: wide)
                 case .activities: activitiesTab(data, wide: wide)
+                case .distributions: distributions(data, wide: wide, part: .details)
                 case .plans: plansTab(data)
                 }
             }
         } else {
             DelayedLoadingIndicator()
         }
+    }
+
+    private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
+        DistributionsView(accountIds: [account.id], transactions: data.transactions, assets: data.assets,
+                          state: distributionState, part: part, wide: wide, year: $distributionYear)
     }
 
     private func reload() async {
@@ -378,12 +411,14 @@ extension DepotDetailView {
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
             periodForDepot: true,
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
+            // the distributions tab has its own period and figures: name, bank and value only
+            plain: showsDistributions,
             subtitle: {
                 if !account.bankName.isEmpty {
                     Text(account.bankName).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
-                statusLine
-                if !positionCountText.isEmpty, model.depotTab != .plans {
+                if !showsDistributions { statusLine }
+                if !showsDistributions, !positionCountText.isEmpty, model.depotTab != .plans {
                     Text(positionCountText).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
             },
@@ -406,8 +441,8 @@ extension DepotDetailView {
             },
             actions: {
                 #if os(macOS)
-                // the coverage of the value history: not on the plans tab, which shows no value history
-                if model.depotTab != .plans { coverageButton }
+                // the coverage of the value history: only where the value history is shown
+                if model.depotTab != .plans, !showsDistributions { coverageButton }
                 #endif
             }
         )
@@ -422,6 +457,8 @@ extension DepotDetailView {
         .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
     }
     #endif
+
+    private var showsDistributions: Bool { model.depotTab == .distributions }
 
     private var positionCountText: String {
         guard let data else { return "" }
@@ -445,7 +482,8 @@ extension DepotDetailView {
         let (from, to) = model.depotPeriodRange
         return DepotMetricGrid(
             tiles: DepotKPIs.securities(assets: data.assets, transactions: data.transactions, currency: currency,
-                                        periodTitle: model.depotPeriodTitle, from: from, to: to),
+                                        periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                        showDistributions: { model.depotTab = .distributions }),
             wide: wide)
     }
 

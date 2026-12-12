@@ -15,7 +15,12 @@ enum DepotKind: Equatable {
 }
 
 extension AccountPresentation {
-    /// Label of the ⌘1…⌘3 menu entry: a booking scope, a depot tab, or none for Sachwerte.
+    /// Number of ⌘1… menu entries: one per depot tab, otherwise one per booking scope.
+    var shortcutCount: Int {
+        if case .securities = self { DepotTab.allCases.count } else { BookingScope.ordered.count }
+    }
+
+    /// Label of the ⌘1…⌘4 menu entry: a booking scope, a depot tab, or none for Sachwerte.
     func menuTitle(index: Int, scope: BookingScope) -> String {
         switch self {
         case .bookings: scope.title
@@ -744,12 +749,13 @@ struct SecurityActivityTotals: Equatable {
 
 /// Segmented switch of the depot view.
 enum DepotTab: String, CaseIterable, Identifiable {
-    case positions, activities, plans
+    case positions, activities, distributions, plans
     var id: String { rawValue }
     var title: LocalizedStringKey {
         switch self {
         case .positions: "Positionen"
         case .activities: "Aktivitäten"
+        case .distributions: "Ausschüttungen"
         case .plans: "Sparpläne"
         }
     }
@@ -758,6 +764,7 @@ enum DepotTab: String, CaseIterable, Identifiable {
         switch self {
         case .positions: String(localized: "Positionen")
         case .activities: String(localized: "Aktivitäten")
+        case .distributions: String(localized: "Ausschüttungen")
         case .plans: String(localized: "Sparpläne")
         }
     }
