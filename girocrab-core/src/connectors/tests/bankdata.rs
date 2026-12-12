@@ -159,6 +159,16 @@ struct ExpectedBooking {
     transfer_reason: String,
     is_salary: bool,
     is_pending: bool,
+    // SEPA references and the transaction code: shown only when set, so a
+    // case without them keeps a short golden file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    gvc: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    end_to_end_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mandate_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    creditor_id: String,
 }
 
 fn run(case: Case) -> Expected {
@@ -214,6 +224,10 @@ fn state(v: &Vault) -> State {
                 .unwrap_or_default(),
             is_salary: b.is_salary,
             is_pending: b.is_pending,
+            gvc: b.gvc,
+            end_to_end_id: b.end_to_end_id,
+            mandate_id: b.mandate_id,
+            creditor_id: b.creditor_id,
         })
         .collect();
     bookings.sort_by(|a, b| {

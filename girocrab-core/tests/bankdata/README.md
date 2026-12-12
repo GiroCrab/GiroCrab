@@ -23,6 +23,9 @@ then a reviewer of that bank checks the diff of `expected.json`.
 1. Create `<bank>/<case>/case.json`. `connector` is the connector id
    (`fints`, `comdirect`, `ayvens`, …), `description` says what the case shows
    and where it comes from (issue, access path). Unknown fields are rejected.
+   `store_fetch` has paths of its own for some connectors, so a case always
+   names one. A standard case uses `fints`, unless it protects such a path:
+   then it uses that connector and says so in `description`.
 2. Run with `BANKDATA_UPDATE=1` and check that `expected.json` is what the bank
    really shows.
 3. One pattern per case, a few bookings, not a whole account history.
