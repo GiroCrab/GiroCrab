@@ -418,6 +418,14 @@ pub(crate) fn soft_delete_account(conn: &Connection, id: i64) -> CoreResult<()> 
 /// The cascade shares one stamp, so a revive can tell the bookings deleted
 /// together with the account from individually deleted ones.
 fn soft_delete_account_at(conn: &Connection, id: i64, now: i64) -> CoreResult<()> {
+    let now = conn
+        .query_row(
+            "SELECT max(created_ms, ?2) FROM accounts WHERE id = ?1",
+            params![id, now],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(now);
     // derived loan links went with the rows (FK cascade) before
     conn.execute(
         "DELETE FROM loan_links WHERE loan_account_id = ?1
@@ -443,7 +451,11 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
         let rows = q.query_map([id], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
-    let now = now_ms();
+    let now = conn.query_row(
+        "SELECT max(created_ms, ?2, IFNULL((SELECT max(created_ms) FROM accounts WHERE connection_id = ?1), 0))
+           FROM bank_connections WHERE id = ?1",
+        params![id, now_ms()], |r| r.get::<_, i64>(0),
+    ).optional()?.unwrap_or_else(now_ms);
     for a in accounts {
         soft_delete_account_at(conn, a, now)?;
     }
@@ -462,7 +474,8 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
 /// A deleted connection added again comes back as a new row in time.
 pub(crate) fn revive_connection(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
-        "UPDATE bank_connections SET deleted_ms = NULL, created_ms = ?1 WHERE id = ?2",
+        "UPDATE bank_connections SET created_ms = max(?1, IFNULL(deleted_ms + 1, 0)),
+         deleted_ms = NULL WHERE id = ?2",
         params![now_ms(), id],
     )?;
     Ok(())
@@ -492,9 +505,21 @@ pub(crate) fn fetch_keeps_account_deleted(
         .unwrap_or(false))
 }
 
+/// Move a deleted account aside so a new import can use its reference without
+/// inheriting its bookings, settings or device-sync identity.
+pub(crate) fn retire_deleted_account(conn: &Connection, id: i64) -> CoreResult<bool> {
+    let retired = conn.execute(
+        "UPDATE accounts SET external_ref = 'retired-account:' || deleted_ms || ':' || external_ref
+          WHERE id = ?1 AND deleted_ms IS NOT NULL AND external_ref NOT LIKE 'retired-account:%'",
+        [id],
+    )?;
+    Ok(retired != 0)
+}
+
 /// A deleted account the bank (or an import) delivers again comes back with a
 /// new `created_ms`, together with the bookings deleted in the same cascade;
 /// individually deleted bookings stay deleted. `true` if it was deleted.
+#[cfg(test)]
 pub(crate) fn revive_account_if_deleted(conn: &Connection, id: i64) -> CoreResult<bool> {
     let stamp: Option<i64> = conn
         // includes soft-deleted rows

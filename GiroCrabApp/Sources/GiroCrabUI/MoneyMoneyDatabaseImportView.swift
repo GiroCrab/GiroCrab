@@ -33,15 +33,14 @@ struct MoneyMoneyDatabaseImportView: View {
         var kind: AccountKind
         /// nil = new account
         var target: Int64?
-        /// The IBAN fits several accounts (#1993): no target, not even a new account,
-        /// until the user picks one.
+        /// The import needs a valid target before it can continue.
         var undecided = false
         /// The user picked the target; otherwise it follows the preview.
         var picked = false
 
         /// What the preview suggests for `a`.
         static func suggested(_ a: MoneyMoneyDbAccount) -> Choice {
-            Choice(selected: true, kind: a.suggestedKind, target: a.existingAccountId, undecided: a.targetNeedsChoice)
+            Choice(selected: true, kind: a.suggestedKind, target: a.existingAccountId, undecided: a.targetNeedsChoice || a.reusedAccountId != nil)
         }
 
         /// This choice after the preview was read again (statements folder): selection and
@@ -50,8 +49,23 @@ struct MoneyMoneyDatabaseImportView: View {
             guard !picked else { return self }
             var c = self
             c.target = a.existingAccountId
-            c.undecided = a.targetNeedsChoice
+            c.undecided = a.targetNeedsChoice || a.reusedAccountId != nil
             return c
+        }
+
+        var pickerTarget: Target {
+            if undecided && !picked { return .undecided }
+            return target.map(Target.account) ?? .new
+        }
+
+        mutating func select(_ selection: Target, for account: MoneyMoneyDbAccount) {
+            switch selection {
+            case .undecided: return
+            case .new: target = nil
+            case .account(let id): target = id
+            }
+            picked = true
+            undecided = selection == .new && account.reusedAccountId != nil
         }
 
         /// Whether the accounts step can go on: an account to import, each with a target.
@@ -401,7 +415,14 @@ struct MoneyMoneyDatabaseImportView: View {
                         return .handled
                     }
                 if choices.values.contains(where: { $0.selected && $0.undecided }) {
-                    Text("Bei „Bitte wählen“ passen mehrere Konten zur IBAN. Wählen Sie das Ziel, „Neues Konto“ oder nehmen Sie das Konto aus dem Import.")
+                    let alreadyImported = p.accounts.contains {
+                        $0.reusedAccountId != nil && choices[$0.mmId]?.selected == true
+                            && choices[$0.mmId]?.undecided == true
+                    }
+                    let help: LocalizedStringKey = alreadyImported
+                        ? "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel."
+                        : "Bei „Bitte wählen“ passen mehrere Konten zur IBAN. Wählen Sie das Ziel, „Neues Konto“ oder nehmen Sie das Konto aus dem Import."
+                    Text(help)
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -425,7 +446,7 @@ struct MoneyMoneyDatabaseImportView: View {
             Table(rows, selection: $tableSelection) {
                 TableColumn("") { r in selectCell(r.a) }.width(22)
                 TableColumn("Konto") { r in nameCell(r.a) }
-                TableColumn("Buchungen") { r in bookingsCell(r.a) }.width(80 * textScale)
+                TableColumn("Buchungen") { r in bookingsCell(r.a) }.width((p.accounts.contains { $0.changedBookingCount > 0 } ? 132 : 80) * textScale)
                 TableColumn("Saldo") { r in balanceCell(r.a) }.width(110 * textScale)
                 TableColumn("Kontoart") { r in kindCell(r.a) }.width(150 * textScale)
                 TableColumn("Ziel") { r in targetCell(r.a) }.width(170 * textScale)
@@ -447,7 +468,13 @@ struct MoneyMoneyDatabaseImportView: View {
     }
 
     private func bookingsCell(_ a: MoneyMoneyDbAccount) -> some View {
-        Text(a.bookingCount.formatted())
+        Group {
+            if a.changedBookingCount > 0, binding(a).wrappedValue.target == a.existingAccountId {
+                Text("\(a.changedBookingCount) geändert, \(a.newBookingCount) neu")
+            } else {
+                Text(a.bookingCount.formatted())
+            }
+        }
             .monospacedDigit()
             .frame(maxWidth: .infinity, alignment: .trailing)
             .help(bookingSummary(a))
@@ -471,24 +498,11 @@ struct MoneyMoneyDatabaseImportView: View {
     private func targetCell(_ a: MoneyMoneyDbAccount) -> some View {
         let choice = binding(a)
         let target = Binding<Target>(
-            get: {
-                let c = choice.wrappedValue
-                return c.undecided ? .undecided : c.target.map(Target.account) ?? .new
-            },
-            set: { t in
-                var c = choice.wrappedValue
-                switch t {
-                case .undecided: return
-                case .new: c.target = nil
-                case .account(let id): c.target = id
-                }
-                c.undecided = false
-                c.picked = true
-                choice.wrappedValue = c
-            }
+            get: { choice.wrappedValue.pickerTarget },
+            set: { choice.wrappedValue.select($0, for: a) }
         )
         return Picker("Ziel", selection: target) {
-            if choice.wrappedValue.undecided {
+            if choice.wrappedValue.pickerTarget == .undecided {
                 Text("Bitte wählen").tag(Target.undecided)
             }
             Text("Neues Konto").tag(Target.new)
@@ -503,6 +517,7 @@ struct MoneyMoneyDatabaseImportView: View {
             }
         }
         .labelsHidden()
+        .help(a.reusedAccountId == nil ? "" : String(localized: "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel."))
         // shows the chosen account's name (privacy mode); "Neues Konto" / "Bitte wählen" stay readable
         .sensitive(choice.wrappedValue.undecided || choice.wrappedValue.target == nil ? [] : .personal)
     }
@@ -1502,7 +1517,8 @@ extension AppModel {
                  from: String?, to: String?, balance: Int64, group: String = "Privat", bankId: Int64? = nil) -> MoneyMoneyDbAccount {
             MoneyMoneyDbAccount(mmId: id, name: name, iban: iban, accountNumber: number, currency: currency, bankCode: code, bankName: bank,
                                 owner: "Max Mustermann", groupName: group, mmBankId: bankId, isPortfolio: portfolio, suggestedKind: kind,
-                                existingAccountId: existing?.id, existingAccountName: existing?.name, bookingCount: count, pendingCount: pending, holdingCount: portfolio ? 3 : 0,
+                                existingAccountId: existing?.id, existingAccountName: existing?.name, bookingCount: count, changedBookingCount: 0,
+                                newBookingCount: count, pendingCount: pending, holdingCount: portfolio ? 3 : 0,
                                 notesCount: 0, firstDate: from, lastDate: to, statementCount: kind == .checking ? 48 : 0, computedBalanceCents: balance,
                                 balanceSource: "Anfangssaldo laut Saldenverlauf der Datenbank + Umsätze", closed: false,
                                 reusedAccountId: nil)

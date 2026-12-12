@@ -1284,8 +1284,8 @@ fn fetch_does_not_resurrect_deleted_booking() {
 }
 
 #[test]
-fn fetch_revives_a_deleted_account_it_delivers() {
-    // deleted before the connection was added (again): the fetch revives it
+fn fetch_starts_fresh_after_the_connection_was_added_again() {
+    // deleted before the connection was added (again): the fetch starts fresh
     let v = open(&temp_dir("accrevive"), "a.db");
     let c = v
         .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
@@ -1300,12 +1300,17 @@ fn fetch_revives_a_deleted_account_it_delivers() {
         .execute("UPDATE accounts SET created_ms = 1, deleted_ms = 2", [])
         .unwrap();
     crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch()).unwrap();
-    assert_eq!(n(&v, "SELECT count(*) FROM accounts"), 1);
+    assert_eq!(n(&v, "SELECT count(*) FROM accounts"), 2);
     assert_eq!(
         n(&v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
         1
     );
-    assert!(n(&v, "SELECT created_ms FROM accounts") > 2);
+    assert!(
+        n(
+            &v,
+            "SELECT created_ms FROM accounts WHERE deleted_ms IS NULL"
+        ) > 2
+    );
 }
 
 #[test]
@@ -1351,8 +1356,7 @@ fn deleted_account_stays_deleted_when_another_device_fetches_it() {
             1
         );
     }
-    // the connection deleted and added again on B: the fetch revives DE1
-    // together with the bookings deleted with it
+    // Re-adding the connection permits a fresh import of the accounts.
     b.delete_bank_connection(c_b).unwrap();
     let again = b
         .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
@@ -1539,20 +1543,18 @@ fn twin_merge_keeps_a_rule_loan_link_the_moneymoney_row_is_excluded_from() {
 }
 
 #[test]
-fn revive_brings_back_cascade_bookings_but_not_individually_deleted_ones() {
+fn readding_a_connection_imports_only_current_bank_bookings() {
     let v = open(&temp_dir("cascade"), "a.db");
     let c = v
         .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
         .unwrap();
-    let fetch = || crate::connectors::FetchResult {
+    let fetch = |ids: &[&str]| crate::connectors::FetchResult {
         accounts: vec![remote_account("DE1")],
-        transactions: ["b1", "b2", "b3"]
-            .iter()
-            .map(|i| remote_tx("DE1", i))
-            .collect(),
+        transactions: ids.iter().map(|i| remote_tx("DE1", i)).collect(),
         ..Default::default()
     };
-    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch()).unwrap();
+    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch(&["b1", "b2", "b3"]))
+        .unwrap();
     let live = |v: &Vault| {
         let mut ids = uuids(
             v,
@@ -1576,24 +1578,26 @@ fn revive_brings_back_cascade_bookings_but_not_individually_deleted_ones() {
         .unwrap();
     assert_eq!(again, c);
     assert!(live(&v).is_empty(), "bookings wait for the account");
-    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch()).unwrap();
-    assert_eq!(live(&v), vec!["b2", "b3"]);
+    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch(&["b1", "b2"])).unwrap();
+    assert_eq!(live(&v), vec!["b1", "b2"]);
     // account delete (takes the connection along) + fetch: stays deleted
-    let acc = n(&v, "SELECT id FROM accounts");
+    let acc = n(&v, "SELECT id FROM accounts WHERE deleted_ms IS NULL");
     v.set_account_archived(acc, true).unwrap();
     v.delete_account(acc).unwrap();
     assert!(live(&v).is_empty());
-    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch()).unwrap();
+    let stale =
+        crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch(&["b1", "b2"]));
+    assert!(matches!(stale, Err(CoreError::NotFound { .. })));
     assert!(live(&v).is_empty());
-    // connection re-added + fetch: the cascade bookings come back
+    // Re-add and import a fresh copy from the bank.
     v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
         .unwrap();
-    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch()).unwrap();
-    assert_eq!(live(&v), vec!["b2", "b3"]);
+    crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, c, fetch(&["b1", "b2"])).unwrap();
+    assert_eq!(live(&v), vec!["b1", "b2"]);
     assert_eq!(
         n(
             &v,
-            "SELECT deleted_ms FROM transactions WHERE external_id = 'b1'"
+            "SELECT deleted_ms FROM transactions WHERE external_id = 'b1' AND deleted_ms = 5"
         ),
         5
     );
@@ -7852,4 +7856,48 @@ fn incoming_statement_booking_does_not_take_the_manual_date_stamp() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(rows, [("2026-01-01".to_string(), 100)]);
+}
+
+#[test]
+fn reopening_an_account_does_not_restore_old_bookings_from_an_offline_vault() {
+    let dir = temp_dir("fresh-account-merge");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let c = a
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let fetch = |booking| crate::connectors::FetchResult {
+        accounts: vec![remote_account("DE1"), remote_account("DE2")],
+        transactions: vec![remote_tx("DE1", booking)],
+        ..Default::default()
+    };
+    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, c, fetch("old")).unwrap();
+    both_ways(&a, &b);
+    let old = n(&a, "SELECT id FROM accounts WHERE external_ref = 'DE1'");
+    a.set_account_archived(old, true).unwrap();
+    a.delete_account(old).unwrap();
+    a.clone()
+        .set_connection_account_choices(c, vec!["DE1".into(), "DE2".into()])
+        .unwrap();
+    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, c, fetch("fresh")).unwrap();
+    both_ways(&b, &a);
+    for v in [&a, &b] {
+        assert_eq!(
+            n(v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+            2
+        );
+        assert_eq!(
+            n(
+                v,
+                "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+            ),
+            1
+        );
+        assert_eq!(
+            text(
+                v,
+                "SELECT external_id FROM transactions WHERE deleted_ms IS NULL"
+            ),
+            "fresh"
+        );
+    }
 }

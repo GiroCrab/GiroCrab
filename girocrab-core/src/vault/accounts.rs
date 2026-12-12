@@ -229,7 +229,10 @@ impl Vault {
             }
         }
         if !shared {
-            db.execute("DELETE FROM settings WHERE key = ?1", [sel])?;
+            db.execute(
+                "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 8) = ?1 || ':reopen:'",
+                [sel],
+            )?;
         }
         Ok(())
     }
@@ -563,6 +566,8 @@ impl Vault {
             )?;
             if left == 0 {
                 Self::purge_connection(&tx, c)?;
+            } else {
+                crate::connectors::account_selection::account_deleted(&tx, c, account_id)?;
             }
         }
         tx.commit()?;

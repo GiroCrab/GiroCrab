@@ -2192,6 +2192,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Import abgebrochen – es wurde nichts übernommen." => {
             "Import cancelled – nothing was imported."
         }
+        "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel." => {
+            "This account was already imported. Select the existing account as the destination."
+        }
         "Ein Konto der Datenbank in {0} kann nicht in ein Konto in {1} übernommen werden – es wurde nichts übernommen." => {
             "An account in {0} from the database cannot be imported into an account in {1} – nothing was imported."
         }

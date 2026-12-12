@@ -379,3 +379,43 @@ fn an_account_archived_by_hand_shows_as_off_and_stays_archived() {
         .unwrap();
     assert!(archived_of(&v, "Konto B"));
 }
+
+#[test]
+fn deleted_choice_only_disappears_after_complete_inventory() {
+    let (_d, v) = open("girocrab-accsel-deleted-inventory");
+    let conn = login(&v, "fnz", "Login");
+    let a = acc("A", "", "1");
+    let b = acc("B", "", "2");
+    store_fetch(
+        &v,
+        ConnectorKind::Fnz,
+        conn,
+        fetch(vec![a.clone(), b.clone()]),
+    )
+    .unwrap();
+    let old = v
+        .list_accounts()
+        .unwrap()
+        .iter()
+        .find(|a| a.name == "Konto B")
+        .unwrap()
+        .id;
+    v.set_account_archived(old, true).unwrap();
+    v.delete_account(old).unwrap();
+    let choice = || {
+        v.connection_account_choices(conn)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.account_ref == "B")
+            .map(|c| c.enabled)
+    };
+    assert_eq!(choice(), Some(false));
+    store_fetch(&v, ConnectorKind::Fnz, conn, fetch(vec![a.clone(), b])).unwrap();
+    assert_eq!(count(&v), 1);
+    store_fetch(&v, ConnectorKind::Fnz, conn, fetch(vec![a.clone()])).unwrap();
+    assert_eq!(choice(), Some(false));
+    let mut complete = fetch(vec![a]);
+    complete.account_inventory = Some(["A".to_string()].into());
+    store_fetch(&v, ConnectorKind::Fnz, conn, complete).unwrap();
+    assert_eq!(choice(), None);
+}

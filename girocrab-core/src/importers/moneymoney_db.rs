@@ -138,6 +138,14 @@ pub struct MoneyMoneyDbAccount {
     pub target_needs_choice: bool,
     /// Booked bookings that would be imported (a split booking once, #877).
     pub booking_count: u32,
+    /// Bookings with confidently recognised source text changes at the suggested target.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub changed_booking_count: u32,
+    /// Bookings unmatched at the suggested target.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub new_booking_count: u32,
     /// Pending (vorgemerkte) bookings – not imported.
     pub pending_count: u32,
     /// Securities positions (depots) that would be imported.
@@ -157,8 +165,7 @@ pub struct MoneyMoneyDbAccount {
     /// Closed in MoneyMoney: imported archived. A login whose imported
     /// accounts are all closed gets no connection unless chosen (#1437).
     pub closed: bool,
-    /// Where a target of `None` ("new account") goes: the account an earlier import created,
-    /// or the bank-synced one it was folded into; `None` = a new account (#1437).
+    /// The live account an earlier import created or was folded into.
     pub reused_account_id: Option<i64>,
     /// Category paths that name no single category only because of this account's
     /// bookings (the transfer category of its uncategorised own-account bookings):
@@ -353,7 +360,7 @@ pub struct MoneyMoneyDbAccountChoice {
     pub mm_id: i64,
     pub import: bool,
     pub kind: AccountKind,
-    /// `None` = new account (or the one created by an earlier run).
+    /// `None` = new account. A live previous target must be selected explicitly.
     pub target_account_id: Option<i64>,
 }
 
@@ -2634,6 +2641,28 @@ impl Source {
             mandate_ref: t.mref.clone(),
             creditor_id: t.cred.clone(),
             end_to_end: t.eref.clone(),
+            source_key: (t.id > 0).then(|| {
+                // The rowid is local to the source DB. Include its account and
+                // stable booking facts so reused rowids alone never match.
+                let anchor = (
+                    a.id,
+                    &a.bankcode,
+                    &a.account,
+                    &a.iban,
+                    &a.currency,
+                    t.id,
+                    t.ts,
+                    t.amount.map(f64::to_bits),
+                    &t.currency,
+                    &t.cp_account,
+                    &t.cp_bankcode,
+                    &t.eref,
+                    &t.mref,
+                    &t.cred,
+                    &t.name,
+                );
+                fnv(&serde_json::to_string(&anchor).expect("serializable booking identity"))
+            }),
             ..Default::default()
         }
     }
@@ -2741,15 +2770,23 @@ fn into_split(row: &mut MmRow, parts: Vec<MmRow>) -> Result<(), Vec<MmRow>> {
 
 // ------------------------------------------------------------------ vault side
 
-/// The account an earlier import of `a` created (soft-deleted ones too: the import revives
-/// them), or the bank account a twin of it was folded into: where a target of `None` goes.
+/// Live target of an earlier import, including a bank account a twin was folded into.
 fn reused_account(conn: &Connection, a: &SrcAccount) -> CoreResult<Option<i64>> {
-    reused_by_ref(conn, &own_ref(conn, a)?)
+    let Some(id) = reused_by_ref(conn, &own_ref(conn, a)?)? else {
+        return Ok(None);
+    };
+    conn.query_row(
+        "SELECT id FROM accounts WHERE id = ?1 AND deleted_ms IS NULL",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 fn reused_by_ref(conn: &Connection, ext: &str) -> CoreResult<Option<i64>> {
     conn.query_row(
-        "SELECT id FROM accounts WHERE external_ref = ?1 ORDER BY id LIMIT 1",
+        "SELECT id FROM accounts WHERE external_ref = ?1 ORDER BY deleted_ms IS NOT NULL, id LIMIT 1",
         [ext],
         |r| r.get::<_, i64>(0),
     )
@@ -3819,6 +3856,10 @@ fn preview(
             Some(t) if r.uses_transfer_category() => vec![t.clone()],
             _ => Vec::new(),
         };
+        let (changed_booking_count, new_booking_count) = match &existing {
+            Some((id, _)) => super::moneymoney_import::preview_db_changes(conn, *id, &r.rows)?,
+            None => (0, r.rows.len() as u32),
+        };
         accounts.push(MoneyMoneyDbAccount {
             mm_id: a.id,
             name: src.account_name(a),
@@ -3844,6 +3885,8 @@ fn preview(
             existing_account_name: existing.map(|e| e.1),
             target_needs_choice: ambiguous.contains(&a.id),
             booking_count: r.rows.len() as u32,
+            changed_booking_count,
+            new_booking_count,
             pending_count: r.pending,
             holding_count: src.holdings.get(&a.id).map_or(0, |h| h.len() as u32),
             value_history_count: src.value_history.get(&a.id).map_or(0, |h| h.len() as u32),
@@ -4476,8 +4519,7 @@ impl ImportCtx<'_> {
         Ok(())
     }
 
-    /// The account the MoneyMoney account goes into: the chosen one, the one an
-    /// earlier import created (revived if deleted), else a new one.
+    /// The account the source account goes into: the chosen one or a new one.
     /// Returns (account id, currency).
     fn target_account(
         &mut self,
@@ -4487,16 +4529,18 @@ impl ImportCtx<'_> {
         let (conn, src) = (self.conn, self.src);
         let ext = own_ref(conn, a)?;
         let kind = choice.kind;
-        let target = match choice.target_account_id {
-            Some(id) => Some(id),
-            // revived below when it was deleted
-            None => reused_account(conn, a)?,
-        };
-        if let Some(id) = target {
+        if choice.target_account_id.is_none() && reused_account(conn, a)?.is_some() {
+            return Err(CoreError::invalid(tr(
+                "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel.",
+            )));
+        }
+        if let Some(id) = choice.target_account_id {
             let cur: String = conn
-                .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT currency FROM accounts WHERE id = ?1 AND deleted_ms IS NULL",
+                    [id],
+                    |r| r.get(0),
+                )
                 .optional()?
                 .ok_or_else(|| CoreError::NotFound {
                     what: format!("account {id}"),
@@ -4513,10 +4557,7 @@ impl ImportCtx<'_> {
                     ),
                 });
             }
-            let revived = crate::sync_merge::revive_account_if_deleted(conn, id)?;
-            // Nobody chose the archive state of a revived account (it comes back
-            // active) or of one the #998 repair reactivated: MoneyMoney's applies –
-            // for the latter only from the MoneyMoney account it came from (its
+            // Repair the archive state from #998 only from the source account (its
             // reference, or the same IBAN and currency once a fetch took it over and
             // the reference is gone, for a card without IBAN its number, #1691), not
             // from another one merged into it. MoneyMoney may keep several accounts
@@ -4574,9 +4615,6 @@ impl ImportCtx<'_> {
                       WHERE id = ?1",
                     [id],
                 )?;
-            } else if a.closed && revived && !marked {
-                // a marked one (deleted with its login) waits for its own MoneyMoney account
-                archive_closed(conn, id)?;
             } else if own && wrongly_archived && !a.closed && a.closed_known {
                 // still archived by the import of v0.8.5 and taken over by a fetch
                 // without imported bookings, so step 38 could not tell: its own
@@ -4597,6 +4635,16 @@ impl ImportCtx<'_> {
             }
             self.res.accounts_merged += 1;
             return Ok((id, cur));
+        }
+        let old: Option<(i64, i64)> = conn.query_row(
+            "SELECT id, deleted_ms FROM accounts
+             WHERE external_ref = ?1 AND deleted_ms IS NOT NULL ORDER BY deleted_ms DESC, id LIMIT 1",
+            [&ext], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let mut created = now_ms();
+        if let Some((id, deleted)) = old {
+            crate::sync_merge::retire_deleted_account(conn, id)?;
+            created = created.max(deleted + 1);
         }
         let (group, sym, order) = group_for(kind);
         let gid = Vault::ensure_group(conn, group, sym, order)?;
@@ -4621,7 +4669,7 @@ impl ImportCtx<'_> {
                 a.currency,
                 kind.as_str(),
                 kind.sf_symbol(),
-                now_ms(),
+                created,
                 // order accounts (Bestellkonten) start outside the totals (#337)
                 kind != AccountKind::Order
             ],

@@ -44,6 +44,10 @@ Die Felder von oben nach unten:
   `setAccountArchived(true)` und `deleteAccount` nacheinander auf (das Archivieren ist in der Oberfläche nicht sichtbar;
   schlägt das Löschen fehl, bleibt das Konto archiviert). Danach schließt der Dialog, die Auswahl wechselt auf „Alle Konten“.
   Die Rückfrage ist ein System-Dialog und wird nie in Problemberichten abgebildet, daher braucht sie kein `.sensitive()`.
+- **Kontenauswahl nach dem Löschen:** Bei einer Bankverbindung mit weiteren Konten steht der gelöschte
+  Eintrag zunächst auf **Aus**. Bestätigt ein vollständiger Abruf, dass die Bank dieses Konto nicht mehr
+  anbietet, verschwindet es aus der Auswahl. Beim erneuten Einschalten legt der nächste Abruf ein frisches
+  Konto mit den aktuellen Daten der Bank an. Die gelöschte lokale Historie bleibt gelöscht.
 - **Startsaldo:** Leeres Feld entfernt den Startsaldo, sonst wird der Betrag mit dem bisherigen Stichtag gespeichert.
   „Stichtag und Kalibrierung …“ schließt den Dialog und öffnet das bisherige Startsaldo-Sheet (`OpeningBalanceSheet`)
   mit Stichtag, Kalibrieren und Vorschau; nicht gesicherte Eingaben im Dialog gehen dabei verloren.

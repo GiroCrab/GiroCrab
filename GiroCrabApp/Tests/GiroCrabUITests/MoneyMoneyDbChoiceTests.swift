@@ -8,13 +8,13 @@ import GiroCrabCore
 final class MoneyMoneyDbChoiceTests: XCTestCase {
     private typealias Choice = MoneyMoneyDatabaseImportView.Choice
 
-    private func account(existing: Int64?, needsChoice: Bool) -> MoneyMoneyDbAccount {
+    private func account(existing: Int64?, needsChoice: Bool, reused: Int64? = nil) -> MoneyMoneyDbAccount {
         MoneyMoneyDbAccount(mmId: 1, name: "Wallet", iban: "DE89370400440532013000", accountNumber: "", currency: "EUR",
                             bankCode: "", bankName: "", owner: "", groupName: "", mmBankId: nil, isPortfolio: false,
                             suggestedKind: .checking, existingAccountId: existing, existingAccountName: nil,
                             targetNeedsChoice: needsChoice, bookingCount: 4, pendingCount: 0, holdingCount: 0,
                             notesCount: 0, firstDate: nil, lastDate: nil, statementCount: 0, computedBalanceCents: 0,
-                            balanceSource: "", closed: false, reusedAccountId: nil)
+                            balanceSource: "", closed: false, reusedAccountId: reused)
     }
 
     func testSuggestionTakesTheTargetOrWaitsForAChoice() {
@@ -35,6 +35,26 @@ final class MoneyMoneyDbChoiceTests: XCTestCase {
         open.undecided = false // "Neues Konto" chosen
         XCTAssertTrue(Choice.ready([ready, open]))
         XCTAssertFalse(Choice.ready([Choice]()))
+    }
+
+    func testNewAccountChoiceStaysVisibleWhileAnExistingTargetIsRequired() {
+        let source = account(existing: 7, needsChoice: false, reused: 7)
+        var choice = Choice.suggested(source)
+        XCTAssertEqual(choice.pickerTarget, .undecided)
+        choice.select(.new, for: source)
+        XCTAssertEqual(choice.pickerTarget, .new)
+        XCTAssertFalse(Choice.ready([choice]))
+        choice.select(.account(7), for: source)
+        XCTAssertEqual(choice.pickerTarget, .account(7))
+        XCTAssertTrue(Choice.ready([choice]))
+    }
+
+    func testNewAccountChoiceCanContinueWithoutAPreviousTarget() {
+        let source = account(existing: nil, needsChoice: true)
+        var choice = Choice.suggested(source)
+        choice.select(.new, for: source)
+        XCTAssertEqual(choice.pickerTarget, .new)
+        XCTAssertTrue(Choice.ready([choice]))
     }
 
     func testAReloadedPreviewMovesOnlyTargetsNobodyPicked() {

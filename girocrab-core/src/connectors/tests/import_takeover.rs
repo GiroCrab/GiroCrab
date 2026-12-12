@@ -168,6 +168,9 @@ fn a_deleted_duplicate_gives_way_to_the_imported_account() {
     };
     v.set_account_archived(dup, true).unwrap();
     v.delete_account(dup).unwrap();
+    v.clone()
+        .set_connection_account_choices(conn, vec!["fordmoney:1".into(), "fordmoney:other".into()])
+        .unwrap();
 
     let fetch = FetchResult {
         accounts: vec![remote("fordmoney:1", CARD_IBAN, AccountKind::CreditCard)],

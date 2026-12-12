@@ -3001,11 +3001,56 @@ async fn a_rejected_account_list_is_no_warning_when_the_upd_lists_the_accounts()
     // the sync went on after the rejection: the balance was read
     assert_eq!(r.accounts.len(), 1);
     assert_eq!(r.accounts[0].balance_cents, 123_456);
+    assert!(r.account_inventory.is_none());
 
     // Without UPD accounts the rejection is the reason nothing came: still reported.
     let (url, _) = mock_bank(vec![NO_PERMISSION]);
     let e = order_connector(&url).fetch(&test_ctx()).await.unwrap_err();
     assert!(e.to_string().contains("HKSPA"), "{e}");
+}
+
+#[tokio::test]
+async fn only_a_complete_account_reply_confirms_the_fints_inventory() {
+    const HEADER: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'";
+    const LIST: &str = concat!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'",
+        "HISPA:3:1:3+J:DE89370400440532013000:COBADEFFXXX:0532013000::280:37040044'",
+    );
+    const PARTIAL: &str = concat!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'",
+        "HISPA:3:1:3+J:DE89370400440532013000:COBADEFFXXX:0532013000::280:37040044'",
+        "HIRMS:4:2:3+3040::Fortsetzung:next'",
+    );
+    for (response, complete, single) in [
+        (LIST, true, false),
+        (PARTIAL, false, false),
+        (HEADER, false, false),
+        (LIST, false, true),
+    ] {
+        let (url, _) = mock_bank(vec![response, BALANCE]);
+        let mut c = order_connector(&url);
+        c.st.versions.insert("HKSAL".into(), vec![7]);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKSAL"])];
+        let mut ctx = test_ctx();
+        if single {
+            ctx.only_account = Some(account_label(&SepaAccount {
+                iban: IBAN_A.into(),
+                bic: String::new(),
+                account_number: "0532013000".into(),
+                sub_account: String::new(),
+                blz: "37040044".into(),
+                full_kti: false,
+            }));
+        }
+        let result = c.fetch(&ctx).await.unwrap();
+        assert_eq!(result.accounts.len(), 1);
+        assert_eq!(result.accounts[0].balance_cents, 123_456);
+        let reference = &result.accounts[0].external_ref;
+        assert_eq!(
+            result.account_inventory,
+            complete.then(|| [reference.clone()].into())
+        );
+    }
 }
 
 // ------------------------------------------------- TAN prompts during the fetch (#1730)

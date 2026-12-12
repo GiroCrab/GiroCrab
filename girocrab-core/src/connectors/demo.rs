@@ -335,6 +335,11 @@ impl BankConnector for DemoConnector {
             ConnectorKind::VolksbankKasselGoettingen
         };
         for spec in DEMO_ACCOUNTS.iter().filter(|s| s.connector == kind) {
+            if spec.external_ref == "demo-tagesgeld"
+                && std::env::var_os("GIROCRAB_DEMO_MISSING_SAVINGS").is_some()
+            {
+                continue;
+            }
             out.accounts.push(RemoteAccount {
                 external_ref: spec.external_ref.into(),
                 name: spec.name.into(),
@@ -383,6 +388,12 @@ impl BankConnector for DemoConnector {
         // the new bookings to the stored balances instead.
         out.adjust_balances = true;
         out.simulated = true;
+        out.account_inventory = Some(
+            out.accounts
+                .iter()
+                .map(|a| a.external_ref.clone())
+                .collect(),
+        );
         Ok(out)
     }
 }

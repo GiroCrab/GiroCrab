@@ -162,7 +162,10 @@ GiroCrab kann Umsätze, Kategorien und Notizen aus unterstützten Exportdateien 
 Kategorien (`Haushalt\Lebensmittel`) bleiben als Baum erhalten, Notizen stehen in der Buchungsdetail-Ansicht.
 Jeder Umsatz erhält einen Fingerabdruck (Datum, Betrag, IBAN/Name, Verwendungszweck): Ein erneuter Import
 oder später per FinTS abgerufene, überlappende Tage werden als Duplikate erkannt und nicht doppelt angelegt – vorhandene Buchungen werden
-nur um Kategorie und Notiz ergänzt.
+um Kategorie und Notiz ergänzt. Beim Datenbankimport muss ein bereits verwendetes Zielkonto ausdrücklich
+ausgewählt werden. Ein gelöschtes Zielkonto kann mit den Daten des aktuellen Imports neu angelegt werden.
+Bei sicher zugeordneten Buchungen kann ein erneuter Datenbankimport auch Verwendungszweck und Buchungstext
+aktualisieren. Eine lokale Textkorrektur hat Vorrang.
 
 **Komfort-Funktionen im Alltag:**
 * **📋 Überweisung aus Zwischenablage (`⌘V` / `⇧⌘V`):** Rechnungstexte oder Bankverbindungen aus der Zwischenablage direkt ins Überweisungsfenster einfügen – Empfänger, prüfsummengültige IBAN, BIC, Betrag und Verwendungszweck werden automatisch erkannt.

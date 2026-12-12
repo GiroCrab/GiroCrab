@@ -2887,6 +2887,16 @@
         }
       }
     },
+    "%u geändert, %u neu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u changed, %u new"
+          }
+        }
+      }
+    },
     "%u in GiroCrab gelöscht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14674,6 +14684,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This account comes from an earlier version. Select it once to continue using it with its existing transactions."
+          }
+        }
+      }
+    },
+    "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account was already imported. Select the existing account as the destination."
           }
         }
       }
