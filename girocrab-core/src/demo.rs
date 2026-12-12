@@ -2448,9 +2448,12 @@ impl Vault {
                     for (k, &i) in positions.iter().enumerate() {
                         let shares = held[i][ago as usize];
                         // coverage view: one position of the Welt-Depot is not reported for
-                        // three weeks, the last holding of the Einzeltitel-Depot never
+                        // three weeks and one share (SAP) for two, the last holding of the
+                        // Einzeltitel-Depot never
                         if (shares == 0.0 && (ago == 0 || held[i][ago as usize + 1] == 0.0))
                             || (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
+                            || (depots::POSITIONS[i].code() == "DE0007164600"
+                                && (115..=128).contains(&ago))
                             || (key == "demo-einzeltitel" && k + 1 == positions.len())
                         {
                             continue;
@@ -3895,7 +3898,10 @@ mod tests {
                         missing.push(a);
                     }
                 }
-                let allowed = |a: i64| code == "IE00B3RBWM25" && (70..=90).contains(&a);
+                let allowed = |a: i64| {
+                    (code == "IE00B3RBWM25" && (70..=90).contains(&a))
+                        || (code == "DE0007164600" && (115..=128).contains(&a))
+                };
                 assert!(missing.iter().all(|&a| allowed(a)), "{code}: {missing:?}");
             }
             // the depot total is the sum of the positions it reports (not today: the balance)
@@ -3982,6 +3988,61 @@ mod tests {
         };
         let (lo, hi) = diff(&siemens, &sap);
         assert!(hi - lo > 0.3, "{}", hi - lo);
+    }
+
+    /// The demo keeps three gaps on purpose (an ETF, a share, the crypto depot): something to
+    /// fill in later. Only the daily values are missing; buys, distributions and Giro bookings stay.
+    #[test]
+    fn demo_data_has_three_deliberate_gaps() {
+        use jiff::civil::Weekday;
+        let dir = crate::test_support::TempDir::new("demo-gaps");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let today = crate::dates::today();
+        let accounts = v.list_accounts().unwrap();
+        let db = v.db().unwrap();
+        // the days of the last 300 without a value of this series
+        let missing = |account: &str, kind: &str, position: &str, crypto: bool| -> Vec<i64> {
+            let id = accounts.iter().find(|a| a.name == account).unwrap().id;
+            (1..=300_i64)
+                .filter(|&ago| {
+                    let day = today - crate::dates::days(ago);
+                    if !crypto && matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday) {
+                        return false;
+                    }
+                    let found: bool = db
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM depot_observations
+                             WHERE account_id = ?1 AND kind = ?2 AND position = ?3
+                               AND currency = 'EUR' AND value_date = ?4)",
+                            rusqlite::params![id, kind, position, crate::dates::iso(day)],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    !found
+                })
+                .collect()
+        };
+        let weekdays = |range: std::ops::RangeInclusive<i64>| -> Vec<i64> {
+            range
+                .filter(|&ago| {
+                    let day = today - crate::dates::days(ago);
+                    !matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday)
+                })
+                .collect()
+        };
+        assert_eq!(
+            missing("Welt-Depot ETF", "position", "IE00B3RBWM25", false),
+            weekdays(70..=90)
+        );
+        assert_eq!(
+            missing("Einzeltitel-Depot", "position", "DE0007164600", false),
+            weekdays(115..=128)
+        );
+        assert_eq!(
+            missing("Krypto-Depot", "total", "", true),
+            [41, 42, 43, 96, 150, 151, 261, 262, 263, 264, 265, 266, 267]
+        );
     }
 
     #[test]
