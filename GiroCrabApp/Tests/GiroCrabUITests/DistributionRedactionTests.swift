@@ -72,7 +72,7 @@ final class DistributionRedactionTests: XCTestCase {
         XCTAssertNotEqual(plainLow, plainHigh, "the page is drawn at all")
     }
 
-    private static let sap = "DE0007164600"
+    nonisolated private static let sap = "DE0007164600"
 
     private func tile(_ model: AppModel, isin: String = sap, _ redaction: ReportRedaction = []) async throws -> Data {
         try await pixels(PaymentLogoIcon(isin: isin, wkn: "", name: "", classification: nil)
