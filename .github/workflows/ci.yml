@@ -251,6 +251,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-mm-import-issues.mjs
       - name: Test the print sheet totals of the Linux app (#931)
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
+      - name: Test the TAN method of a FinTS login in the Linux app (#2047)
+        run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

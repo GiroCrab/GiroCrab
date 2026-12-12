@@ -2164,6 +2164,8 @@ vault_methods! {
     // Dokumentenabruf je Bankzugang (ConnectionsUI.swift › „Dokumente abrufen“, #954)
     documents_fetch_supported(connection_id) documents_fetch_enabled(connection_id)
     set_documents_fetch(connection_id, enabled)
+    // ConnectionEditSheet › „TAN-Verfahren“ (#2047): the bank's methods from the last sync
+    fints_tan_functions(connection_id)
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
@@ -2781,6 +2783,37 @@ mod tests {
         let e = r["err"].as_str().expect("a stale import is refused");
         assert!(!e.starts_with('\u{1}'), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// „TAN-Verfahren“ in ConnectionEditSheet.qml (#2047): a FinTS login without a sync that
+    /// brought the bank's methods offers none (the sheet shows only „Automatisch“), an unknown
+    /// login is refused, and the choice is the setting `fints.tan_function.<id>`.
+    #[test]
+    fn fints_tan_functions_of_a_login() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let conns = call_ok("list_bank_connections", json!({}));
+        let fints = conns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["connector"] == "VolksbankKasselGoettingen")
+            .expect("a demo FinTS login");
+        let id = fints["id"].clone();
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([])
+        );
+        let unknown: Value = serde_json::from_str(&call_json(
+            "fints_tan_functions",
+            &json!({ "connection_id": -1 }).to_string(),
+        ))
+        .unwrap();
+        assert!(unknown.get("err").is_some(), "unknown login is refused");
+        let key = format!("fints.tan_function.{id}");
+        call_ok("set_setting", json!({ "key": key, "value": "910" }));
+        assert_eq!(call_ok("get_setting", json!({ "key": key })), json!("910"));
+        call_ok("set_setting", json!({ "key": key, "value": "" }));
     }
 
     /// Dokumentenabruf je Bankzugang (#954, ConnectionEditSheet.qml): offered only where the bank

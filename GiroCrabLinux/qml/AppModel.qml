@@ -3877,6 +3877,24 @@ QtObject {
         refreshDocumentsOff()
         return ok
     }
+    /// AppModel+Connections.swift › finTsTanFunctions (#2047): the TAN methods the bank allowed
+    /// FinTS login `id` at its last sync, `[{ code, name }]`; empty before the first.
+    function finTsTanFunctions(id) { return coreOrNull("fints_tan_functions", { connection_id: id }) || [] }
+    function finTsTanChoiceKey(id) { return "fints.tan_function." + id }
+    /// The TAN method chosen for login `id` among `offered`, "" = automatic: also when the bank
+    /// no longer offers the stored one, as the core then picks automatically.
+    function finTsTanChoice(id, offered) {
+        const chosen = revealSetting(finTsTanChoiceKey(id))
+        return offered.some(f => f.code === chosen) ? chosen : ""
+    }
+    /// Stores the TAN method for login `id` ("" = automatic). False when it was not stored (the
+    /// error is shown), like `setFullHistory`.
+    function setFinTsTanChoice(id, code) {
+        try { core("set_setting", { key: finTsTanChoiceKey(id), value: code }) }
+        catch (e) { errorMessage = e.message; return false }
+        reloadSettings()
+        return true
+    }
     /// Connections whose bank delivers documents but whose retrieval is switched off. Read once on
     /// a change of the connections and of the switch, so views never ask the core while they render.
     property var documentsOffConnectionIDs: []
