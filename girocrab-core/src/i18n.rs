@@ -1891,6 +1891,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Uberspace: Unvollständige oder ungültige Dashboard-Antwort. Es wurden keine Daten übernommen." => {
             "Uberspace: Incomplete or invalid dashboard response. No data was imported."
         }
+        "Uberspace: Kein Kontostand für Asteroid „{0}“ gefunden; er wurde übersprungen, sein bisheriger Stand bleibt." => {
+            "Uberspace: No balance found for Asteroid \"{0}\"; it was skipped and its previous state is kept."
+        }
         "Uberspace: Anmeldung fehlgeschlagen. Bitte E-Mail-Adresse und Passwort prüfen." => {
             "Uberspace: Login failed. Please check email address and password."
         }
@@ -2647,6 +2650,43 @@ fn english(de: &str) -> Option<&'static str> {
         // ------------------------------------------------------------ bunq
         "bunq Public API (eigener API-Schlüssel)" => "bunq public API (your own API key)",
         "API-Schlüssel" => "API key",
+        "API-Secret" => "API secret",
+        "REST-API (API-Schlüssel und Secret)" => "REST API (API key and secret)",
+        "In der Trading 212 App unter Einstellungen → API einen API-Schlüssel samt Secret erzeugen und hier eintragen. GiroCrab liest Verrechnungskonto, Depot, Trades, Dividenden sowie Ein- und Auszahlungen. Unterstützt werden Live-Konten (Invest und Stocks ISA), keine CFDs. Nur Lesezugriff." => {
+            "Create an API key and secret in the Trading 212 app under Settings → API and enter them here. GiroCrab reads the cash account, portfolio, trades, dividends and deposits/withdrawals. Live accounts (Invest and Stocks ISA) are supported, not CFDs. Read-only."
+        }
+        "Bitte API-Schlüssel und API-Secret eingeben." => {
+            "Please enter the API key and API secret."
+        }
+        "Trading 212: API-Schlüssel oder Secret ist ungültig." => {
+            "Trading 212: the API key or secret is invalid."
+        }
+        "Trading 212: Abruflimit erreicht. Bitte in einer Minute erneut synchronisieren." => {
+            "Trading 212: rate limit reached. Please sync again in a minute."
+        }
+        "Trading 212: Antwort ohne Kontonummer." => {
+            "Trading 212: response without an account number."
+        }
+        "Trading 212: unerwartete Seitenadresse." => "Trading 212: unexpected page address.",
+        "Trading 212: Positionenantwort ist keine Liste." => {
+            "Trading 212: the positions response is not a list."
+        }
+        "Trading 212: Die Bestellungen konnten nicht vollständig geladen werden ({0})." => {
+            "Trading 212: the orders could not be loaded completely ({0})."
+        }
+        "Trading 212: Die Dividenden konnten nicht vollständig geladen werden ({0})." => {
+            "Trading 212: the dividends could not be loaded completely ({0})."
+        }
+        "Trading 212: Die Transaktionen konnten nicht vollständig geladen werden ({0})." => {
+            "Trading 212: the transactions could not be loaded completely ({0})."
+        }
+        "Wertpapierkauf" => "Buy",
+        "Wertpapierverkauf" => "Sell",
+        "Dividende" => "Dividend",
+        "Übertrag" => "Transfer",
+        "Zinsen auf freies Guthaben" => "Interest on free cash",
+        "Zinsen aus Wertpapierleihe" => "Securities lending interest",
+        "Umbuchung" => "Transfer",
         "API-Schlüssel in der bunq-App unter Profil → Einstellungen → Entwickler → API-Schlüssel erstellen und „Alle IP-Adressen erlauben“ aktivieren. Keine PSD2-Registrierung nötig." => {
             "Create an API key in the bunq app under Profile → Settings → Developers → API keys and enable “Allow all IP addresses”. No PSD2 registration needed."
         }

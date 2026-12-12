@@ -68,11 +68,17 @@ use crate::{
     error::{CoreError, CoreResult},
     i18n::{tr, trf},
     iban::normalize_iban,
+    secret::SecretJson,
 };
 
 mod portals;
 #[cfg(test)]
 mod tests;
+
+/// Direct unit tests of [`forget_missing`]; the delete-driven end-to-end proof lives in
+/// `tests.rs` over the pre-fix interface (`Vault::delete_document`).
+#[cfg(test)]
+mod forget_direct;
 
 pub(crate) use portals::portal_for_blz;
 
@@ -162,6 +168,95 @@ impl PostfachState {
             self.cookies = trust;
         }
     }
+}
+
+/// `source_url` prefix of a stored e-Postfach document (`content_source_url`).
+pub(crate) const SOURCE_PREFIX: &str = "broker:spk-postfach:";
+
+/// Title and date of a remembered mailbox row id (`"<title>|<date>"`, `#<n>` after the date).
+fn row_title_date(id: &str) -> Option<(&str, &str)> {
+    let (title, date) = id.rsplit_once('|')?;
+    Some((title, date.split('#').next().unwrap_or(date)))
+}
+
+/// `state` of a FinTS login without the remembered mailbox rows whose document is no longer in
+/// the vault (the user deleted it): the list must match the vault, or a deleted statement is
+/// never fetched again. A stored document belongs to a row of the same date whose title it
+/// carries; a bundle row's files are titled after the file, which contains the row's title (as
+/// when they were matched). `None` when nothing had to go. Cookies and other keys stay.
+pub(crate) fn forget_missing(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    state: &SecretJson,
+) -> CoreResult<Option<SecretJson>> {
+    state.with_value(|v| {
+        let Some(known) = v
+            .get_mut("postfach")
+            .and_then(|p| p.get_mut("documents"))
+            .and_then(serde_json::Value::as_array_mut)
+            .filter(|known| !known.is_empty())
+        else {
+            return Ok(None);
+        };
+        // date -> (title, normalised title) of the stored documents of this login
+        let mut stored: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut st = db.prepare(
+            "SELECT title, doc_date FROM booking_documents INDEXED BY booking_documents_info
+              WHERE source_url >= ?1 AND source_url < ?2
+                AND (account_id IS NULL
+                     OR account_id IN (SELECT id FROM accounts WHERE connection_id = ?3))",
+        )?;
+        // `;` follows `:`: the range is every source_url with the prefix
+        let upper = format!("{}{}", &SOURCE_PREFIX[..SOURCE_PREFIX.len() - 1], ';');
+        for row in st.query_map(
+            rusqlite::params![SOURCE_PREFIX, upper, connection_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )? {
+            let (title, date) = row?;
+            let norm = norm_key(&title);
+            stored.entry(date).or_default().push((title, norm));
+        }
+        let before = known.len();
+        known.retain(|id| {
+            let Some((title, date)) = id.as_str().and_then(row_title_date) else {
+                return true;
+            };
+            let norm = norm_key(title);
+            stored.get(date).is_some_and(|docs| {
+                docs.iter()
+                    .any(|(t, n)| t == title || (norm.len() >= 12 && n.contains(&norm)))
+            })
+        });
+        Ok(if known.len() != before {
+            Some(SecretJson::encode(v)?)
+        } else {
+            None
+        })
+    })
+}
+
+/// [`forget_missing`] for every FinTS login of a bank with an e-Postfach, stored: after a
+/// document was deleted.
+pub(crate) fn forget_missing_for_logins(db: &rusqlite::Connection) -> CoreResult<()> {
+    let logins: Vec<(i64, String, SecretJson)> = db
+        .prepare(
+            "SELECT id, connector, state_json FROM bank_connections
+              WHERE connector LIKE 'fints:%' AND deleted_ms IS NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, key, state) in logins {
+        if crate::models::ConnectorKind::fints_blz(&key)
+            .and_then(portal_for_blz)
+            .is_none()
+        {
+            continue;
+        }
+        if let Some(pruned) = forget_missing(db, id, &state)? {
+            crate::vault::connections::store_state(db, id, &pruned)?;
+        }
+    }
+    Ok(())
 }
 
 /// Keeps only long-lived trust cookies (`DeviceID` and `IF_SPKDE*`), zeroizing

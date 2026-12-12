@@ -254,7 +254,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard: return []
         }
     }
 
@@ -332,7 +332,7 @@ struct ConnectionEditSheet: View {
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard].contains(connection.connector) }
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
@@ -381,9 +381,9 @@ struct ConnectionEditSheet: View {
                         LabeledContent("BLZ", value: blz)
                     }
                     if usesPin {
-                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
+                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : connection.connector == .trading212 ? "API-Secret im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
                         if storePin {
-                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
+                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
                         }
                     }
                     if isFinTs {
@@ -923,15 +923,15 @@ struct ConnectionEditSheet: View {
         return true
     }
 
-    /// Before anything that fetches: the next sync must reach back as chosen (#1043).
     /// The TAN method goes before the rest (#2047): if it is not stored, the sheet keeps the
-    /// draft and "Speichern & abrufen" does not sync with the previous one.
+    /// draft, nothing else is written and "Speichern & abrufen" does not sync with the previous one.
     private func saveTanChoiceIfChanged() -> Bool {
         guard isFinTs else { return true }
         let id = connection.id
         return tanChoice.save { model.setFinTsTanChoice(id, $0) }
     }
 
+    /// Before anything that fetches: the next sync must reach back as chosen (#1043).
     /// `force`: a fetch starts right away, so the shown period is stored even when it is the one
     /// loaded: a full sync that finished while the sheet was open has deleted the stored one.
     private func saveFullHistoryIfChanged(force: Bool = false) -> Bool {
@@ -944,7 +944,7 @@ struct ConnectionEditSheet: View {
     /// The login's settings and the account selection, saved together; a fetch only starts after
     /// the selection is stored (a switched-off account must not be fetched).
     private func saveAll(thenSync: Bool = false) {
-        guard !thenSync || saveFullHistoryIfChanged(force: true) else { return }
+        guard saveTanChoiceIfChanged(), !thenSync || saveFullHistoryIfChanged(force: true) else { return }
         if connection.connector == .advanzia {
             guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return }
             Task { @MainActor in
@@ -1041,7 +1041,7 @@ struct ConnectionEditSheet: View {
     }
 
     private func save() -> Bool {
-        guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged(), saveTanChoiceIfChanged() else { return false }
+        guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
             initialDocumentsFetch = documentsFetch

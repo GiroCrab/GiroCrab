@@ -229,6 +229,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
       - name: Test the possible duplicates of the Linux app (#1497)
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
+      - name: Test the header band colours of the Linux app
+        run: node --test GiroCrabLinux/scripts/test-header-band.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
@@ -251,6 +253,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-mm-import-issues.mjs
       - name: Test the print sheet totals of the Linux app (#931)
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
+      - name: Test the TAN method of a FinTS login in the Linux app (#2047)
+        run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

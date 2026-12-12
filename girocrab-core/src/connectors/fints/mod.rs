@@ -1169,17 +1169,20 @@ impl BankConnector for FinTsConnector {
                     .for_each(super::comdirect::fill_card_merchant);
             }
             result.transactions.extend(txs);
-            if balance_late && balance.is_none() && !self.tan_skipped {
+            // A closing balance is no Fonds-Depot's value (#2832): a sync the user started still
+            // asks HKSAL. An automatic one would only leave it out and back off (#1828).
+            let fonds_value_missing = balance_is_value && ctx.prompt.is_some();
+            if balance_late && (balance.is_none() || fonds_value_missing) && !self.tan_skipped {
                 apply_balance(
                     self.balance(ctx, acc).await,
                     label,
-                    &mut balance,
+                    &mut hksal_balance,
                     &mut currency,
                     &mut balance_date,
                     &mut ok_any,
                     &mut errors,
                 );
-                hksal_balance = balance;
+                balance = hksal_balance.or(balance);
             }
 
             // --- Standing orders (HKCDB), read-only. Sent right after the statements,

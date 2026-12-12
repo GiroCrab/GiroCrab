@@ -1534,6 +1534,37 @@ pub fn wire(win: &MainWindow, vault: VaultSlot) {
         }
     });
 
+    // "Umsätze exportieren …" of a sidebar row's right-click menu (#2400): resolves the
+    // accounts of the right-clicked row (not the selection) and preselects them in the
+    // Export tab.
+    let weak = win.as_weak();
+    win.on_side_export(move |key| {
+        let Some(win) = weak.upgrade() else { return };
+        let key = key.to_string();
+        let mode = GroupMode::from_index(win.get_group_mode());
+        let action = with_ui(|u| {
+            crate::settings_import::side_export_action(
+                privacy_on(&win),
+                &key,
+                &u.accounts,
+                &u.user_groups,
+                mode,
+            )
+        });
+        match action {
+            crate::settings_import::SideExportAction::BlockedPrivacy => {
+                win.set_sync_status("Im Privatmodus ist der Export gesperrt.".into());
+            }
+            crate::settings_import::SideExportAction::Open(s) => {
+                crate::settings_import_ui::open_export_scope(&win, s);
+            }
+            crate::settings_import::SideExportAction::Empty => {
+                win.set_sync_status("Diese Auswahl enthält keine Konten.".into());
+            }
+            crate::settings_import::SideExportAction::Ignored => {}
+        }
+    });
+
     let weak = win.as_weak();
     win.on_side_fold(move |key, recursive| {
         let Some(win) = weak.upgrade() else { return };

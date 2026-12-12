@@ -107,10 +107,12 @@ Popup {
                         required property var modelData
                         readonly property bool on: !!pop.selectedIDs[modelData.id]
                         readonly property bool usable: pop.isUsable(modelData)
+                        readonly property bool archived: modelData.archived_unix !== null && modelData.archived_unix !== undefined
                         readonly property string caption: usable ? pop.subtitle(modelData) : ""
                         width: group.width
                         implicitHeight: rowLayout.implicitHeight + 10
-                        opacity: usable ? 1 : 0.5
+                        // archived accounts dimmed like the sidebar's account rows (#2400)
+                        opacity: !usable ? 0.5 : (archived ? 0.55 : 1)
                         RowLayout {
                             id: rowLayout
                             x: 10; width: parent.width - 20; anchors.verticalCenter: parent.verticalCenter

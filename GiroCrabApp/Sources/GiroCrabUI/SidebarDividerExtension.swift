@@ -41,6 +41,7 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
             }
             guard let splitView, let sidebar = splitView.arrangedSubviews.first,
                   !sidebar.isHidden, !splitView.isSubviewCollapsed(sidebar) else { return }
+            if #available(macOS 26.0, *) { Self.hideSidebarGlassDecoration(in: sidebar) }
             // Window coordinates: the title bar sits in its own window in full screen.
             let edge = sidebar.convert(NSPoint(x: sidebar.bounds.maxX, y: 0), to: nil).x
             let start = titlebar.convert(NSPoint(x: edge, y: 0), from: nil).x + splitView.dividerThickness
@@ -79,6 +80,30 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
                     }
                 }
             }
+        }
+
+        /// The active native glass panel draws a window-like rim inside the real window frame.
+        /// Clip just that decorative edge; the native content, hierarchy and hit testing stay in place.
+        @available(macOS 26.0, *)
+        private static func hideSidebarGlassDecoration(in sidebar: NSView) {
+            func visit(_ view: NSView) {
+                if let glass = view as? NSGlassEffectView,
+                   glass.bounds.width > sidebar.bounds.width * 0.8,
+                   glass.bounds.height > sidebar.bounds.height * 0.8,
+                   glass.contentView != nil {
+                    let inset: CGFloat = 2
+                    let mask = CAShapeLayer()
+                    mask.frame = glass.bounds
+                    let radius = max(0, glass.cornerRadius - inset)
+                    mask.path = CGPath(roundedRect: glass.bounds.insetBy(dx: inset, dy: inset),
+                                       cornerWidth: radius, cornerHeight: radius, transform: nil)
+                    glass.wantsLayer = true
+                    glass.layer?.mask = mask
+                    return
+                }
+                for child in view.subviews { visit(child) }
+            }
+            visit(sidebar)
         }
 
         /// `frame` starting at `start` when AppKit let it begin a little left of it; nil otherwise

@@ -2164,6 +2164,8 @@ vault_methods! {
     // Dokumentenabruf je Bankzugang (ConnectionsUI.swift › „Dokumente abrufen“, #954)
     documents_fetch_supported(connection_id) documents_fetch_enabled(connection_id)
     set_documents_fetch(connection_id, enabled)
+    // ConnectionEditSheet › „TAN-Verfahren“ (#2047): the bank's methods from the last sync
+    fints_tan_functions(connection_id)
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
@@ -2209,6 +2211,8 @@ vault_methods! {
     reorder_user_groups(uuids) reorder_accounts_in_group(group_uuid, account_ids)
     // --- account groups ---
     create_user_group(name, sf_symbol) update_user_group(uuid, name, sf_symbol, include_in_total)
+    // a subgroup right in its parent: only its siblings must not use the name (#2627)
+    create_user_group_in(name, sf_symbol, parent_uuid)
     delete_user_group(uuid) merge_user_groups(from_uuid, into_uuid) set_user_group_color(uuid, color_hex)
     set_account_archived(account_id, archived) set_account_color(account_id, color_hex)
     set_account_symbol(account_id, sf_symbol) reset_account_symbol(account_id)
@@ -2431,6 +2435,41 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
+    }
+
+    /// #2627: `create_user_group_in` puts the group right in its parent, where a name a
+    /// top-level group has is free; a sibling's name and `parent_uuid: null` beside a
+    /// top-level group of that name are refused.
+    #[test]
+    fn create_user_group_in_puts_the_group_in_its_parent() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let v = vault().unwrap();
+        let top: Vec<_> = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .filter(|g| !g.is_ungrouped && g.parent_uuid.is_none())
+            .collect();
+        let (name, parent) = (top[0].name.clone(), top[1].uuid.clone());
+        let create = |parent: Value| {
+            dispatch_vault(
+                &v,
+                "create_user_group_in",
+                &json!({"name": name, "sf_symbol": "folder", "parent_uuid": parent}),
+            )
+            .unwrap()
+        };
+        let made = create(json!(parent)).unwrap();
+        let group = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| json!(g.uuid) == made)
+            .unwrap();
+        assert_eq!(group.parent_uuid, Some(parent.clone()));
+        assert!(create(json!(parent)).is_err());
+        assert!(create(Value::Null).is_err());
     }
 
     /// Sets (`Some`) or removes (`None`) an environment variable for a test that holds
@@ -2781,6 +2820,37 @@ mod tests {
         let e = r["err"].as_str().expect("a stale import is refused");
         assert!(!e.starts_with('\u{1}'), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// „TAN-Verfahren“ in ConnectionEditSheet.qml (#2047): a FinTS login without a sync that
+    /// brought the bank's methods offers none (the sheet shows only „Automatisch“), an unknown
+    /// login is refused, and the choice is the setting `fints.tan_function.<id>`.
+    #[test]
+    fn fints_tan_functions_of_a_login() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let conns = call_ok("list_bank_connections", json!({}));
+        let fints = conns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["connector"] == "VolksbankKasselGoettingen")
+            .expect("a demo FinTS login");
+        let id = fints["id"].clone();
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([])
+        );
+        let unknown: Value = serde_json::from_str(&call_json(
+            "fints_tan_functions",
+            &json!({ "connection_id": -1 }).to_string(),
+        ))
+        .unwrap();
+        assert!(unknown.get("err").is_some(), "unknown login is refused");
+        let key = format!("fints.tan_function.{id}");
+        call_ok("set_setting", json!({ "key": key, "value": "910" }));
+        assert_eq!(call_ok("get_setting", json!({ "key": key })), json!("910"));
+        call_ok("set_setting", json!({ "key": key, "value": "" }));
     }
 
     /// Dokumentenabruf je Bankzugang (#954, ConnectionEditSheet.qml): offered only where the bank

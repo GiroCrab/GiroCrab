@@ -19,7 +19,9 @@ use girocrab_core::importers::moneymoney_import::{
     parse_mt940_statement, parse_xml_export, split_category,
 };
 use girocrab_core::sync_log::{SyncLogEntry, SyncLogOutcome, SyncLogSource};
-use girocrab_core::{MoneyMoneyImportPreview, MoneyMoneyImportResult, SettingEntry};
+use girocrab_core::{
+    ConnectorKind, MoneyMoneyImportPreview, MoneyMoneyImportResult, SettingEntry, Vault,
+};
 
 /// One list line of the dialog.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -333,9 +335,12 @@ pub struct CsvOptions {
     pub note: bool,
     pub iban: bool,
     pub running_balance: bool,
+    pub value_date: bool,
+    pub bank: bool,
 }
 
-/// Maps the switches onto the core's CSV columns (daily balance and tags are not offered here).
+/// Maps the switches onto the core's CSV columns (daily balance and tags are not
+/// offered here).
 pub fn csv_columns(o: CsvOptions) -> girocrab_core::export::ExportCsvColumns {
     girocrab_core::export::ExportCsvColumns {
         category: o.category,
@@ -344,7 +349,137 @@ pub fn csv_columns(o: CsvOptions) -> girocrab_core::export::ExportCsvColumns {
         running_balance: o.running_balance,
         iban: o.iban,
         tags: false,
+        value_date: o.value_date,
+        bank: o.bank,
     }
+}
+
+/// How a CSV export writes its files (#2400): file-splitting mode stays separate from
+/// the account scope so a group scope with "Pro Konto eine Datei" writes one file per
+/// account in the scope rather than a single combined file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CsvTarget {
+    Combined(Vec<i64>),
+    /// `Some(ids)` = one file per account in `ids`; `None` = every eligible account.
+    PerAccount(Option<Vec<i64>>),
+}
+
+/// Resolves the CSV output plan from the file-splitting switch, optional sidebar scope,
+/// archived-account toggle, and the dropdown account.
+pub fn csv_target(
+    per_account: bool,
+    scope: Option<&crate::nav::ExportScope>,
+    include_archived: bool,
+    dropdown_account: Option<i64>,
+) -> Result<CsvTarget, String> {
+    let scope_ids = scope.map(|s| export_ids(&s.ids, &s.archived, include_archived));
+    if scope_ids.as_ref().is_some_and(Vec::is_empty) {
+        return Err("Kein aktives Konto in der Auswahl.".to_string());
+    }
+    if per_account {
+        Ok(CsvTarget::PerAccount(scope_ids))
+    } else if let Some(ids) = scope_ids {
+        Ok(CsvTarget::Combined(ids))
+    } else if let Some(id) = dropdown_account {
+        Ok(CsvTarget::Combined(vec![id]))
+    } else {
+        Err("Kein Konto vorhanden.".to_string())
+    }
+}
+
+/// Pure decision for a right-clicked sidebar row's export action (#2400).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideExportAction {
+    BlockedPrivacy,
+    Open(crate::nav::ExportScope),
+    Empty,
+    Ignored,
+}
+
+pub fn side_export_action(
+    privacy: bool,
+    key: &str,
+    accounts: &[girocrab_core::Account],
+    groups: &[girocrab_core::UserGroup],
+    mode: crate::nav::GroupMode,
+) -> SideExportAction {
+    if privacy {
+        return SideExportAction::BlockedPrivacy;
+    }
+    match crate::nav::export_scope(key, accounts, groups, mode) {
+        Some(s) if !s.ids.is_empty() => SideExportAction::Open(s),
+        Some(_) => SideExportAction::Empty,
+        None => SideExportAction::Ignored,
+    }
+}
+
+/// How an incoming dialog-load request updates the active export scope (#2400).
+/// Tracks a request generation so superseded or failed loads never overwrite a newer
+/// selection or leak a stale scope into a subsequent normal open.
+#[derive(Debug, Default)]
+pub struct ExportScopeState {
+    pub scope: Option<crate::nav::ExportScope>,
+    load_gen: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppliedScope {
+    /// Stale load completion (superseded by a newer request); caller must ignore it.
+    Stale,
+    /// Normal open: clear any previous group scope, keep dropdown at index 0.
+    Cleared,
+    /// Single-account right-click: clear any previous group scope, disable `per_account`,
+    /// and select the account's dropdown index (if still present).
+    SingleAccount(Option<usize>),
+    /// Multi-account right-click: replace the dropdown with the scope chip.
+    MultiAccount(crate::nav::ExportScope),
+}
+
+impl ExportScopeState {
+    pub fn begin_load(&mut self) -> u64 {
+        self.load_gen += 1;
+        self.load_gen
+    }
+
+    pub fn finish_load(
+        &mut self,
+        generation: u64,
+        account_ids: &[i64],
+        requested: Option<crate::nav::ExportScope>,
+    ) -> AppliedScope {
+        if generation != self.load_gen {
+            return AppliedScope::Stale;
+        }
+        self.scope = None;
+        let Some(scope) = requested else {
+            return AppliedScope::Cleared;
+        };
+        if scope.ids.len() == 1 {
+            let idx = account_ids.iter().position(|&id| id == scope.ids[0]);
+            return AppliedScope::SingleAccount(idx);
+        }
+        self.scope = Some(scope.clone());
+        AppliedScope::MultiAccount(scope)
+    }
+
+    pub fn clear(&mut self) {
+        self.scope = None;
+    }
+}
+
+/// The account ids an export writes (#2400). `include_archived` false drops the
+/// archived ones — except for a scope of a single account: a right-clicked account
+/// (archived or not) always exports itself, the switch is not offered for it. The
+/// result must not be handed to the core empty: an empty `account_ids` filter
+/// means "every account".
+pub fn export_ids(ids: &[i64], archived: &[i64], include_archived: bool) -> Vec<i64> {
+    if include_archived || ids.len() == 1 {
+        return ids.to_vec();
+    }
+    ids.iter()
+        .copied()
+        .filter(|id| !archived.contains(id))
+        .collect()
 }
 
 /// Comparison key for file names as NTFS sees them: each character uppercased on its own,
@@ -561,6 +696,120 @@ pub fn setting_lines(list: &[SettingEntry]) -> Vec<Line> {
         .collect()
 }
 
+// ---- TAN-Verfahren (#2047) -------------------------------------------------------------------------------
+
+/// A FinTS login in „TAN-Verfahren“ (Mac: `ConnectionEditSheet` › „TAN-Verfahren“): the methods
+/// its bank allowed at the last sync and the stored choice ("" = automatic).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TanLogin {
+    pub id: i64,
+    pub name: String,
+    pub synced: bool,
+    pub offered: Vec<TanMethod>,
+    pub chosen: String,
+}
+
+/// A method of the bank: its code as stored and its name (`Vault::fints_tan_functions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TanMethod {
+    pub code: String,
+    pub name: String,
+}
+
+pub fn tan_choice_key(id: i64) -> String {
+    format!("fints.tan_function.{id}")
+}
+
+/// The FinTS logins of `v` that answer TANs (a RAH-10 key file login has none). A stored choice
+/// the bank no longer offers shows as automatic, as the core then picks automatically.
+pub fn tan_logins(v: &Vault) -> Result<Vec<TanLogin>, String> {
+    let mut out = Vec::new();
+    for c in v.list_bank_connections().map_err(|e| e.to_string())? {
+        let fints = matches!(
+            c.connector,
+            ConnectorKind::VolksbankKasselGoettingen
+                | ConnectorKind::Direkt1822
+                | ConnectorKind::FinTsGeneric
+        );
+        if !fints
+            || v.connection_key(c.id)
+                .map_err(|e| e.to_string())?
+                .ends_with(":rah10")
+        {
+            continue;
+        }
+        let offered: Vec<TanMethod> = v
+            .fints_tan_functions(c.id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|f| TanMethod {
+                code: f.code,
+                name: f.name,
+            })
+            .collect();
+        let stored = v
+            .get_setting(tan_choice_key(c.id))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        let chosen = if offered.iter().any(|f| f.code == stored) {
+            stored
+        } else {
+            String::new()
+        };
+        out.push(TanLogin {
+            id: c.id,
+            name: c.display_name,
+            synced: c.last_sync_unix.is_some(),
+            offered,
+            chosen,
+        });
+    }
+    Ok(out)
+}
+
+/// The picker's entries: „Automatisch“, then the bank's methods.
+pub fn tan_choice_names(login: &TanLogin) -> Vec<String> {
+    std::iter::once("Automatisch".to_string())
+        .chain(login.offered.iter().map(|f| f.name.clone()))
+        .collect()
+}
+
+pub fn tan_choice_index(login: &TanLogin) -> i32 {
+    login
+        .offered
+        .iter()
+        .position(|f| f.code == login.chosen)
+        .map_or(0, |i| i as i32 + 1)
+}
+
+/// The code of picker entry `index` ("" = automatic).
+pub fn tan_choice_code(login: &TanLogin, index: i32) -> String {
+    usize::try_from(index - 1)
+        .ok()
+        .and_then(|i| login.offered.get(i))
+        .map_or_else(String::new, |f| f.code.clone())
+}
+
+/// After saving `code`: only a stored value becomes the login's choice, so after a failed write
+/// the picker goes back to the stored one. Returns the entry the picker shows.
+pub fn tan_choice_after_save(login: &mut TanLogin, code: &str, saved: bool) -> i32 {
+    if saved {
+        login.chosen = code.to_string();
+    }
+    tan_choice_index(login)
+}
+
+/// The line under the picker: why it is locked, or what a choice does.
+pub fn tan_hint(login: &TanLogin) -> &'static str {
+    if !login.offered.is_empty() {
+        "Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet."
+    } else if login.synced {
+        "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste."
+    } else {
+        "Nach dem ersten Abruf wählbar."
+    }
+}
+
 // ---- Abrufprotokoll ----------------------------------------------------------------------------------------
 
 pub fn outcome_name(o: SyncLogOutcome) -> &'static str {
@@ -636,6 +885,102 @@ pub fn log_xml(list: &[SyncLogEntry]) -> String {
 mod tests {
     use super::*;
 
+    fn tan_login(chosen: &str) -> TanLogin {
+        TanLogin {
+            id: 7,
+            name: "Musterbank".into(),
+            synced: true,
+            offered: vec![
+                TanMethod {
+                    code: "913".into(),
+                    name: "chipTAN-QR".into(),
+                },
+                TanMethod {
+                    code: "910".into(),
+                    name: "chipTAN manuell".into(),
+                },
+            ],
+            chosen: chosen.into(),
+        }
+    }
+
+    /// „TAN-Verfahren“ (#2047): „Automatisch“ first, then the bank's methods; entry and code
+    /// map onto each other, out-of-range entries are automatic.
+    #[test]
+    fn tan_picker_maps_entries_to_codes() {
+        let l = tan_login("910");
+        assert_eq!(
+            tan_choice_names(&l),
+            ["Automatisch", "chipTAN-QR", "chipTAN manuell"]
+        );
+        assert_eq!(tan_choice_index(&l), 2);
+        assert_eq!(tan_choice_index(&tan_login("")), 0);
+        assert_eq!(tan_choice_code(&l, 0), "");
+        assert_eq!(tan_choice_code(&l, 1), "913");
+        assert_eq!(tan_choice_code(&l, 2), "910");
+        assert_eq!(tan_choice_code(&l, 3), "");
+        assert_eq!(tan_choice_code(&l, -1), "");
+        assert_eq!(tan_choice_key(7), "fints.tan_function.7");
+    }
+
+    /// Only a stored choice counts: after a failed write the picker shows the stored one again.
+    #[test]
+    fn tan_choice_follows_only_a_stored_value() {
+        let mut l = tan_login("913");
+        assert_eq!(tan_choice_after_save(&mut l, "910", false), 1);
+        assert_eq!(l.chosen, "913");
+        assert_eq!(tan_choice_after_save(&mut l, "910", true), 2);
+        assert_eq!(l.chosen, "910");
+        assert_eq!(tan_choice_after_save(&mut l, "", true), 0);
+    }
+
+    #[test]
+    fn tan_hint_says_why_the_picker_is_locked() {
+        let mut l = tan_login("");
+        assert!(tan_hint(&l).starts_with("Automatisch: GiroCrab wählt"));
+        l.offered.clear();
+        assert_eq!(
+            tan_hint(&l),
+            "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste."
+        );
+        l.synced = false;
+        assert_eq!(tan_hint(&l), "Nach dem ersten Abruf wählbar.");
+    }
+
+    /// The demo's FinTS logins are listed, other connectors are not; a stored choice the bank
+    /// does not offer (no sync brought methods) shows as automatic.
+    #[test]
+    fn tan_logins_of_the_demo_vault() {
+        let path = crate::test_tmp::path("tan-logins.sqlite");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).expect("vault");
+        v.seed_demo_data().expect("demo data");
+        let conns = v.list_bank_connections().unwrap();
+        let fints = conns
+            .iter()
+            .find(|c| c.connector == ConnectorKind::VolksbankKasselGoettingen)
+            .expect("a demo FinTS login");
+        v.set_setting(tan_choice_key(fints.id), "910".into())
+            .unwrap();
+        let logins = tan_logins(&v).unwrap();
+        let l = logins
+            .iter()
+            .find(|l| l.id == fints.id)
+            .expect("the FinTS login is listed");
+        assert!(l.offered.is_empty());
+        assert_eq!(l.chosen, "");
+        assert_eq!(l.synced, fints.last_sync_unix.is_some());
+        for c in conns.iter().filter(|c| {
+            !matches!(
+                c.connector,
+                ConnectorKind::VolksbankKasselGoettingen
+                    | ConnectorKind::Direkt1822
+                    | ConnectorKind::FinTsGeneric
+            )
+        }) {
+            assert!(logins.iter().all(|l| l.id != c.id), "{:?}", c.connector);
+        }
+    }
+
     fn row(date: &str, cents: i64, iban: &str, cat: &str) -> MmRow {
         let mut row = MmRow::default();
         row.booking_date = date.into();
@@ -657,14 +1002,185 @@ mod tests {
             note: true,
             iban: true,
             running_balance: true,
+            value_date: true,
+            bank: true,
         });
         assert!(on.category && on.note && on.iban && on.running_balance);
+        assert!(on.value_date && on.bank);
         assert!(!on.daily_balance && !on.tags);
         let only_iban = csv_columns(CsvOptions {
             iban: true,
             ..Default::default()
         });
         assert!(only_iban.iban && !only_iban.running_balance && !only_iban.category);
+    }
+
+    #[test]
+    fn value_date_and_bank_default_off_and_toggle_alone() {
+        // both default off, like the macOS export sheet (#2400)
+        let off = csv_columns(CsvOptions::default());
+        assert!(!off.value_date && !off.bank);
+        // each one maps on its own, without the other
+        let value_date = csv_columns(CsvOptions {
+            value_date: true,
+            ..Default::default()
+        });
+        assert!(value_date.value_date && !value_date.bank);
+        let bank = csv_columns(CsvOptions {
+            bank: true,
+            ..Default::default()
+        });
+        assert!(bank.bank && !bank.value_date);
+    }
+
+    #[test]
+    fn include_archived_switch_filters_the_export_ids() {
+        // on keeps the archived accounts, like the booking list
+        assert_eq!(export_ids(&[1, 2, 3], &[3], true), vec![1, 2, 3]);
+        // off drops them
+        assert_eq!(export_ids(&[1, 2, 3], &[3], false), vec![1, 2]);
+        assert_eq!(export_ids(&[1, 2], &[1, 2], false), Vec::<i64>::new());
+        // a right-clicked single account exports itself even when it is archived
+        assert_eq!(export_ids(&[7], &[7], false), vec![7]);
+    }
+
+    #[test]
+    fn csv_target_separates_file_splitting_from_scope_ids() {
+        let group = crate::nav::ExportScope {
+            label: "Hausbank".into(),
+            ids: vec![1, 2, 3],
+            archived: vec![3],
+        };
+        // Group + combined -> single file with group IDs.
+        assert_eq!(
+            csv_target(false, Some(&group), true, Some(9)),
+            Ok(CsvTarget::Combined(vec![1, 2, 3]))
+        );
+        // Group + per-account -> per-account loop restricted to the group IDs!
+        assert_eq!(
+            csv_target(true, Some(&group), false, Some(9)),
+            Ok(CsvTarget::PerAccount(Some(vec![1, 2])))
+        );
+        // No scope + per-account -> per-account loop across every eligible account.
+        assert_eq!(
+            csv_target(true, None, true, Some(9)),
+            Ok(CsvTarget::PerAccount(None))
+        );
+        // No scope + combined -> dropdown account only.
+        assert_eq!(
+            csv_target(false, None, true, Some(9)),
+            Ok(CsvTarget::Combined(vec![9]))
+        );
+        // Scope with only archived accounts + include_archived=false -> error.
+        let archived_only = crate::nav::ExportScope {
+            label: "Alt".into(),
+            ids: vec![3, 4],
+            archived: vec![3, 4],
+        };
+        assert!(csv_target(true, Some(&archived_only), false, Some(9)).is_err());
+    }
+
+    #[test]
+    fn export_scope_lifecycle_replaces_group_rejects_stale_and_drops_failed_loads() {
+        let mut st = ExportScopeState::default();
+        let group = crate::nav::ExportScope {
+            label: "Hausbank".into(),
+            ids: vec![1, 2],
+            archived: vec![],
+        };
+        let single = crate::nav::ExportScope {
+            label: "Konto 3".into(),
+            ids: vec![3],
+            archived: vec![],
+        };
+
+        // 1. Overlapping loads: stale load 1 finishing after load 2 must not clobber load 2.
+        let g1 = st.begin_load();
+        let g2 = st.begin_load();
+        assert_eq!(
+            st.finish_load(g2, &[1, 2, 3], Some(single.clone())),
+            AppliedScope::SingleAccount(Some(2))
+        );
+        assert_eq!(st.finish_load(g1, &[1, 2, 3], None), AppliedScope::Stale);
+        assert_eq!(st.scope, None);
+
+        // 2. Group scope followed by single-account right-click clears the old group scope.
+        let g3 = st.begin_load();
+        assert_eq!(
+            st.finish_load(g3, &[1, 2, 3], Some(group.clone())),
+            AppliedScope::MultiAccount(group.clone())
+        );
+        assert!(st.scope.is_some());
+        let g4 = st.begin_load();
+        assert_eq!(
+            st.finish_load(g4, &[1, 2, 3], Some(single)),
+            AppliedScope::SingleAccount(Some(2))
+        );
+        assert_eq!(st.scope, None);
+
+        // 3. Failed load (never calls finish_load) does not leak its scope into a later normal open.
+        let _failed_gen = st.begin_load();
+        let g5 = st.begin_load();
+        assert_eq!(st.finish_load(g5, &[1, 2, 3], None), AppliedScope::Cleared);
+        assert_eq!(st.scope, None);
+    }
+
+    #[test]
+    fn privacy_blocks_sidebar_export_and_masks_scope_chip() {
+        let a = girocrab_core::Account {
+            id: 1,
+            connection_id: None,
+            connector: None,
+            group_id: 1,
+            name: "Giro".into(),
+            bank_name: "Hausbank".into(),
+            owner: String::new(),
+            iban: String::new(),
+            iban_editable: false,
+            account_number: String::new(),
+            currency: "EUR".into(),
+            kind: girocrab_core::AccountKind::Checking,
+            balance_cents: 0,
+            balance_date: String::new(),
+            sf_symbol: String::new(),
+            sort_order: 0,
+            transaction_count: 0,
+            uncategorized_count: 0,
+            new_count: 0,
+            initial_balance_cents: None,
+            user_group_uuid: None,
+            in_total: true,
+            in_history: true,
+            include_in_total: true,
+            color_hex: String::new(),
+            archived_unix: None,
+            access_revoked: false,
+            opening_balance_cents: None,
+            opening_balance_date: String::new(),
+            balance_derived: false,
+            note: String::new(),
+            bank_label: None,
+            last_fetch_unix: None,
+            credit_limit_cents: None,
+            available_credit_cents: None,
+        };
+        assert_eq!(
+            side_export_action(
+                true,
+                "acct:1",
+                std::slice::from_ref(&a),
+                &[],
+                crate::nav::GroupMode::Banks
+            ),
+            SideExportAction::BlockedPrivacy
+        );
+        assert!(matches!(
+            side_export_action(false, "acct:1", std::slice::from_ref(&a), &[], crate::nav::GroupMode::Banks),
+            SideExportAction::Open(s) if s.ids == vec![1]
+        ));
+        // Scope chip in Slint masks `scope-label` when privacy mode is toggled on.
+        let slint = include_str!("../ui/settings_import_dialog.slint");
+        assert!(slint.contains("root.privacy ? \"••••\" : SettingsImportState.scope-label"));
     }
 
     #[test]

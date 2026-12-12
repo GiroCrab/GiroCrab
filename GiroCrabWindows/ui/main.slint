@@ -146,10 +146,13 @@ component PillToggle inherits Rectangle {
 component SideLine inherits Rectangle {
     in property <SideRow> r;
     in property <bool> active;
+    // the row can export its accounts ("Umsätze exportieren …", #2400)
+    in property <bool> exportable: false;
     callback clicked(bool);
     callback double-clicked(bool);
     callback fold(bool);
     callback add();
+    callback export();
     property <bool> alt-down: false;
     property <bool> chevron-alt: false;
     property <bool> all-card: r.key == "all";
@@ -161,10 +164,38 @@ component SideLine inherits Rectangle {
     background: active ? Theme.selected : all-card ? Theme.surface : (ta.has-hover && !ta.pressed && ta.mouse-x >= 0px && ta.mouse-x <= root.width && ta.mouse-y >= 0px && ta.mouse-y <= root.height && r.kind != 1 && r.kind != 2) ? Theme.text.with-alpha(0.05) : transparent;
     ta := TouchArea {
         pointer-event(e) => {
-            if e.kind == PointerEventKind.down { root.alt-down = e.modifiers.alt; }
+            if e.kind == PointerEventKind.down {
+                root.alt-down = e.modifiers.alt;
+                // right click opens the export menu of an exportable row (#2400)
+                if e.button == PointerEventButton.right && root.exportable {
+                    export-menu.show();
+                }
+            }
         }
         clicked => { root.clicked(root.alt-down); }
         double-clicked => { root.double-clicked(root.alt-down); }
+    }
+    // compact context menu over the right-clicked row
+    export-menu := PopupWindow {
+        x: 4px;
+        width: 220px;
+        height: 36px;
+        Rectangle {
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 6px;
+            VerticalLayout {
+                padding: 4px;
+                Rectangle {
+                    height: 28px;
+                    border-radius: 4px;
+                    background: menu-ta.has-hover ? Theme.selected : transparent;
+                    menu-ta := TouchArea { clicked => { root.export(); } }
+                    Text { x: 10px; text: "Umsätze exportieren …"; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                }
+            }
+        }
     }
     if active && r.kind != 1 && r.kind != 2: Rectangle { x: 0px; y: (parent.height - 16px) / 2; width: 3px; height: 16px; border-radius: 1.5px; background: #2563eb; }
     HorizontalLayout {
@@ -984,6 +1015,8 @@ export component MainWindow inherits Window {
     callback side-click(string);
     callback side-fold(string, bool);
     callback side-controls-changed();
+    // "Umsätze exportieren …" of a sidebar row's right-click menu (#2400)
+    callback side-export(string);
     // 0 = bookings, 1 = depot / Sachwerte, 2 = Vermögen, 3 = Geplant, 4 = Lastschriften, 5 = Belege
     in property <int> view-mode: 0;
     // Belege & Postbox: bank connection filter and document retrieval switch (#954, #1042)
@@ -1007,7 +1040,10 @@ export component MainWindow inherits Window {
     in-out property <int> export-range: 0;
     in-out property <bool> export-iban: false;
     in-out property <bool> export-tags: false;
-    callback export-statements(int, int, bool, bool);
+    // Wertstellung & Bank (#2400): off by default, like the export tab and macOS.
+    in-out property <bool> export-value-date: false;
+    in-out property <bool> export-bank: false;
+    callback export-statements(int, int, bool, bool, bool, bool);
     in-out property <int> depot-tab: 0;
     in property <bool> depot-chart-shown;
     in property <string> depot-chart-path;
@@ -1602,6 +1638,7 @@ export component MainWindow inherits Window {
                         if r.kind != 5: SideLine {
                             r: r;
                             active: root.side-selected == r.key;
+                            exportable: r.key == "all" || r.kind == 2 || r.kind == 3;
                             clicked(alt) => {
                                 if r.kind == 1 {
                                     root.side-fold(r.key, alt);
@@ -1621,6 +1658,7 @@ export component MainWindow inherits Window {
                                 root.add-period-reset();
                                 root.add-open = true;
                             }
+                            export => { root.side-export(r.key); }
                         }
                     }
                 }
@@ -1881,7 +1919,9 @@ export component MainWindow inherits Window {
                         ComboBox { model: ["Dieser Monat", "Dieses Jahr", "Alles"]; current-index <=> root.export-range; }
                         CheckBox { text: "IBAN"; checked <=> root.export-iban; enabled: root.export-format == 1; }
                         CheckBox { text: "Tags"; checked <=> root.export-tags; enabled: root.export-format == 1; }
-                        GhostButton { text: "Exportieren …"; clicked => { root.export-statements(root.export-format, root.export-range, root.export-iban, root.export-tags); } }
+                        CheckBox { text: "Wertstellung"; checked <=> root.export-value-date; enabled: root.export-format == 1; }
+                        CheckBox { text: "Bank"; checked <=> root.export-bank; enabled: root.export-format == 1; }
+                        GhostButton { text: "Exportieren …"; clicked => { root.export-statements(root.export-format, root.export-range, root.export-iban, root.export-tags, root.export-value-date, root.export-bank); } }
                     }
                 }
             }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.foundation.text.KeyboardActions
@@ -84,6 +85,8 @@ import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
+import de.girocrab.app.model.TanChoice
+import de.girocrab.app.model.TanMethod
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.model.ConnectorKind
@@ -772,6 +775,69 @@ fun AnnouncementsBanner(announcements: List<Announcement>, modifier: Modifier = 
     }
 }
 
+/**
+ * iOS `ConnectionEditSheet` › „TAN-Verfahren" (#2047): „Automatisch" oder eines der Verfahren, die
+ * die Bank beim letzten Abruf erlaubt hat. Ohne Liste ist die Auswahl gesperrt, der Hinweis sagt
+ * warum. Der Entwurf bleibt nach einem gescheiterten Speichern stehen.
+ */
+@Composable
+private fun TanChoiceDialog(
+    choice: TanChoice,
+    saving: Boolean,
+    error: String?,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(choice) { mutableStateOf(choice.stored) }
+    val selectable = choice.offered.isNotEmpty() && !saving
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("TAN-Verfahren") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(choice.displayName, style = MaterialTheme.typography.bodySmall)
+                if (choice.keyFile) {
+                    Text(
+                        "Dieser Zugang meldet sich mit einer Schlüsseldatei an und braucht keine TAN.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    (listOf(TanMethod("", "Automatisch")) + choice.offered).forEach { method ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = selectable) { draft = method.code }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = draft == method.code,
+                                onClick = { draft = method.code },
+                                enabled = selectable,
+                            )
+                            Text(method.name)
+                        }
+                    }
+                    Text(choice.hint, style = MaterialTheme.typography.bodySmall)
+                }
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            if (choice.keyFile) {
+                TextButton(onClick = onDismiss) { Text("Schließen") }
+            } else {
+                Button(onClick = { onSave(draft) }, enabled = draft != choice.stored && !saving) { Text("Speichern") }
+            }
+        },
+        dismissButton = if (choice.keyFile) null else {
+            { TextButton(onClick = onDismiss) { Text("Abbrechen") } }
+        },
+    )
+}
+
 @Composable
 fun SettingsScreen(
     state: AppUiState,
@@ -789,6 +855,10 @@ fun SettingsScreen(
     onAddBank: () -> Unit,
     onDeleteBank: (Long) -> Unit = {},
     onSyncBank: (BankConnection) -> Unit = {},
+    /** „TAN-Verfahren" eines FinTS-Zugangs öffnen, speichern ("" = automatisch), schließen (#2047). */
+    onTanChoice: (BankConnection) -> Unit = {},
+    onSaveTanChoice: (String) -> Unit = {},
+    onCloseTanChoice: () -> Unit = {},
     /** Stillabgleich über alle Zugänge (`begin_quiet_sync`, ohne Frage an den Nutzer). */
     onStartQuietSync: () -> Unit = {},
     onStartSync: (Long, String) -> Unit = { _, _ -> },
@@ -849,6 +919,15 @@ fun SettingsScreen(
                     },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            // iOS `ConnectionEditSheet` › „TAN-Verfahren" (#2047): nur FinTS fragt TANs nach Verfahren
+                            if (conn.connector == ConnectorKind.FinTS) {
+                                IconButton(onClick = { onTanChoice(conn) }) {
+                                    Icon(
+                                        Icons.Default.Password,
+                                        contentDescription = "TAN-Verfahren von ${conn.displayName}",
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { onSyncBank(conn) },
                                 enabled = !state.syncBusy && !state.demoActive,
@@ -905,6 +984,16 @@ fun SettingsScreen(
                 }
                 }
             }
+        }
+
+        state.tanChoice?.let { choice ->
+            TanChoiceDialog(
+                choice = choice,
+                saving = state.saving,
+                error = state.error,
+                onSave = onSaveTanChoice,
+                onDismiss = onCloseTanChoice,
+            )
         }
 
         // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
@@ -1212,6 +1301,9 @@ private fun SettingEditDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
         text = {
+            // Im Dialog-Content aufrufen: erst hier ist LocalView die View des Dialog-
+            // Fensters; außerhalb gehört sie zum Einstellungs-Screen.
+            if (setting.isSecret) excludeWindowFromAutofill()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (setting.help.isNotBlank()) {
                     Text(setting.help, style = MaterialTheme.typography.bodySmall)

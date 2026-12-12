@@ -7918,3 +7918,652 @@ fn reopening_an_account_does_not_restore_old_bookings_from_an_offline_vault() {
         }
     }
 }
+
+#[test]
+fn login_edit_keeps_one_connection_after_sync() {
+    let dir = temp_dir("login-edit");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let (connection, account, _, _) = bank_fixture(&a);
+    merge(&b, &a);
+    let account_identity = account_key(&a.db().unwrap(), account).unwrap();
+    let peer = n(
+        &b,
+        "SELECT id FROM bank_connections WHERE deleted_ms IS NULL",
+    );
+    b.set_connection_session(peer, "session=synthetic".into())
+        .unwrap();
+
+    let check = |v: &Vault, login: &str| {
+        assert_eq!(
+            uuids(
+                v,
+                "SELECT login_name FROM bank_connections WHERE deleted_ms IS NULL"
+            ),
+            [login]
+        );
+        assert_eq!(
+            n(v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+            3
+        );
+        assert_eq!(
+            n(
+                v,
+                "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+            ),
+            3
+        );
+    };
+    check(&a, "me");
+    check(&b, "me");
+    a.update_bank_connection(connection, "Bank".into(), "other-login".into())
+        .unwrap();
+    check(&a, "other-login");
+    merge(&b, &a);
+    check(&b, "other-login");
+    assert_eq!(
+        n(
+            &b,
+            "SELECT json_extract(state_json, '$.cookies') IS NULL FROM bank_connections WHERE deleted_ms IS NULL"
+        ),
+        1
+    );
+    // Receiving the same edit again must not invalidate a newly acquired session.
+    b.set_connection_session(peer, "session=new".into())
+        .unwrap();
+    both_ways(&a, &b);
+    check(&a, "other-login");
+    check(&b, "other-login");
+    assert_eq!(
+        text(
+            &b,
+            "SELECT json_extract(state_json, '$.cookies') FROM bank_connections WHERE deleted_ms IS NULL"
+        ),
+        "session=new"
+    );
+    assert_eq!(
+        account_key(&a.db().unwrap(), account).unwrap(),
+        account_identity
+    );
+}
+
+#[test]
+fn concurrent_login_edits_converge_and_a_later_edit_wins() {
+    for reverse in [false, true] {
+        let dir = temp_dir(if reverse {
+            "login-tie-ba"
+        } else {
+            "login-tie-ab"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let add = |v: &Vault| {
+            v.add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "original".into())
+                .unwrap()
+        };
+        let (ca, cb) = (add(&a), add(&b));
+        // Establish that these independently added logins represent the same
+        // access before the two devices edit it offline.
+        both_ways(&a, &b);
+        a.update_bank_connection(ca, "Bank".into(), "alpha".into())
+            .unwrap();
+        b.update_bank_connection(cb, "Bank".into(), "zulu".into())
+            .unwrap();
+        // Pin both edit times in the future to exercise the tie and clock skew.
+        let future = crate::dates::now_ms() + 60_000;
+        for v in [&a, &b] {
+            v.db()
+                .unwrap()
+                .execute("UPDATE bank_connections SET login_ms = ?1", [future])
+                .unwrap();
+        }
+        if reverse {
+            both_ways(&b, &a);
+        } else {
+            both_ways(&a, &b);
+        }
+        for v in [&a, &b] {
+            assert_eq!(
+                uuids(
+                    v,
+                    "SELECT login_name FROM bank_connections WHERE deleted_ms IS NULL"
+                ),
+                ["zulu"]
+            );
+        }
+        a.update_bank_connection(ca, "New label".into(), "zulu".into())
+            .unwrap();
+        assert_eq!(
+            n(
+                &a,
+                "SELECT login_ms FROM bank_connections WHERE deleted_ms IS NULL"
+            ),
+            future
+        );
+        a.update_bank_connection(ca, "New label".into(), "alpha".into())
+            .unwrap();
+        assert!(
+            n(
+                &a,
+                "SELECT login_ms FROM bank_connections WHERE deleted_ms IS NULL"
+            ) > future
+        );
+        both_ways(&a, &b);
+        assert_eq!(
+            text(
+                &b,
+                "SELECT login_name FROM bank_connections WHERE deleted_ms IS NULL"
+            ),
+            "alpha"
+        );
+    }
+}
+
+#[test]
+fn reusing_a_login_after_an_edit_creates_a_distinct_connection_on_both_devices() {
+    let dir = temp_dir("reused-login");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let add = |v: &Vault| {
+        v.add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "first".into())
+            .unwrap()
+    };
+    let first = add(&a);
+    a.update_bank_connection(first, "Bank".into(), "second".into())
+        .unwrap();
+    merge(&b, &a);
+    let new_a = add(&a);
+    let new_b = add(&b);
+    let new_key = connection_key(&a.db().unwrap(), new_a).unwrap();
+    assert_ne!(connection_key(&a.db().unwrap(), first).unwrap(), new_key);
+    assert_eq!(connection_key(&b.db().unwrap(), new_b).unwrap(), new_key);
+    both_ways(&a, &b);
+    assert_eq!(
+        uuids(
+            &b,
+            "SELECT login_name FROM bank_connections WHERE deleted_ms IS NULL ORDER BY login_name"
+        ),
+        ["first", "second"]
+    );
+}
+
+fn add_login_with_booking(v: &Vault, login: &str, account_ref: &str) -> i64 {
+    let c = v
+        .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), login.into())
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(id, name) VALUES (1, 'G')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, 1, ?2, ?2)",
+        params![c, account_ref],
+    )
+    .unwrap();
+    let account = db.last_insert_rowid();
+    db.execute("INSERT INTO transactions(account_id, external_id, booking_date, amount_cents) VALUES (?1, 'booking', '2026-01-01', -5)", [account]).unwrap();
+    c
+}
+
+fn live_login_accounts(v: &Vault) -> Vec<String> {
+    uuids(
+        v,
+        "SELECT c.login_name || '/' || a.external_ref FROM accounts a
+        JOIN bank_connections c ON c.id = a.connection_id
+        WHERE c.deleted_ms IS NULL AND a.deleted_ms IS NULL ORDER BY 1",
+    )
+}
+
+#[test]
+fn independent_login_setup_before_receiving_the_rename_preserves_both_accesses() {
+    for reverse in [false, true] {
+        let dir = temp_dir(if reverse {
+            "reuse-before-ba"
+        } else {
+            "reuse-before-ab"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let original = add_login_with_booking(&a, "old", "A");
+        a.update_bank_connection(original, "Bank".into(), "new".into())
+            .unwrap();
+        add_login_with_booking(&b, "old", "B");
+        let (first, second) = if reverse { (&a, &b) } else { (&b, &a) };
+        merge(first, second);
+        let expected = ["new/A", "old/B"];
+        assert_eq!(live_login_accounts(first), expected);
+        merge(second, first);
+        merge(first, second);
+        for v in [&a, &b] {
+            assert_eq!(live_login_accounts(v), expected);
+            assert_eq!(
+                n(
+                    v,
+                    "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+                ),
+                2
+            );
+            assert_eq!(
+                n(
+                    v,
+                    "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+                ),
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn independent_login_setup_with_two_unseen_edits_keeps_the_accesses_separate() {
+    let dir = temp_dir("unseen-login-edits");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let first = add_login_with_booking(&a, "old", "A");
+    a.update_bank_connection(first, "Bank".into(), "alpha".into())
+        .unwrap();
+    let second = add_login_with_booking(&b, "old", "B");
+    b.update_bank_connection(second, "Bank".into(), "zulu".into())
+        .unwrap();
+    merge(&a, &b);
+    merge(&b, &a);
+    for v in [&a, &b] {
+        assert_eq!(live_login_accounts(v), ["alpha/A", "zulu/B"]);
+    }
+}
+
+#[test]
+fn independent_login_setup_after_a_rename_matches_the_current_login() {
+    for reverse in [false, true] {
+        let dir = temp_dir(if reverse {
+            "current-login-ba"
+        } else {
+            "current-login-ab"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let original = add_login_with_booking(&a, "old", "shared");
+        a.update_bank_connection(original, "Bank".into(), "new".into())
+            .unwrap();
+        add_login_with_booking(&b, "new", "shared");
+        let stale = dir.join("before-merge.db").to_string_lossy().into_owned();
+        b.write_snapshot(stale.clone()).unwrap();
+        let (first, second) = if reverse { (&a, &b) } else { (&b, &a) };
+        merge(first, second);
+        assert_eq!(live_login_accounts(first), ["new/shared"]);
+        merge(second, first);
+        a.update_bank_connection(original, "Bank".into(), "latest".into())
+            .unwrap();
+        merge(&b, &a);
+        // A never created B's original row. Only the learned alias can match
+        // B's old snapshot now that the current logins also differ.
+        a.merge_other_vault(stale.clone(), vec![7; 32]).unwrap();
+        b.merge_other_vault(stale, vec![7; 32]).unwrap();
+        merge(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(live_login_accounts(v), ["latest/shared"]);
+            assert_eq!(
+                n(
+                    v,
+                    "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+                ),
+                1
+            );
+            assert_eq!(
+                n(
+                    v,
+                    "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+                ),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn v63_login_reuse_during_upgrade_distinguishes_copies_and_separate_creations() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault-v63.girocrab");
+    let key = vec![0x47; 32];
+    for same_creation in [false, true] {
+        let dir = temp_dir(if same_creation {
+            "v63-copy"
+        } else {
+            "v63-reuse"
+        });
+        let (pa, pb) = (dir.join("a.db"), dir.join("b.db"));
+        for (path, created) in [(&pa, 10), (&pb, if same_creation { 10 } else { 30 })] {
+            std::fs::copy(&fixture, path).unwrap();
+            let db = Connection::open(path).unwrap();
+            Vault::apply_key(&db, &key).unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name, created_ms)
+                 VALUES ('comdirect', 'Fixture', 'old', ?1)",
+                [created],
+            )
+            .unwrap();
+        }
+        let a = Vault::open(pa.to_string_lossy().into(), key.clone()).unwrap();
+        let id = a
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM bank_connections WHERE display_name = 'Fixture'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        a.update_bank_connection(id, "Fixture".into(), "new".into())
+            .unwrap();
+        a.merge_other_vault(pb.to_string_lossy().into(), key.clone())
+            .unwrap();
+        let b = Vault::open(pb.to_string_lossy().into(), key.clone()).unwrap();
+        b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+        for v in [&a, &b] {
+            let logins = uuids(
+                v,
+                "SELECT login_name FROM bank_connections WHERE display_name = 'Fixture' AND deleted_ms IS NULL ORDER BY login_name",
+            );
+            if same_creation {
+                assert_eq!(logins, ["new"]);
+            } else {
+                assert_eq!(logins, ["new", "old"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn login_edit_syncs_with_a_v62_peer_on_its_first_merge() {
+    let dir = temp_dir("login-upgrade");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vault-v62.girocrab");
+    let (path_a, path_b) = (dir.join("a.db"), dir.join("b.db"));
+    for path in [&path_a, &path_b] {
+        std::fs::copy(&fixture, path).unwrap();
+    }
+    let key = vec![0x47; 32];
+    let (id, original_key) = {
+        let old = Connection::open(&path_a).unwrap();
+        Vault::apply_key(&old, &key).unwrap();
+        assert_eq!(
+            old.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            62
+        );
+        old.query_row("SELECT id, connector || '|demo-musterbank|' || bank_code FROM bank_connections WHERE login_name = 'demo-musterbank'", [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap()
+    };
+    let a = Vault::open(path_a.to_string_lossy().into(), key.clone()).unwrap();
+    assert_eq!(connection_key(&a.db().unwrap(), id).unwrap(), original_key);
+    assert_eq!(
+        n(
+            &a,
+            "SELECT count(*) FROM bank_connections WHERE sync_key IS NULL OR login_ms <> 0"
+        ),
+        0
+    );
+    let totals = |v: &Vault| {
+        (
+            n(
+                v,
+                "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL",
+            ),
+            n(v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+            n(
+                v,
+                "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+            ),
+        )
+    };
+    let before = totals(&a);
+    a.update_bank_connection(id, "Bank".into(), "edited".into())
+        .unwrap();
+    // B is still v62. The merge upgrades it before trying to match connections.
+    a.merge_other_vault(path_b.to_string_lossy().into(), key.clone())
+        .unwrap();
+    let b = Vault::open(path_b.to_string_lossy().into(), key.clone()).unwrap();
+    assert_eq!(connection_key(&b.db().unwrap(), id).unwrap(), original_key);
+    b.merge_other_vault(a.file_path(), key.clone()).unwrap();
+    a.merge_other_vault(b.file_path(), key).unwrap();
+    for v in [&a, &b] {
+        assert_eq!(totals(v), before);
+        assert_eq!(
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT login_name FROM bank_connections WHERE sync_key = ?1",
+                    [&original_key],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "edited"
+        );
+    }
+}
+
+#[test]
+fn sync_folded_login_into_peer_with_both_origins() {
+    check_login_fold(true);
+}
+
+#[test]
+fn sync_rename_into_peer_with_independent_destination_login() {
+    check_login_fold(false);
+}
+
+fn check_login_fold(already_folded: bool) {
+    for reverse in [false, true] {
+        let dir = temp_dir("login-fold");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let first = add_login_with_booking(&a, "first", "A");
+        if already_folded {
+            add_login_with_booking(&a, "second", "B");
+        }
+        merge(&b, &a);
+        if !already_folded {
+            add_login_with_booking(&b, "second", "B");
+        }
+        a.update_bank_connection(first, "Bank".into(), "second".into())
+            .unwrap();
+        let (into, from) = if reverse { (&a, &b) } else { (&b, &a) };
+        merge(into, from);
+        merge(from, into);
+        both_ways(into, from);
+        for vault in [&a, &b] {
+            assert_eq!(live_login_accounts(vault), ["second/A", "second/B"]);
+            assert_eq!(
+                n(
+                    vault,
+                    "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+                ),
+                1
+            );
+            assert_eq!(
+                uuids(
+                    vault,
+                    "SELECT a.external_ref || '/' || t.external_id || '/' || t.amount_cents FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.deleted_ms IS NULL ORDER BY 1"
+                ),
+                ["A/booking/-5", "B/booking/-5"]
+            );
+        }
+    }
+}
+
+#[test]
+fn login_fold_review_deleted_alias_does_not_block_the_live_access() {
+    for reverse in [false, true] {
+        let dir = temp_dir("fold-deleted-alias");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let first = add_login_with_booking(&a, "first", "A");
+        add_login_with_booking(&a, "second", "B");
+        merge(&b, &a);
+        let deleted = n(
+            &b,
+            "SELECT id FROM bank_connections WHERE login_name='second'",
+        );
+        b.delete_bank_connection(deleted).unwrap();
+        a.update_bank_connection(first, "Bank".into(), "second".into())
+            .unwrap();
+
+        let (into, from) = if reverse { (&a, &b) } else { (&b, &a) };
+        both_ways(into, from);
+        both_ways(from, into);
+        for vault in [&a, &b] {
+            assert_eq!(live_login_accounts(vault), ["second/A"]);
+        }
+        a.delete_bank_connection(first).unwrap();
+        both_ways(&b, &a);
+        assert!(live_login_accounts(&b).is_empty());
+    }
+}
+
+#[test]
+fn login_fold_review_rekey_preserves_local_pending_account_choices() {
+    let dir = temp_dir("fold-account-choices");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let edited = add_login_with_booking(&a, "old", "A");
+    a.update_bank_connection(edited, "Bank".into(), "new".into())
+        .unwrap();
+    let local = add_login_with_booking(&b, "new", "A");
+    let old_key = crate::connectors::account_selection::key(&b.db().unwrap(), local).unwrap();
+    let choices = r#"[{"account_ref":"held","name":"Held","number":"","owner":"","enabled":false,"pending":true,"existing_connection":""}]"#;
+    b.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(key,value) VALUES (?1,?2)",
+            params![old_key, choices],
+        )
+        .unwrap();
+    merge(&b, &a);
+    assert_eq!(b.pending_account_selection_connections().unwrap(), [local]);
+    assert!(
+        b.connection_account_choices(local)
+            .unwrap()
+            .iter()
+            .any(|c| c.account_ref == "held" && c.pending && !c.enabled)
+    );
+    assert_ne!(
+        old_key,
+        crate::connectors::account_selection::key(&b.db().unwrap(), local).unwrap()
+    );
+    assert_eq!(
+        b.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key=?1",
+                [old_key],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    merge(&a, &b);
+    assert!(
+        a.pending_account_selection_connections()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn login_fold_review_keeps_newer_booking_edits_before_deleting_twins() {
+    let dir = temp_dir("fold-stamped-booking");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    add_login_with_booking(&a, "a", "shared");
+    let z = add_login_with_booking(&a, "z", "shared");
+    exec(
+        &a,
+        "UPDATE transactions SET note='old', note_ms=10, checked=1, checked_ms=10, purpose='old text', text_ms=10",
+    );
+    merge(&b, &a);
+    exec(&b, "UPDATE transactions SET note='new', note_ms=20, checked=0, checked_ms=21, purpose='new text', text_ms=22
+              WHERE account_id IN (SELECT a.id FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE c.login_name='a')");
+    a.update_bank_connection(z, "Bank".into(), "a".into())
+        .unwrap();
+    merge(&b, &a);
+    merge(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(
+            uuids(
+                v,
+                "SELECT note || '/' || note_ms || '/' || checked || '/' || checked_ms || '/' || purpose || '/' || text_ms FROM transactions"
+            ),
+            ["new/20/0/21/new text/22"]
+        );
+    }
+}
+
+#[test]
+fn login_fold_review_rename_into_older_row_survives_a_stale_peer() {
+    let dir = temp_dir("fold-login-stamp");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    add_login_with_booking(&a, "a", "A");
+    let renamed = add_login_with_booking(&a, "z", "Z");
+    merge(&b, &a);
+    a.update_bank_connection(renamed, "Bank".into(), "a".into())
+        .unwrap();
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(live_login_accounts(v), ["a/A", "a/Z"]);
+        assert!(n(v, "SELECT login_ms FROM bank_connections") > 0);
+    }
+}
+
+#[test]
+fn sync_bank_code_change_keeps_accounts_and_bookings_in_their_bank() {
+    for reverse in [false, true] {
+        let dir = temp_dir("bank-code-change-with-preserved-key");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let id = a
+            .add_bank_connection(ConnectorKind::Direkt1822, "Bank".into(), "login".into())
+            .unwrap();
+        merge(&b, &a);
+        for (vault, bank, amount) in [(&a, "00000001", -5), (&b, "00000002", -8)] {
+            let db = vault.db().unwrap();
+            db.execute(
+                "UPDATE bank_connections SET bank_code = ?1 WHERE login_name = 'login'",
+                [bank],
+            )
+            .unwrap();
+            db.execute("INSERT INTO account_groups(id, name) VALUES (1, 'G')", [])
+                .unwrap();
+            db.execute("INSERT INTO accounts(connection_id, group_id, external_ref, name)
+                        SELECT id, 1, 'shared-ref', 'Account' FROM bank_connections WHERE login_name = 'login'", []).unwrap();
+            let account = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                        VALUES (?1, 'booking', '2026-01-01', ?2)",
+                params![account, amount],
+            )
+            .unwrap();
+        }
+        let (into, from) = if reverse { (&a, &b) } else { (&b, &a) };
+        both_ways(into, from);
+        both_ways(into, from);
+        let associations = "SELECT c.bank_code || '/' || a.external_ref || '/' || t.amount_cents
+                            FROM transactions t JOIN accounts a ON a.id=t.account_id
+                            JOIN bank_connections c ON c.id=a.connection_id
+                            WHERE c.deleted_ms IS NULL AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL ORDER BY 1";
+        for vault in [&a, &b] {
+            assert_eq!(
+                uuids(vault, associations),
+                ["00000001/shared-ref/-5", "00000002/shared-ref/-8"]
+            );
+            assert_eq!(
+                n(
+                    vault,
+                    "SELECT count(DISTINCT sync_key) FROM bank_connections"
+                ),
+                2
+            );
+        }
+        a.update_bank_connection(id, "Renamed Bank".into(), "login".into())
+            .unwrap();
+        both_ways(&a, &b);
+        assert_eq!(uuids(&a, associations), uuids(&b, associations));
+        assert_eq!(
+            n(
+                &a,
+                "SELECT count(*) FROM bank_connections WHERE deleted_ms IS NULL"
+            ),
+            2
+        );
+    }
+}

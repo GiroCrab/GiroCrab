@@ -150,42 +150,19 @@ pub(crate) fn deduplicate(conn: &Connection) -> CoreResult<u32> {
 
 /// Moves the user data of the duplicate account `dup` onto `keep` (same
 /// connection + external_ref) before `dup` is deleted: bookings that exist in
-/// both keep `keep`'s values and only gain what is missing there (category,
-/// note, checked, salary flag, splits, loan link, documents, tags).
+/// both keep their newest stamped edits, their attachments and linked data.
 fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
     // bookings present in both accounts (same bank id)
-    #[allow(clippy::type_complexity)]
-    let pairs: Vec<(
-        i64,
-        i64,
-        bool,
-        Option<i64>,
-        String,
-        Option<i64>,
-        bool,
-        String,
-        Option<i64>,
-    )> = {
+    let pairs: Vec<(i64, i64, bool)> = {
         let mut st = conn.prepare(
-            "SELECT k.id, o.id, k.amount_cents = o.amount_cents, o.category_id, o.category_source,
-                    o.rule_id, o.checked != 0, o.note, o.salary_flag
+            "SELECT k.id, o.id, k.amount_cents = o.amount_cents
                FROM transactions o JOIN transactions k
                  ON k.account_id = ?1 AND k.external_id = o.external_id
               WHERE o.account_id = ?2",
         )?;
 
         st.query_map(params![keep, dup], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-            ))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<Result<Vec<_>, _>>()?
     };
@@ -194,17 +171,16 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     for &(keep_id, duplicate_id, ..) in &pairs {
         crate::offline::loan_payments::move_source(conn, duplicate_id, keep_id)?;
     }
-    for (k, o, same_amount, cat, src, rule, checked, note, salary) in pairs {
+    for (k, o, same_amount) in pairs {
+        crate::sync_merge::fold_booking_edits(conn, k, o)?;
         conn.execute(
-            "UPDATE transactions SET
-                checked = CASE WHEN ?2 THEN 1 ELSE checked END,
-                category_id = COALESCE(category_id, ?3),
-                category_source = CASE WHEN category_id IS NULL AND ?3 IS NOT NULL THEN ?4 ELSE category_source END,
-                rule_id = CASE WHEN category_id IS NULL AND ?3 IS NOT NULL THEN ?5 ELSE rule_id END,
-                note = CASE WHEN note = '' THEN ?6 ELSE note END,
-                salary_flag = COALESCE(salary_flag, ?7)
-             WHERE id = ?1",
-            params![k, checked, cat, src, rule, note, salary],
+            "UPDATE transactions AS k SET
+                category_id = CASE WHEN k.category_ms=0 THEN COALESCE(k.category_id,o.category_id) ELSE k.category_id END,
+                category_source = CASE WHEN k.category_ms=0 AND k.category_id IS NULL AND o.category_id IS NOT NULL THEN o.category_source ELSE k.category_source END,
+                rule_id = CASE WHEN k.category_ms=0 AND k.category_id IS NULL AND o.category_id IS NOT NULL THEN o.rule_id ELSE k.rule_id END,
+                salary_flag = COALESCE(k.salary_flag,o.salary_flag)
+             FROM transactions AS o WHERE k.id=?1 AND o.id=?2",
+            params![k, o],
         )?;
         // splits only onto a booking without own splits and with the same amount
         let keep_has_splits = crate::planning::is_split(conn, k)?;
@@ -322,17 +298,85 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     Ok(())
 }
 
-fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
-    let rows: Vec<(i64, String, String)> = {
+/// Fold a proven duplicate inside the caller's transaction.
+pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -> CoreResult<()> {
+    // move accounts; merge accounts with the same external_ref
+    let accs: Vec<(i64, String)> = {
         let mut st =
-            conn.prepare("SELECT id, connector, login_name FROM bank_connections WHERE deleted_ms IS NULL ORDER BY id")?;
+            // includes soft-deleted rows
+            conn.prepare("SELECT id, external_ref FROM accounts WHERE connection_id = ?1")?;
 
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (acc_id, ext) in accs {
+        let target: Option<i64> = conn
+            .query_row(
+                // includes soft-deleted rows
+                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+                params![keep, ext],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match target {
+            Some(t) => {
+                merge_duplicate_account(conn, t, acc_id)?;
+                // only true duplicates are left; their data now lives on `t`
+                conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
+                crate::offline::loan_payments::reconcile(conn)?;
+                crate::loans::refresh_all(conn)?;
+            }
+            None => {
+                conn.execute(
+                    "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+                    params![keep, acc_id],
+                )?;
+            }
+        }
+    }
+    // keep a stored PIN if the keeper has none
+    conn.execute(
+        "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+        params![pin_key(keep), pin_key(id)],
+    )?;
+    conn.execute(
+        "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
+        [pin_key(id)],
+    )?;
+    // and its own Enable Banking application (#824)
+    super::enable_banking_apps::merge_into(conn, keep, id)?;
+    // and its own PayPal credentials (#1846)
+    super::paypal_logins::merge_into(conn, keep, id)?;
+    crate::sync_merge::connection_ids::retain_origins(conn, keep, id)?;
+    // The edit belongs to the access even when it was made on the row
+    // removed by deduplication. Use the same timestamp and login tie-break as sync.
+    conn.execute(
+        "UPDATE bank_connections AS k SET (login_name, login_ms) = (d.login_name, d.login_ms)
+           FROM bank_connections AS d WHERE k.id=?1 AND d.id=?2 AND d.deleted_ms IS NULL
+            AND d.login_ms > 0 AND (d.login_ms,d.login_name) > (k.login_ms,k.login_name)",
+        params![keep, id],
+    )?;
+    conn.execute(
+        "UPDATE bank_connections AS k SET deleted_ms=MAX(k.deleted_ms,d.deleted_ms),
+                created_ms=MAX(k.created_ms,d.created_ms) FROM bank_connections AS d
+          WHERE k.id=?1 AND d.id=?2 AND k.deleted_ms IS NOT NULL AND d.deleted_ms IS NOT NULL",
+        params![keep, id],
+    )?;
+    conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
+    let rows: Vec<(i64, String, String, String)> = {
+        let mut st =
+            conn.prepare("SELECT id, connector, login_name, bank_code FROM bank_connections WHERE deleted_ms IS NULL ORDER BY id")?;
+
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<Vec<_>, _>>()?
     };
     let mut removed = 0u32;
-    let mut keepers: Vec<(String, String, i64)> = Vec::new();
-    for (id, kind_s, login) in rows {
+    let mut keepers = std::collections::HashMap::new();
+    for (id, kind_s, login, bank) in rows {
         let Some(kind) = ConnectorKind::from_str(&kind_s) else {
             continue;
         };
@@ -340,59 +384,18 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
         if norm.is_empty() {
             continue;
         }
-        if let Some((_, _, keep)) = keepers
-            .iter()
-            .find(|(k, l, _)| *k == kind_s && l.eq_ignore_ascii_case(&norm))
-        {
-            let keep = *keep;
-            // move accounts; merge accounts with the same external_ref
-            let accs: Vec<(i64, String)> = {
-                let mut st =
-                    // includes soft-deleted rows
-                    conn.prepare("SELECT id, external_ref FROM accounts WHERE connection_id = ?1")?;
-
-                st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            for (acc_id, ext) in accs {
-                let target: Option<i64> = conn
-                    .query_row(
-                        // includes soft-deleted rows
-                        "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
-                        params![keep, ext],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                match target {
-                    Some(t) => {
-                        merge_duplicate_account(conn, t, acc_id)?;
-                        // only true duplicates are left; their data now lives on `t`
-                        conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
-                        crate::offline::loan_payments::reconcile(conn)?;
-                        crate::loans::refresh_all(conn)?;
-                    }
-                    None => {
-                        conn.execute(
-                            "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
-                            params![keep, acc_id],
-                        )?;
-                    }
-                }
-            }
-            // keep a stored PIN if the keeper has none
-            conn.execute(
-                "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
-                params![pin_key(keep), pin_key(id)],
-            )?;
-            conn.execute(
-                "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
-                [pin_key(id)],
-            )?;
-            // and its own Enable Banking application (#824)
-            super::enable_banking_apps::merge_into(conn, keep, id)?;
-            // and its own PayPal credentials (#1846)
-            super::paypal_logins::merge_into(conn, keep, id)?;
-            conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
+        // Older rows can omit the bank code supplied by the connector itself.
+        let bank = if bank.is_empty() {
+            kind_s
+                .strip_prefix("fints:")
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::connectors::descriptor(kind).bank_code)
+        } else {
+            bank
+        };
+        let identity = (kind_s, bank, norm.to_ascii_lowercase());
+        if let Some(&keep) = keepers.get(&identity) {
+            fold_duplicate_connection(conn, keep, id)?;
             removed += 1;
         } else {
             if norm != login {
@@ -401,7 +404,7 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
                     params![norm, id],
                 )?;
             }
-            keepers.push((kind_s, norm, id));
+            keepers.insert(identity, id);
         }
     }
     Ok(removed)
