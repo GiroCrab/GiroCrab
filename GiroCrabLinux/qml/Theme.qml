@@ -22,6 +22,8 @@ QtObject {
     readonly property color sidebar: c("#F3F4F6", "#0B1220")
     readonly property color card: c("#FFFFFF", "#1E293B")
     readonly property color border: c("#E2E8F0", "#334155")
+    /// HeaderBand.swift: the band under the list's header, cash flow and budgets (Theme.surfaces(.tinted).headerBand)
+    readonly property color headerBand: c("#F6F8FA", "#1D2636")
     // booking list as a table (BookingListView.swift › rowBackground, Theme.surfaces(.tinted))
     readonly property color row: c("#FFFFFF", "#18202D")
     readonly property color rowAlternate: c("#FAFBFC", "#1C2534")
