@@ -19,7 +19,9 @@ use girocrab_core::importers::moneymoney_import::{
     parse_mt940_statement, parse_xml_export, split_category,
 };
 use girocrab_core::sync_log::{SyncLogEntry, SyncLogOutcome, SyncLogSource};
-use girocrab_core::{MoneyMoneyImportPreview, MoneyMoneyImportResult, SettingEntry};
+use girocrab_core::{
+    ConnectorKind, MoneyMoneyImportPreview, MoneyMoneyImportResult, SettingEntry, Vault,
+};
 
 /// One list line of the dialog.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -561,6 +563,120 @@ pub fn setting_lines(list: &[SettingEntry]) -> Vec<Line> {
         .collect()
 }
 
+// ---- TAN-Verfahren (#2047) -------------------------------------------------------------------------------
+
+/// A FinTS login in „TAN-Verfahren“ (Mac: `ConnectionEditSheet` › „TAN-Verfahren“): the methods
+/// its bank allowed at the last sync and the stored choice ("" = automatic).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TanLogin {
+    pub id: i64,
+    pub name: String,
+    pub synced: bool,
+    pub offered: Vec<TanMethod>,
+    pub chosen: String,
+}
+
+/// A method of the bank: its code as stored and its name (`Vault::fints_tan_functions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TanMethod {
+    pub code: String,
+    pub name: String,
+}
+
+pub fn tan_choice_key(id: i64) -> String {
+    format!("fints.tan_function.{id}")
+}
+
+/// The FinTS logins of `v` that answer TANs (a RAH-10 key file login has none). A stored choice
+/// the bank no longer offers shows as automatic, as the core then picks automatically.
+pub fn tan_logins(v: &Vault) -> Result<Vec<TanLogin>, String> {
+    let mut out = Vec::new();
+    for c in v.list_bank_connections().map_err(|e| e.to_string())? {
+        let fints = matches!(
+            c.connector,
+            ConnectorKind::VolksbankKasselGoettingen
+                | ConnectorKind::Direkt1822
+                | ConnectorKind::FinTsGeneric
+        );
+        if !fints
+            || v.connection_key(c.id)
+                .map_err(|e| e.to_string())?
+                .ends_with(":rah10")
+        {
+            continue;
+        }
+        let offered: Vec<TanMethod> = v
+            .fints_tan_functions(c.id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|f| TanMethod {
+                code: f.code,
+                name: f.name,
+            })
+            .collect();
+        let stored = v
+            .get_setting(tan_choice_key(c.id))
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        let chosen = if offered.iter().any(|f| f.code == stored) {
+            stored
+        } else {
+            String::new()
+        };
+        out.push(TanLogin {
+            id: c.id,
+            name: c.display_name,
+            synced: c.last_sync_unix.is_some(),
+            offered,
+            chosen,
+        });
+    }
+    Ok(out)
+}
+
+/// The picker's entries: „Automatisch“, then the bank's methods.
+pub fn tan_choice_names(login: &TanLogin) -> Vec<String> {
+    std::iter::once("Automatisch".to_string())
+        .chain(login.offered.iter().map(|f| f.name.clone()))
+        .collect()
+}
+
+pub fn tan_choice_index(login: &TanLogin) -> i32 {
+    login
+        .offered
+        .iter()
+        .position(|f| f.code == login.chosen)
+        .map_or(0, |i| i as i32 + 1)
+}
+
+/// The code of picker entry `index` ("" = automatic).
+pub fn tan_choice_code(login: &TanLogin, index: i32) -> String {
+    usize::try_from(index - 1)
+        .ok()
+        .and_then(|i| login.offered.get(i))
+        .map_or_else(String::new, |f| f.code.clone())
+}
+
+/// After saving `code`: only a stored value becomes the login's choice, so after a failed write
+/// the picker goes back to the stored one. Returns the entry the picker shows.
+pub fn tan_choice_after_save(login: &mut TanLogin, code: &str, saved: bool) -> i32 {
+    if saved {
+        login.chosen = code.to_string();
+    }
+    tan_choice_index(login)
+}
+
+/// The line under the picker: why it is locked, or what a choice does.
+pub fn tan_hint(login: &TanLogin) -> &'static str {
+    if !login.offered.is_empty() {
+        "Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet."
+    } else if login.synced {
+        "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste."
+    } else {
+        "Nach dem ersten Abruf wählbar."
+    }
+}
+
 // ---- Abrufprotokoll ----------------------------------------------------------------------------------------
 
 pub fn outcome_name(o: SyncLogOutcome) -> &'static str {
@@ -635,6 +751,102 @@ pub fn log_xml(list: &[SyncLogEntry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tan_login(chosen: &str) -> TanLogin {
+        TanLogin {
+            id: 7,
+            name: "Musterbank".into(),
+            synced: true,
+            offered: vec![
+                TanMethod {
+                    code: "913".into(),
+                    name: "chipTAN-QR".into(),
+                },
+                TanMethod {
+                    code: "910".into(),
+                    name: "chipTAN manuell".into(),
+                },
+            ],
+            chosen: chosen.into(),
+        }
+    }
+
+    /// „TAN-Verfahren“ (#2047): „Automatisch“ first, then the bank's methods; entry and code
+    /// map onto each other, out-of-range entries are automatic.
+    #[test]
+    fn tan_picker_maps_entries_to_codes() {
+        let l = tan_login("910");
+        assert_eq!(
+            tan_choice_names(&l),
+            ["Automatisch", "chipTAN-QR", "chipTAN manuell"]
+        );
+        assert_eq!(tan_choice_index(&l), 2);
+        assert_eq!(tan_choice_index(&tan_login("")), 0);
+        assert_eq!(tan_choice_code(&l, 0), "");
+        assert_eq!(tan_choice_code(&l, 1), "913");
+        assert_eq!(tan_choice_code(&l, 2), "910");
+        assert_eq!(tan_choice_code(&l, 3), "");
+        assert_eq!(tan_choice_code(&l, -1), "");
+        assert_eq!(tan_choice_key(7), "fints.tan_function.7");
+    }
+
+    /// Only a stored choice counts: after a failed write the picker shows the stored one again.
+    #[test]
+    fn tan_choice_follows_only_a_stored_value() {
+        let mut l = tan_login("913");
+        assert_eq!(tan_choice_after_save(&mut l, "910", false), 1);
+        assert_eq!(l.chosen, "913");
+        assert_eq!(tan_choice_after_save(&mut l, "910", true), 2);
+        assert_eq!(l.chosen, "910");
+        assert_eq!(tan_choice_after_save(&mut l, "", true), 0);
+    }
+
+    #[test]
+    fn tan_hint_says_why_the_picker_is_locked() {
+        let mut l = tan_login("");
+        assert!(tan_hint(&l).starts_with("Automatisch: GiroCrab wählt"));
+        l.offered.clear();
+        assert_eq!(
+            tan_hint(&l),
+            "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste."
+        );
+        l.synced = false;
+        assert_eq!(tan_hint(&l), "Nach dem ersten Abruf wählbar.");
+    }
+
+    /// The demo's FinTS logins are listed, other connectors are not; a stored choice the bank
+    /// does not offer (no sync brought methods) shows as automatic.
+    #[test]
+    fn tan_logins_of_the_demo_vault() {
+        let path = crate::test_tmp::path("tan-logins.sqlite");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).expect("vault");
+        v.seed_demo_data().expect("demo data");
+        let conns = v.list_bank_connections().unwrap();
+        let fints = conns
+            .iter()
+            .find(|c| c.connector == ConnectorKind::VolksbankKasselGoettingen)
+            .expect("a demo FinTS login");
+        v.set_setting(tan_choice_key(fints.id), "910".into())
+            .unwrap();
+        let logins = tan_logins(&v).unwrap();
+        let l = logins
+            .iter()
+            .find(|l| l.id == fints.id)
+            .expect("the FinTS login is listed");
+        assert!(l.offered.is_empty());
+        assert_eq!(l.chosen, "");
+        assert_eq!(l.synced, fints.last_sync_unix.is_some());
+        for c in conns.iter().filter(|c| {
+            !matches!(
+                c.connector,
+                ConnectorKind::VolksbankKasselGoettingen
+                    | ConnectorKind::Direkt1822
+                    | ConnectorKind::FinTsGeneric
+            )
+        }) {
+            assert!(logins.iter().all(|l| l.id != c.id), "{:?}", c.connector);
+        }
+    }
 
     fn row(date: &str, cents: i64, iban: &str, cat: &str) -> MmRow {
         MmRow {
