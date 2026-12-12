@@ -166,6 +166,9 @@ Depot führt „Aktivitäten anzeigen“ (Kontextmenü) zur Aktivitätenliste, g
 (wie angezeigt; im Privatmodus gesperrt) und die verkauften Positionen mit Depotnamen. Den Wertverlauf gibt es, wo genau
 ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … öffnen“ dorthin.
 
+Die Positionstabelle braucht 860 pt (mal Schriftgröße); darunter, etwa auf dem iPad im Hochformat, zeigt sie
+Listenzeilen.
+
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:

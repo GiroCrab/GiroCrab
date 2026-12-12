@@ -28,6 +28,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     var onOpen: ((DepotPosition) -> Void)?
     let rowMenu: (DepotPosition) -> RowMenu
     @State private var expanded: Set<String> = []
+    @State private var tableFits = true
     /// Which depot(s) hold a position, where the table spans several (Vermögen).
     private var depotLabelOf: ((DepotPosition) -> String?)?
 
@@ -101,8 +102,12 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     private var anyCalculatedGain: Bool { positions.contains { $0.gain.map { !$0.reported } ?? false } }
 
+    /// Below this the figure columns leave the name no room (iPad in portrait): list rows instead.
+    static func showsColumns(width: CGFloat, textScale: CGFloat) -> Bool { width >= 860 * textScale }
+
     var body: some View {
-        VStack(spacing: 0) {
+        let wide = wide && tableFits
+        return VStack(spacing: 0) {
             // column and total rows in the day band's colour, like the booking list's day headers
             Group { if wide { columnHeader } else { narrowHeader } }
                 .background(Theme.dayBand)
@@ -121,6 +126,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             footer.background(Theme.dayBand)
         }
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: Bool.self) { [textScale] in Self.showsColumns(width: $0.size.width, textScale: textScale) } action: { tableFits = $0 }
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(positions.prefix(2).map(\.id)) } }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))

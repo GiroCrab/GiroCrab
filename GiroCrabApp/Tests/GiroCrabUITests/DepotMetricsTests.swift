@@ -61,6 +61,14 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [3, 1, 2])
     }
 
+    // MARK: table width
+
+    func testPositionsTableNeedsRoomForItsColumns() {
+        XCTAssertFalse(DepotPositionsTable<EmptyView>.showsColumns(width: 802, textScale: 1))   // iPad portrait
+        XCTAssertTrue(DepotPositionsTable<EmptyView>.showsColumns(width: 900, textScale: 1))
+        XCTAssertFalse(DepotPositionsTable<EmptyView>.showsColumns(width: 900, textScale: 1.3))
+    }
+
     // MARK: all depots
 
     func testSoldPositionsSearchAndStayApartPerDepot() {
