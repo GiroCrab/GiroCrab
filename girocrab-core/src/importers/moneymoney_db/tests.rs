@@ -8706,6 +8706,8 @@ fn revived_card_keeps_its_reference_even_without_connections() {
 #[test]
 fn restoring_an_import_reference_rejects_an_existing_owner() {
     let v = vault();
+    // the copy below needs an account to copy from
+    import_giro(&v, &fake_db(), false);
     let db = v.db().unwrap();
     db.execute(
         "INSERT INTO accounts(group_id, external_ref, name, bank_name, owner, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total)
