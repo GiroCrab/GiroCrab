@@ -72,7 +72,7 @@ Card {
         RowLayout {
             Layout.fillWidth: true
             // Minimise the header: more room for the booking list (GitHub #358); CardChevron (#603).
-            CardChevron {
+            CardChevron { onBand: true
                 Layout.alignment: card.compact ? Qt.AlignVCenter : Qt.AlignTop
                 collapsed: card.compact; customTitle: card.compactHeaderTitle
                 onToggled: AppModel.compactHeader = !AppModel.compactHeader
@@ -83,20 +83,20 @@ Card {
                 Layout.maximumWidth: implicitWidth
                 Layout.alignment: card.compact ? Qt.AlignVCenter : Qt.AlignTop
                 // minimised: .subheadline instead of .title2 (#603)
-                Text { text: card.headerTitle; font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.title2 + 3; font.weight: Font.DemiBold; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true
+                Text { text: card.headerTitle; font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.title2 + 3; font.weight: Font.DemiBold; color: HeaderBand.text; elide: Text.ElideRight; Layout.fillWidth: true
                        Sensitive { labels: card.account === null } }   // an account name, or a group / category
                 Text {
                     visible: !card.compact
                     // BalanceHeaderView.swift › accountSubtitle: "Offline note · bank · IBAN"
                     text: card.account ? [OfflineAccounts.isOffline(card.account.id) ? OfflineAccounts.subtitle(card.account) : "",
                                           card.account.bank_name, Fmt.iban(card.account.iban)].filter(s => s).join(" · ") : AppModel.lastSyncText
-                    font.pixelSize: Theme.caption; color: Theme.secondary
+                    font.pixelSize: Theme.caption; color: HeaderBand.secondary
                     Sensitive { when: card.account !== null }   // IBAN
                 }
                 // BalanceHeaderView.swift: the account holder under the bank/IBAN line (#606)
                 Text {
                     visible: card.holder !== "" && !card.compact
-                    text: card.holder; font.pixelSize: Theme.caption; color: Theme.secondary
+                    text: card.holder; font.pixelSize: Theme.caption; color: HeaderBand.secondary
                     elide: Text.ElideRight; Layout.fillWidth: true
                     HoverHandler { id: holderHover }
                     ToolTip.visible: holderHover.hovered; ToolTip.delay: 600; ToolTip.text: AppModel.masking(card.holder)
@@ -106,7 +106,7 @@ Card {
                 Text {
                     readonly property string note: card.account ? (card.account.note || "") : ""
                     visible: note !== "" && !card.compact
-                    text: note; font.pixelSize: Theme.caption; color: Theme.secondary
+                    text: note; font.pixelSize: Theme.caption; color: HeaderBand.secondary
                     wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; Layout.fillWidth: true
                     HoverHandler { id: noteHover }
                     ToolTip.visible: noteHover.hovered && truncated; ToolTip.delay: 600; ToolTip.text: AppModel.masking(note)
@@ -158,17 +158,17 @@ Card {
                     Layout.alignment: Qt.AlignRight
                     text: card.balance ? Fmt.money(card.balance.cents) : ""
                     font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
-                    color: card.account && card.account.kind === "Loan" ? Theme.loan : Theme.text
+                    color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
                     Sensitive { amounts: true }
                 }
-                Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: Theme.secondary }
+                Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                 // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
                 Text {
                     readonly property string line: card.compact || card.selectedItem ? "" : card.creditLine(card.account)
                     visible: line !== ""
                     Layout.alignment: Qt.AlignRight
                     text: line
-                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
+                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
                     Sensitive { amounts: true }
                 }
                 // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)
@@ -177,7 +177,7 @@ Card {
                     visible: fetch !== null
                     Layout.alignment: Qt.AlignRight
                     text: fetch ? fetch.text : ""
-                    font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight
+                    font.pixelSize: Theme.caption; color: HeaderBand.secondary; elide: Text.ElideRight
                     HoverHandler { id: fetchHover }
                     ToolTip.visible: fetchHover.hovered && fetch !== null && fetch.help !== ""; ToolTip.delay: 600
                     ToolTip.text: fetch ? fetch.help : ""
@@ -189,7 +189,7 @@ Card {
                     visible: split !== null
                     Layout.alignment: Qt.AlignRight
                     text: split ? qsTr("Zusätzlich: %1").arg(split.others.map(o => Fmt.money(o.cents, o.currency)).join(" · ")) : ""
-                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
+                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
                     HoverHandler { id: splitHover }
                     ToolTip.visible: splitHover.hovered; ToolTip.delay: 600
                     ToolTip.text: qsTr("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
@@ -203,6 +203,7 @@ Card {
             Layout.fillWidth: true
             account: card.account
             compact: true
+            onBand: true
         }
         HoldingsCard {
             visible: card.isDepot && !card.isTangible
@@ -354,7 +355,7 @@ Card {
                 id: tagFilterButton
                 visible: TagFilter.available
                 symbol: TagFilter.isActive ? "tag.fill" : "tag"; text: TagFilter.title; chevron: false
-                tint: TagFilter.isActive ? Theme.accent : Theme.text
+                tint: TagFilter.isActive ? HeaderBand.accent : HeaderBand.text
                 onClicked: TagFilter.shown = !TagFilter.shown
                 ToolTip.visible: hovered && !TagFilter.shown; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Tags filtern")
                 TagFilterPopover { wanted: TagFilter.shown && tagFilterButton.visible }
@@ -424,7 +425,7 @@ Card {
                     ToolTip.visible: hovered && !amountPopover.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Betrag filtern")
                     AmountFilterPopover { id: amountPopover }
                 }
-                IconButton {
+                IconButton { onBand: true
                     visible: ListFilters.amountActive
                     symbol: "xmark.circle.fill"; symbolSize: 13
                     implicitWidth: 20; implicitHeight: 20
@@ -444,7 +445,7 @@ Card {
             MenuLabel { visible: card.account !== null; symbol: "doc.text"; text: qsTr("Dokumente"); chevron: false
                         onClicked: AppModel.openAccountDocuments(card.account) }
             Item { Layout.fillWidth: true }
-            Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: Theme.secondary }
+            Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
         }
         }
         }
@@ -452,19 +453,19 @@ Card {
         RowLayout {
             visible: card.isDepot
             Layout.fillWidth: true
-            IconButton { text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
+            IconButton { onBand: true; text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
                          onClicked: AppModel.openAccountDocuments(card.account) }
             Item { Layout.fillWidth: true }
-            Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: Theme.secondary }
+            Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
             BusyIndicator { visible: card.isTangible && AppModel.assetRefreshing; running: visible; implicitWidth: 18; implicitHeight: 18 }
-            IconButton {
+            IconButton { onBand: true
                 visible: card.isTangible && !AppModel.assetRefreshing && card.account !== null
                          && AppModel.assetItems(card.account.id).some(i => i.setup.price_source !== "manual")
                 text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
                 ToolTip.text: qsTr("Metallkurse jetzt abrufen")
                 onClicked: AppModel.refreshAssetPrices(true)
             }
-            IconButton {
+            IconButton { onBand: true
                 visible: card.isTangible
                 text: qsTr("Sachwert hinzufügen"); symbol: "plus"; symbolSize: 12; font.pixelSize: Theme.caption
                 onClicked: AppModel.openAssetEditor(card.account.id)
@@ -477,7 +478,7 @@ Card {
         property string symbol
         property string text
         property bool chevron: true
-        property color tint: Theme.text
+        property color tint: HeaderBand.text
         /// The label shows amounts (the amount pill's range): covered in privacy mode / bug reports.
         property bool sensitiveText: false
         readonly property bool hovered: mlArea.containsMouse
@@ -494,7 +495,7 @@ Card {
         Rectangle {
             visible: ml.activeFocus
             anchors.fill: parent; anchors.margins: -3
-            radius: 5; color: "transparent"; border.width: 2; border.color: Theme.accent
+            radius: 5; color: "transparent"; border.width: 2; border.color: HeaderBand.accent
         }
         RowLayout {
             id: r
