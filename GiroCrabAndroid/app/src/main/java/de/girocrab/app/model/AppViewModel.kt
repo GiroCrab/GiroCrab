@@ -90,6 +90,11 @@ data class AppUiState(
     /** Wahr, wenn dieser Bau die offizielle GiroCrab-Registrierung einbindet (CI-/Eigen-Bauten: falsch). */
     val fintsBuiltinAvailable: Boolean = false,
     /**
+     * Die Einstellungen des Tresors (#1430), wie der Kern sie führt — leer im Demo und solange
+     * nichts gelesen wurde. Geheimnisse kommen ohne Wert an; den holt nur `getSetting`.
+     */
+    val settings: List<VaultSetting> = emptyList(),
+    /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
      * [AppViewModel.PREVIEW_LIMIT]). Empty in demo, which has no core to ask (#1880).
      */
@@ -176,6 +181,9 @@ class AppViewModel(
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
+
+    /** Das Lesen der Tresor-Einstellungen (#1430); die Tests warten darauf wie auf [demoLoad]. */
+    var settingsLoad: Job? = null
         private set
 
     /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
@@ -266,6 +274,8 @@ class AppViewModel(
             ownSnapshot = snapshot
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
+            // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
+            if (vault != null) reloadSettings(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -353,6 +363,8 @@ class AppViewModel(
                     bankConnections = emptyList(),
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
+                    // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
+                    settings = emptyList(), useOwnFintsId = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -2150,7 +2162,79 @@ class AppViewModel(
     }
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
+    /** Draft only — der eigentliche Schreibzugriff geschieht in `commitFintsProductId` (#1430). */
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
+
+    /** Eine Einstellung aus dem Katalog des Kerns (`set_setting`); ein leerer Wert löscht sie. */
+    fun setVaultSetting(key: String, value: String) {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Einstellungen brauchen einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runSettingsWrite("Einstellung speichern", vault) { it.setSetting(key, value) }
+        }
+    }
+    /** Liest eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
+    suspend fun revealSetting(key: String): String = withContext(Dispatchers.IO) {
+        val vault = settingsVault() ?: throw IllegalStateException("Kein Tresor geöffnet")
+        vault.getSetting(key).orEmpty()
+    }
+    /** Der Tresor, in dem Einstellungen liegen können; `null` im Demo und auf dem Sperrbildschirm. */
+    private fun settingsVault(): OwnVault? =
+        ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+    /**
+     * Liest die Einstellungen des Tresors (#1430) — nach dem Öffnen und nach jedem Schreibzugriff.
+     * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
+     */
+    private fun reloadSettings(vault: OwnVault) {
+        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
+            val rows = try {
+                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
+                }
+                return@launch
+            }
+            if (ownVault === vault) {
+                _state.update {
+                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
+                }
+            }
+        }
+    }
+    /**
+     * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
+     * Snapshot-Reload — Einstellungen stehen nicht im Speicherabzug, nur die Liste wird neu gelesen.
+     */
+    private suspend fun runSettingsWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
+        writeLock.withLock {
+            _state.update { it.copy(saving = true, error = null) }
+            withContext(Dispatchers.IO) {
+                try {
+                    write(vault)
+                    val settings = vault.listSettings().map(VaultSnapshotMapper::setting)
+                    val mode = vault.fintsProductIdMode()
+                    if (ownVault === vault) {
+                        _state.update {
+                            it.copy(
+                                saving = false,
+                                settings = settings,
+                                useOwnFintsId = mode == FINTS_MODE_OWN,
+                            )
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { it.copy(saving = false, error = errorText(what, e)) }
+                }
+            }
+        }
 
     /** Wahr, wenn dieser Bau GiroCrabs FinTS-Registrierung eingebettet hat (Kern-FFI). */
     val fintsBuiltinAvailable: Boolean =
@@ -2240,6 +2324,12 @@ class AppViewModel(
          * the count is what the user reads, and nobody scrolls 10 000 rows in a dialog (#1880).
          */
         const val PREVIEW_LIMIT = 200
+
+        /** Schlüssel der eigenen FinTS-Produkt-ID im Kern (`connectors::fints::product_id::OWN_KEY`). */
+        const val FINTS_PRODUCT_ID_KEY = "fints.product_id"
+
+        /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
+        private const val FINTS_MODE_OWN = "own"
 
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds

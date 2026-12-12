@@ -431,6 +431,14 @@ class AppViewModelTransferTest {
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
         // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
         override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
+        // Einstellungen haben ihren eigenen Test (`AppViewModelWriteTest`); hier ist der Katalog
+        // leer, damit das Lesen beim Öffnen des Tresors keinen Fehler setzt.
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        override fun getSetting(key: String): String? = null
+        override fun setSetting(key: String, value: String) = Unit
+        override fun fintsProductIdMode(): String = ""
+        override fun setFintsProductIdMode(mode: String) = Unit
+        override fun fintsProductIdSource(): String = ""
 
         private inner class Run : TransferRun {
             private fun next(): TransferStep =
@@ -468,13 +476,6 @@ class AppViewModelTransferTest {
         override val accountNames: List<String> get() = listOf("Girokonto")
         override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
 
-        override fun setSetting(key: String, value: String) {
-            throw UnsupportedOperationException("setSetting not wired in this test")
-        }
-
-        override fun setFintsProductIdMode(mode: String) {
-            throw UnsupportedOperationException("setFintsProductIdMode not wired in this test")
-        }
         override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
             unused("createOfflineAccount")

@@ -99,12 +99,6 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
-        override fun setSetting(key: String, value: String) =
-            write("setSetting($key, $value)")
-
-        override fun setFintsProductIdMode(mode: String) =
-            write("setFintsProductIdMode($mode)")
-
         override fun restoreBackup(backupPath: String, password: String) {
             if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
             restorePath = backupPath
@@ -260,6 +254,19 @@ class AppViewModelWriteTest {
                 }
             }
         }
+        // Einstellungen (#1430): der Katalog ist im Test klein und wird vorgegeben.
+        var settings: List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        var fintsMode = ""
+
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = settings
+        override fun getSetting(key: String): String? = "geheim:$key"
+        override fun setSetting(key: String, value: String) = write("setSetting($key, $value)")
+        override fun fintsProductIdMode(): String = fintsMode
+        override fun setFintsProductIdMode(mode: String) {
+            fintsMode = mode
+            write("setFintsProductIdMode($mode)")
+        }
+        override fun fintsProductIdSource(): String = if (fintsMode == "own") "own" else ""
 
         /**
          * Stufe 3, Rest: Stillabgleich und Konto-Abruf. Die Schritte stehen je Lauf in
@@ -552,7 +559,22 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-    /**
+/** #1430: eine Einstellung liegt im Tresor, nicht im Zustand der App. */
+    @Test
+    fun aVaultSettingGoesToTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.setVaultSetting("comdirect.client_id", "kunden-id")
+        await(vm)
+
+        assertEquals(listOf("setSetting(comdirect.client_id, kunden-id)"), vault.calls)
+        assertNull(vm.state.value.error)
+        assertFalse("nichts bleibt in Arbeit", vm.state.value.saving)
+    }
+
+/**
      * iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
      * `addConnectionStored` → `requestSync`): die Oberfläche fragt dann frisch nach der PIN.
      * Android durfte den Zugang nicht still stehen lassen — „hinzugefügt, aber nichts passiert".
@@ -572,11 +594,6 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-    /**
-     * Zwei FinTS-Banken mit demselben Login würden im Kern zu einem Zugang verschmelzen
-     * (`add_bank_connection` unterscheidet nur am Anmeldenamen). Die App lehnt das sichtbar ab,
-     * statt den ersten Zugang still umzubenennen.
-     */
     @Test
     fun aSecondBankWithTheSameLoginIsRefused() {
         val vm = AppViewModel()
@@ -680,6 +697,65 @@ class AppViewModelWriteTest {
         assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
     }
 
+    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld: der
+     *  Commit schreibt Nummer und Modus zusammen (`commitFintsProductId`, #1430). */
+    @Test
+    fun theFintsChoiceGoesToTheCoreAsMode() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        // Der Reload aus dem Annehmen liest den Fake VOR dem Commit (Modus "") und würde
+        // `useOwnFintsId` sonst nach dem Commit wieder auf false ziehen — erst auswarten.
+        runBlocking { vm.settingsLoad?.join() }
+
+        vm.setOwnFintsId(true)
+        vm.setFintsProductId("0987654321")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals(
+            listOf("setSetting(fints.product_id, 0987654321)", "setFintsProductIdMode(own)"),
+            vault.calls,
+        )
+        assertEquals("own", vault.fintsMode)
+        assertTrue(vm.state.value.useOwnFintsId)
+    }
+
+/** Beim Oeffnen kommen die Einstellungen aus dem Tresor - Geheimnisse ohne Wert. */
+    @Test
+    fun openingTheVaultReadsTheSettingsFromIt() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            fintsMode = "own"
+            settings = listOf(
+                setting(key = "fints.product_id", secret = true, hasValue = true),
+                setting(key = "comdirect.client_id", secret = false, hasValue = false),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        runBlocking { vm.settingsLoad?.join() }
+
+        assertEquals("beide Eintraege", 2, vm.state.value.settings.size)
+        val secret = vm.state.value.settings.single { it.key == "fints.product_id" }
+        assertTrue("als Geheimnis gekennzeichnet", secret.isSecret)
+        assertEquals("ohne Wert in der Liste", "", secret.value)
+        assertTrue("gesetzt", secret.hasValue)
+        assertTrue("die Registrierung kommt aus dem Tresor", vm.state.value.useOwnFintsId)
+    }
+
+    private fun setting(key: String, secret: Boolean, hasValue: Boolean) =
+        uniffi.girocrab_core.SettingEntry(
+            key = key,
+            label = key,
+            help = "",
+            group = "Test",
+            groupTitle = "Test",
+            value = if (secret) "" else "wert",
+            isSecret = secret,
+            hasValue = hasValue,
+        )
+
     /**
      * Die Bankleitzahl gehört zum Zugang (#2660 review): der Kern schlüsselt FinTS-Zugänge als
      * `fints:<blz>` und findet darüber die FinTS-URL des Instituts. Ohne sie fielen zwei Banken
@@ -733,7 +809,6 @@ class AppViewModelWriteTest {
         assertEquals(listOf("deleteBankConnection(7)"), vault.calls)
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
     }
-
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test
