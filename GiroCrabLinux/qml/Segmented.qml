@@ -7,11 +7,14 @@ Rectangle {
     property var options: []          // [{id, title}]
     property string current
     property int fontSize: Theme.body
+    /// on the header band: its colours (HeaderBand.qml) instead of the app's
+    property bool onBand: false
+    readonly property QtObject ink: onBand ? HeaderBand : Theme
     signal activated(string id)
     implicitHeight: 24
     implicitWidth: row.implicitWidth + 4
     radius: 6
-    color: Theme.withAlpha(Theme.secondary, 0.12)
+    color: Theme.withAlpha(ink.secondary, 0.12)
     // Picker("Zeitraum", …) (#571, ff91866): the picker's hidden label goes into Accessible.name
     // at the call site; each segment is a tab that says whether it is chosen and can be pressed.
     Accessible.role: Accessible.PageTabList
@@ -26,9 +29,9 @@ Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 implicitWidth: label.implicitWidth + 24
                 radius: 5
-                color: seg.current === modelData.id ? Theme.card : "transparent"
-                border.color: seg.current === modelData.id ? Theme.border : "transparent"
-                Text { id: label; anchors.centerIn: parent; text: modelData.title; font.pixelSize: seg.fontSize; color: Theme.text }
+                color: seg.current === modelData.id ? seg.ink.card : "transparent"
+                border.color: seg.current === modelData.id ? seg.ink.border : "transparent"
+                Text { id: label; anchors.centerIn: parent; text: modelData.title; font.pixelSize: seg.fontSize; color: seg.ink.text }
                 MouseArea { anchors.fill: parent; onClicked: seg.activated(modelData.id) }
                 Accessible.role: Accessible.PageTab
                 Accessible.name: modelData.title
