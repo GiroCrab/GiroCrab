@@ -413,16 +413,21 @@ extension AppModel {
         patchLoadedRows([booking.id]) { $0.note = stored }
     }
 
+    /// False when the category could not be created (`errorMessage` says why).
+    @discardableResult
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
-                        assigning bookings: [Booking] = []) {
-        guard let vault else { return }
+                        assigning bookings: [Booking] = []) -> Bool {
+        guard let vault else { return false }
+        var created = false
         runCore {
             let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
+            created = true
             reloadCategories()
             // through the question for split bookings (#1662): the loaded row where there is one,
             // else the menu's copy (a row the list dropped meanwhile still knows its parts)
             setCategory(id, for: bookings.map { booking(withID: $0.id) ?? $0 })
         }
+        return created
     }
 
     /// Changes one property of a category and keeps the others (#168) –

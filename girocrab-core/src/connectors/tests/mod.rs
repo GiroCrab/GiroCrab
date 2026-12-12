@@ -3665,6 +3665,7 @@ mod scalable_activities;
 mod standing_order;
 mod statements_auto;
 mod transfer_cancel;
+mod uberspace_pages;
 
 /// Local server answering every request with a redirect to `location(port)`;
 /// returns (port, request counter).

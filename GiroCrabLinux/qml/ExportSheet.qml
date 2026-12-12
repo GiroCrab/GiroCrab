@@ -41,6 +41,12 @@ Sheet {
     property var savedAccountIDs: []
     /// isSelectionExport when the sheet opened (finish() resets the model flag before onClosed).
     property bool openedForSelection: false
+    /// Opened for a fixed set of accounts (sidebar context menu, #2400): exactly those are ticked.
+    property bool openedWithExplicitScope: false
+    /// Archived and active account ids of the scope the sheet opened with (#2400): the sidebar's
+    /// accounts (or all of them) or exactly those of a sidebar context menu.
+    property var scopeArchivedIDs: []
+    property var scopeActiveIDs: []
 
     function setOption(key, value) {
         const o = Object.assign({}, options)
@@ -74,20 +80,28 @@ Sheet {
     onSelectionCountChanged: if (selectionCount === 0 && !isSelectionExport && options.scope === "selection") setOption("scope", "filtered")
     readonly property var exportIDs: options.scope === "selection" ? markedIDs : null
 
-    /// Every active account; the sidebar scope only decides what is ticked on open.
-    readonly property var poolAccounts: AppModel.allAccounts.filter(a => a.archived_unix === null || a.archived_unix === undefined)
-    /// Same bank grouping as the sidebar (`bankGroupKey`), „Ohne Bank“ last.
+    /// Every account, archived ones included (#2400); the sidebar scope only decides what is ticked on open.
+    readonly property var poolAccounts: AppModel.allAccounts
+    /// Active accounts; the archived ones follow in the picker's own group at the bottom.
+    readonly property var activeAccounts: AppModel.allAccounts.filter(a => a.archived_unix === null || a.archived_unix === undefined)
+    /// Archived accounts, sorted by name, as the picker's last group.
+    readonly property var archivedAccounts: poolAccounts.filter(a => a.archived_unix !== null && a.archived_unix !== undefined)
+        .sort(BookingExport.byName)
+    /// Same bank grouping as the sidebar (`bankGroupKey`), „Ohne Bank“ last, with the
+    /// archived accounts in a separate group at the bottom (#2400).
     readonly property var accountsByBank: {
         const grouped = {}
-        for (const a of poolAccounts) {
+        for (const a of activeAccounts) {
             const key = AppModel.bankGroupKey(a)
             if (!grouped[key]) grouped[key] = []
             grouped[key].push(a)
         }
-        return Object.keys(grouped).sort((a, b) => {
+        const out = Object.keys(grouped).sort((a, b) => {
             if ((a === "") !== (b === "")) return a === "" ? 1 : -1
             return a.localeCompare(b, undefined, { sensitivity: "base" })
         }).map(bank => ({ bank: bank === "" ? qsTr("Ohne Bank") : bank, accounts: grouped[bank].sort(BookingExport.byName) }))
+        if (archivedAccounts.length) out.push({ bank: qsTr("Archiviert"), accounts: archivedAccounts })
+        return out
     }
     readonly property var selectedAccounts: poolAccounts.filter(a => !!selectedIDs[a.id])
 
@@ -107,7 +121,7 @@ Sheet {
     }
     readonly property bool camtAccountOK: !BookingExport.isCamt(options.format) || camtSelectionOK(effectiveAccountIDs)
     /// First account a CAMT.053 statement can cover.
-    readonly property var firstCamtAccount: selectedAccounts.find(camtUsable) || poolAccounts.find(camtUsable) || null
+    readonly property var firstCamtAccount: selectedAccounts.find(camtUsable) || activeAccounts.find(camtUsable) || null
     readonly property bool canExport: !busy && camtAccountOK && effectiveAccountIDs.length > 0 && (isBulk || (previewCount || 0) > 0)
 
     readonly property var accountIDsForSelectedBookings: {
@@ -137,12 +151,12 @@ Sheet {
     }
     readonly property string sheetTitle: isSelectionExport && selectionCount <= 1 ? qsTr("Umsatz exportieren") : qsTr("Umsätze exportieren")
 
-    /// Saves the choices when the sheet closes. The context-menu export keeps the saved
-    /// accounts (it ticks the marked bookings' accounts).
+    /// Saves the choices when the sheet closes. The context-menu exports keep the saved
+    /// accounts (they tick the marked bookings' or the sidebar row's accounts).
     function persistOptions() {
         const snapshot = Object.assign({}, options)
         snapshot.scope = "filtered"
-        snapshot.selectedAccountIDs = openedForSelection ? savedAccountIDs : selectedIDList
+        snapshot.selectedAccountIDs = (openedForSelection || openedWithExplicitScope) ? savedAccountIDs : selectedIDList
         BookingExport.save(snapshot)
     }
 
@@ -195,6 +209,18 @@ Sheet {
         if (n === poolAccounts.length) return qsTr("Alle Konten")
         return qsTr("%1 Konten").arg(n)
     }
+    // MARK: archived accounts of the scope (#2400)
+    function isArchivedAccountID(id) {
+        const a = AppModel.account(id)
+        return a !== null && a.archived_unix !== null && a.archived_unix !== undefined
+    }
+    /// All of the scope's archived accounts are ticked („Archivierte Konten einbeziehen“, on by default).
+    readonly property bool archivedIncluded: scopeArchivedIDs.length > 0 && scopeArchivedIDs.every(id => !!selectedIDs[id])
+    function setArchivedIncluded(on) {
+        const s = Object.assign({}, selectedIDs)
+        for (const id of scopeArchivedIDs) { if (on) s[id] = true; else delete s[id] }
+        selectedIDs = s
+    }
 
     // MARK: - Lifecycle
     function bootstrap() {
@@ -202,13 +228,31 @@ Sheet {
         failure = ""
         savedAccountIDs = options.selectedAccountIDs
         openedForSelection = isSelectionExport
+        openedWithExplicitScope = false
+        scopeArchivedIDs = []
+        scopeActiveIDs = []
         const o = Object.assign({}, options)
+        const explicit = AppModel.exportAccountScope
         let ids
         if (isSelectionExport) {
             // Context menu: only the marked bookings.
             o.scope = "selection"
             options = o
             ids = accountIDsForSelectedBookings.length ? accountIDsForSelectedBookings : poolAccounts.map(a => a.id)
+        } else if (explicit && explicit.length) {
+            // Sidebar context menu (#2400): exactly the accounts of the right-clicked row –
+            // a remembered choice never narrows or widens them.
+            openedWithExplicitScope = true
+            o.scope = "filtered"
+            // CAMT.053 covers exactly one account; several ticked ones fall back to CSV
+            // instead of silently picking one of them.
+            if (BookingExport.isCamt(o.format) && !camtSelectionOK(explicit)) o.format = "csv"
+            options = o
+            if (o.periodPreset === "custom") syncCustomDatesFromOptions()
+            ids = explicit.slice()
+            scopeArchivedIDs = ids.filter(isArchivedAccountID)
+            scopeActiveIDs = ids.filter(id => !isArchivedAccountID(id))
+            showDetails = BookingExport.hasNonDefaultContent(o)
         } else {
             // Menu / toolbar: period and accounts as last chosen; the accounts within the
             // sidebar's scope (an account or group), else all of the sidebar's accounts.
@@ -218,6 +262,8 @@ Sheet {
             const pool = poolAccounts.map(a => a.id)
             const sidebar = AppModel.selectionAccountIDs()
             const scope = sidebar.length ? sidebar.filter(id => pool.indexOf(id) >= 0) : pool
+            scopeArchivedIDs = scope.filter(isArchivedAccountID)
+            scopeActiveIDs = scope.filter(id => !isArchivedAccountID(id))
             ids = o.selectedAccountIDs.filter(id => scope.indexOf(id) >= 0)
             if (!ids.length) ids = scope
             if (BookingExport.isCamt(o.format) && !camtSelectionOK(ids)) {
@@ -236,6 +282,7 @@ Sheet {
     onClosed: {
         persistOptions()
         AppModel.showExportSheet = false
+        AppModel.exportAccountScope = null
     }
 
     /// Loads the booking count on a worker thread; a newer choice makes an older load stale.
@@ -453,6 +500,16 @@ Sheet {
                         checked: sheet.options.accountOutput === "perAccount"
                         onToggled: on => sheet.setOption("accountOutput", on ? "perAccount" : "combined")
                     }
+                    // #2400: the scope's archived accounts, on by default like the booking list;
+                    // hidden when the scope holds no active account (a single archived account).
+                    ToggleRow {
+                        visible: !sheet.isSelectionExport && sheet.options.scope === "filtered"
+                                 && !BookingExport.isCamt(sheet.options.format)
+                                 && sheet.scopeArchivedIDs.length > 0 && sheet.scopeActiveIDs.length > 0
+                        label: qsTr("Archivierte Konten einbeziehen")
+                        checked: sheet.archivedIncluded
+                        onToggled: on => sheet.setArchivedIncluded(on)
+                    }
                     FormRow {
                         label: qsTr("Umfang")
                         value: sheet.countText
@@ -474,14 +531,19 @@ Sheet {
                         }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sheet.showDetails = !sheet.showDetails }
                     }
+                    // #2400: always visible for PDF and CSV, not behind „Optionen“
+                    ToggleRow { label: qsTr("Notizen einschließen")
+                                checked: sheet.options.showNote; onToggled: on => sheet.setOption("showNote", on) }
                     ToggleRow { visible: sheet.showDetails; label: qsTr("Kategorie")
                                 checked: sheet.options.showCategory; onToggled: on => sheet.setOption("showCategory", on) }
-                    ToggleRow { visible: sheet.showDetails; label: qsTr("Notizen")
-                                checked: sheet.options.showNote; onToggled: on => sheet.setOption("showNote", on) }
                     ToggleRow { visible: sheet.showDetails && sheet.options.format === "csv"; label: qsTr("IBAN der Gegenseite")
                                 checked: sheet.options.showIban; onToggled: on => sheet.setOption("showIban", on) }
                     ToggleRow { visible: sheet.showDetails && sheet.options.format === "csv"; label: qsTr("Tags")
                                 checked: sheet.options.showTags; onToggled: on => sheet.setOption("showTags", on) }
+                    ToggleRow { visible: sheet.showDetails && sheet.options.format === "csv"; label: qsTr("Wertstellung")
+                                checked: sheet.options.showValueDate; onToggled: on => sheet.setOption("showValueDate", on) }
+                    ToggleRow { visible: sheet.showDetails && sheet.options.format === "csv"; label: qsTr("Bank")
+                                checked: sheet.options.showBank; onToggled: on => sheet.setOption("showBank", on) }
                     ToggleRow { visible: sheet.showDetails; label: qsTr("Tagessaldo-Spalte")
                                 checked: sheet.options.showDailyBalance; onToggled: on => sheet.setOption("showDailyBalance", on) }
                     // the balance after each booking, CSV only (#577)

@@ -1028,6 +1028,8 @@ public final class AppModel {
     /// When set, the export sheet defaults to these booking ids (context menu).
     var exportBookingIDs: Set<Int64>?
     var exportPreferSelection = false
+    /// When set, the export sheet ticks exactly these accounts (sidebar context menu, #2400).
+    var exportAccountScope: [Int64]?
     /// Print dialog (GitHub #53).
     var showPrintSheet = false
     var transferDraft = TransferDraft()
@@ -2111,6 +2113,8 @@ public final class AppModel {
             guard let self else { return }
             if self.vault === v {
                 self.reloadAllInBackground()
+                // a merged deletion listed the login's portal session (#3001)
+                Task { await self.removeDeletedPortalStores() }
             } else if self.ownVault === v {
                 self.adoptPopulatedOwnVaultIfDeferred()
             }
@@ -2166,6 +2170,8 @@ public final class AppModel {
             self.adoptPopulatedOwnVaultIfDeferred()
         } else if self.vault === v {
             self.reloadAllInBackground()
+            // a merged deletion listed the login's portal session (#3001)
+            Task { await self.removeDeletedPortalStores() }
         }
         return ran
     }
@@ -2177,6 +2183,14 @@ public final class AppModel {
     /// `useVault(v, demo: false)` for the unlock: the lock screen stays (crab animated)
     /// while the first lists load off the main thread; the main view appears with them.
     func useOwnVaultAfterUnlock(_ v: Vault, hop: Task<Void, Never>) async {
+        #if os(macOS)
+        // The vault swap below changes the menu bar's menus: not while one is open (#3055).
+        if MenuBarTracking.isMenuOpen {
+            await MenuBarTracking.closeOpenMenu()
+            // locked, or switched to the demo, meanwhile
+            guard vaultState == .unlocking else { return }
+        }
+        #endif
         demoIsEmptyVaultFallback = false
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
@@ -2202,6 +2216,10 @@ public final class AppModel {
         await selectionLoadTask?.value
         await hop.value
         StartupClock.mark("own vault loaded (background)")
+        #if os(macOS)
+        // again: one opened while loading would be rebuilt with the main view (#3055)
+        await MenuBarTracking.closeOpenMenu()
+        #endif
         // locked, or switched to the demo, while loading
         guard vault === v, vaultState == .unlocking else { return }
         vaultState = .open
@@ -2209,6 +2227,8 @@ public final class AppModel {
         startAutoSync()
         reconcileEnableBankingKey()
         writeSuggestionEvalIfAsked()
+        // portal sessions of logins deleted while locked or not yet removed (#3001)
+        Task { await removeDeletedPortalStores() }
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2237,6 +2257,8 @@ public final class AppModel {
         if demo { stopAutoSync() } else { startAutoSync() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
+        // portal sessions of logins deleted while locked or not yet removed (#3001)
+        if !demo { Task { await removeDeletedPortalStores() } }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).

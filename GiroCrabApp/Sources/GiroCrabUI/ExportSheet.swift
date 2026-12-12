@@ -24,6 +24,12 @@ struct ExportSheet: View {
     @State private var showAccountPicker = false
     /// Saved account choice, read once; a context-menu export writes it back unchanged.
     @State private var savedAccountIDs: [Int64] = []
+    /// Sidebar context menu (#2400): the sheet ticks exactly the right-clicked item's
+    /// accounts, and the saved account choice is not overwritten.
+    @State private var openedWithExplicitScope = false
+    /// The scope's accounts at open; its archived ones are what „Archivierte Konten
+    /// einbeziehen“ adds to or removes from the selection.
+    @State private var initialScopeIDs: Set<Int64> = []
     /// Privacy mode can be switched on while the dialog is open: the export button then greys out.
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
@@ -70,21 +76,29 @@ struct ExportSheet: View {
         options.scope == .selection ? markedIDs : nil
     }
 
-    /// Every active account; the sidebar scope only decides what is ticked on open.
+    /// Every account, archived ones too (the booking list counts them as well, #2400);
+    /// the sidebar scope only decides what is ticked on open.
     private var poolAccounts: [Account] {
-        model.allAccounts.filter { !$0.isArchived }
+        model.allAccounts
     }
 
-    /// Same bank grouping as the sidebar (`bankGroupKey`), "Ohne Bank" last.
+    /// Same bank grouping as the sidebar (`bankGroupKey`), "Ohne Bank" last; archived
+    /// accounts follow in a section of their own at the bottom (#2400).
     private var accountsByBank: [(bank: String, accounts: [Account])] {
-        let grouped = Dictionary(grouping: poolAccounts) { model.bankGroupKey(for: $0) }
-        return grouped.keys.sorted { a, b in
+        let grouped = Dictionary(grouping: poolAccounts.filter { !$0.isArchived }) { model.bankGroupKey(for: $0) }
+        var out = grouped.keys.sorted { a, b in
             if a.isEmpty != b.isEmpty { return b.isEmpty }
             return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
         }.map { bank in
             (bank.isEmpty ? String(localized: "Ohne Bank") : bank,
              grouped[bank]!.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
         }
+        let archived = poolAccounts.filter { $0.isArchived }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if !archived.isEmpty {
+            out.append((String(localized: "Archiviert"), archived))
+        }
+        return out
     }
 
     private var selectedAccounts: [Account] {
@@ -234,13 +248,15 @@ struct ExportSheet: View {
         return String(localized: "Umsätze exportieren")
     }
 
-    /// Saves the choices when the sheet closes. The context-menu export keeps the saved
-    /// accounts (it ticks the marked bookings' accounts).
+    /// Saves the choices when the sheet closes. The context-menu exports (marked bookings,
+    /// right-clicked sidebar item) keep the saved accounts (they tick their own).
     private func persistOptions() {
         var snapshot = options
         snapshot.scope = .filtered
-        snapshot.selectedAccountIDs = isSelectionExport ? savedAccountIDs : Array(selectedIDs).sorted()
+        snapshot.selectedAccountIDs = (isSelectionExport || openedWithExplicitScope)
+            ? savedAccountIDs : Array(selectedIDs).sorted()
         snapshot.save()
+        model.exportAccountScope = nil
     }
 
     // MARK: - Sections
@@ -291,6 +307,9 @@ struct ExportSheet: View {
                     LabeledContent("Konten") {
                         accountButton
                     }
+                    if showsIncludeArchived {
+                        Toggle("Archivierte Konten einbeziehen", isOn: includeArchivedBinding)
+                    }
                     if showsOutputMode {
                         Toggle("Pro Konto eine Datei", isOn: perAccountBinding)
                     }
@@ -330,6 +349,27 @@ struct ExportSheet: View {
         Binding(
             get: { options.accountOutput == .perAccount },
             set: { options.accountOutput = $0 ? .perAccount : .combined })
+    }
+
+    /// The scope's archived accounts: what „Archivierte Konten einbeziehen“ toggles.
+    private var scopeArchivedAccountIDs: Set<Int64> {
+        initialScopeIDs.intersection(Set(poolAccounts.filter { $0.isArchived }.map { $0.id }))
+    }
+
+    /// The checkbox shows whenever the scope holds archived accounts — except when the
+    /// scope is a single archived account on its own, which always stays ticked (#2400).
+    private var showsIncludeArchived: Bool {
+        !isSelectionExport && options.scope == .filtered && !options.format.isCamt
+            && !scopeArchivedAccountIDs.isEmpty && initialScopeIDs.count != 1
+    }
+
+    private var includeArchivedBinding: Binding<Bool> {
+        let archived = scopeArchivedAccountIDs
+        return Binding(
+            get: { archived.isSubset(of: selectedIDs) },
+            set: { on in
+                if on { selectedIDs.formUnion(archived) } else { selectedIDs.subtract(archived) }
+            })
     }
 
     /// Period pop-up entry: the marked bookings or a period preset.
@@ -414,12 +454,14 @@ struct ExportSheet: View {
 
     private var detailsSection: some View {
         Section {
+            Toggle("Notizen einschließen", isOn: $options.showNote)
             DisclosureGroup(isExpanded: $showDetails) {
                 Toggle("Kategorie", isOn: $options.showCategory)
-                Toggle("Notizen", isOn: $options.showNote)
                 if options.format == .csv {
                     Toggle("IBAN der Gegenseite", isOn: $options.showIban)
                     Toggle("Tags", isOn: $options.showTags)
+                    Toggle("Wertstellung", isOn: $options.showValueDate)
+                    Toggle("Bank", isOn: $options.showBank)
                 }
                 Toggle("Tagessaldo-Spalte", isOn: $options.showDailyBalance)
                 if options.format == .csv {
@@ -447,7 +489,25 @@ struct ExportSheet: View {
 
     private func bootstrap() {
         savedAccountIDs = options.selectedAccountIDs
-        if isSelectionExport {
+        openedWithExplicitScope = false
+        initialScopeIDs = []
+        if let explicit = model.exportAccountScope {
+            // Sidebar context menu (#2400): tick the right-clicked item's accounts, and only
+            // those — the last saved account choice neither pre-selects nor gets overwritten.
+            openedWithExplicitScope = true
+            options.scope = .filtered
+            if options.periodPreset == .custom { syncCustomDatesFromOptions() }
+            let pool = Set(poolAccounts.map(\.id))
+            let ids = Set(explicit).intersection(pool)
+            initialScopeIDs = ids
+            // CAMT.053 covers exactly one account: instead of silently shrinking the
+            // right-clicked group to a single account, the format falls back to CSV.
+            if options.format.isCamt, !camtSelectionOK(ids) {
+                options.format = .csv
+            }
+            selectedIDs = ids
+            showDetails = options.hasNonDefaultContent
+        } else if isSelectionExport {
             // Context menu: only the marked bookings.
             options.scope = .selection
             let bookingAccounts = accountIDsForSelectedBookings
@@ -465,6 +525,7 @@ struct ExportSheet: View {
             if options.format.isCamt, !camtSelectionOK(ids) {
                 ids = firstCamtAccount.map { [$0.id] } ?? []
             }
+            initialScopeIDs = scope
             selectedIDs = ids
             showDetails = options.hasNonDefaultContent
         }
@@ -570,6 +631,7 @@ struct ExportSheet: View {
     private func finish(_ present: @escaping () -> Void) {
         model.exportBookingIDs = nil
         model.exportPreferSelection = false
+        model.exportAccountScope = nil
         dismiss()
         DispatchQueue.main.async {
             guard model.exportAllowed else {
@@ -776,6 +838,7 @@ private struct ExportAccountPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(account.isArchived ? 0.6 : 1)
         .disabled(!usable)
         .accessibilityAddTraits(on ? .isSelected : [])
     }

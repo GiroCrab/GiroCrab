@@ -1296,6 +1296,16 @@ pub(crate) fn store_fetch(
             super::document_matching::warm_open_pdf_cache(&db, connection_id, &rules)?;
         }
         let tx = db.unchecked_transaction()?;
+        let active = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL)",
+            [connection_id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !active {
+            return Err(CoreError::NotFound {
+                what: trf("Bankverbindung {0}", &[&connection_id]),
+            });
+        }
         if kind == ConnectorKind::Advanzia {
             super::advanzia::prepare_import(&tx, connection_id, &mut data)?;
         }
@@ -1480,15 +1490,30 @@ pub(crate) fn store_fetch(
                 }
                 other => other,
             };
+            let mut retired_after = 0;
+            let mut existing = existing;
             if let Some(id) = existing {
-                // Deleted accounts stay deleted (like archived ones, nothing is
-                // stored), unless the connection was added again since.
-                if crate::sync_merge::fetch_keeps_account_deleted(&tx, connection_id, id)? {
+                if crate::sync_merge::fetch_keeps_account_deleted(&tx, connection_id, id)?
+                    && !super::account_selection::reopen_requested(
+                        &tx,
+                        connection_id,
+                        &acc.external_ref,
+                    )?
+                {
                     deleted_refs.insert(acc.external_ref.clone());
                     archived_ids.insert(acc.external_ref.clone(), id);
                     continue;
                 }
-                crate::sync_merge::revive_account_if_deleted(&tx, id)?;
+                if crate::sync_merge::retire_deleted_account(&tx, id)? {
+                    retired_after = tx.query_row(
+                        "SELECT deleted_ms + 1 FROM accounts WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    existing = None;
+                }
+            }
+            if let Some(id) = existing {
                 let archived: bool = tx.query_row(
                     "SELECT archived_unix IS NOT NULL FROM accounts WHERE id = ?1",
                     [id],
@@ -1604,7 +1629,7 @@ pub(crate) fn store_fetch(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::now_ms(), include_in_total],
+                                crate::dates::now_ms().max(retired_after), include_in_total],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;

@@ -890,6 +890,7 @@ dependencies = [
  "hmac",
  "icu_normalizer",
  "jiff",
+ "jni",
  "jsonwebtoken",
  "k256",
  "libc",
