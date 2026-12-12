@@ -8,6 +8,10 @@ struct NewCategoryRequest: Identifiable, Equatable {
     /// The row menu's bookings, which get the new category: whole rows, so one the list dropped
     /// meanwhile still knows its parts (#1662).
     var bookings: [Booking] = []
+    /// Prefilled name (the categorizer's search text, #3053).
+    var name = ""
+    /// Lets the sheet pick the parent (the categorizer knows none, #3053).
+    var choosesParent = false
 
     static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.parent == b.parent }
 }
@@ -32,8 +36,11 @@ struct NewCategorySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let request: NewCategoryRequest
+    /// Called after the category was created (the categorizer closes itself then).
+    var onCreate: () -> Void = {}
 
     @State private var name = ""
+    @State private var parent: Int64?
     @State private var symbol = SymbolCatalog.defaultCategorySymbol
     @State private var colorHex = "#7A808A"
 
@@ -64,14 +71,23 @@ struct NewCategorySheet: View {
                             .help("Eigene Farbe")
                         }
                     }
+                    if request.choosesParent {
+                        Picker("Übergeordnete Kategorie", selection: $parent) {
+                            Text("Oberste Ebene").tag(Int64?.none)
+                            ForEach(model.categories) { c in
+                                Text(verbatim: String(repeating: "\u{2003}", count: Int(c.depth)) + c.name).tag(Int64?.some(c.id))
+                            }
+                        }
+                        .sensitive(.labels) // another category's name
+                    }
                 } footer: {
-                    if let path = model.categoryPath(request.parent) {
+                    if !request.choosesParent, let path = model.categoryPath(request.parent) {
                         Text("Wird angelegt unter „\(path)“.").leadingFooter().sensitive(.labels)
                     }
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(request.parent == nil ? "Neue Hauptkategorie" : "Neue Unterkategorie")
+            .navigationTitle(parent == nil ? "Neue Hauptkategorie" : "Neue Unterkategorie")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Abbrechen") { dismiss() }
@@ -87,17 +103,25 @@ struct NewCategorySheet: View {
         .desktopFrame(minWidth: 420, minHeight: 280)
         #endif
         .onAppear {
-            // a sub-category starts with its main category's colour
-            if let p = request.parent.flatMap({ p in model.categories.first { $0.id == p } }) {
-                colorHex = p.colorHex.uppercased()
-            }
+            name = request.name
+            parent = request.parent
+            adoptParentColor()
+        }
+        .onChange(of: parent) { adoptParentColor() }
+    }
+
+    /// A sub-category starts with its main category's colour.
+    private func adoptParentColor() {
+        if let p = parent.flatMap({ p in model.categories.first { $0.id == p } }) {
+            colorHex = p.colorHex.uppercased()
         }
     }
 
     private func create() {
         guard !trimmed.isEmpty else { return }
-        model.createCategory(name: trimmed, parent: request.parent, symbol: symbol, color: colorHex,
+        model.createCategory(name: trimmed, parent: parent, symbol: symbol, color: colorHex,
                              assigning: request.bookings)
+        onCreate()
         dismiss()
     }
 }

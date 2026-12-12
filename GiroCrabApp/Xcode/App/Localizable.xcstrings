@@ -28744,6 +28744,17 @@
         }
       }
     },
+    "Neue Kategorie „%@“ anlegen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create new category “%@” …"
+          }
+        }
+      }
+    },
     "Neue Kategorie …" : {
       "extractionState" : "manual",
       "localizations" : {
