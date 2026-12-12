@@ -1217,6 +1217,13 @@ fn call(method: &str, a: &Value) -> R {
             arg(a, "wkn")?,
             arg(a, "name")?,
         )),
+        // Account.logoDomain (#2614): the website of an account's bank, None = unknown
+        "institution_domain" => ok(girocrab_core::institutions::institution_domain(
+            arg(a, "connector")?,
+            arg(a, "kind")?,
+            arg(a, "iban")?,
+            arg(a, "bank_name")?,
+        )),
         // --- Händler-Logos (AppModel+Logos.swift, #33) --- network: called with Core.callAsync
         "merchant_logo" => merchant_logo(&*vault()?, a),
         // --- portal logins --- (src/web_login.rs: browser cookies, Amex/Amazon/FNZ/quirion/Schwäbisch Hall/EquatePlus imports)
@@ -6357,6 +6364,23 @@ mod tests {
         );
         assert_eq!(domain("", "716460", "716460"), json!("sap.com"));
         assert_eq!(domain("", "", "Eigenes Gemälde"), json!(null));
+    }
+
+    /// Bank logos in the sidebar (#2614): an account's bank from its connector or its IBAN,
+    /// nothing for a bank the core does not know.
+    #[test]
+    fn institution_domain_from_connector_or_iban() {
+        let domain = |connector: Value, kind: &str, iban: &str| {
+            call_ok(
+                "institution_domain",
+                json!({"connector": connector, "kind": kind, "iban": iban, "bank_name": ""}),
+            )
+        };
+        assert_eq!(
+            domain(json!("TradeRepublic"), "Brokerage", ""),
+            json!("traderepublic.com")
+        );
+        assert_eq!(domain(json!(null), "Checking", ""), json!(null));
     }
 }
 

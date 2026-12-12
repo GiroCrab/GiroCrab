@@ -79,10 +79,22 @@ SidebarRow {
         RowLayout {
             spacing: row.signetGap
             Layout.fillWidth: true
-            // tinted like the account's marker in the booking list
-            AccountSignet {
+            // tinted like the account's marker in the booking list; the bank's logo instead when
+            // „Bank-Logos in der Seitenleiste“ is on and the bank is known (#2614)
+            Item {
                 id: signet
-                account: row.account; size: row.signetSize; tintColor: AppModel.accountColor(row.account.id); onSelection: row.selected
+                implicitWidth: accountSignet.width; implicitHeight: accountSignet.height
+                AccountSignet {
+                    id: accountSignet
+                    visible: !bankLogo.loaded
+                    account: row.account; size: row.signetSize; tintColor: AppModel.accountColor(row.account.id); onSelection: row.selected
+                }
+                InstitutionLogo {
+                    id: bankLogo
+                    visible: loaded
+                    domain: MerchantLogos.sidebarLogoDomain(row.account, AppModel.accountView) || ""
+                    size: row.signetSize
+                }
             }
             RowLayout {
                 spacing: 4
