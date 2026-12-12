@@ -220,12 +220,6 @@ class AppViewModelWriteTest {
             return banks.toList()
         }
 
-        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
-            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
-
-        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
-            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
-
         /** Fails the next `beginSync` once — a retry that the bank refuses before it succeeds. */
         var failNextBeginSync = false
 
@@ -263,6 +257,79 @@ class AppViewModelWriteTest {
 
                 override fun close() {
                     syncClosed = true
+                }
+            }
+        }
+
+        /**
+         * Stufe 3, Rest: Stillabgleich und Konto-Abruf. Die Schritte stehen je Lauf in
+         * [quietSteps] / [accountSteps]; der gemeinsame `SyncRun`-Nachbau wie oben.
+         */
+        val quietSteps = mutableListOf<SyncStep>()
+        val quietSecrets = mutableListOf<String>()
+        /** Geteilter Zeiger: der zweite Zugang läuft in [quietSteps] hinter dem ersten weiter. */
+        private var quietIndex = 0
+        val accountSteps = mutableListOf<SyncStep>()
+        val accountCalls = mutableListOf<String>()
+
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            if (failOn != null && failOn.startsWith("beginQuietSync")) throw IllegalStateException("Schreibfehler im Test")
+            quietSecrets += secret
+            // Sichtbarkeits-Marke statt gepolltem Feld (Review #2809): der Test wartet auf dieses
+            // Latch, bevor er die Sperre auslöst — der Schreibzugriff auf [quietSecrets] ist damit
+            // unter dem happens-before des Latches sicher angekommen.
+            quietSyncEntered.countDown()
+            // Der Test kann den Kernaufruf hier anhalten: der Zeitraum, in dem ein Abbruch
+            // (Sperre, Abriss) zwischen Kernaufruf und Übergabe an [activeSync] liegt.
+            beginQuietSyncGate?.await()
+            return quietRun()
+        }
+
+        /** Blockiert [beginQuietSync], bis der Test die Sperre öffnet — für den Abbruch-Wettlauf. */
+        var beginQuietSyncGate: java.util.concurrent.CountDownLatch? = null
+
+        /** Bestätigt: der Kernaufruf ist da (happens-before statt Überkreuz-Poll). */
+        var quietSyncEntered: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
+
+        /** Bestätigt: der Lauf ist geschlossen — [close] zählt es runter, Überkreuz-Poll fällt weg. */
+        var syncClosedSignal: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            accountCalls += "beginAccountSync($accountId, $secret, $demo)"
+            return quietRun(fresh = true, steps = accountSteps)
+        }
+
+        /** Baut denselben Schrittmotor nach wie [beginSync] — die Tests fahren ihn ohne Bank. */
+        private fun quietRun(
+            fresh: Boolean = false,
+            steps: MutableList<SyncStep> = quietSteps,
+        ): SyncRun {
+            var index = if (fresh) 0 else quietIndex
+            return object : SyncRun {
+                private fun next(): SyncStep {
+                    val step = steps.getOrElse(index) { SyncStep.Finished(SyncSummary()) }
+                    if (!fresh) quietIndex = index + 1
+                    index++
+                    return step
+                }
+
+                override fun isFetching(): Boolean = syncFetching
+                override suspend fun start(): SyncStep = next()
+                override suspend fun submitCode(code: String): SyncStep {
+                    syncCodes += code
+                    return next()
+                }
+                override suspend fun poll(): SyncStep = next()
+                override suspend fun skip(): SyncStep {
+                    syncSkipped = true
+                    return next()
+                }
+                override suspend fun cancel() {
+                    syncCancelled = true
+                }
+                override fun close() {
+                    syncClosed = true
+                    syncClosedSignal.countDown()
                 }
             }
         }
@@ -1046,5 +1113,212 @@ class AppViewModelWriteTest {
         )
         val error = vm.state.value.error.orEmpty()
         assertTrue("die Meldung sagt, warum: $error", error.contains("bereits ein Abruf"))
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Stufe 3, Rest: Stillabgleich (begin_quiet_sync) und „<Konto> abrufen" (begin_account_sync).
+    // ------------------------------------------------------------------------------------------
+
+    /** Ein Konto-Abruf geht mit leerer PIN (Tresor-PIN) an den Kern und lädt die Zahlen. */
+    @Test
+    fun anAccountFetchCallsTheCoreWithTheAccountAndReloads() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            accountSteps += SyncStep.Finished(SyncSummary(accountsUpdated = 1, transactionsImported = 4))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("5")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(listOf("beginAccountSync(5, , false)"), vault.accountCalls)
+        assertEquals(
+            "die Meldung sind die Zahlen des Kerns",
+            "1 Konto aktualisiert, 4 neue Buchungen",
+            vm.state.value.syncNotice,
+        )
+        assertNull(vm.state.value.error)
+        assertTrue("der Lauf ist geschlossen", vault.syncClosed)
+    }
+
+    /** Ein Konto ohne Kern-Id (Demo) erreicht den Kern nicht — es wird sichtbar abgelehnt. */
+    @Test
+    fun anAccountFetchWithADemoIdIsRefusedLoudly() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("b_demo_1")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("nichts an den Kern", 0, vault.accountCalls.size)
+        assertTrue(
+            "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
+            vm.state.value.error.orEmpty().contains("keine Kern-Id"),
+        )
+    }
+
+    /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */
+    @Test
+    fun aQuietSyncRunsEveryConnectionWithTheStoredPin() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Erste Bank"))
+            banks.add(coreBank(6, "demo", "Zweite Bank"))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 3))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 4))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("mit leerer PIN: der Kern nimmt die gespeicherte", listOf("", ""), vault.quietSecrets)
+        val notice = vm.state.value.syncNotice.orEmpty()
+        assertTrue("die Meldung nennt beide Zugänge: $notice", notice.contains("Erste Bank"))
+        assertTrue(notice.contains("Zweite Bank"))
+        assertTrue(notice.contains("3 neue Buchungen"))
+        assertTrue(notice.contains("4 neue Buchungen"))
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.syncBusy)
+    }
+
+    /**
+     * Der Stillabgleich fragt niemanden: eine Bank, die trotzdem einen Code will, bricht ihren
+     * Lauf sichtbar ab — als eigene Zeile mit Namen — und der Rest läuft weiter.
+     */
+    @Test
+    fun aQuietSyncThatNeedsACodeIsReportedPerConnection() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Zickige Bank"))
+            banks.add(coreBank(6, "demo", "Ruhige Bank"))
+            quietSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 2))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        val notice = vm.state.value.syncNotice.orEmpty()
+        assertTrue("die ruhige Bank lief: $notice", notice.contains("Ruhige Bank"))
+        assertFalse("die zickige Bank lief nicht", notice.contains("Zickige Bank: "))
+        val problems = vm.state.value.syncWarnings
+        assertTrue(
+            "der Grund steht in einer eigenen Zeile: $problems",
+            problems.any { it.contains("Zickige Bank") && it.contains("manuell abrufen") },
+        )
+        assertNull("keine offene Frage im Stillabgleich", vm.state.value.syncChallenge)
+        assertFalse(vm.state.value.syncBusy)
+        assertTrue("der Lauf der zickigen Bank ist geschlossen", vault.syncClosed)
+    }
+
+    /** Solange ein manueller Abruf offen ist, startet kein Stillabgleich — sonst wäre der erste unerreichbar. */
+    @Test
+    fun aQuietSyncIsRefusedWhileAManualFetchIsOpen() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Erste Bank"))
+            banks.add(coreBank(6, "demo", "Zweite Bank"))
+            syncSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(5, "")
+        runBlocking { vm.lastSync?.join() }
+        assertNotNull("der manuelle Lauf wartet auf einen Code", vm.state.value.syncChallenge)
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue(
+            "nichts gestartet, solange der andere offen ist",
+            vault.quietSecrets.isEmpty(),
+        )
+        assertTrue(
+            "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
+            vm.state.value.error.orEmpty().contains("bereits ein Abruf"),
+        )
+    }
+
+    /**
+     * Der Abbruch-Wettlauf (Review #2809): der Tresor geht verloren, während `beginQuietSync`
+     * noch läuft — also zwischen Kernaufruf und Übergabe an den offenen Lauf. Egal, ob die
+     * Coroutine dann über die Abbruch-Marke oder die Generitätsprüfung läuft: die Bank-Sitzung
+     * muss geschlossen werden, nicht am Garbage Collector hängen.
+     */
+    @Test
+    fun aVaultGoneWhileBeginQuietSyncRunsStillClosesTheSession() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Testbank"))
+            beginQuietSyncGate = java.util.concurrent.CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        assertTrue(
+            "der Kernaufruf ist angekommen (Latch, kein Überkreuz-Poll)",
+            vault.quietSyncEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+        )
+
+        try {
+            // Der Tresor geht verloren (Sperre), während der Kernaufruf noch nicht zurück ist.
+            // `lock()` ersetzt [lastSync] durch null (retireSync), also nicht darauf warten —
+            // das Ende sieht man am Abschluss-Latch des Fakes.
+            vm.lock()
+            vault.beginQuietSyncGate!!.countDown()
+            assertTrue(
+                "die Bank-Sitzung ist geschlossen (Latch, kein Überkreuz-Poll)",
+                vault.syncClosedSignal.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+        } finally {
+            // Immer freigeben, auch wenn eine Assertion früher fiel: sonst läuft der gestoppte
+            // Kernaufruf in den Waiter weiter und der Test hängt am Gate statt sauber zu enden.
+            vault.beginQuietSyncGate?.countDown()
+        }
+        assertTrue(vault.syncClosed)
+        assertFalse("kein Abruf hängt mehr", vm.state.value.syncBusy)
+        assertNull("keine Frage des verlorenen Laufs", vm.state.value.syncChallenge)
+    }
+
+    /**
+     * Der Konto-Abruf fährt dieselbe Code-Frage wie der Zugang-Abruf (Review #2809): die Bank
+     * fragt, die Oberfläche wartet auf den Nutzer, der Code geht an denselben Lauf zurück und
+     * die Zahlen des Kerns sind die Meldung.
+     */
+    @Test
+    fun anAccountFetchAnswersItsCodeChallengeAndShowsTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            accountSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            accountSteps += SyncStep.Finished(SyncSummary(accountsUpdated = 1, transactionsImported = 9))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("5")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("die Bank fragt nach dem Code", ChallengeKind.CODE, vm.state.value.syncChallenge?.kind)
+        assertFalse("auf den Nutzer wartet die App, sie arbeitet nicht", vm.state.value.syncBusy)
+        assertNull("ohne Code noch keine Meldung", vm.state.value.syncNotice)
+
+        vm.submitSyncCode("112233")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(listOf("112233"), vault.syncCodes)
+        assertNull("die Frage ist beantwortet", vm.state.value.syncChallenge)
+        assertEquals(
+            "die Meldung sind die Zahlen des Kerns",
+            "1 Konto aktualisiert, 9 neue Buchungen",
+            vm.state.value.syncNotice,
+        )
+        assertTrue("der Lauf ist geschlossen", vault.syncClosed)
+        assertNull(vm.state.value.error)
     }
 }
