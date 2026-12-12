@@ -2193,6 +2193,13 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Tilgungssatz muss zwischen 0 und 30 % liegen." => {
             "The repayment rate must be between 0 and 30 %."
         }
+        "Ungültiges Datum einer Sondertilgung." => "Invalid date of an extra repayment.",
+        "Eine Sondertilgung muss nach dem Start liegen." => {
+            "An extra repayment must fall after the start."
+        }
+        "Eine Sondertilgung muss größer als 0 sein." => {
+            "An extra repayment must be greater than 0."
+        }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
         }
