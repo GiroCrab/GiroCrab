@@ -168,6 +168,23 @@
         }
       }
     },
+    "%@ Stück je %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ Stück je %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ units at %2$@"
+          }
+        }
+      }
+    },
     "%@ abrufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -258,6 +275,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ added"
+          }
+        }
+      }
+    },
+    "%@ in %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ in %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ in %2$@"
           }
         }
       }
@@ -9954,6 +9988,17 @@
         }
       }
     },
+    "Beträge mit + sind andere Währungen, getrennt geführt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amounts with + are other currencies, kept apart."
+          }
+        }
+      }
+    },
     "Beträge und Kontonamen sind verdeckt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12838,17 +12883,6 @@
         }
       }
     },
-    "Der Rhythmus ergibt sich aus den bisherigen Zahlungen. Die Rendite rechnet mit den Brutto-Ausschüttungen der letzten zwölf Monate." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The rhythm comes from the payments so far. The yield uses the gross distributions of the last twelve months."
-          }
-        }
-      }
-    },
     "Der SMS-Code konnte nicht sicher übermittelt werden. Bitte die Bankseite öffnen und dort bestätigen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15002,28 +15036,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Direct access through the bank's own API"
-          }
-        }
-      }
-    },
-    "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in %@. Ein Klick auf ein Jahr zeigt seine Monate." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dividends and distributions of funds and ETFs, booked ones only, net in %@. Click a year to see its months."
-          }
-        }
-      }
-    },
-    "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in %@. Tippen auf ein Jahr zeigt seine Monate." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dividends and distributions of funds and ETFs, booked ones only, net in %@. Tap a year to see its months."
           }
         }
       }
@@ -19235,6 +19247,28 @@
         }
       }
     },
+    "Gebuchte Ausschüttungen, netto in %@. Ein Klick auf ein Jahr zeigt seine Monate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Booked distributions, net in %@. Click a year to see its months."
+          }
+        }
+      }
+    },
+    "Gebuchte Ausschüttungen, netto in %@. Tippen auf ein Jahr zeigt seine Monate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Booked distributions, net in %@. Tap a year to see its months."
+          }
+        }
+      }
+    },
     "Geburtstag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19793,6 +19827,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shared Accounts"
+          }
+        }
+      }
+    },
+    "Getrennt geführt: netto %@. Nicht in %@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Getrennt geführt: netto %1$@. Nicht in %2$@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kept apart: net %1$@. Not converted to %2$@, not included in the total, chart and table."
           }
         }
       }
@@ -22305,6 +22356,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No transactions were recognised in %@. Expected: CSV with date, description, amount, or a PDF statement with a text layer."
+          }
+        }
+      }
+    },
+    "In %@, getrennt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In %@, kept apart"
           }
         }
       }
@@ -29052,46 +29114,46 @@
         }
       }
     },
-    "Netto je Monat in %@, ein Balken je Jahr. Ein Klick auf ein Jahr darüber blendet es ein oder aus, ein Klick auf einen Monat zeigt seine Zahlungen." : {
+    "Netto je Monat in %@. Ein Klick auf ein Jahr blendet es ein oder aus, auf einen Monat zeigt die Zahlungen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net per month in %@, one bar per year. Click a year above to show or hide it, click a month to see its payments."
+            "value" : "Net per month in %@. Click a year to show or hide it, a month to see the payments."
           }
         }
       }
     },
-    "Netto je Monat in %@, ein Balken je Jahr. Tippen auf ein Jahr darüber blendet es ein oder aus, Tippen auf einen Monat zeigt seine Zahlungen." : {
+    "Netto je Monat in %@. Tippen auf ein Jahr blendet es ein oder aus, auf einen Monat zeigt die Zahlungen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net per month in %@, one bar per year. Tap a year above to show or hide it, tap a month to see its payments."
+            "value" : "Net per month in %@. Tap a year to show or hide it, a month to see the payments."
           }
         }
       }
     },
-    "Netto je Zahlung, Beträge in fremder Währung getrennt. Ein Klick auf einen Monat zeigt darunter seine Zahlungen, ein zweiter blendet sie aus." : {
+    "Netto je Zahlung. Ein Klick auf einen Monat zeigt seine Zahlungen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net per payment, amounts in other currencies apart. Clicking a month shows its payments below, clicking again hides them."
+            "value" : "Net per payment. Click a month to see its payments."
           }
         }
       }
     },
-    "Netto je Zahlung, Beträge in fremder Währung getrennt. Tippen auf einen Monat zeigt darunter seine Zahlungen, erneutes Tippen blendet sie aus." : {
+    "Netto je Zahlung. Tippen auf einen Monat zeigt seine Zahlungen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net per payment, amounts in other currencies apart. Tapping a month shows its payments below, tapping again hides them."
+            "value" : "Net per payment. Tap a month to see its payments."
           }
         }
       }
@@ -33888,17 +33950,6 @@
         }
       }
     },
-    "Rendite %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yield %@"
-          }
-        }
-      }
-    },
     "Rendite 12 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33910,35 +33961,63 @@
         }
       }
     },
-    "Rendite 12 Monate %@" : {
+    "Rendite aller Positionen auf den Einstand, 12 Monate %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yield 12 months %@"
+            "value" : "Yield on cost of all positions, 12 months %@"
           }
         }
       }
     },
-    "Rendite 12 Monate %@ (auf den Einstand %@)" : {
+    "Rendite aller Positionen, 12 Monate %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yield 12 months %1$@ (on cost %2$@)"
+            "value" : "Yield of all positions, 12 months %@"
           }
         }
       }
     },
-    "Rendite 12 Monate auf den Einstand %@" : {
+    "Rendite aller Positionen, 12 Monate %@ (auf den Einstand %@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rendite aller Positionen, 12 Monate %1$@ (auf den Einstand %2$@)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield of all positions, 12 months %1$@ (on cost %2$@)"
+          }
+        }
+      }
+    },
+    "Rendite der Position %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yield 12 months on cost %@"
+            "value" : "Position yield %@"
+          }
+        }
+      }
+    },
+    "Rendite je Position: Brutto der letzten zwölf Monate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield per position: gross of the last twelve months."
           }
         }
       }
@@ -42862,23 +42941,6 @@
         }
       }
     },
-    "Zusätzlich netto %@: nicht in %@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Zusätzlich netto %1$@: nicht in %2$@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Also net %1$@: not converted to %2$@, not included in the total, chart and table."
-          }
-        }
-      }
-    },
     "Zusätzlich: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44465,6 +44527,34 @@
         }
       }
     },
+    "Ø %@ je Monat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ø %@ per month"
+          }
+        }
+      }
+    },
+    "Ø %@ je Monat (Monate: %lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Ø %1$@ je Monat (Monate: %2$lld)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ø %1$@ per month (months: %2$lld)"
+          }
+        }
+      }
+    },
     "Ø %@ je Monat im Zeitraum" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44472,17 +44562,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "avg. %@ per month in the period"
-          }
-        }
-      }
-    },
-    "Ø %@ pro Monat" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ø %@ per month"
           }
         }
       }

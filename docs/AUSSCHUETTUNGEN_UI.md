@@ -14,7 +14,7 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
   einbehalten hat. Netto = Brutto − Steuern − Gebühren. Eigene Steuerzeilen (`tax`) gehören zu keiner einzelnen
   Ausschüttung und zählen nicht mit.
 - Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in einer Währung: Euro, oder die andere, wenn nie
-  in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen stehen als „Zusätzlich netto …“ und als
+  in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen stehen als „Getrennt geführt: netto …“, in Monatskacheln und Monatsdetail mit „+“ und gedämpft, und als
   Zeile „‹Währung› je Jahr“ unter dem Diagramm und in „Nach Wertpapier“ in einer eigenen Gruppe; es wird nichts
   umgerechnet. Die Vermögensseite nimmt dafür auch Depots in anderer Währung mit.
 - **Bezugstag:** heute, bei gewähltem Stichtag (#3009) der Stichtag. Nichts danach Gebuchtes zählt, auch nicht in
@@ -61,37 +61,40 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
      rot `charge`/`outflowBadge`; fehlt ohne Vorjahr und bei „Alle“). Ein abgeschlossenes Jahr wird mit dem ganzen
      Vorjahr verglichen; das laufende Jahr vom 1. Januar bis heute mit dem Vorjahr vom 1. Januar bis zum selben Tag
      (`DistributionGrowth.spans`), die Plakette heißt dann „+10,7 % zum Vorjahreszeitraum“. Darunter gedämpft, jeder
-     Wert einmal; die kurzen Werte ohne Umbruch in sich (geschützte Leerzeichen, „Ø 13,78 € pro Monat“ bleibt
-     zusammen), nur die lange Rendite darf umbrechen: Brutto · Steuern · (Gebühren) · Zahlungen · Ø pro
-     Monat (netto ÷ begonnene Monate des Zeitraums, `DistributionData.monthsCovered`) · Rendite 12 Monate (Brutto der
+     Wert einmal; die kurzen Werte ohne Umbruch in sich (geschützte Leerzeichen, „Ø 13,78 € je Monat“ bleibt
+     zusammen), nur die lange Rendite darf umbrechen: Brutto · Steuern · (Gebühren) · Zahlungen (bei zweiter Währung „… in Euro“) · Ø je
+     Monat mit Zahl der Monate (netto ÷ begonnene Monate des Zeitraums, `DistributionData.monthsCovered`) · Rendite aller Positionen, 12 Monate (Brutto der
      letzten zwölf Monate ÷ Wert aller Positionen, in Klammern auf den Einstand; nur wenn alle Depots die Währung der
      Zahlungen haben, auf den Einstand nur, wenn jede Position einen kennt). Darunter, falls es
-     sie gibt, die Beträge in anderen Währungen als „Zusätzlich netto …“.
+     sie gibt, die Beträge in anderen Währungen als „Getrennt geführt: …“. In beiden Darstellungen folgen Legende,
+     Diagramm, andere Währungen je Jahr und ein kurzer Hinweis in derselben Anordnung, so bleibt die Kartenhöhe beim
+     Umschalten gleich (bis auf den Umbruch der Legende).
    - **Jahr**: ein Balken je Kalenderjahr, höchstens fünf ab der ersten Zahlung: bis heute, oder bis zur letzten Zahlung, wenn sie so
      lange her ist, dass nur leere Jahre blieben; ein gewähltes älteres Jahr mit Zahlungen verschiebt das Fenster
      (`DistributionYears.span`). Ältere Jahre wählt „Früher“ neben den Chips.
      netto, gestapelt nach Wertpapier (die fünf größten dieser Jahre mit eigener Farbe aus `WealthPalette`, der Rest als „Übrige“), die Summe über
      jedem Balken, das laufende Jahr mit „bis heute“. Klick/Tippen auf ein Jahr wählt es und wechselt zu „Monat“.
      Ist ein Jahr gewählt, werden die anderen Balken blass. Rechts eine Euro-Skala mit gestrichelten Hilfslinien wie
-     bei „Monat“. Darunter die **Tabelle** Jahr × Monat (jedes Jahr mit Zahlungen, alle zwölf Monate, leere mit „–“) mit
-     Jahressumme, unabhängig vom gewählten Jahr; ganze Euro, die Farbstärke folgt dem Betrag. Offen, wo die zwölf
-     Spalten passen (breite Ansicht: Mac, iPad), sonst zugeklappt und dann waagerecht scrollbar; eine Wahl des Nutzers
+     bei „Monat“.
+   - **Tabelle** Jahr × Monat als eigene Karte unter der Chart-Karte (im Depot unter dem Kopfband), in beiden Darstellungen: (jedes Jahr mit Zahlungen, alle zwölf Monate, leere mit „–“) mit
+     Jahressumme, unabhängig vom gewählten Jahr, das älteste Jahr oben, das gewählte hervorgehoben; Beträge mit Cent wie in den Kacheln (gerundet wird nur an Balken und Achsen), die Farbstärke folgt dem Betrag. Passt sie nicht in die Karte, scrollt sie waagerecht. Offen in der
+     breiten Ansicht (Mac, iPad), sonst zugeklappt; eine Wahl des Nutzers
      gilt (`distributions.table`). Eine Auswahl zeigt die Zahlungen des Monats und wählt bei gewähltem Jahr sein Jahr.
    - **Monat**: je Monat eine Gruppe mit einem Balken je Jahr in eigener Farbe (`DistributionYears`: kühle Töne der
      App-Palette, das neueste Jahr Blau; ein Jahr behält seine Farbe, wenn andere ein- oder ausgeblendet werden).
-     Darüber die Jahre mit ihrer Nettosumme als Legende, das neueste zuerst; Klick/Tippen blendet ein Jahr ein oder
+     Darüber die Jahre mit ihrer Nettosumme als Legende, das älteste zuerst (Zeit läuft überall von alt nach neu); Klick/Tippen blendet ein Jahr ein oder
      aus (das letzte sichtbare bleibt). Die Legende bietet die neuesten fünf Jahre an, zu Beginn sind die neuesten drei sichtbar, ein gewähltes Jahr immer;
      ist ein Jahr gewählt, treten die anderen zurück. Die Auswahl eines Monats zeigt seine Zahlungen (im gewählten
      Jahr, sonst im neuesten sichtbaren Jahr mit einer Zahlung in diesem Monat); der Monat der Liste ist an der
-     Achse hervorgehoben. Keine Prognose- oder schraffierten Balken.
+     Achse hervorgehoben, die Balken der anderen Monate treten zurück. Keine Prognose- oder schraffierten Balken.
    - **iPhone**: bis drei Jahre stehen alle zwölf Monate nebeneinander. Bei mehr als drei sichtbaren Jahren zeigt
      das Diagramm ein halbes Jahr und scrollt seitlich (Achse bleibt stehen); es öffnet auf dem Halbjahr mit dem
      Monat der Liste.
 2. **Monate ‹Jahr›**: immer sichtbar, Kacheln Januar bis Dezember des gewählten Jahres (bei „Alle Jahre“ das Jahr des
    gewählten Monats, sonst das neueste mit Zahlungen). Je Kachel Monatsname und Monatssumme netto (je Währung
    getrennt), darunter jede Zahlung mit Logo (`PaymentLogoIcon`, wie in der Positionsliste; Logos aus: kein Logo), Name
-   und Netto. Kacheln mit Zahlung auf `Theme.neutralTile`, alle mit Rand `Theme.border`; Monate ohne Zahlung, auch
-   künftige, bleiben als Kachel mit „–“ stehen, keine Prognose. Die Auswahl (Kachel oder Diagramm) ist blau umrandet
+   und Netto. Kacheln mit Zahlung auf `Theme.neutralTile` mit Rand `Theme.border`, leere nur blass umrandet; Monate ohne Zahlung, auch
+   künftige, bleiben als Kachel mit „–“ stehen, keine Prognose. Die Auswahl (Kachel oder Diagramm) ist blau umrandet und getönt
    und zeigt die Zahlungen darunter, ein zweiter Klick blendet sie aus. Spalten: die größte Zahl aus 6, 4, 3, 2, 1, bei der jede Kachel mindestens 190 pt
    breit bleibt (Text-Skalierung eingerechnet), so sind alle Zeilen voll; ein `Grid`, damit die Kacheln einer Zeile
    gleich hoch sind.
@@ -102,8 +105,8 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    nächsten liegt, höchstens 30 Tage daneben; Buchungen eines Tages in einem Depot zählen zusammen; sonst „–“),
    Zahlen rechtsbündig. Schmal (iPhone) dieselben Angaben umbrechend unter dem Namen. Alle Währungen, jeder Betrag in seiner eigenen.
 4. **Nach Wertpapier**: Logo (wie in der Positionsliste, 30 pt), Netto im gewählten Jahr bzw. allen Jahren, Rhythmus (monatlich, vierteljährlich, halbjährlich, jährlich,
-   unregelmäßig, „Erst eine Zahlung“; aus allen bisherigen Zahlungen), Anzahl, letzte Zahlung und die beiden Renditen
-   je Wertpapier (wie in der Kopfzeile).
+   unregelmäßig, „Erst eine Zahlung“; aus allen bisherigen Zahlungen), Anzahl, letzte Zahlung mit Stück und Betrag je Stück und die beiden Renditen
+   der Position (nur diese, die Kopfzeile rechnet mit allen Positionen).
 5. **Datenlage**: Depots ohne gespeicherte Ausschüttung werden genannt.
 
 ## Regeln
