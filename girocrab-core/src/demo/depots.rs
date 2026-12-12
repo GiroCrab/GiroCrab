@@ -78,7 +78,7 @@ pub(super) const POSITIONS: &[Position] = &[
     pos(E, ("DE0007164600", "716460", "SAP SE"), 10.0, 240_00, 1.0, 0.75, 0.013, false),
     pos(E, ("US5949181045", "870747", "Microsoft Corp."), 6.0, 400_00, 1.0, 0.9, 0.011, false),
     pos(E, ("DE0008404005", "840400", "Allianz SE"), 8.0, 285_00, 0.8, 0.95, 0.009, false),
-    pos(E, ("DE0001102580", "110258", "Bundesrepublik Deutschland Anleihe 2032"), 20.0, 85_50, 0.05, 0.98, 0.0015, false),
+    pos(E, ("DE0001102580", "110258", "Bundesrepublik Deutschland Anleihe 2032"), 20.0, 85_50, 0.02, 0.98, 0.0010, false),
     pos(E, ("DE000A0S9GB0", "A0S9GB", "Xetra-Gold"), 30.0, 78_00, 0.0, 0.62, 0.004, false),
     pos(K, ("", "BTC", "Bitcoin"), 0.05, 88_000_00, 1.0, 1.0, 0.004, false),
     pos(K, ("", "ETH", "Ethereum"), 0.8, 2_250_00, 1.1, 4.0, 0.015, false),
@@ -236,7 +236,7 @@ pub(super) const PLANS: &[Plan] = &[
     Plan {
         pos: 0,
         dom: 1,
-        since: 55,
+        since: 54,
         until: 0,
         pause: Some((32, 34)),
         steps: &[(41, 50), (15, 100), (0, 250)],
@@ -312,7 +312,7 @@ pub(super) fn trades(today: Date, prices: &[Vec<f64>]) -> Vec<Trade> {
     }
     // Siemens and Allianz: whole shares bought one-off; the first plan execution is the one that
     // makes up the exact holding (a first, odd amount)
-    for (pos, singles) in [(4_usize, 5.0_f64), (8, 4.0)] {
+    for (pos, singles) in [(4_usize, 4.0_f64), (8, 3.0)] {
         let first = out
             .iter_mut()
             .filter(|t| t.pos == pos)
@@ -353,12 +353,12 @@ pub(super) fn trades(today: Date, prices: &[Vec<f64>]) -> Vec<Trade> {
     // Einzeltitel-Depot: irregular buys over four years, buying more of some, one partial sale with
     // a gain; Siemens and Allianz are also bought by savings plan (the one-off buy makes up the rest)
     push(4, 1468, 3.0, 4_90, "Kauf");
-    push(8, 982, 4.0, 4_90, "Kauf");
+    push(8, 982, 3.0, 4_90, "Kauf");
     for (pos, ago, quantity) in [
         (6, 1391, 6.0),
         (5, 1302, 8.0),
         (7, 1103, 4.0),
-        (4, 731, 2.0),
+        (4, 731, 1.0),
         (7, 668, 2.0),
         (5, 512, 7.0),
         (6, 297, 4.0),

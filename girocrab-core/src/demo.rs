@@ -2435,12 +2435,13 @@ impl Vault {
                     {
                         continue;
                     }
-                    // no prices on weekends, except for crypto (their path stands still there,
-                    // at the day before)
-                    if key != "demo-krypto"
-                        && ago > 0
-                        && levels.get(ago as usize + 1) == Some(&levels[ago as usize])
-                    {
+                    // no values on weekends, except for crypto; on an exchange holiday the price
+                    // stands still but is recorded (the coverage view knows no holidays)
+                    let weekend = matches!(
+                        (today - crate::dates::days(ago)).weekday(),
+                        jiff::civil::Weekday::Saturday | jiff::civil::Weekday::Sunday
+                    );
+                    if key != "demo-krypto" && ago > 0 && weekend {
                         continue;
                     }
                     let out = match key {
@@ -2683,7 +2684,13 @@ impl Vault {
                             "WERTPAPIERE",
                         ),
                         D::Dividend => (
-                            t.name.clone(),
+                            // a fund's name as counterparty would classify the credit as an
+                            // investment, not as income
+                            if t.booking_text == "Ausschüttung" {
+                                "Musterbank Depot".to_string()
+                            } else {
+                                t.name.clone()
+                            },
                             format!("{} {code} {qty}", t.booking_text),
                             "ERTRAG",
                         ),
@@ -2787,7 +2794,6 @@ fn demo_depot_levels(
     weekends: bool,
     today: Date,
 ) -> Vec<f64> {
-    use jiff::civil::Weekday;
     let mut state = seed;
     let mut next = move || -> f64 {
         // splitmix64: small, deterministic, good enough for demo data
@@ -2800,13 +2806,7 @@ fn demo_depot_levels(
     };
     const DAYS: usize = depots::HISTORY_DAYS;
     let open: Vec<bool> = (0..=DAYS)
-        .map(|ago| {
-            weekends
-                || !matches!(
-                    (today - crate::dates::days(ago as i64)).weekday(),
-                    Weekday::Saturday | Weekday::Sunday
-                )
-        })
+        .map(|ago| weekends || depots::is_trading_day(today - crate::dates::days(ago as i64)))
         .collect();
     let trades = |ago: usize| open[ago];
     // the weak stretch: falling from 840 to 720 days back, recovered 470 days back (0 to 1)
@@ -3353,6 +3353,27 @@ mod tests {
                 }
             }
         }
+        // distributions and dividends count as income, buys and sales as investments
+        drop(db);
+        let page = v
+            .list_transactions(BookingFilter {
+                account_ids: vec![giro],
+                limit: 10_000,
+                ..Default::default()
+            })
+            .unwrap();
+        for t in &page.transactions {
+            match t.booking_text.as_str() {
+                "ERTRAG" => assert_eq!(t.flow, FlowKind::Income, "{}", t.purpose),
+                "SPARPLAN" => assert_eq!(t.flow, FlowKind::Investment, "{}", t.purpose),
+                // the fund whose distributions are income: its sale stays an investment
+                "WERTPAPIERE" if t.purpose.contains("IE00B3RBWM25") => {
+                    assert_eq!(t.flow, FlowKind::Investment, "{}", t.purpose)
+                }
+                _ => {}
+            }
+        }
+        let db = v.db().unwrap();
         // no securities booking on the Giro without an activity
         let all: i64 = db
             .query_row(
@@ -3503,7 +3524,7 @@ mod tests {
             id("Krypto-Depot"),
         );
         // all three: the last value is today's, the history starts with the first purchase
-        let span = depots::HISTORY_DAYS as u32;
+        let span = depots::HISTORY_DAYS as u32 + 1;
         let all = v.depot_value_history(vec![], span).unwrap();
         assert_eq!(
             all.first().unwrap().covered_depots,
@@ -3952,6 +3973,28 @@ mod tests {
                     assert_eq!(held_worth.get(d), Some(cents), "{name} {d}");
                 }
             }
+        }
+    }
+
+    /// The trades depend on the day the demo is created: every day of three years must work.
+    #[test]
+    fn demo_trades_work_on_every_seed_date() {
+        for n in 0..3 * 365 {
+            let today = jiff::civil::date(2026, 12, 12) + crate::dates::days(n);
+            let paths = demo_depot_paths(today);
+            let prices: Vec<Vec<f64>> = depots::POSITIONS
+                .iter()
+                .map(|p| p.series(&paths[p.account]))
+                .collect();
+            let trades = depots::trades(today, &prices);
+            for t in &trades {
+                let code = depots::POSITIONS[t.pos].code();
+                let sale = matches!(t.text, "Verkauf" | "Teilverkauf");
+                assert_eq!(t.quantity < 0.0, sale, "{today} {code} {}", t.quantity);
+                assert!(t.value > 0, "{today} {code}");
+            }
+            let held = depots::held(&trades);
+            assert!(held.iter().flatten().all(|&q| q >= 0.0), "{today}");
         }
     }
 
