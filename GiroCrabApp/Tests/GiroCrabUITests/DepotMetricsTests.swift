@@ -61,6 +61,18 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [3, 1, 2])
     }
 
+    // MARK: all depots
+
+    func testSoldPositionsSearchAndStayApartPerDepot() {
+        let value = ValuePosition(position: "IE00BKM4GZ66", name: "Emerging Markets", currency: "EUR", firstDate: "2025-01-02",
+                                  lastDate: "2026-10-13", lastValueCents: 0, held: false)
+        let a = SoldPosition(accountId: 1, depot: "A", value: value), b = SoldPosition(accountId: 2, depot: "B", value: value)
+        XCTAssertNotEqual(a.id, b.id)
+        XCTAssertTrue(a.matches(" emerging "))
+        XCTAssertTrue(a.matches("ie00bkm"))
+        XCTAssertFalse(a.matches("world"))
+    }
+
     // MARK: day change and cost price per position
 
     func testMergedPositionAddsDayChangeOnlyWhenComplete() {

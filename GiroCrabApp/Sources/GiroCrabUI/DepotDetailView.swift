@@ -493,16 +493,10 @@ extension DepotDetailView {
     @ViewBuilder
     private func positionsTab(_ data: DepotData, wide: Bool) -> some View {
         heldPositions(data, wide: wide)
-        let sold = data.soldPositions.filter { matches($0, query: query) }
+        let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
         if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: account.id, position: $0) }
+            SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: $0.accountId, position: $0.value) }
         }
-    }
-
-    /// A sold position matches the search by name or key (ISIN).
-    private func matches(_ p: ValuePosition, query: String) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty || p.name.localizedCaseInsensitiveContains(q) || p.position.localizedCaseInsensitiveContains(q)
     }
 
     @ViewBuilder

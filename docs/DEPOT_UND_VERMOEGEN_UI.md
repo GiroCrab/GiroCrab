@@ -162,6 +162,10 @@ Prozent (Betrag im Tooltip und in den Details); nach ihr lässt sich sortieren. 
 Depots zusammengefasste Zeilen zeigen beides nur, wenn es für alle Teile vorliegt (Einstandskurs: überall gleich). Im
 Depot führt „Aktivitäten anzeigen“ (Kontextmenü) zur Aktivitätenliste, gefiltert auf die ISIN.
 
+**Vermögen › Wertpapiere** (`WealthSecuritiesTable.swift`): Die Tabelle aller Depots hat Suche, CSV-Export
+(wie angezeigt; im Privatmodus gesperrt) und die verkauften Positionen mit Depotnamen. Den Wertverlauf gibt es, wo genau
+ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … öffnen“ dorthin.
+
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:

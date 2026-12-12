@@ -5037,6 +5037,16 @@
         }
       }
     },
+    "Alle Depots" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All securities accounts"
+          }
+        }
+      }
+    },
     "Alle Dokumente" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12610,6 +12620,16 @@
         }
       }
     },
+    "Depot „%@“ öffnen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open securities account “%@”"
+          }
+        }
+      }
+    },
     "Depot: Positionen statt Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17845,6 +17865,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Export…"
+          }
+        }
+      }
+    },
+    "Exportiert, was die Tabelle gerade zeigt (Suche und Filter)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exports what the table currently shows (search and filter)"
           }
         }
       }
