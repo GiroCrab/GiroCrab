@@ -645,6 +645,16 @@
         }
       }
     },
+    "%@ ↗" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ↗"
+          }
+        }
+      }
+    },
     "%@, %@" : {
       "comment" : "Day header: weekday, day and month",
       "extractionState" : "manual",
@@ -15547,6 +15557,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ETF provider"
+          }
+        }
+      }
+    },
+    "ETF-Informationen öffnen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open ETF information"
           }
         }
       }
@@ -44558,6 +44578,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens this login's sign-in window after the bank logins without a sign-in window have been fetched. “Done” moves on to the next one, “Cancel” leaves this login out."
+          }
+        }
+      }
+    },
+    "Öffnet den Browser; die Website erfährt die ISIN." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the browser; the website learns the ISIN."
           }
         }
       }

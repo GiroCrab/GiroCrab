@@ -152,6 +152,11 @@ Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. I
 **ISIN kopieren:** neben der Kennung jeder Zeile, im Kontextmenü (auch bei den Aktivitäten) und in der aufgeklappten
 Zeile (`IsinCopy.swift`). Wie jedes Kopieren von Beständen gesperrt, solange der Privatmodus an ist.
 
+**ETF-Seiten:** Positionen mit Instrument „ETF“ und gültiger ISIN haben einen Knopf ↗ (iPhone: in der aufgeklappten
+Zeile) und einen Kontextmenü-Eintrag zu justETF, extraETF und Finanzfluss (`ETFLinks.swift`). Erst der Klick öffnet den
+Browser; die Website erhält dabei die ISIN, sonst nichts aus dem Tresor. Die App selbst ruft nichts ab. Im Privatmodus
+gesperrt.
+
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:

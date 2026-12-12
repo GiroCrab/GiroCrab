@@ -61,6 +61,31 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [3, 1, 2])
     }
 
+    // MARK: ETF pages
+
+    func testETFLinksCarryOnlyAValidISIN() {
+        XCTAssertEqual(ETFSite.allCases.map { $0.url(isin: "IE00B4L5Y983")?.absoluteString }, [
+            "https://www.justetf.com/de/etf-profile.html?isin=IE00B4L5Y983#uebersicht",
+            "https://extraetf.com/de/etf-profile/IE00B4L5Y983",
+            "https://www.finanzfluss.de/informer/etf/ie00b4l5y983/",
+        ])
+        for bad in ["", "A0RPWH", "IE00B4L5Y983&x=1", "IE00B4L5Y98/", "ie00b4l5y983"] {
+            XCTAssertNil(ETFSite.justETF.url(isin: bad), bad)
+        }
+    }
+
+    func testETFLinksOnlyForClassifiedETFs() {
+        func position(_ instrument: InstrumentKind, isin: String) -> DepotPosition {
+            let h = Holding(isin: isin, wkn: "", name: "X", quantity: 1, currentPriceCents: 100, purchasePriceCents: 0, valueCents: 100)
+            return DepotPosition.make([ClassifiedAsset(holding: h, classification: AssetClassification(
+                securityKey: isin, assetClass: .equity, assetClassSource: .rule, instrument: instrument, instrumentSource: .rule),
+                assetItemId: nil)])[0]
+        }
+        XCTAssertEqual(ETFSite.isin(for: position(.etf, isin: "IE00B4L5Y983")), "IE00B4L5Y983")
+        XCTAssertNil(ETFSite.isin(for: position(.singleSecurity, isin: "US0378331005")))
+        XCTAssertNil(ETFSite.isin(for: position(.etf, isin: "")))
+    }
+
     // MARK: P&L
 
     func testGainPercentIsSumOverCostNotAverageOfPercentages() throws {
