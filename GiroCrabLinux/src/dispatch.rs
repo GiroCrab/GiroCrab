@@ -2232,6 +2232,8 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
+    booking_kpi_shares(ids)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)

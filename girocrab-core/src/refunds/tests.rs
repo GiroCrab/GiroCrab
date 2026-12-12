@@ -4459,10 +4459,11 @@ mod stats_netting {
                 .category_history(l.shop, Vec::new(), None, None)
                 .unwrap();
         assert_eq!(history[0].cents, -7_000);
-        // the KPI tiles: the refund no longer counts, the purchase only with what was kept
+        // the KPI tiles: a refund in a Consumption category already lowers the spending
+        // (ADR 0003 rule 1); netting moves it onto the purchase without counting it twice
         let after = flow(&l);
-        assert_ne!(before, after);
-        assert_eq!(after.0 + after.1, -7_000);
+        assert_eq!(before, (0, -7_000));
+        assert_eq!(after, before);
         // the bookings themselves keep their amounts
         let page = l.f.v.list_transactions(BookingFilter::default()).unwrap();
         let amount = |id| {
@@ -4477,6 +4478,33 @@ mod stats_netting {
         l.f.v.set_net_refunds_in_stats(false).unwrap();
         assert_eq!(totals(&l), (-10_000, 3_000));
         assert_eq!(flow(&l), before);
+    }
+
+    /// The refund in a category of another role is no `Consumption` booking and counts as
+    /// income (ADR 0003 rule 1 is for `Consumption` only): netting takes it out of the income
+    /// and off the purchase, on the full path of the list (`limit` 0) and on the light one.
+    #[test]
+    fn on_the_refund_in_an_income_category_leaves_the_income_and_reduces_the_original() {
+        let l = ledger();
+        l.f.v
+            .set_category_role(l.back, Some(crate::models::CategoryRole::Income))
+            .unwrap();
+        let sums = |limit| {
+            let page =
+                l.f.v
+                    .list_transactions(BookingFilter {
+                        limit,
+                        ..Default::default()
+                    })
+                    .unwrap();
+            (page.income_cents, page.expense_cents)
+        };
+        assert_eq!((sums(0), sums(20)), ((3_000, -10_000), (3_000, -10_000)));
+        l.f.v.set_net_refunds_in_stats(true).unwrap();
+        assert_eq!((sums(0), sums(20)), ((0, -7_000), (0, -7_000)));
+        // and off again
+        l.f.v.set_net_refunds_in_stats(false).unwrap();
+        assert_eq!((sums(0), sums(20)), ((3_000, -10_000), (3_000, -10_000)));
     }
 
     #[test]

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use serde_json::json;
 
 use super::*;
+use crate::secret::SecretJson;
 
 /// ZIP with the given members, built the way the reader walks it.
 fn zip(members: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
@@ -370,4 +371,95 @@ async fn a_cancelled_sync_sends_no_further_request() {
     let r = fetch(&mut archive, &wanted(), &mut known, today(), 1, &cancelled).await;
     assert!(matches!(r, Err(CoreError::SessionClosed)));
     assert!(archive.ranges.is_empty() && archive.downloaded.is_empty());
+}
+
+/// A vault with one Volkswagen Bank login that remembers the statements `A` and `B`, both
+/// stored as documents; the login's state also holds a key the list does not own.
+fn vault_with_two_statements() -> (
+    crate::test_support::TempDir,
+    std::sync::Arc<crate::vault::Vault>,
+    i64,
+    [i64; 2],
+) {
+    let dir = crate::test_support::TempDir::new("girocrab-vw-statements");
+    let path = dir.join("v.db");
+    let v = crate::vault::Vault::open(path.to_string_lossy().to_string(), vec![6u8; 32]).unwrap();
+    let login = v
+        .add_bank_connection(
+            crate::models::ConnectorKind::VolkswagenBank,
+            String::new(),
+            "login".into(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    crate::vault::connections::store_state(
+        &db,
+        login,
+        &SecretJson::from(json!({"documents": ["123:A", "123:B"], "other": 1})),
+    )
+    .unwrap();
+    let ids = ["A", "B"].map(|id| {
+        crate::documents::insert_doc(
+            &db,
+            None,
+            None,
+            "Kontoauszug",
+            "kontoauszug",
+            "application/pdf",
+            "k.pdf",
+            id.as_bytes(),
+            &format!("volkswagenbank:archive:{id}"),
+            "2026-10-31",
+        )
+        .unwrap()
+        .unwrap()
+    });
+    drop(db);
+    (dir, v, login, ids)
+}
+
+fn remembered(v: &crate::vault::Vault, login: i64) -> Value {
+    let state: SecretJson = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1",
+            [login],
+            |r| r.get(0),
+        )
+        .unwrap();
+    state.with_value(|s| s.clone())
+}
+
+#[test]
+fn deleting_a_statement_makes_the_login_fetch_it_again() {
+    let (_dir, v, login, [a, _]) = vault_with_two_statements();
+    v.delete_document(a).unwrap();
+    let state = remembered(&v, login);
+    assert_eq!(state["documents"], json!(["123:B"]));
+    assert_eq!(state["other"], 1);
+}
+
+#[test]
+fn deleting_another_document_keeps_the_remembered_statements() {
+    let (_dir, v, login, _) = vault_with_two_statements();
+    let other = crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Beleg",
+        "beleg",
+        "application/pdf",
+        "b.pdf",
+        b"x",
+        "shop:1",
+        "2026-10-31",
+    )
+    .unwrap()
+    .unwrap();
+    v.delete_document(other).unwrap();
+    assert_eq!(
+        remembered(&v, login)["documents"],
+        json!(["123:A", "123:B"])
+    );
 }

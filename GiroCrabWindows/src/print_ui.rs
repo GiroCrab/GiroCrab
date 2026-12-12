@@ -14,6 +14,8 @@ pub fn rows_of(shown: &[&daily::Row]) -> Vec<Row> {
             purpose: r.purpose.clone(),
             amount_cents: r.amount_cents,
             currency: r.currency.clone(),
+            kpi_income_cents: r.kpi_income_cents,
+            kpi_expense_cents: r.kpi_expense_cents,
         })
         .collect()
 }
