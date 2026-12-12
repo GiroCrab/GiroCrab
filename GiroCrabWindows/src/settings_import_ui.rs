@@ -39,6 +39,8 @@ struct Ui {
     db_path: Option<String>,
     amazon_json: Option<String>,
     settings: Vec<SettingEntry>,
+    /// FinTS logins of „TAN-Verfahren“ with their methods and stored choice (#2047).
+    tan_logins: Vec<view::TanLogin>,
     log: Vec<SyncLogEntry>,
     restore_armed: bool,
     clear_armed: bool,
@@ -947,9 +949,10 @@ fn load_settings(win: &MainWindow, v: &Arc<Vault>) {
             let source = v.fints_product_id_source().map_err(|e| e.to_string())?;
             let prefs = update_prefs(&v);
             let refunds = v.net_refunds_in_stats().map_err(|e| e.to_string())?;
-            Ok((list, mode, source, prefs, refunds))
+            let tan = view::tan_logins(&v)?;
+            Ok((list, mode, source, prefs, refunds, tan))
         },
-        move |win, (list, mode, source, prefs, refunds)| {
+        move |win, (list, mode, source, prefs, refunds, tan)| {
             // a load of a vault locked or swapped meanwhile never fills the current dialog
             if !crate::is_current(&vault) {
                 return;
@@ -962,9 +965,38 @@ fn load_settings(win: &MainWindow, v: &Arc<Vault>) {
             gs.set_mode(view::product_mode_index(&mode));
             gs.set_mode_source(view::product_source_text(&source).into());
             gs.set_status(SharedString::new());
-            with_ui(|u| u.settings = list);
+            // a reload keeps the login shown in „TAN-Verfahren“
+            let shown = with_ui(|u| shown_tan_login(&gs, u).map(|l| l.id));
+            let index = shown
+                .and_then(|id| tan.iter().position(|l| l.id == id))
+                .unwrap_or(0);
+            gs.set_tan_logins(names(tan.iter().map(|l| l.name.clone()).collect()));
+            show_tan_login(&gs, tan.get(index), index);
+            with_ui(|u| {
+                u.settings = list;
+                u.tan_logins = tan;
+            });
         },
     );
+}
+
+/// The login „TAN-Verfahren“ shows.
+fn shown_tan_login<'a>(gs: &SettingsImportState, u: &'a Ui) -> Option<&'a view::TanLogin> {
+    usize::try_from(gs.get_tan_login())
+        .ok()
+        .and_then(|i| u.tan_logins.get(i))
+}
+
+fn show_tan_login(gs: &SettingsImportState, login: Option<&view::TanLogin>, index: usize) {
+    let Some(l) = login else {
+        gs.set_tan_names(names(Vec::new()));
+        gs.set_tan_hint(SharedString::new());
+        return;
+    };
+    gs.set_tan_login(index as i32);
+    gs.set_tan_names(names(view::tan_choice_names(l)));
+    gs.set_tan_choice(view::tan_choice_index(l));
+    gs.set_tan_hint(view::tan_hint(l).into());
 }
 
 fn wire_settings(win: &MainWindow) {
@@ -1049,6 +1081,77 @@ fn wire_settings(win: &MainWindow) {
                         set_status(win, "Gespeichert.");
                         crate::reload(win, vault);
                     }
+                    Err(e) => set_status(win, e),
+                }
+            },
+        );
+    });
+
+    let weak = win.as_weak();
+    gs.on_tan_login_changed(move |index| {
+        let Some(win) = weak.upgrade() else { return };
+        let gs = win.global::<SettingsImportState>();
+        let Ok(i) = usize::try_from(index) else {
+            return;
+        };
+        with_ui(|u| show_tan_login(&gs, u.tan_logins.get(i), i));
+    });
+
+    // Stored right away, like the FinTS product: the next sync of the login uses it.
+    let weak = win.as_weak();
+    gs.on_tan_choice_changed(move |index| {
+        let Some(win) = weak.upgrade() else { return };
+        let gs = win.global::<SettingsImportState>();
+        let Some(login) = with_ui(|u| shown_tan_login(&gs, u).cloned()) else {
+            return;
+        };
+        let code = view::tan_choice_code(&login, index);
+        if code == login.chosen {
+            return;
+        }
+        let Some(v) = vault_now() else {
+            gs.set_tan_choice(view::tan_choice_index(&login));
+            set_status(&win, "Tresor ist gesperrt.");
+            return;
+        };
+        let vault = v.clone();
+        let id = login.id;
+        spawn(
+            &win,
+            "Wird gespeichert …",
+            move || {
+                let key = view::tan_choice_key(id);
+                // read back through the core: proves the value is stored
+                let saved = v
+                    .set_setting(key.clone(), code.clone())
+                    .and_then(|()| v.get_setting(key))
+                    .map_err(|e| e.to_string())
+                    .and_then(|stored| {
+                        (stored.unwrap_or_default() == code)
+                            .then_some(())
+                            .ok_or_else(|| "TAN-Verfahren nicht gespeichert.".to_string())
+                    });
+                Ok((code, saved))
+            },
+            move |win, (code, saved)| {
+                // the vault was locked or swapped meanwhile: its result belongs to no dialog
+                if !crate::is_current(&vault) {
+                    return;
+                }
+                let gs = win.global::<SettingsImportState>();
+                // the picker follows only while it still shows this login
+                let shown = with_ui(|u| {
+                    let l = u.tan_logins.iter_mut().find(|l| l.id == id)?;
+                    let entry = view::tan_choice_after_save(l, &code, saved.is_ok());
+                    shown_tan_login(&gs, u)
+                        .is_some_and(|l| l.id == id)
+                        .then_some(entry)
+                });
+                if let Some(entry) = shown {
+                    gs.set_tan_choice(entry);
+                }
+                match saved {
+                    Ok(()) => set_status(win, "Gespeichert."),
                     Err(e) => set_status(win, e),
                 }
             },
