@@ -421,6 +421,27 @@ final class PrintReportTests: XCTestCase {
         XCTAssertEqual(wholeRow.displayAmountCents, booking.amountCents)
         XCTAssertEqual(wholeRow.incomeCents, 0)
         XCTAssertEqual(wholeRow.expenseCents, booking.amountCents)
+
+        // Loan view (#2345): linking part A to a manual loan narrows the loan account's
+        // printout row, net, and KPI share to part A only (without leaking part B's expense).
+        let loanId = try vault.createManualLoan(setup: LoanSetup(
+            name: "PrintSplitLoan", originalCents: 10_000_00, anchorDate: "2024-01-31",
+            anchorBalanceCents: 5_000_00, interestRatePpm: nil, matchExpr: ""
+        ))
+        model.reloadAccounts()
+        let storedSplits = await model.splits(for: booking)
+        try vault.setSplitPartLoan(transactionId: booking.id, partUuid: storedSplits[0].uuid, loanAccountId: loanId)
+        model.sidebarSelection = .account(loanId)
+        let loanReport = try XCTUnwrap(await model.loadPrintSource())
+        let loanRow = try XCTUnwrap(loanReport.rows.first { $0.id == booking.id })
+        XCTAssertEqual(loanRow.shownCents, partA)
+        XCTAssertEqual(loanRow.displayAmountCents, partA)
+        XCTAssertEqual(loanRow.incomeCents, 0)
+        XCTAssertEqual(loanRow.expenseCents, partA)
+        let loanTotals = PrintReportBuilder.totals(loanReport.rows, currency: "EUR")
+        XCTAssertEqual(loanTotals.incomeCents, 0)
+        XCTAssertEqual(loanTotals.expenseCents, partA)
+        XCTAssertEqual(loanTotals.netCents, partA)
     }
 
     /// #1662: the paginator script keeps a split booking and its part rows together when

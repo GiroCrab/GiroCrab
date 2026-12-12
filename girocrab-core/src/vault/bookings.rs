@@ -1517,8 +1517,9 @@ impl Vault {
     }
 
     /// Like [`Self::booking_kpi_shares`], narrowing split parts by `filter`'s part filters
-    /// (`category_id` / `include_subcategories`, `uncategorized_only`, `scope`) so filtered
-    /// printouts and exports match the displayed shares (#1662).
+    /// (`account_ids` for loan-linked parts, `category_id` / `include_subcategories`,
+    /// `uncategorized_only`, `scope`) so filtered printouts and exports match the displayed
+    /// shares (#1662).
     pub fn booking_kpi_shares_for_filter(
         &self,
         ids: Vec<i64>,
@@ -1528,8 +1529,9 @@ impl Vault {
             return Ok(Vec::new());
         }
         let db = self.db()?;
-        // keep only part-narrowing filters; refunds still net over all accounts, like the list
+        // keep part-narrowing filters (including `account_ids` for loan-linked split parts #2345)
         let narrowed = BookingFilter {
+            account_ids: filter.account_ids,
             category_id: filter.category_id,
             include_subcategories: filter.include_subcategories,
             uncategorized_only: filter.uncategorized_only,
@@ -3781,6 +3783,39 @@ mod own_transfer_tests {
         assert_eq!(
             (filtered_b[0].income_cents, filtered_b[0].expense_cents),
             (0, -100_00)
+        );
+
+        // Loan view (#2345): linking part A to a manual loan narrows the loan account's
+        // KPI share to part A only (-50_00, not whole -150_00 including part B).
+        let loan_id = v
+            .create_manual_loan(crate::loans::LoanSetup {
+                name: "Testkredit".into(),
+                original_cents: Some(10_000_00),
+                anchor_date: "2024-01-01".into(),
+                anchor_balance_cents: 5_000_00,
+                interest_rate_ppm: None,
+                match_expr: String::new(),
+            })
+            .unwrap();
+        let parts = v.list_transaction_splits(ids[0]).unwrap();
+        v.set_split_part_loan(ids[0], parts[0].uuid.clone(), Some(loan_id))
+            .unwrap();
+        let filtered_loan = v
+            .booking_kpi_shares_for_filter(
+                vec![ids[0]],
+                BookingFilter {
+                    account_ids: vec![loan_id],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered_loan.len(), 1);
+        assert_eq!(
+            (
+                filtered_loan[0].income_cents,
+                filtered_loan[0].expense_cents
+            ),
+            (0, -50_00)
         );
     }
 
