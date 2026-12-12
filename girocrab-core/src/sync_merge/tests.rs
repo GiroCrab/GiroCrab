@@ -7860,44 +7860,61 @@ fn incoming_statement_booking_does_not_take_the_manual_date_stamp() {
 
 #[test]
 fn reopening_an_account_does_not_restore_old_bookings_from_an_offline_vault() {
-    let dir = temp_dir("fresh-account-merge");
-    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
-    let c = a
-        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
-        .unwrap();
-    let fetch = |booking| crate::connectors::FetchResult {
-        accounts: vec![remote_account("DE1"), remote_account("DE2")],
-        transactions: vec![remote_tx("DE1", booking)],
-        ..Default::default()
-    };
-    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, c, fetch("old")).unwrap();
-    both_ways(&a, &b);
-    let old = n(&a, "SELECT id FROM accounts WHERE external_ref = 'DE1'");
-    a.set_account_archived(old, true).unwrap();
-    a.delete_account(old).unwrap();
-    a.clone()
-        .set_connection_account_choices(c, vec!["DE1".into(), "DE2".into()])
-        .unwrap();
-    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, c, fetch("fresh")).unwrap();
-    both_ways(&b, &a);
-    for v in [&a, &b] {
-        assert_eq!(
-            n(v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
-            2
-        );
-        assert_eq!(
-            n(
-                v,
-                "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
-            ),
-            1
-        );
-        assert_eq!(
-            text(
-                v,
-                "SELECT external_id FROM transactions WHERE deleted_ms IS NULL"
-            ),
-            "fresh"
-        );
+    for (switched, offline_first) in [(false, true), (true, false), (true, true)] {
+        let dir = temp_dir("fresh-account-merge");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let c = a
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .unwrap();
+        let fetch = |booking| {
+            let mut target = remote_account("DE1");
+            target.iban = "DE89370400440532013000".into();
+            target.account_number = "0532013000".into();
+            crate::connectors::FetchResult {
+                accounts: vec![target, remote_account("DE2")],
+                transactions: vec![remote_tx("DE1", booking)],
+                ..Default::default()
+            }
+        };
+        crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, c, fetch("old")).unwrap();
+        both_ways(&a, &b);
+        let old = n(&a, "SELECT id FROM accounts WHERE external_ref = 'DE1'");
+        a.set_account_archived(old, true).unwrap();
+        a.delete_account(old).unwrap();
+        a.clone()
+            .set_connection_account_choices(c, vec!["DE1".into(), "DE2".into()])
+            .unwrap();
+        crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, c, fetch("fresh")).unwrap();
+        if switched {
+            b.db().unwrap().execute(
+            "UPDATE accounts SET external_ref = ?1 || external_ref WHERE external_ref = 'DE1'",
+            [crate::vault::connections::SWITCH_MARK],
+        ).unwrap();
+        }
+        if offline_first {
+            both_ways(&b, &a);
+        } else {
+            both_ways(&a, &b);
+        }
+        for v in [&a, &b] {
+            assert_eq!(
+                n(v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+                2
+            );
+            assert_eq!(
+                n(
+                    v,
+                    "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL"
+                ),
+                1
+            );
+            assert_eq!(
+                text(
+                    v,
+                    "SELECT external_id FROM transactions WHERE deleted_ms IS NULL"
+                ),
+                "fresh"
+            );
+        }
     }
 }

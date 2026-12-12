@@ -1318,8 +1318,8 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
 
 /// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
 /// not `used` already. Returns the matches and which existing bookings are used.
-pub(crate) fn match_by_fingerprint(
-    rows: &[MmRow],
+pub(crate) fn match_by_fingerprint<R: Borrow<MmRow>>(
+    rows: &[R],
     existing: &[Existing],
     mut used: Vec<bool>,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
@@ -1867,7 +1867,7 @@ struct ImportedSourceBooking {
     booking_text: String,
 }
 
-struct SourceTextChange {
+pub(super) struct SourceTextChange {
     row: ImportedSourceBooking,
     purpose: Option<String>,
     booking_text: Option<String>,
@@ -1944,7 +1944,7 @@ fn remember_source(conn: &Connection, account: i64, row: &MmRow, booking: i64) -
     Ok(())
 }
 
-fn source_matches<R: Borrow<MmRow>>(
+pub(super) fn source_matches<R: Borrow<MmRow>>(
     conn: &Connection,
     account: i64,
     rows: &[R],
@@ -1973,65 +1973,38 @@ fn source_matches<R: Borrow<MmRow>>(
         .collect()
 }
 
-pub(super) fn preview_db_changes(
-    conn: &Connection,
-    account: i64,
-    rows: &[MmRow],
-) -> CoreResult<(u32, u32)> {
-    let existing = load_existing(conn, account)?;
-    let mut used = vec![false; existing.len()];
-    let sources = source_matches(conn, account, rows, &existing, &mut used)?;
-    let changed = sources
-        .iter()
-        .flatten()
-        .filter(|(_, s)| s.changed())
-        .count();
-    let remaining: Vec<_> = rows
-        .iter()
-        .zip(&sources)
-        .filter_map(|(r, s)| s.is_none().then_some(r))
-        .collect();
-    let new = match_unused(&remaining, &existing, &mut used)
-        .iter()
-        .filter(|m| m.is_none())
-        .count();
-    Ok((changed as u32, new as u32))
+struct ImportPlan<'a> {
+    rows: Cow<'a, [MmRow]>,
+    fold_ids: Vec<Option<(usize, Vec<i64>)>>,
+    match_of: Vec<Option<usize>>,
+    sources: Vec<Option<(usize, SourceTextChange)>>,
+    issues: Vec<MoneyMoneyDbBookingIssue>,
 }
 
-/// Merges normalised rows into the account `st.account_id`: new rows are
-/// inserted, rows already present (same fingerprint, counted as a multiset) are
-/// only enriched with category / note. Rules are *not* run here.
-pub(crate) fn merge_rows(
+fn plan_import<'a>(
     conn: &Connection,
-    rows: &[MmRow],
-    account_currency: &str,
-    preserve_categories: bool,
-    preserve_notes: bool,
-    cat_cache: &mut HashMap<String, i64>,
-    st: &mut Stats,
-) -> CoreResult<()> {
-    let existing = load_existing(conn, st.account_id)?;
-    let (rows, held, held_ids) = without_held_parts(rows, &existing);
-    st.held.extend(held);
-    st.held_ids.extend(held_ids);
-    let rows = &*rows;
+    account: i64,
+    rows: &'a [MmRow],
+    existing: &[Existing],
+    held_ids: &[i64],
+) -> CoreResult<ImportPlan<'a>> {
     // #877: split bookings whose parts an earlier import left as bookings of their own are
     // imported whole and the parts folded into them; the other rows as before
-    let (mut plan, mut kept) = fold_plan(conn, rows, &existing)?;
+    let (mut plan, mut kept) = fold_plan(conn, rows, existing)?;
     let original = rows;
     let (rows, fold_ids, match_of, cut, sources) = loop {
-        let (all, fold_ids, cut) = with_folds(original, &plan, &existing);
+        let (all, fold_ids, cut) = with_folds(original, &plan, existing);
         let mut used = vec![false; existing.len()];
         used.iter_mut()
-            .zip(&existing)
-            .for_each(|(u, e)| *u = st.held_ids.contains(&e.id));
-        let sources = source_matches(conn, st.account_id, &all, &existing, &mut used)?;
+            .zip(existing)
+            .for_each(|(u, e)| *u = held_ids.contains(&e.id));
+        let sources = source_matches(conn, account, &all, existing, &mut used)?;
         let remaining: Vec<_> = all
             .iter()
             .zip(&sources)
             .filter_map(|(r, s)| s.is_none().then_some(r))
             .collect::<Vec<&MmRow>>();
-        let fallback = match_unused(&remaining, &existing, &mut used);
+        let fallback = match_unused(&remaining, existing, &mut used);
         let mut fallback = fallback.into_iter();
         let match_of: Vec<_> = sources
             .iter()
@@ -2080,10 +2053,63 @@ pub(crate) fn merge_rows(
     }
     let mut kept: Vec<_> = kept.into_iter().collect();
     kept.sort_unstable_by_key(|(i, _)| *i);
-    st.issues.extend(
-        kept.into_iter()
-            .map(|(i, kind)| row_issue(&original[i], Some(original[i].amount_cents), kind)),
-    );
+    let issues = kept
+        .into_iter()
+        .map(|(i, kind)| row_issue(&original[i], Some(original[i].amount_cents), kind))
+        .collect();
+
+    Ok(ImportPlan {
+        rows,
+        fold_ids,
+        match_of,
+        sources,
+        issues,
+    })
+}
+
+pub(super) fn preview_db_changes(
+    conn: &Connection,
+    account: i64,
+    rows: &[MmRow],
+) -> CoreResult<(u32, u32)> {
+    let existing = load_existing(conn, account)?;
+    let (rows, _, held_ids) = without_held_parts(rows, &existing);
+    let plan = plan_import(conn, account, &rows, &existing, &held_ids)?;
+    let changed = plan
+        .sources
+        .iter()
+        .flatten()
+        .filter(|(_, s)| s.changed())
+        .count();
+    let new = plan.match_of.iter().filter(|m| m.is_none()).count();
+    Ok((changed as u32, new as u32))
+}
+
+/// Merges normalised rows into the account `st.account_id`: new rows are
+/// inserted, rows already present (same fingerprint, counted as a multiset) are
+/// only enriched with category / note. Rules are *not* run here.
+pub(crate) fn merge_rows(
+    conn: &Connection,
+    rows: &[MmRow],
+    account_currency: &str,
+    preserve_categories: bool,
+    preserve_notes: bool,
+    cat_cache: &mut HashMap<String, i64>,
+    st: &mut Stats,
+) -> CoreResult<()> {
+    let existing = load_existing(conn, st.account_id)?;
+    let (rows, held, held_ids) = without_held_parts(rows, &existing);
+    st.held.extend(held);
+    st.held_ids.extend(held_ids);
+    let rows = &*rows;
+    let ImportPlan {
+        rows,
+        fold_ids,
+        match_of,
+        sources,
+        issues,
+    } = plan_import(conn, st.account_id, rows, &existing, &st.held_ids)?;
+    st.issues.extend(issues);
 
     let mut source_counts = HashMap::new();
     let mut existing_counts = HashMap::new();

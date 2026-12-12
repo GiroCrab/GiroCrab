@@ -419,3 +419,40 @@ fn deleted_choice_only_disappears_after_complete_inventory() {
     store_fetch(&v, ConnectorKind::Fnz, conn, complete).unwrap();
     assert_eq!(choice(), None);
 }
+
+#[test]
+fn renamed_deleted_equateplus_account_keeps_its_reopen_request() {
+    let (_d, v) = open("girocrab-accsel-eq-rename-deleted");
+    let conn = login(&v, "equateplus", "Login");
+    let other = acc("module:other", "", "2");
+    store_fetch(
+        &v,
+        ConnectorKind::EquatePlus,
+        conn,
+        fetch(vec![acc("legacy", "", "1"), other.clone()]),
+    )
+    .unwrap();
+    let old = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Konto legacy")
+        .unwrap()
+        .id;
+    v.set_account_archived(old, true).unwrap();
+    v.delete_account(old).unwrap();
+    v.clone()
+        .set_connection_account_choices(conn, vec!["legacy".into(), "module:other".into()])
+        .unwrap();
+    let mut renamed = fetch(vec![acc("module:reopened", "", "1"), other]);
+    renamed.renamed_refs = vec![("legacy".into(), "module:reopened".into())];
+    store_fetch(&v, ConnectorKind::EquatePlus, conn, renamed).unwrap();
+    let fresh = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Konto module:reopened")
+        .unwrap();
+    assert_ne!(fresh.id, old);
+    assert_eq!(count(&v), 2);
+}

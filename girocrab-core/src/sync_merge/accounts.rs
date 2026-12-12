@@ -217,6 +217,7 @@ fn same_account_on_login(
     // live bank accounts only: tombstones and imported accounts follow the
     // twin rules (`twins`), a tombstone must never delete a live account here
     if deleted.is_some()
+        || retired_reference(&ext).is_some()
         || ext.starts_with("moneymoney-db:")
         || (iban.is_empty() && number.trim().is_empty())
     {
@@ -227,6 +228,7 @@ fn same_account_on_login(
             "SELECT id FROM main.accounts
               WHERE connection_id = ?1 AND deleted_ms IS NULL AND kind = ?4
                 AND external_ref NOT LIKE 'moneymoney-db:%'
+                AND external_ref NOT LIKE 'retired-account:%'
                 AND upper(IFNULL(currency, '')) = ?5
                 AND CASE WHEN ?2 <> '' AND iban_ms = 0 THEN upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
                          ELSE trim(?3) <> '' AND trim(IFNULL(account_number, '')) = trim(?3) END
@@ -241,7 +243,7 @@ fn retired_reference(reference: &str) -> Option<(i64, &str)> {
     let (stamp, original) = reference
         .strip_prefix("retired-account:")?
         .split_once(':')?;
-    Some((stamp.parse().ok()?, original))
+    Some((stamp.parse().ok()?, super::unmarked(original)))
 }
 
 pub(crate) fn merge_accounts(
@@ -310,9 +312,20 @@ pub(crate) fn merge_accounts(
                 // before importing any fresh account under that reference.
                 conn.execute(
                     "UPDATE accounts SET external_ref = ?3
-                      WHERE connection_id IS ?1 AND external_ref = ?2 AND created_ms <= ?4
-                        AND NOT EXISTS (SELECT 1 FROM accounts WHERE connection_id IS ?1 AND external_ref = ?3)",
-                    params![con, original, ext, stamp],
+                      WHERE id = (
+                        SELECT id FROM accounts
+                         WHERE connection_id IS ?1 AND external_ref IN (?2, ?5 || ?2)
+                           AND created_ms <= ?4 ORDER BY external_ref = ?2 DESC, id LIMIT 1
+                      ) AND NOT EXISTS (
+                        SELECT 1 FROM accounts WHERE connection_id IS ?1 AND external_ref = ?3
+                      )",
+                    params![
+                        con,
+                        original,
+                        ext,
+                        stamp,
+                        crate::vault::connections::SWITCH_MARK
+                    ],
                 )?;
                 retired
                     .entry((con, original.to_owned()))
@@ -322,7 +335,7 @@ pub(crate) fn merge_accounts(
             // In the opposite merge direction, route old offline rows and
             // their bookings to the retired account, never the fresh one.
             let reference = retired
-                .get(&(con, ext.clone()))
+                .get(&(con, super::unmarked(&ext).to_owned()))
                 .and_then(|versions| versions.iter().filter(|(stamp, _)| created <= *stamp).min())
                 .map_or(ext.as_str(), |(_, reference)| reference.as_str());
             let existing: Option<i64> = conn

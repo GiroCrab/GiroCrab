@@ -2661,7 +2661,7 @@ impl Source {
                     &t.cred,
                     &t.name,
                 );
-                fnv(&serde_json::to_string(&anchor).expect("serializable booking identity"))
+                sha256_hex(&serde_json::to_vec(&anchor).expect("serializable booking identity"))
             }),
             ..Default::default()
         }
@@ -4200,20 +4200,30 @@ fn check_account(
     // bank booking without counterparty the import took as the same booking
     use super::moneymoney_import::{
         held_back, load_existing, match_bank_without_counterparty, match_by_fingerprint,
-        match_folded_name,
+        match_folded_name, source_matches,
     };
     let existing = load_existing(conn, account_id)?;
     let rows = &*held_back(&r.rows, held);
     let (rows, _) = with_known_parts(rows, || KnownKeys::from_existing(&existing, rows));
     // the bookings the whole of a held split booking took are not another row's: a row
     // with a unique candidate behind one would otherwise have two
-    let held_here = existing.iter().map(|e| held_ids.contains(&e.id)).collect();
-    let (mut matched, mut used) = match_by_fingerprint(&rows, &existing, held_here);
-    match_folded_name(&rows, &existing, &mut matched, &mut used);
-    match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);
+    let mut held_here: Vec<_> = existing.iter().map(|e| held_ids.contains(&e.id)).collect();
+    let sources = source_matches(conn, account_id, &rows, &existing, &mut held_here)?;
+    let remaining: Vec<_> = rows
+        .iter()
+        .zip(&sources)
+        .filter_map(|(row, source)| source.is_none().then_some(row))
+        .collect();
+    let (mut matched, mut used) = match_by_fingerprint(&remaining, &existing, held_here);
+    match_folded_name(&remaining, &existing, &mut matched, &mut used);
+    match_bank_without_counterparty(&remaining, &existing, &mut matched, &mut used);
+    let matched = matched
+        .into_iter()
+        .flatten()
+        .chain(sources.into_iter().flatten().map(|(i, _)| i));
     let live_total = existing.iter().filter(|e| !e.deleted).count() as u32;
     let (mut found, mut deleted) = (0u32, 0u32);
-    for j in matched.into_iter().flatten() {
+    for j in matched {
         if existing[j].deleted {
             deleted += 1;
         } else {

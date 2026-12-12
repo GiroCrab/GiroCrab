@@ -509,9 +509,11 @@ pub(crate) fn fetch_keeps_account_deleted(
 /// inheriting its bookings, settings or device-sync identity.
 pub(crate) fn retire_deleted_account(conn: &Connection, id: i64) -> CoreResult<bool> {
     let retired = conn.execute(
-        "UPDATE accounts SET external_ref = 'retired-account:' || deleted_ms || ':' || external_ref
+        "UPDATE accounts SET external_ref = 'retired-account:' || deleted_ms || ':' ||
+             CASE WHEN substr(external_ref, 1, length(?2)) = ?2
+                  THEN substr(external_ref, length(?2) + 1) ELSE external_ref END
           WHERE id = ?1 AND deleted_ms IS NOT NULL AND external_ref NOT LIKE 'retired-account:%'",
-        [id],
+        params![id, crate::vault::connections::SWITCH_MARK],
     )?;
     Ok(retired != 0)
 }

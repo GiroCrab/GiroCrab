@@ -48,7 +48,16 @@ pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -
         return Ok(());
     }
     let mut choices = load(db, id)?;
-    for (old, new) in refs {
+    for (old, new) in refs.iter().filter(|(old, new)| old != new) {
+        let old_key = reopen_key(db, id, old)?;
+        db.execute(
+            "INSERT INTO settings (key, value)
+             SELECT ?1, value FROM settings WHERE key = ?2
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+             WHERE CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER)",
+            params![reopen_key(db, id, new)?, old_key],
+        )?;
+        db.execute("DELETE FROM settings WHERE key = ?1", [old_key])?;
         if let Some(mut choice) = choices
             .iter()
             .find(|choice| &choice.account_ref == old)

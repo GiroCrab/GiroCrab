@@ -49,6 +49,15 @@ final class MoneyMoneyDbChoiceTests: XCTestCase {
         XCTAssertTrue(Choice.ready([choice]))
     }
 
+    func testReusedTargetPickerKeepsPersonalNamesClosedInPrivacyMode() {
+        let source = account(existing: 7, needsChoice: false, reused: 7)
+        let choice = Choice.suggested(source)
+        XCTAssertEqual(choice.pickerTarget, .undecided)
+        XCTAssertFalse(MoneyMoneyDatabaseImportView.allowsTargetSelection(redaction: .personal))
+        XCTAssertTrue(MoneyMoneyDatabaseImportView.allowsTargetSelection(redaction: .amounts))
+        XCTAssertTrue(MoneyMoneyDatabaseImportView.allowsTargetSelection(redaction: []))
+    }
+
     func testNewAccountChoiceCanContinueWithoutAPreviousTarget() {
         let source = account(existing: nil, needsChoice: true)
         var choice = Choice.suggested(source)

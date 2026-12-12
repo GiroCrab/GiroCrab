@@ -495,6 +495,10 @@ struct MoneyMoneyDatabaseImportView: View {
         .labelsHidden()
     }
 
+    static func allowsTargetSelection(redaction: ReportRedaction) -> Bool {
+        !redaction.contains(.personal)
+    }
+
     private func targetCell(_ a: MoneyMoneyDbAccount) -> some View {
         let choice = binding(a)
         let target = Binding<Target>(
@@ -517,6 +521,7 @@ struct MoneyMoneyDatabaseImportView: View {
             }
         }
         .labelsHidden()
+        .disabled(!Self.allowsTargetSelection(redaction: redaction))
         .help(a.reusedAccountId == nil ? "" : String(localized: "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel."))
         // shows the chosen account's name (privacy mode); "Neues Konto" / "Bitte wählen" stay readable
         .sensitive(choice.wrappedValue.undecided || choice.wrappedValue.target == nil ? [] : .personal)

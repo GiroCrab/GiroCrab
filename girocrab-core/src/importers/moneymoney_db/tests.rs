@@ -1693,8 +1693,13 @@ fn parts_that_do_not_add_up_wait_next_to_the_whole_booking() {
         assert!(split_lines(&v, whole).is_empty());
     };
 
-    // only one of the two parts is booked
+    // only one of the two parts is booked. Preview and import both keep it out.
     change("91", "booked = 1");
+    let preview = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let account = preview.accounts.iter().find(|a| a.mm_id == 1).unwrap();
+    assert_eq!(account.new_booking_count, 0);
     held(&import_with(&v, &path, |_| {}), vec![mismatch]);
 
     // both booked, but they do not add up
@@ -5734,6 +5739,64 @@ fn reimport_after_upgrade_keeps_locally_edited_text_and_does_not_duplicate() {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].purpose, "Lokal bearbeitet");
     }
+}
+
+#[test]
+fn reimport_separates_bookings_with_colliding_old_source_hashes() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "
+        UPDATE accounts SET bankcode='12345678', account='0000000', iban='' WHERE rowid=1;
+        DELETE FROM transactions WHERE local_account_key=1;
+        INSERT INTO transactions(rowid, local_account_key, amount, currency, timestamp,
+                                 booked, unformatted_purpose, name) VALUES
+          (4405, 1, 1, 'EUR', 1700004405, 1, 'Alpha', 'Synthetic'),
+          (67546, 1, 1, 'EUR', 1700067546, 1, 'Beta', 'Synthetic');",
+    );
+    import_with(&v, &path, |_| {});
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    let account = account_by_name(&v, "Girokonto");
+    let mut purposes: Vec<_> = bookings(&v, account.id)
+        .into_iter()
+        .map(|b| b.purpose)
+        .collect();
+    purposes.sort();
+    assert_eq!(purposes, vec!["Alpha", "Beta"]);
+}
+
+#[test]
+fn account_check_uses_source_link_for_an_edited_booking_without_counterparty() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "
+        UPDATE transactions SET name='', account='', bankcode='', eref='', mref='', cred=''
+        WHERE rowid=3;",
+    );
+    import_with(&v, &path, |_| {});
+    let account = account_by_name(&v, "Girokonto");
+    let b = one_booking(&v, account.id, -1230);
+    v.update_transaction_text(b.id, String::new(), "Lokal bearbeitet".into())
+        .unwrap();
+    change_db(
+        &path,
+        "UPDATE transactions SET unformatted_purpose='Neu' WHERE rowid=3",
+    );
+    let r = import_with(&v, &path, |_| {});
+    let check = r
+        .account_checks
+        .iter()
+        .find(|c| c.account_id == account.id)
+        .unwrap();
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(check.found_bookings, check.mm_bookings);
+    assert!(check.ok);
+    assert_eq!(
+        one_booking(&v, account.id, -1230).purpose,
+        "Lokal bearbeitet"
+    );
 }
 
 #[test]
