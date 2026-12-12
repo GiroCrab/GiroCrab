@@ -795,4 +795,96 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingID, b.id, "a period change keeps the id")
         XCTAssertNil(model.selectedBooking)
     }
+
+    /// #2710: a window holds its booking by its id next to the selection: a write shows in the window
+    /// at once, the booking stays held when the selection moves and is let go when the window closes.
+    func testWindowHoldsItsBookingByItsID() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.reloadBookings()
+        let rows = model.bookings.filter { !$0.isPending }
+        let selected = try XCTUnwrap(rows.first), other = try XCTUnwrap(rows.dropFirst().first)
+        model.selectedBookingID = selected.id
+        model.openSplit(other)
+        XCTAssertEqual(Set(model.heldBookingIDs), [selected.id, other.id])
+
+        model.runCore { try vault.updateTransactionNote(transactionId: other.id, note: "neu") }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.splitBooking?.note, "neu")
+        XCTAssertEqual(model.bookings.first { $0.id == other.id }?.note, other.note, "the row waits for the list")
+
+        model.selectedBookingID = try XCTUnwrap(rows.dropFirst(2).first).id
+        XCTAssertNotNil(model.heldBookings[other.id])
+        XCTAssertNil(model.heldBookings[selected.id])
+        model.splitBooking = nil
+        XCTAssertNil(model.heldBookings[other.id])
+    }
+
+    /// #2710: when a window's booking is deleted while the window is open, the window stays open with
+    /// its last read and the booking is marked gone; closing it drops the mark.
+    func testWindowKeepsAGoneBookingAndMarksIt() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+        let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: ""))
+        model.customRecurringBooking = try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first)
+        model.runCore { try vault.deleteManualBooking(bookingId: id) }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.customRecurringBooking?.id, id)
+        XCTAssertTrue(model.goneBookingIDs.contains(id))
+        model.customRecurringBooking = nil
+        XCTAssertTrue(model.goneBookingIDs.isEmpty)
+        XCTAssertNil(model.heldBookings[id])
+    }
+
+    /// #2710: split and custom dates are scoped to their vault, including when a
+    /// new vault reuses the id of a booking deleted while the sheets were open.
+    func testBookingWindowsClearOnVaultSwitchAndRelease() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        func makeVault(_ file: String, note: String) throws -> (Vault, Booking) {
+            let vault = try Vault.open(path: folder.appendingPathComponent(file).path,
+                                       key: Data(repeating: 0x54, count: 32))
+            let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+            let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+                bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: note))
+            return (vault, try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first))
+        }
+
+        func openWindowsAndDelete(_ booking: Booking, in vault: Vault) async {
+            model.splitBooking = booking
+            model.customRecurringBooking = booking
+            XCTAssertEqual(model.splitBooking?.note, booking.note)
+            XCTAssertEqual(model.customRecurringBooking?.note, booking.note)
+            model.runCore { try vault.deleteManualBooking(bookingId: booking.id) }
+            await model.heldReadTask?.value
+            XCTAssertEqual(model.heldBookings[booking.id]?.note, booking.note)
+            XCTAssertEqual(model.goneBookingIDs, [booking.id])
+        }
+
+        func assertWindowsCleared(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertNil(model.splitBookingID, file: file, line: line)
+            XCTAssertNil(model.customRecurringBookingID, file: file, line: line)
+            XCTAssertNil(model.splitBooking, file: file, line: line)
+            XCTAssertNil(model.customRecurringBooking, file: file, line: line)
+            XCTAssertTrue(model.heldBookings.isEmpty, file: file, line: line)
+            XCTAssertTrue(model.goneBookingIDs.isEmpty, file: file, line: line)
+        }
+
+        let (first, original) = try makeVault("first.girocrab", note: "Erster Tresor")
+        let (second, replacement) = try makeVault("second.girocrab", note: "Zweiter Tresor")
+        XCTAssertEqual(original.id, replacement.id)
+        defer { model.releaseVaultState() }
+
+        model.useVault(first, demo: true)
+        await openWindowsAndDelete(original, in: first)
+
+        model.useVault(second, demo: true)
+        assertWindowsCleared()
+        await openWindowsAndDelete(replacement, in: second)
+
+        model.releaseVaultState()
+        assertWindowsCleared()
+    }
 }

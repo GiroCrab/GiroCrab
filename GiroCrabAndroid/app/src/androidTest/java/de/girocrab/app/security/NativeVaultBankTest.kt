@@ -2,12 +2,15 @@ package de.girocrab.app.security
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.TanChoice
+import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.VaultSnapshotMapper
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.SecureRandom
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -106,6 +109,32 @@ class NativeVaultBankTest {
             assertEquals("FinTS", row.connectorLabel)
             assertEquals(ConnectorKind.FinTS, row.connector)
             assertEquals("Testbank", row.displayName)
+        }
+    }
+
+    /**
+     * „TAN-Verfahren" (#2047) über den echten Kern: vor dem ersten Abruf kennt der Zugang keine
+     * Verfahren, er meldet sich nicht mit Schlüsseldatei an, und die Wahl liegt als Einstellung
+     * `fints.tan_function.<id>` im Tresor.
+     */
+    @Test
+    fun theTanChoiceOfALoginIsASetting() {
+        open { vault ->
+            vault.seedDemoData()
+            val id = vault.addBankConnection("FinTS", "Testbank", "demo")
+
+            assertEquals("vor dem ersten Abruf", emptyList<TanMethod>(), vault.fintsTanFunctions(id))
+            assertFalse(vault.connectionKey(id).endsWith(":rah10"))
+
+            vault.setSetting(TanChoice.key(id), "921")
+            assertEquals("921", vault.getSetting(TanChoice.key(id)))
+            vault.setSetting(TanChoice.key(id), "")
+            assertEquals("automatisch", "", vault.getSetting(TanChoice.key(id)).orEmpty())
+
+            assertNotNull(
+                "ein unbekannter Zugang ist ein Fehler, keine leere Liste",
+                runCatching { vault.fintsTanFunctions(id + 1000) }.exceptionOrNull(),
+            )
         }
     }
 

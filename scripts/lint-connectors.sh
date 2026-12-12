@@ -12,6 +12,7 @@ allowlist = {
     "comdirect_postbox", "dpop", "paypal_nvp",  # Submodule von paypal.rs (payPalSignatureKeys)
     "consorsbank_archive",  # Dokumentquelle neben FinTS (#1024), kein eigener Konnektor
     "norisbank_postbox",  # Postfach-Downloads neben FinTS (#2379), kein eigener Konnektor
+    "sparkasse_postfach",  # e-Postfach-Fallback neben FinTS (#2633), kein eigener Konnektor
 }
 
 modules = sorted(
@@ -64,6 +65,7 @@ STORES = re.compile(r"RemoteDocument\s*\{|insert_doc\(|store_statement_pdf\(")
 DOCUMENT_SOURCE = {
     "consorsbank_archive": "Consorsbank (Online-Archiv, inoffiziell)",  # its row has kind: None
     "norisbank_postbox": "FinTS-Bank (BLZ + URL)",  # Postfach next to a norisbank FinTS login (#2379)
+    "sparkasse_postfach": "FinTS-Bank (BLZ + URL)",  # e-Postfach-Fallback next to a Sparkasse FinTS login (#2633)
 }
 # Modules that store documents without such a row: module -> why it has none.
 NO_DOCUMENTS_ROW = {

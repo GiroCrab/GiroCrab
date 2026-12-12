@@ -1222,6 +1222,12 @@ fn call(method: &str, a: &Value) -> R {
                 .block_on(v.fetch_crypto_price(arg(a, "symbol")?))
                 .map_err(|e| core_error_json(&e))?)
         }
+        // PositionLogoDomain (#2231): ETF issuer or company of a depot position, None = no logo
+        "security_logo_domain" => ok(girocrab_core::institutions::security_logo_domain(
+            arg(a, "isin")?,
+            arg(a, "wkn")?,
+            arg(a, "name")?,
+        )),
         // --- Händler-Logos (AppModel+Logos.swift, #33) --- network: called with Core.callAsync
         "merchant_logo" => merchant_logo(&*vault()?, a),
         // --- portal logins --- (src/web_login.rs: browser cookies, Amex/Amazon/FNZ/quirion/Schwäbisch Hall/EquatePlus imports)
@@ -2234,6 +2240,8 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
+    booking_kpi_shares(ids)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -6388,6 +6396,23 @@ mod tests {
             call_ok("list_crypto_positions", json!({"account_id": id})),
             json!([])
         );
+    }
+
+    /// Depot logos (#2231): the core's issuer or company domain reaches QML, none is guessed.
+    #[test]
+    fn security_logo_domain_names_issuer_or_nothing() {
+        let domain = |isin: &str, wkn: &str, name: &str| {
+            call_ok(
+                "security_logo_domain",
+                json!({"isin": isin, "wkn": wkn, "name": name}),
+            )
+        };
+        assert_eq!(
+            domain("IE00B4L5Y983", "", "Fondsname der Bank"),
+            json!("ishares.com")
+        );
+        assert_eq!(domain("", "716460", "716460"), json!("sap.com"));
+        assert_eq!(domain("", "", "Eigenes Gemälde"), json!(null));
     }
 }
 
