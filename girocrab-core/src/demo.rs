@@ -2533,7 +2533,7 @@ impl Vault {
                     out.push(value(KIND_TOTAL, "", "", ago, total));
                 }
                 if key == "demo-depot" {
-                    // a position in USD, imported and no longer held, and the USD total of the
+                    // an ETF held in USD, imported and no longer held, and the USD total of the
                     // same import (kept apart from the EUR depot total)
                     for ago in (300..=330_i64).rev() {
                         let usd = |kind, position: &str, name: &str, cents: i64| ObservedValue {
@@ -2541,7 +2541,8 @@ impl Vault {
                             ..value(kind, position, name, ago, cents)
                         };
                         let n = (120_000.0 * levels[ago as usize]).round() as i64;
-                        imported.push(usd(KIND_POSITION, "US0378331005", "Apple Inc.", n));
+                        let name = "iShares MSCI World UCITS ETF USD (Dist)";
+                        imported.push(usd(KIND_POSITION, "IE00B0M62Q58", name, n));
                         imported.push(usd(KIND_TOTAL, "", "", n));
                     }
                 }
