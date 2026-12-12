@@ -625,7 +625,7 @@ extension DepotPositionsTable where RowMenu == EmptyView {
     }
 }
 
-/// A column header that sorts its table: the chevron marks the active column.
+/// A column header that sorts its table: a faint double chevron says so, the active column shows its direction.
 struct SortHeaderButton: View {
     let title: LocalizedStringKey
     let active: Bool
@@ -636,8 +636,9 @@ struct SortHeaderButton: View {
         Button(action: toggle) {
             HStack(spacing: 3) {
                 Text(title).lineLimit(1)
-                // the room of the chevron only where it shows: narrow columns keep their title
-                if active { Image(systemName: ascending ? "chevron.up" : "chevron.down").imageScale(.small) }
+                Image(systemName: active ? (ascending ? "chevron.up" : "chevron.down") : "chevron.up.chevron.down")
+                    .imageScale(.small)
+                    .foregroundStyle(active ? Theme.text : Theme.tertiary)
             }
             .appFont(.caption, weight: .semibold)
             .foregroundStyle(active ? Theme.text : Theme.secondary)

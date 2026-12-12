@@ -169,6 +169,8 @@ ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … 
 Die Positionstabelle braucht 860 pt (mal Schriftgröße); darunter, etwa auf dem iPad im Hochformat, zeigt sie
 Listenzeilen.
 
+Sortierbare Spaltenköpfe tragen ein blasses ⇅, die aktive Spalte den Pfeil ihrer Richtung.
+
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
 Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Desktop-Tabelle:
