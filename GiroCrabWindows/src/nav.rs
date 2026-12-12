@@ -372,30 +372,18 @@ fn grouped<'a, 'g>(
             }
         }
         GroupMode::Banks => {
-            let mut banks: Vec<String> = accounts
-                .iter()
-                .map(|a| {
-                    if a.bank_name.trim().is_empty() {
-                        "Sonstige".to_string()
-                    } else {
-                        a.bank_name.clone()
-                    }
-                })
-                .collect();
+            fn bank_key(a: &Account) -> &str {
+                let name = a.bank_name.trim();
+                if name.is_empty() { "Sonstige" } else { name }
+            }
+            let mut banks: Vec<String> = accounts.iter().map(|a| bank_key(a).to_string()).collect();
             banks.sort_by_key(|b| b.to_lowercase());
             banks.dedup();
             for b in banks {
                 let members = accounts
                     .iter()
                     .copied()
-                    .filter(|a| {
-                        let name = if a.bank_name.trim().is_empty() {
-                            "Sonstige"
-                        } else {
-                            a.bank_name.as_str()
-                        };
-                        name == b
-                    })
+                    .filter(|a| bank_key(a) == b)
                     .collect();
                 out.push((b, None, members));
             }
@@ -1643,5 +1631,28 @@ mod tests {
         assert_eq!(cat_targets, vec!["c:1", "c:2"]);
         let all_cat_targets = fold_targets("categories", &[], &[], &cats, GroupMode::Groups, true);
         assert_eq!(all_cat_targets, vec!["categories", "c:1", "c:2"]);
+    }
+
+    #[test]
+    fn padded_bank_names_normalize_into_one_distinct_scope() {
+        let mut padded = account(1, "Giro A", " Bank", AccountKind::Checking, 0);
+        padded.bank_name = " Bank".into();
+        let plain = account(2, "Giro B", "Bank", AccountKind::Checking, 0);
+        let accounts = [padded, plain];
+
+        // Sidebar rows collapse `" Bank"` and `"Bank"` into a single `"Bank"` header.
+        let folded = HashSet::new();
+        let built = build(
+            &input(&accounts, &[], &folded, GroupMode::Banks, ""),
+            &money,
+        );
+        let bank_headers: Vec<_> = built.iter().filter(|r| r.key == "toggle:g:Bank").collect();
+        assert_eq!(bank_headers.len(), 1);
+
+        // Export scope for `toggle:g:Bank` includes both accounts.
+        let scope = export_scope("toggle:g:Bank", &accounts, &[], GroupMode::Banks)
+            .expect("normalized bank scope");
+        assert_eq!(scope.label, "Bank");
+        assert_eq!(scope.ids, vec![1, 2]);
     }
 }

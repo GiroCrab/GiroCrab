@@ -257,7 +257,7 @@ export component SettingsImportPanel inherits VerticalLayout {
                 border-width: 1px;
                 border-color: root.line;
                 border-radius: 6px;
-                Text { x: 10px; width: parent.width - 20px; text: SettingsImportState.scope-label + " (" + SettingsImportState.scope-count + " Konten)"; color: root.ink; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                Text { x: 10px; width: parent.width - 20px; text: (root.privacy ? "••••" : SettingsImportState.scope-label) + " (" + SettingsImportState.scope-count + " Konten)"; color: root.ink; font-size: 12px; vertical-alignment: center; overflow: elide; }
             }
             if SettingsImportState.scope-label != "": Button { text: "Konto wählen"; clicked => { SettingsImportState.scope-clear(); } }
             Caption { text: "Zeitraum"; ink: root.muted; }

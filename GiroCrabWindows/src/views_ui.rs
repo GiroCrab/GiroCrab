@@ -1540,20 +1540,28 @@ pub fn wire(win: &MainWindow, vault: VaultSlot) {
     let weak = win.as_weak();
     win.on_side_export(move |key| {
         let Some(win) = weak.upgrade() else { return };
-        if privacy_on(&win) {
-            win.set_sync_status("Im Privatmodus ist der Export gesperrt.".into());
-            return;
-        }
         let key = key.to_string();
         let mode = GroupMode::from_index(win.get_group_mode());
-        let scope = with_ui(|u| nav::export_scope(&key, &u.accounts, &u.user_groups, mode));
-        match scope {
-            // None: the row is not exportable anymore (rebuilt in between) — nothing to do.
-            Some(s) if !s.ids.is_empty() => {
+        let action = with_ui(|u| {
+            crate::settings_import::side_export_action(
+                privacy_on(&win),
+                &key,
+                &u.accounts,
+                &u.user_groups,
+                mode,
+            )
+        });
+        match action {
+            crate::settings_import::SideExportAction::BlockedPrivacy => {
+                win.set_sync_status("Im Privatmodus ist der Export gesperrt.".into());
+            }
+            crate::settings_import::SideExportAction::Open(s) => {
                 crate::settings_import_ui::open_export_scope(&win, s);
             }
-            Some(_) => win.set_sync_status("Diese Auswahl enthält keine Konten.".into()),
-            None => {}
+            crate::settings_import::SideExportAction::Empty => {
+                win.set_sync_status("Diese Auswahl enthält keine Konten.".into());
+            }
+            crate::settings_import::SideExportAction::Ignored => {}
         }
     });
 
