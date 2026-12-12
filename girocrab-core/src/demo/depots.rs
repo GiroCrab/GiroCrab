@@ -78,7 +78,7 @@ pub(super) const POSITIONS: &[Position] = &[
     pos(E, ("DE0007164600", "716460", "SAP SE"), 10.0, 240_00, 1.0, 0.75, 0.013, false),
     pos(E, ("US5949181045", "870747", "Microsoft Corp."), 6.0, 400_00, 1.0, 0.9, 0.011, false),
     pos(E, ("DE0008404005", "840400", "Allianz SE"), 8.0, 285_00, 0.8, 0.95, 0.009, false),
-    pos(E, ("DE0001102580", "110258", "Bundesrepublik Deutschland Anleihe 2032"), 20.0, 97_50, 0.05, 1.03, 0.0015, false),
+    pos(E, ("DE0001102580", "110258", "Bundesrepublik Deutschland Anleihe 2032"), 20.0, 85_50, 0.05, 0.98, 0.0015, false),
     pos(E, ("DE000A0S9GB0", "A0S9GB", "Xetra-Gold"), 30.0, 78_00, 0.0, 0.62, 0.004, false),
     pos(K, ("", "BTC", "Bitcoin"), 0.05, 88_000_00, 1.0, 1.0, 0.004, false),
     pos(K, ("", "ETH", "Ethereum"), 0.8, 2_250_00, 1.1, 4.0, 0.015, false),
@@ -168,14 +168,43 @@ pub(super) struct Trade {
     pub text: &'static str,
 }
 
-fn trades_on_weekdays(d: Date) -> bool {
-    !matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday)
+/// Easter Sunday (Gregorian calendar).
+fn easter(year: i16) -> Option<Date> {
+    let y = i32::from(year);
+    let (a, b, c) = (y % 19, y / 100, y % 100);
+    let h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7;
+    let m = (a + 11 * h + 22 * l) / 451;
+    let n = h + l - 7 * m + 114;
+    Date::new(year, (n / 31) as i8, (n % 31 + 1) as i8).ok()
 }
 
-/// `ago` moved forward to the next trading day (itself if it is one).
+/// Whether the German exchanges are open: not on weekends or their holidays.
+pub(super) fn is_trading_day(d: Date) -> bool {
+    let weekend = matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday);
+    let fixed = matches!(
+        (d.month(), d.day()),
+        (1, 1) | (5, 1) | (12, 24..=26) | (12, 31)
+    );
+    // Good Friday and Easter Monday
+    let movable =
+        easter(d.year()).is_some_and(|e| matches!(crate::dates::days_between(e, d), -2 | 1));
+    !(weekend || fixed || movable)
+}
+
+/// `ago` moved forward to the next trading day (itself if it is one); negative while that day is
+/// still to come.
 fn trading_day(today: Date, mut ago: i64) -> i64 {
-    while ago > 0 && !trades_on_weekdays(today - crate::dates::days(ago)) {
+    while !is_trading_day(today - crate::dates::days(ago)) {
         ago -= 1;
+    }
+    ago
+}
+
+/// The day `n` trading days after `ago`, as days ago: the value date of a trade.
+pub(super) fn settled(today: Date, mut ago: i64, n: i64) -> i64 {
+    for _ in 0..n {
+        ago = trading_day(today, ago - 1);
     }
     ago
 }
@@ -394,4 +423,20 @@ pub(super) fn held(trades: &[Trade]) -> Vec<Vec<f64>> {
         }
     }
     on
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exchange_holidays_are_no_trading_days() {
+        let closed = |y, m, d| !is_trading_day(jiff::civil::date(y, m, d));
+        for (m, d) in [(1, 1), (4, 3), (4, 6), (5, 1), (12, 24), (12, 25), (12, 31)] {
+            assert!(closed(2026, m, d), "{m}-{d}");
+        }
+        assert!(closed(2024, 3, 29) && closed(2025, 4, 21));
+        // Whit Monday and the Day of German Unity are trading days on Xetra
+        assert!(!closed(2026, 5, 25) && !closed(2025, 10, 3));
+    }
 }

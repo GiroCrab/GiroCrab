@@ -571,7 +571,7 @@ pub const DEMO_ACCOUNTS: &[DemoAccountSpec] = &[
         kind: AccountKind::Brokerage,
         iban: "",
         account_number: "",
-        opening_cents: 16_590_00,
+        opening_cents: 16_350_00,
         bank_name: "Musterbank",
         principal_cents: None,
     },
@@ -2168,8 +2168,11 @@ impl Vault {
             acc_ids["demo-depot"],
             &crate::models::SecurityTransaction {
                 external_id: "demo-st-1".into(),
-                booking_date: crate::dates::iso(today - crate::dates::days(160)),
+                booking_date: crate::dates::iso(
+                    today - crate::dates::days(depots::settled(today, 161, 1)),
+                ),
                 isin: "IE00B4L5Y983".into(),
+                wkn: "A0RPWH".into(),
                 name: "iShares Core MSCI World UCITS ETF USD (Acc)".into(),
                 direction: crate::models::SecurityDirection::Fee,
                 currency: "EUR".into(),
@@ -2311,14 +2314,15 @@ impl Vault {
             for r in rows {
                 n += 1;
                 let day = |d: i64| crate::dates::iso(today - crate::dates::days(d));
+                let ago = depots::settled(today, r.days_ago + 1, 1);
                 crate::security_transactions::upsert(
                     &tx,
                     acc_ids[r.account],
                     &SecurityTransaction {
                         external_id: format!("demo-st-{n}"),
-                        booking_date: day(r.days_ago),
+                        booking_date: day(ago),
                         settlement_date: if r.settle_after > 0 {
-                            day(r.days_ago - r.settle_after)
+                            day(depots::settled(today, ago, r.settle_after))
                         } else {
                             String::new()
                         },
@@ -2349,7 +2353,7 @@ impl Vault {
                         external_id: format!("demo-trade-{n}"),
                         booking_date: day(t.ago),
                         settlement_date: if t.settle_after > 0 {
-                            day(t.ago - t.settle_after)
+                            day(depots::settled(today, t.ago, t.settle_after))
                         } else {
                             String::new()
                         },
@@ -2372,7 +2376,7 @@ impl Vault {
         // Valuation history of the three depots (`depot_observations`, derived into
         // `depot_values`), deterministic: each position is worth the shares it held on the day
         // (its buys and sales above) at the day's price, from its first buy; the depot total is
-        // the sum of its positions. Each depot also shows a case the chart has to handle:
+        // the sum of everything held, also on days a position is not reported. Each depot also shows a case the chart has to handle:
         // - Welt-Depot: fetched values for every day since its first buy, with the history of its
         //   positions and of one position sold 60 days ago; one position is not reported for three
         //   weeks.
@@ -2450,18 +2454,21 @@ impl Vault {
                         // coverage view: one position of the Welt-Depot is not reported for
                         // three weeks and one share (SAP) for two, the last holding of the
                         // Einzeltitel-Depot never
-                        if (shares == 0.0 && (ago == 0 || held[i][ago as usize + 1] == 0.0))
-                            || (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
+                        if shares == 0.0 && (ago == 0 || held[i][ago as usize + 1] == 0.0) {
+                            continue;
+                        }
+                        let p = &depots::POSITIONS[i];
+                        // a position sold on the day reports a 0, ending its history
+                        let v = (shares * prices[i][ago as usize]).round() as i64;
+                        // the total covers everything held, itemized or not
+                        total += v;
+                        if (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
                             || (depots::POSITIONS[i].code() == "DE0007164600"
                                 && (115..=128).contains(&ago))
                             || (key == "demo-einzeltitel" && k + 1 == positions.len())
                         {
                             continue;
                         }
-                        let p = &depots::POSITIONS[i];
-                        // a position sold on the day reports a 0, ending its history
-                        let v = (shares * prices[i][ago as usize]).round() as i64;
-                        total += v;
                         if key != "demo-krypto" {
                             out.push(value(KIND_POSITION, p.code(), p.name, ago, v));
                         }
@@ -3645,7 +3652,7 @@ mod tests {
         assert!(
             plans
                 .iter()
-                .all(|t| matches!(date(&t.booking_date).day(), 1..=3 | 15..=17))
+                .all(|t| matches!(date(&t.booking_date).day(), 1..=5 | 15..=19))
         );
         for euros in [50_00, 100_00, 250_00] {
             assert!(plans.iter().any(|t| t.value_cents == euros), "{euros}");
@@ -3714,6 +3721,17 @@ mod tests {
                 Weekday::Saturday | Weekday::Sunday
             )
         };
+        let open = |d: &str| depots::is_trading_day(crate::dates::parse_iso(d).unwrap());
+        // every activity is booked and valued on a trading day (crypto trades any day)
+        for acc in v.list_accounts().unwrap() {
+            if acc.name == "Welt-Depot ETF" || acc.name == "Einzeltitel-Depot" {
+                for t in v.list_security_transactions(acc.id).unwrap() {
+                    assert!(open(&t.booking_date), "{} {}", t.name, t.booking_date);
+                    let value = &t.settlement_date;
+                    assert!(value.is_empty() || open(value), "{} {value}", t.name);
+                }
+            }
+        }
         let issued = |isin: &str| match isin {
             "DE0001102580" => "2022-01-14",
             _ => "2014-12-31",
@@ -3728,7 +3746,8 @@ mod tests {
             let crypto = name == "Krypto-Depot";
             let list = v.list_security_transactions(acc.id).unwrap();
             let mut totals: BTreeMap<String, i64> = BTreeMap::new();
-            let mut sum_of_positions: BTreeMap<String, i64> = BTreeMap::new();
+            // shares held times price of everything held, per day
+            let mut held_worth: BTreeMap<String, i64> = BTreeMap::new();
             for (i, p) in depots::POSITIONS.iter().enumerate().filter(|(_, p)| {
                 p.account
                     == ["demo-depot", "demo-einzeltitel", "demo-krypto"][[
@@ -3847,6 +3866,14 @@ mod tests {
                 if crypto {
                     continue; // crypto positions have no value history of their own
                 }
+                for a in 0..=depots::HISTORY_DAYS as i64 {
+                    let d = today_iso(today - crate::dates::days(a));
+                    let shares = on.range(..=d.clone()).next_back().map_or(0.0, |x| *x.1);
+                    if shares > 1e-6 {
+                        *held_worth.entry(d).or_default() +=
+                            (shares * prices[a as usize]).round() as i64;
+                    }
+                }
                 // the value history: every trading day from the first buy to the last day held
                 // (to the sale for a sold one), no day missing but the planned gaps, the value
                 // the shares held times the price of the day
@@ -3873,7 +3900,6 @@ mod tests {
                         let shares = on.range(..=d.clone()).next_back().map_or(0.0, |x| *x.1);
                         let expected = (shares * prices[ago(d) as usize]).round() as i64;
                         assert_eq!(*cents, expected, "{code} {d}");
-                        *sum_of_positions.entry(d.clone()).or_default() += cents;
                     }
                     rows.into_iter()
                         .filter(|r| r.2 == "EUR")
@@ -3904,7 +3930,7 @@ mod tests {
                 };
                 assert!(missing.iter().all(|&a| allowed(a)), "{code}: {missing:?}");
             }
-            // the depot total is the sum of the positions it reports (not today: the balance)
+            // the depot total is the worth of everything held, also what is not reported
             if !crypto {
                 let db = v.db().unwrap();
                 let mut st = db
@@ -3923,7 +3949,7 @@ mod tests {
                     totals.insert(d, cents);
                 }
                 for (d, cents) in totals.iter().filter(|(d, _)| ago(d) > 0) {
-                    assert_eq!(sum_of_positions.get(d), Some(cents), "{name} {d}");
+                    assert_eq!(held_worth.get(d), Some(cents), "{name} {d}");
                 }
             }
         }
@@ -3969,7 +3995,10 @@ mod tests {
                 .fold((f64::MAX, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
             hi / lo - 1.0
         };
-        assert!(range(&by("DE0001102580")) < 0.12);
+        let bond = by("DE0001102580");
+        assert!(range(&bond) < 0.12);
+        // its level over the last 52 weeks, as quoted for this issue
+        assert!(bond[..=364].iter().all(|p| (8_300.0..=8_700.0).contains(p)));
         let gold = by("DE000A0S9GB0");
         assert!(gold[0] > gold[depots::HISTORY_DAYS] * 1.3 && range(&gold) < 0.8);
         let btc = by("BTC");

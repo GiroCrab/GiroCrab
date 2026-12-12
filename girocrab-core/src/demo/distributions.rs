@@ -112,11 +112,8 @@ pub(super) fn seed(
                 let Ok(mut date) = Date::new(year, month, day) else {
                     continue;
                 };
-                // paid on a weekday
-                while matches!(
-                    date.weekday(),
-                    jiff::civil::Weekday::Saturday | jiff::civil::Weekday::Sunday
-                ) {
+                // paid on a trading day: a payment is booked and valued on one
+                while !depots::is_trading_day(date) {
                     date += crate::dates::days(1);
                 }
                 let ago = crate::dates::days_between(date, today);

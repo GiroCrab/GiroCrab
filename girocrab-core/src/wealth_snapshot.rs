@@ -1345,6 +1345,7 @@ mod tests {
         let (_dir, v) = open("ws-demo");
         v.seed_demo_data().unwrap();
         let accounts = v.list_accounts().unwrap();
+        let account = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
         let tangible: HashSet<i64> = v.list_tangible_account_ids().unwrap().into_iter().collect();
         let cash_ids: Vec<i64> = accounts
             .iter()
@@ -1421,11 +1422,25 @@ mod tests {
                 .find(|a| tangible.contains(&a.account_id))
                 .unwrap();
             assert!(sachwerte.has_data && !sachwerte.positions_complete);
-            assert_eq!(
-                snap.partially_itemized_depot_ids,
-                vec![sachwerte.account_id],
-                "itemized demo depots must match their totals at -{ago}d"
-            );
+            // the totals cover everything held, so a day with an unreported holding is partial:
+            // the Einzeltitel-Depot's gold (bought 1000 days ago, never itemized) and the three
+            // weeks without the Welt-Depot's Vanguard ETF
+            let mut partial = vec![sachwerte.account_id];
+            for a in &snap.accounts {
+                let id = a.account_id;
+                let without_gold = id == account("Einzeltitel-Depot") && a.has_data && ago < 1000;
+                let in_gap = id == account("Welt-Depot ETF")
+                    && crate::dates::parse_iso(&a.valuation_date).is_some_and(|d| {
+                        (70..=90).contains(&crate::dates::days_between(d, crate::dates::today()))
+                    });
+                if without_gold || in_gap {
+                    partial.push(id);
+                }
+            }
+            let mut found = snap.partially_itemized_depot_ids.clone();
+            found.sort_unstable();
+            partial.sort_unstable();
+            assert_eq!(found, partial, "partially itemized at -{ago}d");
 
             if ago == 1550 {
                 // only the Welt-Depot holds anything yet -> the others must be flagged missing!
