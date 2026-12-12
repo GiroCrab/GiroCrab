@@ -1528,6 +1528,7 @@ class AppViewModel(
                 newId?.let { id ->
                     requestSync(
                         _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                        clearError = false,
                     )
                 }
             }
@@ -1557,6 +1558,7 @@ class AppViewModel(
                 newId?.let { id ->
                     requestSync(
                         _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
+                        clearError = false,
                     )
                 }
             }
@@ -1731,13 +1733,18 @@ class AppViewModel(
     var lastSync: Job? = null
 
     /** Öffnet die PIN-Abfrage für einen Zugang. Die PIN geht je Lauf an die Bank, nicht in den Tresor. */
-    fun requestSync(connection: BankConnection) {
+    fun requestSync(connection: BankConnection, clearError: Boolean = false) {
         if (activeSync != null || syncStarting) {
             _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
             return
         }
         _state.update {
-            it.copy(syncPinFor = connection, syncNotice = null, syncWarnings = emptyList())
+            it.copy(
+                syncPinFor = connection,
+                syncNotice = null,
+                syncWarnings = emptyList(),
+                error = if (clearError) null else it.error,
+            )
         }
     }
 
