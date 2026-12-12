@@ -231,6 +231,10 @@ private class LockVault(
     override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
     override fun setSetting(key: String, value: String) = unused("setSetting")
     override fun setFintsProductIdMode(mode: String) = unused("setFintsProductIdMode")
+    override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+    override fun getSetting(key: String): String? = null
+    override fun fintsProductIdMode(): String = ""
+    override fun fintsProductIdSource(): String = ""
     override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
     override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
         unused("createOfflineAccount")

@@ -24,7 +24,9 @@ public final class AppModel {
         didSet {
             vaultRevision &+= 1
             if vault !== oldValue { dropVaultUndoSteps() }
-            refundPickerBooking = nil
+            // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
+            refundPickerBookingID = nil; splitBookingID = nil; customRecurringBookingID = nil
+            heldBookings = [:]; goneBookingIDs = []
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
             showRuleEditor = false
@@ -428,8 +430,8 @@ public final class AppModel {
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
-    /// Booking whose custom recurrence dates are being edited.
-    var customRecurringBooking: Booking?
+    /// Booking whose custom recurrence dates are being edited (its id; `customRecurringBooking`, #2710).
+    var customRecurringBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
     /// New / checked only; filtered in the core like the direction filter, so
     /// the count, the pages and the printout follow.
     var statusFilter: StatusFilter = .all {
@@ -562,10 +564,7 @@ public final class AppModel {
     var selectedBookingID: Booking.ID? {
         didSet {
             if stickyBookingID != selectedBookingID { stickyBookingID = nil }
-            // only the selected booking is held (#2710): a read of another one is stale
-            if heldBookings.keys.contains(where: { $0 != selectedBookingID }) {
-                heldBookings = heldBookings.filter { $0.key == selectedBookingID }
-            }
+            pruneHeldBookings()
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
             if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
             if let id = lingeringBookingID, id != selectedBookingID {
@@ -624,9 +623,11 @@ public final class AppModel {
     /// in the inspector until the user selects something else, like in Mail.
     /// Only its id: the booking comes from `heldBookings` (`stickyBooking`, #2710).
     var stickyBookingID: Booking.ID?
-    /// The selected booking as read again by its id (#2710): after a write in `runCore` and
-    /// with every list load. It counts before the list row (`selectedBooking`).
+    /// The held bookings (the selected one, those of open windows) as read again by their id (#2710):
+    /// after a write in `runCore` and with every list load. They count before the list row.
     var heldBookings: [Booking.ID: Booking] = [:]
+    /// Held bookings the last read did not find (deleted, merged on sync): a window shows that and saves nothing.
+    var goneBookingIDs: Set<Booking.ID> = []
     /// Bumped by every read of the held bookings: a list load that started before one
     /// does not put its older read back (`publish`).
     @ObservationIgnored var heldReadGeneration = 0
@@ -1053,11 +1054,17 @@ public final class AppModel {
     var transferCancelNotice: UnconfirmedTransferCancel?
     /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
     var splitCategoryRequest: SplitCategoryRequest?
-    /// The booking whose SplitSheet is open; closing it drops the preset share.
-    var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
+    /// The booking whose SplitSheet is open (its id; `splitBooking`, #2710); closing it drops the preset share.
+    var splitBookingID: Booking.ID? {
+        didSet {
+            if splitBookingID == nil { splitPresetPercent = nil }
+            pruneHeldBookings()
+        }
+    }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
     var splitPresetPercent: Int64?
-    var refundPickerBooking: Booking?
+    /// The booking whose refund picker is open (its id; `refundPickerBooking`, #2710).
+    var refundPickerBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
     var refundUndo: RefundUndo?
     weak var refundUndoHistoryStep: RefundHistoryStep?
     var refundBusy = false
@@ -2080,7 +2087,8 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBooking != nil
+            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil
+            || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
             || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager

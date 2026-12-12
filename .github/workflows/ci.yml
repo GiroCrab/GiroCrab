@@ -231,18 +231,24 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
+      - name: Test the credit line in the account header of the Linux app (#1143)
+        run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the depot logos of the Linux app (#2231)
         run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
       - name: Test the budget row drilldown of the Linux app (#2500)
         run: node --test GiroCrabLinux/scripts/test-budget-bookings.mjs
       - name: Test the loan links of split parts in the Linux app (#2345)
         run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
+      - name: Test the sheets of the Linux app that hold the id of their booking (#2710)
+        run: node --test GiroCrabLinux/scripts/test-held-bookings.mjs
       - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)
         run: node --test GiroCrabLinux/scripts/test-qjs-builtins.mjs
       - name: Test the subscription keys of the Linux app after a price change (#1787)
         run: node --test GiroCrabLinux/scripts/test-subscription-keys.mjs
       - name: Test creating subscriptions in the Linux app (#1787)
         run: node --test GiroCrabLinux/scripts/test-subscription-add.mjs
+      - name: Test the print sheet totals of the Linux app (#931)
+        run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
