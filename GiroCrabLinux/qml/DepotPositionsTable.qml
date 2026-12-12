@@ -106,6 +106,11 @@ Rectangle {
     function editsPurchasePrice(p) { return table.purchasePriceEdit !== null && !!p && !p.isOwnItem && !!p.identifier }
     function toggle(id) { const e = Object.assign({}, expanded); if (e[id]) delete e[id]; else e[id] = true; expanded = e }
 
+    // column header and totals in the day band, alternating row tints between them (#2477)
+    TableBand { height: headLine.y }
+    TableStripes { rows: positionRows }
+    TableBand { atTop: false; y: footLine.y + 1; height: col.height - y }
+
     ColumnLayout {
         id: col
         width: parent.width
@@ -162,10 +167,11 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: headLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: rows
         Repeater {
+            id: positionRows
             model: table.positions
             ColumnLayout {
                 id: rowBox
@@ -212,6 +218,7 @@ Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: 14; anchors.rightMargin: 14
                         spacing: 10
+                        PositionLogo { p: rowBox.p }
                         NameBlock { p: rowBox.p; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                         ColumnLayout { spacing: 1; Layout.preferredWidth: table.qtyW
                             Text { Layout.alignment: Qt.AlignRight; visible: !!rowBox.p.hidesQuantity; text: "–"; font.pixelSize: Theme.callout; color: Theme.tertiary }
@@ -243,6 +250,7 @@ Rectangle {
                             id: narrowRow
                             Layout.fillWidth: true; Layout.minimumHeight: 44
                             spacing: 10
+                            PositionLogo { p: rowBox.p; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
                             ColumnLayout { spacing: 2; Layout.fillWidth: true
                                 Text { text: rowBox.p.displayName; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: rowBox.open ? Text.WordWrap : Text.NoWrap
                                        maximumLineCount: rowBox.open ? 3 : 1; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text
@@ -306,11 +314,9 @@ Rectangle {
                         }
                     }
                 }
-                Rectangle { visible: rowBox.index < table.positions.length - 1; Layout.fillWidth: true; Layout.leftMargin: 14; implicitHeight: 1
-                            color: Theme.withAlpha(Theme.border, 0.7) }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: footLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: footer – totals under their columns
         ColumnLayout {
@@ -427,6 +433,16 @@ Rectangle {
         Accessible.role: Accessible.ColumnHeader
         Accessible.name: title
         Accessible.description: active ? (table.sort.ascending ? qsTr("aufsteigend sortiert") : qsTr("absteigend sortiert")) : ""
+    }
+    /// PositionLogoIcon (#2231): the logo of the ETF issuer or company, else the symbol of the
+    /// class, so the rows keep their grid while a logo loads. With logos off no tile at all.
+    component PositionLogo: InstitutionLogo {
+        property var p
+        visible: MerchantLogos.positionLogos
+        domain: visible ? (MerchantLogos.positionDomain(p) || "") : ""
+        symbol: MerchantLogos.positionSymbol(p.asset.classification)
+        // like the name next to it: hidden when labels are requested
+        Sensitive { labels: true }
     }
     component NameBlock: ColumnLayout {
         id: nb

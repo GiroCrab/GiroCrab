@@ -231,6 +231,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the cashflow bar details of the Linux app (#2272)
         run: node --test GiroCrabLinux/scripts/test-cashflow-detail.mjs
+      - name: Test the depot logos of the Linux app (#2231)
+        run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
       - name: Test the budget row drilldown of the Linux app (#2500)
         run: node --test GiroCrabLinux/scripts/test-budget-bookings.mjs
       - name: Test the loan links of split parts in the Linux app (#2345)
