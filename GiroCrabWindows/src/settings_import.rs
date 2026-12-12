@@ -335,7 +335,8 @@ pub struct CsvOptions {
     pub running_balance: bool,
 }
 
-/// Maps the switches onto the core's CSV columns (daily balance and tags are not offered here).
+/// Maps the switches onto the core's CSV columns (daily balance, tags, value
+/// date and bank are not offered here).
 pub fn csv_columns(o: CsvOptions) -> girocrab_core::export::ExportCsvColumns {
     girocrab_core::export::ExportCsvColumns {
         category: o.category,
@@ -344,6 +345,8 @@ pub fn csv_columns(o: CsvOptions) -> girocrab_core::export::ExportCsvColumns {
         running_balance: o.running_balance,
         iban: o.iban,
         tags: false,
+        value_date: false,
+        bank: false,
     }
 }
 
