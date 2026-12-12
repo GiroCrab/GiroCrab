@@ -32,11 +32,28 @@ final class PortalSessionStoreTests: XCTestCase {
     }
 
     private func signIn(_ store: WKWebsiteDataStore) async throws {
+        try await Self.signIn(store)
+    }
+
+    /// A portal session cookie in `store` (also makes the store exist on disk).
+    static func signIn(_ store: WKWebsiteDataStore) async throws {
         let cookie = try XCTUnwrap(HTTPCookie(properties: [
             .domain: "global.americanexpress.com", .path: "/", .name: "session", .value: "x",
             .secure: "TRUE", .expires: Date().addingTimeInterval(3600),
         ]))
         await store.httpCookieStore.setCookie(cookie)
+    }
+
+    /// Waits for the store cleanup a deletion, an unlock or a merge starts in the background:
+    /// true once `id` is off the vault's list and gone from WebKit.
+    static func storeRemoved(_ id: UUID, from v: Vault) async throws -> Bool {
+        for _ in 0..<200 {
+            let listed = try v.getSetting(key: AppModel.removedPortalStoresKey) ?? ""
+            let stores = await WKWebsiteDataStore.allDataStoreIdentifiers
+            if !listed.contains(id.uuidString), !stores.contains(id) { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return false
     }
 
     func testEveryLoginGetsItsOwnStoreAndKeepsIt() async throws {

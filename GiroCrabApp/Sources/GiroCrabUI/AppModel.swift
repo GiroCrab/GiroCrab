@@ -2113,6 +2113,8 @@ public final class AppModel {
             guard let self else { return }
             if self.vault === v {
                 self.reloadAllInBackground()
+                // a merged deletion listed the login's portal session (#3001)
+                Task { await self.removeDeletedPortalStores() }
             } else if self.ownVault === v {
                 self.adoptPopulatedOwnVaultIfDeferred()
             }
@@ -2168,6 +2170,8 @@ public final class AppModel {
             self.adoptPopulatedOwnVaultIfDeferred()
         } else if self.vault === v {
             self.reloadAllInBackground()
+            // a merged deletion listed the login's portal session (#3001)
+            Task { await self.removeDeletedPortalStores() }
         }
         return ran
     }
@@ -2211,6 +2215,8 @@ public final class AppModel {
         startAutoSync()
         reconcileEnableBankingKey()
         writeSuggestionEvalIfAsked()
+        // portal sessions of logins deleted while locked or not yet removed (#3001)
+        Task { await removeDeletedPortalStores() }
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2239,7 +2245,7 @@ public final class AppModel {
         if demo { stopAutoSync() } else { startAutoSync() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
-        // portal sessions of logins deleted while closed (iCloud merge) or not yet removed (#3001)
+        // portal sessions of logins deleted while locked or not yet removed (#3001)
         if !demo { Task { await removeDeletedPortalStores() } }
     }
 

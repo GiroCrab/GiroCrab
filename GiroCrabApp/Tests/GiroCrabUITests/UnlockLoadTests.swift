@@ -1,5 +1,6 @@
 // test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
+import WebKit
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -62,6 +63,26 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertEqual(model.categories.map(\.totalCents), categories)
         XCTAssertEqual(model.recurring.map(\.baseKey), recurring)
         XCTAssertEqual(model.groups.map(\.id), groups)
+    }
+
+    /// A login deleted while its portal session could not go (vault locked, store still in
+    /// use): unlocking removes the session (#3001).
+    func testUnlockRemovesThePortalSessionsOfDeletedLogins() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let id = UUID()
+        do { try await PortalSessionStoreTests.signIn(WKWebsiteDataStore(forIdentifier: id)) }
+        let before = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertTrue(before.contains(id))
+        try v.setSetting(key: AppModel.removedPortalStoresKey, value: id.uuidString)
+        model.vaultState = .unlocking
+
+        await model.useOwnVaultAfterUnlock(v, hop: Task {})
+        model.stopAutoSync()
+
+        let removed = try await PortalSessionStoreTests.storeRemoved(id, from: v)
+        if !removed { await removePortalDataStore(id) }
+        XCTAssertTrue(removed)
     }
 
     /// Locked again (or switched to the demo) while loading: the main view must not open.
