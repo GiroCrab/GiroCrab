@@ -14,8 +14,8 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
   einbehalten hat. Netto = Brutto − Steuern − Gebühren. Eigene Steuerzeilen (`tax`) gehören zu keiner einzelnen
   Ausschüttung und zählen nicht mit.
 - Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in einer Währung: Euro, oder die andere, wenn nie
-  in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen stehen als „Getrennt geführt: netto …“, in Monatskacheln und Monatsdetail mit „+“ und gedämpft, und als
-  Zeile „‹Währung› je Jahr“ unter dem Diagramm und in „Nach Wertpapier“ in einer eigenen Gruppe; es wird nichts
+  in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen stehen in der Kopfkarte als „Getrennt geführt, ‹Währung› netto je Jahr: …“, in Monatskacheln und Monatsdetail mit „+“ und gedämpft
+  und in „Nach Wertpapier“ in einer eigenen Gruppe; es wird nichts
   umgerechnet. Die Vermögensseite nimmt dafür auch Depots in anderer Währung mit.
 - **Bezugstag:** heute, bei gewähltem Stichtag (#3009) der Stichtag. Nichts danach Gebuchtes zählt, auch nicht in
   Listen; das laufende Jahr und „zwölf Monate“ enden dort (zwölf Kalendermonate, ab dem Tag nach demselben Tag im
@@ -66,9 +66,10 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
      Monat mit Zahl der Monate (netto ÷ begonnene Monate des Zeitraums, `DistributionData.monthsCovered`) · Rendite aller Positionen, 12 Monate (Brutto der
      letzten zwölf Monate ÷ Wert aller Positionen, in Klammern auf den Einstand; nur wenn alle Depots die Währung der
      Zahlungen haben, auf den Einstand nur, wenn jede Position einen kennt). Darunter, falls es
-     sie gibt, die Beträge in anderen Währungen als „Getrennt geführt: …“. In beiden Darstellungen folgen Legende,
-     Diagramm, andere Währungen je Jahr und ein kurzer Hinweis in derselben Anordnung, so bleibt die Kartenhöhe beim
-     Umschalten gleich (bis auf den Umbruch der Legende).
+     sie gibt, an einer Stelle die anderen Währungen: „Getrennt geführt, ‹Währung› netto je Jahr: …“, unabhängig von
+     Zeitraum und Darstellung. In beiden Darstellungen folgen Legende, Diagramm und ein kurzer Hinweis in derselben
+     Anordnung; auf dem iPhone liegen Legende und Hinweis der anderen Darstellung unsichtbar darunter
+     (`evenHeight`), so bleibt die Kartenhöhe beim Umschalten gleich.
    - **Jahr**: ein Balken je Kalenderjahr, höchstens fünf ab der ersten Zahlung: bis heute, oder bis zur letzten Zahlung, wenn sie so
      lange her ist, dass nur leere Jahre blieben; ein gewähltes älteres Jahr mit Zahlungen verschiebt das Fenster
      (`DistributionYears.span`). Ältere Jahre wählt „Früher“ neben den Chips.
@@ -93,7 +94,7 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
 2. **Monate ‹Jahr›**: immer sichtbar, Kacheln Januar bis Dezember des gewählten Jahres (bei „Alle Jahre“ das Jahr des
    gewählten Monats, sonst das neueste mit Zahlungen). Je Kachel Monatsname und Monatssumme netto (je Währung
    getrennt), darunter jede Zahlung mit Logo (`PaymentLogoIcon`, wie in der Positionsliste; Logos aus: kein Logo), Name
-   und Netto. Kacheln mit Zahlung auf `Theme.neutralTile` mit Rand `Theme.border`, leere nur blass umrandet; Monate ohne Zahlung, auch
+   und Netto. Kacheln mit Zahlung auf `Theme.neutralTile` mit Rand `Theme.border`, leere nur blass umrandet (schmal: ohne Rahmen und als niedrige Zeile); Monate ohne Zahlung, auch
    künftige, bleiben als Kachel mit „–“ stehen, keine Prognose. Die Auswahl (Kachel oder Diagramm) ist blau umrandet und getönt
    und zeigt die Zahlungen darunter, ein zweiter Klick blendet sie aus. Spalten: die größte Zahl aus 6, 4, 3, 2, 1, bei der jede Kachel mindestens 190 pt
    breit bleibt (Text-Skalierung eingerechnet; bei den Bedienungshilfen-Schriftgrößen von iOS immer eine), so sind alle Zeilen voll; ein `Grid`, damit die Kacheln einer Zeile
@@ -106,7 +107,7 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    Zahlen rechtsbündig. Schmal (iPhone) dieselben Angaben umbrechend unter dem Namen. Alle Währungen, jeder Betrag in seiner eigenen.
 4. **Nach Wertpapier**: Logo (wie in der Positionsliste, 30 pt), Netto im gewählten Jahr bzw. allen Jahren, Rhythmus (monatlich, vierteljährlich, halbjährlich, jährlich,
    unregelmäßig, „Erst eine Zahlung“; aus allen bisherigen Zahlungen), Anzahl, letzte Zahlung mit Stück und Betrag je Stück und die beiden Renditen
-   der Position (nur diese, die Kopfzeile rechnet mit allen Positionen).
+   der Position über zwölf Monate (nur diese, die Kopfzeile rechnet mit allen Positionen).
 5. **Datenlage**: Depots ohne gespeicherte Ausschüttung werden genannt.
 
 ## Regeln

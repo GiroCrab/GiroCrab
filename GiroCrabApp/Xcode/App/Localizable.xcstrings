@@ -307,23 +307,6 @@
         }
       }
     },
-    "%@ je Jahr, netto: %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ je Jahr, netto: %2$@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ per year, net: %2$@"
-          }
-        }
-      }
-    },
     "%@ kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19831,19 +19814,12 @@
         }
       }
     },
-    "Getrennt geführt: netto %@. Nicht in %@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
-      "extractionState" : "manual",
+    "Getrennt geführt, %@ netto je Jahr: %@. Nicht in %@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
       "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Getrennt geführt: netto %1$@. Nicht in %2$@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten."
-          }
-        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kept apart: net %1$@. Not converted to %2$@, not included in the total, chart and table."
+            "value" : "Kept separately, %1$@ net per year: %2$@. Not converted to %3$@, not included in the total, chart or table."
           }
         }
       }
@@ -34000,13 +33976,22 @@
         }
       }
     },
-    "Rendite der Position %@" : {
-      "extractionState" : "manual",
+    "Rendite der Position auf den Einstand, 12 Monate %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Position yield %@"
+            "value" : "Position yield on cost, 12 months %@"
+          }
+        }
+      }
+    },
+    "Rendite der Position, 12 Monate %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield, 12 months %@"
           }
         }
       }

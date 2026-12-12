@@ -249,14 +249,16 @@ struct DistributionsView: View {
         return DistributionYield.positions(assets)
     }
 
+    /// The one place for the other currencies: their net per year (so years can be compared without
+    /// converting) and that they are part of no figure in the page's currency. The same text for every
+    /// period and in both chart modes, so the card keeps its height.
     @ViewBuilder
     private var otherCurrencyNote: some View {
-        let others = data.otherCurrencies
-        if !others.isEmpty {
-            let list = others.map { Money.format($0.netCents, currency: $0.currency) }.joined(separator: ", ")
-            Text("Getrennt geführt: netto \(list). Nicht in \(currencyName) umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten.")
+        ForEach(data.otherCurrencyYears, id: \.currency) { c in
+            let list = c.years.map { "\($0.year): \(Money.format($0.netCents, currency: c.currency))" }.joined(separator: " · ")
+            Text("Getrennt geführt, \(c.currency) netto je Jahr: \(list). Nicht in \(currencyName) umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten.")
                 .sensitive(.amounts)
-                .appFont(.caption).foregroundStyle(Theme.secondary)
+                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
         }
     }
 
@@ -322,16 +324,6 @@ struct DistributionsView: View {
         #endif
     }
 
-    /// The other currencies per year, so their years can be compared without converting.
-    @ViewBuilder
-    private var otherCurrencyYears: some View {
-        ForEach(data.otherCurrencyYears, id: \.currency) { c in
-            let list = c.years.map { "\($0.year): \(Money.format($0.netCents, currency: c.currency))" }.joined(separator: " · ")
-            Text("\(c.currency) je Jahr, netto: \(list)").sensitive(.amounts)
-                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-        }
-    }
-
     // MARK: per year
 
     /// One bar per year, stacked by security, the sum above; the chosen year stands out.
@@ -342,7 +334,7 @@ struct DistributionsView: View {
         let series = named + (hasRest ? [DistributionBar.restKey] : [])
         let chosen: String? = year.map { String($0) }
         return VStack(alignment: .leading, spacing: 10) {
-            legendRow { legend(series, named: named.count, rest: hasRest) }
+            legendRow { evenHeight(legend(series, named: named.count, rest: hasRest), monthsLegend) }
             Chart(bars) { bar in yearMarks(bar, chosen: chosen) }
             .chartForegroundStyleScale(domain: series, range: Self.colors(named.count, rest: hasRest))
             .chartXScale(domain: bars.map(\.id))
@@ -366,14 +358,42 @@ struct DistributionsView: View {
             .accessibilityLabel("Ausschüttungen je Jahr")
             // bar heights are amounts too
             .sensitive(.amounts)
-            otherCurrencyYears
-            chartHint(Self.yearsHint(currencyName))
+            evenHeight(chartHint(Self.yearsHint(currencyName)), chartHint(Self.monthsHint(currencyName)))
         }
     }
 
     /// The legend above either chart, as tall as the row of year switches.
     private func legendRow(@ViewBuilder _ content: () -> some View) -> some View {
         content().frame(maxWidth: .infinity, minHeight: 26 * textScale, alignment: .leading)
+    }
+
+    /// iPhone: the other mode's view lies invisibly under the shown one, so both modes take the same
+    /// height (there the legends and hints wrap into different numbers of lines). Elsewhere just `shown`.
+    @ViewBuilder
+    private func evenHeight(_ shown: some View, _ other: some View) -> some View {
+        #if os(iOS)
+        if wide {
+            shown
+        } else {
+            ZStack(alignment: .topLeading) {
+                other.hidden().accessibilityHidden(true)
+                shown
+            }
+        }
+        #else
+        shown
+        #endif
+    }
+
+    private var securityLegend: some View {
+        let (bars, named) = DistributionBar.years(data, currentYear: currentYear, chosen: year)
+        let hasRest = bars.contains { $0.parts.contains { $0.id == DistributionBar.restKey } }
+        return legend(named + (hasRest ? [DistributionBar.restKey] : []), named: named.count, rest: hasRest)
+    }
+
+    private var monthsLegend: some View {
+        let span = DistributionYears.span(data, currentYear: currentYear, chosen: year)
+        return yearLegend(span, shown: shownYears(span), newest: span.last ?? currentYear)
     }
 
     /// Year × month, a card of its own under the chart card: open where it fits, else folded.
@@ -517,7 +537,7 @@ struct DistributionsView: View {
             .chartYAxis { Self.axis(currency) }
             .chartOverlay { proxy in Self.tapOverlay(proxy) { pickMonth($0, visible: visible) } }
         return VStack(alignment: .leading, spacing: 10) {
-            legendRow { yearLegend(span, shown: shown, newest: newest) }
+            legendRow { evenHeight(monthsLegend, securityLegend) }
             // narrow and more than three years: half a year at a time, scrolled sideways, so a group stays readable
             Group {
                 if !wide && visible.count > 3 {
@@ -531,8 +551,7 @@ struct DistributionsView: View {
             .frame(height: (wide ? 200 : 170) * textScale)
             .accessibilityLabel("Ausschüttungen je Monat, ein Balken je Jahr")
             .sensitive(.amounts)
-            otherCurrencyYears
-            chartHint(Self.monthsHint(currencyName))
+            evenHeight(chartHint(Self.monthsHint(currencyName)), chartHint(Self.yearsHint(currencyName)))
         }
     }
 
@@ -856,6 +875,8 @@ struct DistributionsView: View {
         let paid = !payments.isEmpty
         let picked: Bool = paid && key == pickedMonth
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        // one column on narrow widths: a month without payments is only a low line, without a frame
+        let quiet: Bool = !paid && !wide
         return Button { pick(key) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 let name = Text(Calendar.current.standaloneMonthSymbols[m - 1])
@@ -885,11 +906,11 @@ struct DistributionsView: View {
                     .appFont(.caption).foregroundStyle(Theme.secondary)
                 }
             }
-            .padding(10)
+            .padding(.horizontal, 10).padding(.vertical, quiet ? 3 : 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // filled months on a tinted tile, empty ones only faintly outlined
             .background(picked ? Theme.accent.opacity(0.1) : paid ? Theme.neutralTile : Color.clear, in: shape)
-            .overlay(shape.strokeBorder(picked ? Theme.accent : Theme.border.opacity(paid ? 1 : 0.45), lineWidth: picked ? 2 : 1))
+            .overlay(shape.strokeBorder(picked ? Theme.accent : Theme.border.opacity(paid ? 1 : quiet ? 0 : 0.45), lineWidth: picked ? 2 : 1))
             .contentShape(shape)
         }
         .buttonStyle(.plain)
@@ -973,8 +994,11 @@ struct DistributionsView: View {
             let quantity = t.quantity.formatted(.number.precision(.fractionLength(0...4)))
             last += " · " + String(localized: "\(quantity) Stück je \(Money.format(share, currency: currency))")
         }
-        let yields = [yield.current.map { String(localized: "Rendite der Position \(Self.percent($0))") },
-                      yield.onCost.map { String(localized: "auf den Einstand \(Self.percent($0))") }].compactMap { $0 }
+        let yields = [yield.current.map { String(localized: "Rendite der Position, 12 Monate \(Self.percent($0))") },
+                      yield.onCost.map {
+                          yield.current == nil ? String(localized: "Rendite der Position auf den Einstand, 12 Monate \(Self.percent($0))")
+                              : String(localized: "auf den Einstand \(Self.percent($0))")
+                      }].compactMap { $0 }
         // the key is the ISIN, else the WKN, else the name
         let wkn = s.isin.isEmpty && s.key != s.name ? s.key : ""
         return HStack(alignment: .top, spacing: 10) {
