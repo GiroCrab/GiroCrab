@@ -425,7 +425,154 @@ final class BookingExportTests: XCTestCase {
         }
     }
 
+    // MARK: - CSV columns Wertstellung & Bank, sidebar export (#2400)
 
+    /// `showValueDate` / `showBank` persist like the other content toggles, stay off for
+    /// options saved before #2400 and survive the best-effort restore of schema drift.
+    func testExportOptionsValueDateAndBankRoundTripAndLegacyDecode() throws {
+        var o = ExportOptions()
+        XCTAssertFalse(o.showValueDate)
+        XCTAssertFalse(o.showBank)
+        o.showValueDate = true
+        o.showBank = true
+        let suite = testDefaultsSuite("BookingExportTests")
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        o.save(defaults)
+        let loaded = ExportOptions.load(defaults)
+        XCTAssertTrue(loaded.showValueDate)
+        XCTAssertTrue(loaded.showBank)
 
+        // options saved before #2400 decode with both columns off
+        let legacy = try JSONDecoder().decode(ExportOptions.self, from: Data(#"{"format":"csv","showTags":true}"#.utf8))
+        XCTAssertFalse(legacy.showValueDate)
+        XCTAssertFalse(legacy.showBank)
+        XCTAssertTrue(legacy.showTags)
+
+        // schema drift (a value the Codable decode refuses) keeps them through the partial restore
+        defaults.set(Data(#"{"format":5,"showValueDate":true,"showBank":true}"#.utf8), forKey: "export.options")
+        let partial = ExportOptions.load(defaults)
+        XCTAssertTrue(partial.showValueDate)
+        XCTAssertTrue(partial.showBank)
+    }
+
+    /// `csvRequest` hands „Wertstellung“ and „Bank“ to the core's column set (#2400).
+    func testCSVRequestForwardsValueDateAndBank() {
+        let filter = BookingFilter(accountIds: [], categoryId: nil, includeSubcategories: false,
+                                  uncategorizedOnly: false, search: nil, dateFrom: nil, dateTo: nil,
+                                  limit: 0, offset: 0, scope: .all, merchantKey: nil, direction: .all,
+                                  checked: nil, wholeDays: false)
+        var on = ExportOptions()
+        on.showValueDate = true
+        on.showBank = true
+        let columns = BookingExportBuilder.csvRequest(filter: filter, bookingIDs: nil, options: on).columns
+        XCTAssertTrue(columns.valueDate)
+        XCTAssertTrue(columns.bank)
+        let off = BookingExportBuilder.csvRequest(filter: filter, bookingIDs: nil, options: ExportOptions()).columns
+        XCTAssertFalse(off.valueDate)
+        XCTAssertFalse(off.bank)
+    }
+
+    /// The notes checkbox sits outside „Optionen“, so only it no longer expands them;
+    /// the new CSV columns do.
+    func testHasNonDefaultContentIgnoresNotesDetectsCSVColumns() {
+        var notes = ExportOptions()
+        notes.showNote = true
+        XCTAssertFalse(notes.hasNonDefaultContent)
+        var valueDate = ExportOptions()
+        valueDate.showValueDate = true
+        XCTAssertTrue(valueDate.hasNonDefaultContent)
+        var bank = ExportOptions()
+        bank.showBank = true
+        XCTAssertTrue(bank.hasNonDefaultContent)
+        XCTAssertFalse(ExportOptions().hasNonDefaultContent)
+    }
+
+    /// `accountIDs(for:)` resolves every sidebar item the export menu offers (#2400):
+    /// an account, kind and bank groups (also „Ohne Bank“), a user group with its
+    /// subgroups, and „Alle Konten“ including archived accounts.
+    func testAccountIDsResolveEverySidebarItem() async throws {
+        let model = demoModel()
+
+        // „Alle Konten“ covers every account, archived ones too.
+        let victim = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
+        model.setAccountArchived(victim, true)
+        let all = Set(model.allAccounts.map(\.id))
+        XCTAssertGreaterThan(all.count, 1)
+        XCTAssertEqual(Set(model.accountIDs(for: .allAccounts)), all)
+        XCTAssertTrue(model.accountIDs(for: .allAccounts).contains(victim.id), "an archived account is included")
+
+        // a single (here: archived) account
+        XCTAssertEqual(model.accountIDs(for: .account(victim.id)), [victim.id])
+
+        // „Nach Kontoart“: a kind group's accounts
+        let group = try XCTUnwrap(model.groups.first { !$0.accounts.isEmpty })
+        XCTAssertEqual(model.accountIDs(for: .group(group.id)), group.accounts.map(\.id))
+
+        // „Nach Bank“: a bank's accounts, also „Ohne Bank“ (empty key)
+        let bank = try XCTUnwrap(model.bankGroups.first { !$0.accounts.isEmpty })
+        XCTAssertEqual(model.accountIDs(for: .bank(bank.id)), bank.accounts.map(\.id))
+        let created = try await model.vaultOffMain {
+            try $0.createOfflineAccount(name: "Bargeld (2400)", kind: .cash, currency: "EUR", openingCents: 12_345)
+        }
+        let unbankedID = try XCTUnwrap(created)
+        model.reloadAll()
+        let unbanked = try XCTUnwrap(model.allAccounts.first { $0.id == unbankedID })
+        XCTAssertTrue(model.bankGroupKey(for: unbanked).isEmpty)
+        XCTAssertTrue(model.accountIDs(for: .bank("")).contains(unbankedID))
+
+        // „Nach Gruppe“: a user group's accounts including its subgroups'
+        let a = try XCTUnwrap(model.allAccounts.first { !$0.isArchived && $0.id != unbankedID })
+        let b = try XCTUnwrap(model.allAccounts.first { !$0.isArchived && $0.id != a.id && $0.id != unbankedID })
+        let parent = try XCTUnwrap(model.createUserGroup(name: "Export (2400)", moving: a.id))
+        let sub = try XCTUnwrap(model.createUserGroup(name: "Unter (2400)", moving: b.id, parent: parent))
+        XCTAssertEqual(Set(model.accountIDs(for: .userGroup(parent))), [a.id, b.id], "a subgroup's accounts belong to the parent")
+        XCTAssertEqual(Set(model.accountIDs(for: .userGroup(sub))), [b.id])
+
+        // items without accounts resolve to nothing
+        XCTAssertEqual(model.accountIDs(for: .category(1)), [])
+    }
+
+    /// The sidebar's export menu follows `exportAllowed` like the list's: privacy mode
+    /// and a locked vault open nothing, and a regular open clears the explicit scope.
+    func testOpenBookingExportForSidebarItemRespectsPrivacyModeAndLockedVault() throws {
+        let model = demoModel()
+        let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
+        defer { AppDefaults.store.removeObject(forKey: PrivacyMode.enabledKey) }
+
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        XCTAssertFalse(model.exportAllowed)
+        model.openBookingExport(for: .account(account.id))
+        XCTAssertFalse(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        model.openBookingExport(for: .account(account.id))
+        XCTAssertTrue(model.showExportSheet)
+        XCTAssertEqual(model.exportAccountScope, [account.id])
+        XCTAssertNil(model.exportBookingIDs)
+        XCTAssertFalse(model.exportPreferSelection)
+
+        // a regular open (menu, toolbar) clears the explicit scope again
+        model.showExportSheet = false
+        model.openBookingExport()
+        XCTAssertTrue(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+
+        // an item without accounts opens nothing
+        model.showExportSheet = false
+        model.openBookingExport(for: .category(1))
+        XCTAssertFalse(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+
+        // locked vault: like the booking list's export, nothing opens
+        model.releaseVaultState()
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertFalse(model.exportAllowed)
+        model.openBookingExport(for: .allAccounts)
+        XCTAssertFalse(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+    }
 
 }

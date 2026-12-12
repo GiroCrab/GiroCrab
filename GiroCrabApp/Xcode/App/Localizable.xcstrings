@@ -6675,6 +6675,17 @@
         }
       }
     },
+    "Archiviert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Archived"
+          }
+        }
+      }
+    },
     "Archiviert %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6715,6 +6726,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hide Archived Accounts"
+          }
+        }
+      }
+    },
+    "Archivierte Konten einbeziehen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Include archived accounts"
           }
         }
       }
@@ -30141,6 +30163,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Notes (%u)"
+          }
+        }
+      }
+    },
+    "Notizen einschließen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Include notes"
           }
         }
       }

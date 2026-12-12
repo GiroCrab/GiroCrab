@@ -1028,6 +1028,8 @@ public final class AppModel {
     /// When set, the export sheet defaults to these booking ids (context menu).
     var exportBookingIDs: Set<Int64>?
     var exportPreferSelection = false
+    /// When set, the export sheet ticks exactly these accounts (sidebar context menu, #2400).
+    var exportAccountScope: [Int64]?
     /// Print dialog (GitHub #53).
     var showPrintSheet = false
     var transferDraft = TransferDraft()

@@ -759,15 +759,23 @@ extension AppModel {
 
     // MARK: - Pay cycle (GitHub #37)
 
-    /// Accounts of the sidebar selection; empty = all accounts.
-    var selectionAccountIDs: [Int64] {
-        switch sidebarSelection {
+    /// The accounts a sidebar item stands for (#2400): an account, a kind / bank / user
+    /// group's accounts (a user group including its subgroups), and for „Alle Konten“
+    /// every account, archived ones too. Other items (categories, documents, …) have none.
+    func accountIDs(for item: SidebarItem?) -> [Int64] {
+        switch item {
+        case .allAccounts: return allAccounts.map(\.id)
         case .account(let id): return [id]
         case .group(let gid): return groups.first(where: { $0.id == gid })?.accounts.map(\.id) ?? []
         case .bank(let key): return bankGroup(for: key)?.accounts.map(\.id) ?? []
         case .userGroup(let uuid): return userGroupAccountIDs(uuid)
         default: return []
         }
+    }
+
+    /// Accounts of the sidebar selection; empty = all accounts.
+    var selectionAccountIDs: [Int64] {
+        sidebarSelection == .allAccounts ? [] : accountIDs(for: sidebarSelection)
     }
 
     /// Date range of the selected period; `.sinceSalary` starts at the latest salary.
