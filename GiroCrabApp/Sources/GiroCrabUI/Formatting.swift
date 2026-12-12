@@ -143,10 +143,11 @@ enum Theme {
     static let bandBarHover = Color(light: "#374151", dark: "#4B5563")
 
     static func surfaces(_ style: AppSurfaceStyle) -> SurfacePalette {
+        let palette: SurfacePalette
         switch style {
         // Golden Gate workbench (#1866): one calm light mode for both styles, graphite or slate in dark mode
         case .neutral:
-            SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
+            palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
                            rowAlternate: ThemeShade(light: "#FAFBFC", dark: "#22252A"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#282C33"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#18191C"),
@@ -154,7 +155,7 @@ enum Theme {
                            headerBand: ThemeShade(light: "#F6F8FA", dark: "#202227"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#0A58CA"))
         case .tinted:
-            SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
+            palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
                            rowAlternate: ThemeShade(light: "#FAFBFC", dark: "#1C2534"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#222D3E"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#131923"),
@@ -162,6 +163,16 @@ enum Theme {
                            headerBand: ThemeShade(light: "#F6F8FA", dark: "#1D2636"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#1D4ED8"))
         }
+        #if os(macOS)
+        // The three main columns share one base surface (#932). Zebra rows,
+        // day bands and an explicitly chosen header colour still provide structure.
+        return SurfacePalette(row: palette.row, rowAlternate: palette.rowAlternate,
+                              dayBand: palette.dayBand, sidebar: palette.row,
+                              inspectorBackground: palette.row, headerBand: palette.row,
+                              rowSelection: palette.rowSelection)
+        #else
+        return palette
+        #endif
     }
     /// Wide diagonal stripes behind a booking that is not booked yet.
     static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
