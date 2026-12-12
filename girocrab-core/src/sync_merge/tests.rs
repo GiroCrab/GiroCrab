@@ -842,6 +842,74 @@ fn n(v: &Vault, sql: &str) -> i64 {
         .unwrap()
 }
 
+fn stored_identity(v: &Vault, id: i64) -> (String, String, i64) {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT sync_key, sync_origins, login_ms FROM bank_connections WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn schema66_connection_identity_survives_edit_reuse_and_first_copy() {
+    let dir = temp_dir("schema64-identity");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let add = |v: &Vault| {
+        v.add_bank_connection(ConnectorKind::Direkt1822, "Bank".into(), "first".into())
+            .unwrap()
+    };
+    let id = add(&a);
+    let (key, origins, stamp) = stored_identity(&a, id);
+    assert!(!key.is_empty());
+    assert_ne!(origins, "[]");
+    assert_eq!(stamp, 0);
+    a.update_bank_connection(id, "Bank".into(), "second".into())
+        .unwrap();
+    let edited = stored_identity(&a, id);
+    assert_eq!((&edited.0, &edited.1), (&key, &origins));
+    assert!(edited.2 > stamp);
+    let reused = add(&a);
+    let independent = stored_identity(&a, reused);
+    assert_ne!(independent.0, key);
+    assert_ne!(independent.1, origins);
+    merge(&b, &a);
+    for (login, expected) in [("second", edited), ("first", independent)] {
+        let copied = b
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM bank_connections WHERE login_name = ?1",
+                [login],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_identity(&b, copied), expected);
+    }
+}
+
+#[test]
+fn schema66_display_name_edit_repairs_missing_identity_without_stamping_login() {
+    let dir = temp_dir("schema64-name-only");
+    let v = open(&dir, "a.db");
+    let id = v
+        .add_bank_connection(ConnectorKind::Direkt1822, "Bank".into(), "login".into())
+        .unwrap();
+    let expected_key = stored_identity(&v, id).0;
+    v.db().unwrap().execute("UPDATE bank_connections SET sync_key = NULL, sync_origins = '[]', created_ms = 9 WHERE id = ?1", [id]).unwrap();
+    v.update_bank_connection(id, "Neuer Name".into(), "login".into())
+        .unwrap();
+    let (key, origins, stamp) = stored_identity(&v, id);
+    assert_eq!(key, expected_key);
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&origins).unwrap(),
+        [format!("v65:9:{key}")]
+    );
+    assert_eq!(stamp, 0);
+}
+
 /// One connection `c` with two accounts and one booking each, plus an unrelated
 /// loose account with a booking. Returns (connection, account 1, account 2, loose).
 fn bank_fixture(v: &Vault) -> (i64, i64, i64, i64) {

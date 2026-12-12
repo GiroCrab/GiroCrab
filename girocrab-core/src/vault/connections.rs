@@ -443,16 +443,18 @@ impl Vault {
         login_name: String,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let (kind, old_name, old_login): (String, String, String) = db
+        let tx = db.unchecked_transaction()?;
+        let (kind, old_name, old_login, bank_code): (String, String, String, String) = tx
             .query_row(
-                "SELECT connector, display_name, login_name FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                "SELECT connector, display_name, login_name, bank_code FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
+        let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
         let generic = crate::connectors::descriptor(kind).name;
@@ -461,23 +463,30 @@ impl Vault {
         } else {
             display_name.trim().to_string()
         };
-        db.execute(
-            "UPDATE bank_connections SET display_name = ?1, login_name = ?2 WHERE id = ?3",
-            params![name, login, connection_id],
+        tx.execute(
+            "UPDATE bank_connections SET display_name = ?1, login_name = ?2,
+                 sync_key = COALESCE(sync_key, ?4),
+                 sync_origins = CASE WHEN sync_origins = '[]' THEN
+                     json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?4))
+                     ELSE sync_origins END,
+                 login_ms = CASE WHEN login_name <> ?2 THEN MAX(?5, login_ms + 1)
+                     ELSE login_ms END WHERE id = ?3",
+            params![name, login, connection_id, baseline, crate::dates::now_ms()],
         )?;
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.
         if login != old_login {
-            clear_session_inner(&db, connection_id)?;
+            clear_session_inner(&tx, connection_id)?;
         }
         // The sidebar shows `accounts.bank_name`: follow the rename where it
         // still carries the old or generic name (never a name the bank sent).
-        db.execute(
+        tx.execute(
             "UPDATE accounts SET bank_name = ?1
              WHERE connection_id = ?2 AND bank_name IN (?3, ?4, '') AND bank_name <> ?1",
             params![name, connection_id, old_name, generic],
         )?;
-        deduplicate(&db)?;
+        deduplicate(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -139,7 +139,7 @@ enum Theme {
     static let dayBand = SurfaceToken(\.dayBand)
     static let sidebar = SurfaceToken(\.sidebar)
     static let inspectorBackground = SurfaceToken(\.inspectorBackground)
-    /// A bar of the balance chart under the mouse pointer, on the slate header band.
+    /// Plate of the chart readouts on a dark header band.
     static let bandBarHover = Color(light: "#374151", dark: "#4B5563")
 
     static func surfaces(_ style: AppSurfaceStyle) -> SurfacePalette {

@@ -65,6 +65,22 @@ final class BookingExportTests: XCTestCase {
         XCTAssertTrue(plain.balances.isEmpty)
     }
 
+    /// A mere count asks for no KPI shares (a second core pass); an export gets one per row.
+    func testExportPageSharesOnlyWhenWanted() async throws {
+        let model = demoModel()
+        let account = try camtAccount(model)
+        model.sidebarSelection = .account(account.id)
+        let countPage = try await model.loadExportPage(
+            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let counted = try XCTUnwrap(countPage)
+        XCTAssertFalse(counted.bookings.isEmpty)
+        XCTAssertTrue(counted.kpi.isEmpty)
+        let exportPage = try await model.loadExportPage(
+            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil)
+        let exported = try XCTUnwrap(exportPage)
+        XCTAssertEqual(Set(exported.kpi.keys), Set(exported.bookings.map(\.id)))
+    }
+
     // MARK: - CAMT.053
 
     private func demoModel() -> AppModel {
