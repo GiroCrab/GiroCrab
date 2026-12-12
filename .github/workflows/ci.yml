@@ -229,6 +229,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
       - name: Test the possible duplicates of the Linux app (#1497)
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
+      - name: Test the credit line in the account header of the Linux app (#1143)
+        run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the depot logos of the Linux app (#2231)
         run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
       - name: Test the budget row drilldown of the Linux app (#2500)
