@@ -645,16 +645,6 @@
         }
       }
     },
-    "%@ ↗" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ ↗"
-          }
-        }
-      }
-    },
     "%@, %@" : {
       "comment" : "Day header: weekday, day and month",
       "extractionState" : "manual",
@@ -15601,16 +15591,6 @@
         }
       }
     },
-    "ETF-Informationen öffnen" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open ETF information"
-          }
-        }
-      }
-    },
     "Echtzeitüberweisung (SEPA Instant)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21886,6 +21866,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ISIN / WKN"
+          }
+        }
+      }
+    },
+    "ISIN bei DuckDuckGo suchen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search ISIN on DuckDuckGo"
           }
         }
       }
@@ -44648,16 +44638,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens this login's sign-in window after the bank logins without a sign-in window have been fetched. “Done” moves on to the next one, “Cancel” leaves this login out."
-          }
-        }
-      }
-    },
-    "Öffnet den Browser; die Website erfährt die ISIN." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Opens the browser; the website learns the ISIN."
           }
         }
       }

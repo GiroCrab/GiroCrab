@@ -152,9 +152,9 @@ Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. I
 **ISIN kopieren:** neben der Kennung jeder Zeile, im Kontextmenü (auch bei den Aktivitäten) und in der aufgeklappten
 Zeile (`IsinCopy.swift`). Wie jedes Kopieren von Beständen gesperrt, solange der Privatmodus an ist.
 
-**ETF-Seiten:** Positionen mit Instrument „ETF“ und gültiger ISIN haben einen Knopf ↗ (iPhone: in der aufgeklappten
-Zeile) und einen Kontextmenü-Eintrag zu justETF, extraETF und Finanzfluss (`ETFLinks.swift`). Erst der Klick öffnet den
-Browser; die Website erhält dabei die ISIN, sonst nichts aus dem Tresor. Die App selbst ruft nichts ab. Im Privatmodus
+**ISIN-Suche:** Positionen mit gültiger ISIN haben einen Lupen-Knopf (iPhone: in der aufgeklappten Zeile) und den
+Kontextmenü-Eintrag „ISIN bei DuckDuckGo suchen“ (`IsinSearch.swift`). Erst der Klick öffnet den Browser; die
+Suchmaschine erhält dabei die ISIN, sonst nichts aus dem Tresor. Die App selbst ruft nichts ab. Im Privatmodus
 gesperrt.
 
 **Je Position:** Unter dem Kurs steht der Einstandskurs („EK“), unter dem Marktwert die Veränderung zum Vortag in

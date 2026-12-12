@@ -140,7 +140,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     private var valueW: CGFloat { 104 * textScale }
     private var shareW: CGFloat { 64 * textScale }
     private var gainW: CGFloat { 124 * textScale }
-    private var editW: CGFloat { (22 + (history == nil ? 0 : 22) + (positions.contains { ETFSite.isin(for: $0) != nil } ? 22 : 0)) * textScale }
+    private var editW: CGFloat { (22 + (history == nil ? 0 : 22) + (positions.contains { IsinSearch.url(isin: $0.holding.isin) != nil } ? 22 : 0)) * textScale }
 
     private var columnHeader: some View {
         HStack(spacing: 10) {
@@ -442,10 +442,9 @@ struct DepotPositionsTable<RowMenu: View>: View {
             }
             IdentifierDetailLine(isin: p.holding.isin, wkn: p.holding.wkn)
             #if os(iOS)
-            if let isin = ETFSite.isin(for: p) {
-                ETFLinkMenu(isin: isin) { Label("ETF-Informationen öffnen", systemImage: "arrow.up.right.square") }
-                    .padding(.top, 2)
-            }
+            IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
+                .buttonStyle(.borderless)
+                .padding(.top, 2)
             #endif
             #if os(iOS)
             if p.asset.classification.securityKey != nil {
@@ -484,18 +483,12 @@ struct DepotPositionsTable<RowMenu: View>: View {
     /// The chart button (only with a value history) beside the pencil.
     private func rowButtons(_ p: DepotPosition) -> some View {
         HStack(spacing: 0) {
-            if let isin = ETFSite.isin(for: p) {
-                ETFLinkMenu(isin: isin) {
-                    Image(systemName: "arrow.up.right.square").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
-                }
-                #if os(macOS)
-                .menuStyle(.borderlessButton)
-                #endif
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("ETF-Informationen öffnen")
-                .accessibilityLabel("ETF-Informationen öffnen")
+            IsinSearchButton(isin: p.holding.isin) {
+                Image(systemName: "magnifyingglass").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("ISIN bei DuckDuckGo suchen")
+            .accessibilityLabel("ISIN bei DuckDuckGo suchen")
             if let history, history.available(p) {
                 Button {
                     history.open(p)
@@ -574,9 +567,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         if let activities, !p.identifier.isEmpty {
             Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
         }
-        if let isin = ETFSite.isin(for: p) {
-            ETFLinkMenu(isin: isin) { Label("ETF-Informationen öffnen", systemImage: "arrow.up.right.square") }
-        }
+        IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
         // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
         Button("Position kopieren", systemImage: "doc.on.doc") { model.copyHoldings(p.clipboardLine) }
             .disabled(!model.exportAllowed)
