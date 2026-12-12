@@ -26,6 +26,15 @@ final class DepotMetricsTests: XCTestCase {
                             bookingText: "", cashTransactionId: nil)
     }
 
+    // MARK: activities layout
+
+    /// iPad portrait has no room for the seven columns (names and ISINs were cut off); a Mac window has.
+    func testActivitiesTableNeedsRoomForItsColumns() {
+        XCTAssertFalse(DepotActivitiesView.showsTable(width: 794, textScale: 1))
+        XCTAssertTrue(DepotActivitiesView.showsTable(width: 1100, textScale: 1))
+        XCTAssertFalse(DepotActivitiesView.showsTable(width: 1100, textScale: 1.3), "larger text needs more room")
+    }
+
     // MARK: P&L
 
     func testGainPercentIsSumOverCostNotAverageOfPercentages() throws {

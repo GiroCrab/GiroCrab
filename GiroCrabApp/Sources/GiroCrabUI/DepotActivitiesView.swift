@@ -52,45 +52,56 @@ struct DepotActivitiesView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Group {
-                    if wide {
-                        Picker("Art", selection: $filter) {
-                            ForEach(DepotActivityFilter.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented).fixedSize()
-                    } else {
-                        Picker("Art", selection: $filter) {
-                            ForEach(DepotActivityFilter.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).fixedSize()
-                    }
-                }
-                .labelsHidden()
-                .help("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
-                if years.count > 1 || year != nil {
-                    Picker("Jahr", selection: $year) {
-                        Text("Alle Jahre").tag(Int?.none)
-                        ForEach(years, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
-                    }
-                    .pickerStyle(.menu).labelsHidden().fixedSize()
-                    .help("Nur Aktivitäten dieses Kalenderjahres")
-                }
-                Spacer(minLength: 8)
-                if let export {
-                    Button(action: export) {
-                        if wide {
-                            Label("Als CSV exportieren …", systemImage: "square.and.arrow.up")
-                        } else {
-                            Label("Als CSV exportieren …", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
-                    .accessibilityLabel("Als CSV exportieren")
-                }
+            // as wide as it needs to be: first the export button loses its title, then the kinds become a menu
+            ViewThatFits(in: .horizontal) {
+                controlRow(segmented: wide, titled: wide)
+                controlRow(segmented: wide, titled: false)
+                controlRow(segmented: false, titled: false)
             }
             Text(info).appFont(.caption).foregroundStyle(Theme.secondary)
+        }
+    }
+
+    private func controlRow(segmented: Bool, titled: Bool) -> some View {
+        HStack(spacing: 12) {
+            Group {
+                if segmented {
+                    kindPicker.pickerStyle(.segmented)
+                } else {
+                    kindPicker.pickerStyle(.menu)
+                }
+            }
+            .fixedSize()
+            .labelsHidden()
+            .help("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
+            if years.count > 1 || year != nil {
+                Picker("Jahr", selection: $year) {
+                    Text("Alle Jahre").tag(Int?.none)
+                    ForEach(years, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
+                }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
+                .help("Nur Aktivitäten dieses Kalenderjahres")
+            }
+            Spacer(minLength: 8)
+            if let export {
+                Button(action: export) {
+                    if titled {
+                        Label("Als CSV exportieren …", systemImage: "square.and.arrow.up")
+                    } else {
+                        Label("Als CSV exportieren …", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+                    }
+                }
+                .fixedSize()
+                .buttonStyle(.borderless)
+                .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
+                .accessibilityLabel("Als CSV exportieren")
+            }
+        }
+    }
+
+    private var kindPicker: some View {
+        Picker("Art", selection: $filter) {
+            ForEach(DepotActivityFilter.allCases) { Text($0.title).tag($0) }
         }
     }
 
@@ -131,8 +142,12 @@ struct DepotActivitiesView: View {
     private var costW: CGFloat { 76 * textScale }
     private var linkW: CGFloat { 28 * textScale }
 
+    /// The seven columns take about 700 points; below this the name and the ISIN would be cut off.
+    static func showsTable(width: CGFloat, textScale: CGFloat) -> Bool { width >= 860 * textScale }
+
     private var list: some View {
-        VStack(spacing: 0) {
+        let wide = wide && tableFits
+        return VStack(spacing: 0) {
             if wide {
                 HStack(spacing: 10) {
                     head("Datum").frame(width: dateW, alignment: .leading)
@@ -159,6 +174,7 @@ struct DepotActivitiesView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: Bool.self) { [textScale] in Self.showsTable(width: $0.size.width, textScale: textScale) } action: { tableFits = $0 }
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(shown.prefix(2).map(\.id)) } }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
@@ -248,7 +264,8 @@ struct DepotActivitiesView: View {
             Text(valueText(t)).sensitive(.amounts).foregroundStyle(Theme.text).frame(width: valueW, alignment: .trailing)
             Text(feeText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
             Text(taxText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
-            jump(t).frame(width: linkW)
+            // the column stays without a button: a frame around nothing takes no space and shifts the row
+            Color.clear.frame(width: linkW, height: 1).overlay { jump(t) }
         }
         .appFont(.callout, monospacedDigit: true)
         .lineLimit(1)
@@ -258,6 +275,8 @@ struct DepotActivitiesView: View {
     }
 
     @State private var expanded: Set<Int64> = []
+    /// Measured width of the list is enough for the table (`showsTable`).
+    @State private var tableFits = true
 
     private var rowHeight: CGFloat {
         #if os(iOS)
