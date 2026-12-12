@@ -6,6 +6,7 @@ use url::Url;
 
 use super::*;
 use crate::connectors::{CancelFlag, FetchPrompt};
+use crate::secret::SecretJson;
 use crate::secret::SecretString;
 
 const TEST_BLZ: &str = "29050101";
@@ -1621,4 +1622,118 @@ fn resolve_redirect_url_resolves_relative_location_against_request_url() {
         )
         .is_err()
     );
+}
+
+/// A Berliner Sparkasse login (BLZ with an e-Postfach) that remembers three mailbox rows; the
+/// documents of the first two are stored. The login's state also holds a trust cookie.
+fn vault_with_remembered_rows() -> (
+    crate::test_support::TempDir,
+    std::sync::Arc<crate::vault::Vault>,
+    i64,
+    [i64; 2],
+) {
+    let dir = crate::test_support::TempDir::new("girocrab-spk-merkliste");
+    let path = dir.join("v.db");
+    let v = crate::vault::Vault::open(path.to_string_lossy().to_string(), vec![6u8; 32]).unwrap();
+    let login = v
+        .add_fints_connection(
+            "10050000".into(),
+            "https://banking-be3.s-fints-pt-be.de/fints30".into(),
+            "Berliner Sparkasse".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    crate::vault::connections::store_state(
+        &db,
+        login,
+        &SecretJson::from(serde_json::json!({
+            "postfach": {
+                "cookies": [["DeviceID", "trusted"]],
+                "documents": [
+                    "Kontoauszug 12/2026 zu Konto 1234 vom 31.12.2026|2026-12-31",
+                    "Kontoeröffnungs-Unterlagen|2026-01-05",
+                    "Rechnungsabschluss 12/2026 vom 31.12.2026|2026-12-31"
+                ]
+            }
+        })),
+    )
+    .unwrap();
+    let store = |title: &str, date: &str, bytes: &[u8]| {
+        crate::documents::insert_doc(
+            &db,
+            None,
+            None,
+            title,
+            "kontoauszug",
+            "application/pdf",
+            "k.pdf",
+            bytes,
+            &broker_documents::content_source_url("spk-postfach", "", bytes),
+            date,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let statement = store(
+        "Kontoauszug 12/2026 zu Konto 1234 vom 31.12.2026",
+        "2026-12-31",
+        b"statement",
+    );
+    // a bundle row's file is titled after the file, which contains the row's title
+    let bundle = store("Kontoeröffnungs-Unterlagen Giro", "2026-01-05", b"bundle");
+    drop(db);
+    (dir, v, login, [statement, bundle])
+}
+
+fn remembered_rows(v: &crate::vault::Vault, login: i64) -> Vec<String> {
+    let state: SecretJson = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1",
+            [login],
+            |r| r.get(0),
+        )
+        .unwrap();
+    state.with_value(|s| {
+        s["postfach"]["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d.as_str().unwrap().to_string())
+            .collect()
+    })
+}
+
+#[test]
+fn deleting_a_postfach_document_makes_the_login_fetch_it_again() {
+    let (_dir, v, login, [statement, _]) = vault_with_remembered_rows();
+    v.delete_document(statement).unwrap();
+    assert_eq!(
+        remembered_rows(&v, login),
+        vec!["Kontoeröffnungs-Unterlagen|2026-01-05".to_string()]
+    );
+}
+
+#[test]
+fn deleting_another_document_leaves_the_remembered_rows() {
+    let (_dir, v, login, _) = vault_with_remembered_rows();
+    let other = crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Beleg",
+        "beleg",
+        "application/pdf",
+        "b.pdf",
+        b"x",
+        "shop:1",
+        "2026-12-31",
+    )
+    .unwrap()
+    .unwrap();
+    v.delete_document(other).unwrap();
+    assert_eq!(remembered_rows(&v, login).len(), 3);
 }
