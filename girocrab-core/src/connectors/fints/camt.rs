@@ -396,6 +396,13 @@ fn parse_doc(
     for e in entries {
         let status = e.status.trim();
         let pending = all_pending || !(status.is_empty() || status.eq_ignore_ascii_case("BOOK"));
+        super::pending_diagnostic::entry(
+            all_pending,
+            status,
+            &e.indicator,
+            &e.booking_date,
+            &e.value_date,
+        );
         let Some(abs) = decimal(&e.amount, '.').and_then(cents) else {
             continue;
         };
