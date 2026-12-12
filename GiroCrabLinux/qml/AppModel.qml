@@ -3751,6 +3751,26 @@ QtObject {
         if (linked && bookingID === null) toast = qsTr("Zuordnung aufgehoben")
     }
     function deleteDocument(d) { run(() => core("delete_document", { doc_id: d.id })); documentsChanged() }
+    /// Several documents at once (#1968, AppModel+Documents.swift › changeDocuments): every document
+    /// is tried, one that fails does not stop the others, the first error shows afterwards; then one
+    /// reload. Returns true when every document changed.
+    function changeDocuments(ids, change) {
+        if (!ids.length) return false
+        let failure = null
+        for (const id of ids) {
+            try { change(id) } catch (e) { if (failure === null) failure = e }
+        }
+        documentsChanged()
+        if (failure !== null) errorMessage = parseCoreError(failure.message).message
+        return failure === null
+    }
+    function deleteDocuments(ids) { changeDocuments(ids, id => core("delete_document", { doc_id: id })) }
+    function unlinkDocuments(ids) {
+        if (changeDocuments(ids, id => core("link_document", { doc_id: id, booking_id: null }))) toast = qsTr("Zuordnung aufgehoben")
+    }
+    function setDocumentsAccount(ids, accountID) {
+        changeDocuments(ids, id => core("set_document_account", { doc_id: id, account_id: accountID }))
+    }
     /// Exports the whole collection, or only the documents with `ids` (the list the user filtered).
     /// The year folders go straight into `folderPath`, or into `subfolder` inside it (the account).
     function exportAllDocuments(folderPath, ids, subfolder) {
