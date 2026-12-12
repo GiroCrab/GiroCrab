@@ -1212,6 +1212,9 @@ private fun SettingEditDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
         text = {
+            // Im Dialog-Content aufrufen: erst hier ist LocalView die View des Dialog-
+            // Fensters; außerhalb gehört sie zum Einstellungs-Screen.
+            if (setting.isSecret) excludeWindowFromAutofill()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (setting.help.isNotBlank()) {
                     Text(setting.help, style = MaterialTheme.typography.bodySmall)
