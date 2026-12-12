@@ -278,7 +278,7 @@ struct WebLoginContent: View {
         else if c.connector == .berghausCie { BerghausCieWebSheet(connection: c) }
         else if c.connector == .raisin { RaisinWebSheet(connection: c) }
         else if c.connector == .schwaebischHall { SchwaebischHallWebSheet(connection: c) }
-        else { PortalWebSheet(connection: c) }
+        else { PortalLoginSheet(connection: c) }
     }
 }
 

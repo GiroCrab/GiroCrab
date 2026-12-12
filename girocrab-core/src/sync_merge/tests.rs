@@ -7619,6 +7619,58 @@ fn deleting_the_last_account_of_a_login_drops_its_portal_cookies() {
     assert_eq!(n(&v, &cookies), 0);
 }
 
+/// The browser data store of a portal login (#3001) goes with the login, whichever path
+/// deleted it: its identifier moves to the list the app removes the stores from, so a
+/// later login never reuses the session.
+#[test]
+fn deleting_a_login_hands_its_portal_store_to_the_app() {
+    let dir = temp_dir("portalstore");
+    let v = open(&dir, "a.db");
+    let (c, a1, a2, _) = bank_fixture(&v);
+    exec(
+        &v,
+        "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+         VALUES ('enablebanking:amex', 'Amex 2', '', '')",
+    );
+    let other = n(&v, "SELECT max(id) FROM bank_connections");
+    let key = |id: i64| format!("web.portal_store.{id}");
+    let removed = || v.get_setting("web.portal_store.removed".into()).unwrap();
+    let (store_c, store_other) = (
+        "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70",
+        "0B6D2F81-9E3A-4C57-8D1B-2A4F6E9C0D35",
+    );
+    v.set_setting(key(c), store_c.into()).unwrap();
+    v.set_setting(key(other), store_other.into()).unwrap();
+
+    // deleting the last (archived) account deletes the login as well
+    v.set_account_archived(a1, true).unwrap();
+    v.set_account_archived(a2, true).unwrap();
+    v.delete_account(a1).unwrap();
+    assert_eq!(removed(), None, "login still has an account");
+    v.delete_account(a2).unwrap();
+    assert_eq!(v.get_setting(key(c)).unwrap(), None);
+    assert_eq!(removed().as_deref(), Some(store_c));
+    assert_eq!(
+        v.get_setting(key(other)).unwrap().as_deref(),
+        Some(store_other)
+    );
+
+    v.delete_bank_connection(other).unwrap();
+    assert_eq!(
+        removed().as_deref(),
+        Some(format!("{store_c}\n{store_other}").as_str())
+    );
+    // the purge on opening runs again for every deleted login: no store twice
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(format!("{store_c}\n{store_other}").as_str())
+    );
+}
+
 fn connection_settings(v: &Vault, c: i64) -> i64 {
     n(
         v,
