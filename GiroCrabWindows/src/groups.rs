@@ -130,6 +130,32 @@ pub fn parent_choice(groups: &[UserGroup], index: usize, candidates: &[usize]) -
         .map_or(0, |p| p as i32 + 1)
 }
 
+/// Whether a save that moves `group` into `parent` and names it `name` moves it before
+/// renaming it. Names are unique only among siblings (#2627), and the core checks a rename
+/// in the parent the group is in at that moment and a move with the name it has then, so
+/// one order can be refused although the result is fine: moving first fails only when
+/// `parent` already holds the old name. `Err` when `parent` holds the new name: then the
+/// save changes nothing instead of half.
+pub fn move_first(
+    groups: &[UserGroup],
+    group: &UserGroup,
+    name: &str,
+    parent: Option<&str>,
+) -> Result<bool, String> {
+    // compared like the core does (`lower(trim(name))`, ASCII only); "Ohne Gruppe" is no group
+    let taken = |n: &str| {
+        groups.iter().any(|g| {
+            !g.is_ungrouped
+                && g.parent_uuid.as_deref() == parent
+                && g.name.trim().eq_ignore_ascii_case(n.trim())
+        })
+    };
+    if taken(name) {
+        return Err(format!("Es gibt schon eine Gruppe „{}“", name.trim()));
+    }
+    Ok(!taken(&group.name))
+}
+
 /// New order of all group uuids after moving the group at `index` (with its subgroups) one
 /// place up (`delta < 0`) or down among its siblings; `None` at the end of the row.
 pub fn move_group(groups: &[UserGroup], index: usize, delta: i32) -> Option<Vec<String>> {
@@ -372,6 +398,31 @@ mod tests {
         assert_eq!(parent_choice(&t, 1, &c), 1);
         let c = parent_candidates(&t, 3);
         assert_eq!(parent_choice(&t, 3, &c), 0);
+    }
+
+    #[test]
+    fn a_group_moves_first_unless_its_old_name_is_taken_there() {
+        // a (a1 "A1", a2 "A2"), b, c (c1 "C1")
+        let t = tree();
+        // b into c as "Neu": nothing in the way
+        assert_eq!(move_first(&t, &t[3], "Neu", Some("c")), Ok(true));
+        // the top level has "C": renaming b first would be refused, moving it first is fine
+        assert_eq!(move_first(&t, &t[3], "c", Some("a")), Ok(true));
+        // c holds "C1", the old name of a1 (as it compares): rename first
+        let mut t2 = t.clone();
+        t2[1].name = "c1".into();
+        assert_eq!(move_first(&t2, &t2[1], "Neu", Some("c")), Ok(false));
+        // c holds the new name: refused before anything changes
+        assert_eq!(
+            move_first(&t, &t[3], " c1 ", Some("c")),
+            Err("Es gibt schon eine Gruppe „c1“".to_string())
+        );
+        // "Ohne Gruppe" is no group of that name
+        let mut t3 = t.clone();
+        t3.push(g("", None, 0));
+        t3[6].name = "Ohne Gruppe".into();
+        t3[6].is_ungrouped = true;
+        assert_eq!(move_first(&t3, &t3[5], "Ohne Gruppe", None), Ok(true));
     }
 
     #[test]
