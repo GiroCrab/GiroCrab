@@ -1300,6 +1300,9 @@ struct BalanceChart: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// On the list's slate header band the balance is drawn in white, like chalk on a board.
     @Environment(\.onHeaderBand) private var onBand
+    @Environment(\.headerBandTone) private var bandTone
+    @Environment(\.surfaceStyle) private var surfaceStyle
+    @AppStorage(HeaderBand.defaultsKey) private var bandHex = ""
     private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
     /// Currency of the points (the header chart: `AppModel.historyCurrency`).
@@ -1927,8 +1930,9 @@ struct BalanceChart: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .allowsHitTesting(false)
             } else {
-            // The chart sits on a `.card()`: a bar at 0.85 under this shows at about 0.35.
-            let veil = Theme.card.opacity(0.59)
+            // In the colour the chart sits on, so only the bars fade and the plot stays invisible:
+            // a bar at 0.85 under this shows at about 0.35.
+            let veil = HeaderBand.chartSurface(tone: bandTone, hex: bandHex, style: surfaceStyle).opacity(0.59)
             let gapStart = min(max(0, x0), frame.width)
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
