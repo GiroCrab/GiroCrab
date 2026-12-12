@@ -316,9 +316,9 @@ fn field_for(header: &str) -> Option<Field> {
         .flat_map(|c| c.to_lowercase())
         .collect();
     Some(match h.as_str() {
-        "datum" | "buchungstag" | "buchungsdatum" | "date" | "bookingdate" | "booking" => {
-            Field::Date
-        }
+        // ING: „Buchung“ (#3014).
+        "datum" | "buchung" | "buchungstag" | "buchungsdatum" | "date" | "bookingdate"
+        | "booking" => Field::Date,
         "wertstellung" | "wertstellungsdatum" | "valuedate" | "valuta" | "valutadatum" => {
             Field::Value
         }
@@ -332,6 +332,9 @@ fn field_for(header: &str) -> Option<Field> {
         | "zahlungsempfaenger"
         | "empfängerauftraggeber"
         | "empfaengerauftraggeber"
+        // ING: „Auftraggeber/Empfänger“ (#3014).
+        | "auftraggeberempfänger"
+        | "auftraggeberempfaenger"
         | "payee"
         | "counterparty"
         | "payer"
@@ -2984,6 +2987,42 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!((r[0].amount_cents, r[0].note.as_str()), (-123_456, "hi"));
         let tab = "Buchungstag\tBetrag\tName\n03.02.2023\t-5,00\tX\n";
         assert_eq!(parse_export(tab.as_bytes()).unwrap()[0].amount_cents, -500);
+    }
+
+    #[test]
+    fn csv_ing_export_finds_header_after_preamble() {
+        // Aufbau des ING-Exports (Latin-1): Kopfblock, dann „Buchung“ als
+        // Datumsspalte und „Auftraggeber/Empfänger“ als Gegenpartei.
+        let text = "Umsatzanzeige;Datei erstellt am: 11.12.2026 10:12\n\
+            ;Letztes Update: aktuell\n\
+            \n\
+            IBAN;DE89 3704 0044 0532 0130 00\n\
+            Kontoname;Girokonto\n\
+            Bank;ING\n\
+            Kunde;Erika Mustermann\n\
+            Zeitraum;01.12.2026 - 11.12.2026\n\
+            Saldo;1.234,56;EUR\n\
+            \n\
+            Sortierung;Datum absteigend\n\
+            \n\
+            In der CSV-Datei finden Sie alle bereits gebuchten Umsätze.\n\
+            \n\
+            Buchung;Wertstellungsdatum;Auftraggeber/Empfänger;Buchungstext;Verwendungszweck;Referenz;Saldo;Währung;Betrag;Währung\n\
+            10.12.2026;10.12.2026;Beispiel Markt GmbH;Lastschrift;Einkauf 123;;1.234,56;EUR;-23,45;EUR\n\
+            09.12.2026;08.12.2026;Max Mustermann;Gutschrift;Miete Dezember;;1.258,01;EUR;1.500,00;EUR\n";
+        let latin1: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        let rows = parse_export(&latin1).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].booking_date, "2026-12-10");
+        assert_eq!(rows[0].amount_cents, -2345);
+        assert_eq!(rows[0].name, "Beispiel Markt GmbH");
+        assert_eq!(rows[0].purpose, "Einkauf 123");
+        assert_eq!(rows[0].booking_text, "Lastschrift");
+        assert_eq!(rows[1].booking_date, "2026-12-09");
+        assert_eq!(rows[1].value_date, "2026-12-08");
+        assert_eq!(rows[1].amount_cents, 150_000);
+        assert_eq!(rows[1].name, "Max Mustermann");
+        assert_eq!(rows[1].currency, "EUR");
     }
 
     #[test]
