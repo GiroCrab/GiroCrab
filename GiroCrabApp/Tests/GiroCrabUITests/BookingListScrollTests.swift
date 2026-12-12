@@ -15,12 +15,11 @@ final class BookingListScrollTests: XCTestCase {
     private var visibleIDs: Set<Booking.ID> = []
 
     override func setUp() async throws {
-        // The CI screen is 1024×768: the window shrinks to 622 pt of content, and the full header
-        // (chart, KPI tiles) leaves the list about 30 pt, less than a row (#2269). The minimised
-        // header gives it room; scrolling does not depend on the header.
+        // Use the constrained viewport of the macOS CI runner on larger displays too.
+        // The minimised header leaves room for more than a single row (#2269).
         UserDefaults.standard.set(true, forKey: ViewLayout.compactHeaderKey)
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 800),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 622),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
@@ -49,7 +48,15 @@ final class BookingListScrollTests: XCTestCase {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("timeout: \(what)", file: file, line: line)
+        let scroll = try? list()
+        let bookings = model.visibleBookings
+        let visibleRows = bookings.enumerated().compactMap { index, booking in
+            visibleIDs.contains(booking.id) ? index : nil
+        }
+        let viewport = String(describing: scroll?.contentView.bounds)
+        let document = String(describing: scroll?.documentView?.frame)
+        XCTFail("timeout: \(what), viewport: \(viewport), document: \(document), "
+                + "visible rows: \(visibleRows) of \(bookings.count)", file: file, line: line)
     }
 
     /// The selection's data is in and its list taller than the window.
@@ -101,7 +108,7 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertFalse(visibleIDs.contains(last), "last booking starts outside the viewport")
         XCTAssertEqual(try offset(), 0)
 
-        model.moveSelection(.max)
+        model.moveSelectionToEnd()
         XCTAssertEqual(model.selectedBookingID, last)
         try await wait(for: "last booking visible after End") { self.visibleIDs.contains(last) }
         try await scrollSettles()

@@ -99,7 +99,7 @@ struct BookingStreamView: View {
                         // One lazy element per header and per booking (not per day):
                         // rows are nearly equally high, so the scroll bar stays steady.
                         if isNewBookings {
-                            NewBookingsCards().macStreamInset()
+                            NewBookingsCards()
                         } else {
                             let hasRunningBalanceColumn = !model.listBalances.bookings.isEmpty
                             ForEach(model.streamItems.filter { item in
@@ -441,11 +441,11 @@ extension ViewLayout {
     #endif
 }
 
-private extension View {
+extension View {
     /// Mac: the cards in the edge-to-edge stream keep the 16 pt inset of the header above.
     func macStreamInset() -> some View {
         #if os(macOS)
-        padding(.horizontal, 16)
+        padding(.horizontal, ViewLayout.streamRowInset)
         #else
         self
         #endif
@@ -1780,9 +1780,8 @@ private struct SelectionScroller: View {
     private func scroll(to id: Booking.ID) {
         let byKeyboard = model.keyboardSelectedBookingID == id
         model.keyboardSelectedBookingID = nil
-        // Every row is an element of the lazy stream, so the proxy finds it
-        // even while it is off-screen; its target is its position (`StreamItem`).
-        // „Neue Umsätze“ shows its cards instead of the stream.
+        // Both streams expose each booking as a lazy row with a typed ID,
+        // so the proxy can find the target before it is on screen.
         guard let slot = model.showsNewBookings ? .newBooking(id) : model.streamSlots.booking[id] else { return }
         // Without animation for the keyboard: while an arrow key is held down each step restarted
         // it, and the list fell behind the selection until the key was released.

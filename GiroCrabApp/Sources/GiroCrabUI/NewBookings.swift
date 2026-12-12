@@ -14,6 +14,30 @@ struct NewBookingsSection: Identifiable, Equatable {
     var pendingCents: Int64 { bookings.filter(\.isPending).reduce(0) { $0 + $1.amountCents } }
 }
 
+/// A heading or an individually addressable row of the unread booking stream.
+enum NewBookingsStreamItem: Identifiable {
+    case heading(NewBookingsSection)
+    case row(Booking, isLast: Bool)
+
+    var id: StreamSlot {
+        switch self {
+        case .heading(let section): .newBookingsHeading(section.id)
+        case .row(let booking, _): .newBooking(booking.id)
+        }
+    }
+
+    static func flatten(_ sections: [NewBookingsSection]) -> [Self] {
+        var items: [Self] = []
+        for section in sections {
+            items.append(.heading(section))
+            for (index, booking) in section.bookings.enumerated() {
+                items.append(.row(booking, isLast: index == section.bookings.count - 1))
+            }
+        }
+        return items
+    }
+}
+
 enum NewBookings {
     /// Groups bookings by account: known accounts in sidebar order, then unknown ones
     /// in the order they first appear. Each section keeps the bookings' order.
