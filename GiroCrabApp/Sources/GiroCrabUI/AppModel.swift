@@ -2179,6 +2179,14 @@ public final class AppModel {
     /// `useVault(v, demo: false)` for the unlock: the lock screen stays (crab animated)
     /// while the first lists load off the main thread; the main view appears with them.
     func useOwnVaultAfterUnlock(_ v: Vault, hop: Task<Void, Never>) async {
+        #if os(macOS)
+        // The vault swap below changes the menu bar's menus: not while one is open (#3055).
+        if MenuBarTracking.isMenuOpen {
+            await MenuBarTracking.closeOpenMenu()
+            // locked, or switched to the demo, meanwhile
+            guard vaultState == .unlocking else { return }
+        }
+        #endif
         demoIsEmptyVaultFallback = false
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
@@ -2204,6 +2212,10 @@ public final class AppModel {
         await selectionLoadTask?.value
         await hop.value
         StartupClock.mark("own vault loaded (background)")
+        #if os(macOS)
+        // again: one opened while loading would be rebuilt with the main view (#3055)
+        await MenuBarTracking.closeOpenMenu()
+        #endif
         // locked, or switched to the demo, while loading
         guard vault === v, vaultState == .unlocking else { return }
         vaultState = .open
