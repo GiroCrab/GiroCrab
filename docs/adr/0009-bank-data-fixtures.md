@@ -40,21 +40,30 @@ up reviewers per bank. This ADR decides how that base is built.
 ## Decision
 
 - **Fixtures sit at the boundary between connector and core.** A bank data
-  fixture is a sequence of one or more `FetchResult`s (`connectors/types.rs`)
-  stored as JSON. The test feeds them in order through `store_fetch`
-  (`connectors/persist.rs`) into an empty test vault. This is the boundary
-  ADR 0001 draws: "The core owns storage and identity."
+  fixture is a sequence of one or more fetches stored as JSON. The test turns
+  each into a `FetchResult` (`connectors/types.rs`) and feeds them in order
+  through `store_fetch` (`connectors/persist.rs`) into an empty test vault.
+  This is the boundary ADR 0001 draws: "The core owns storage and identity."
+- **The fixture format is its own.** It names only the fields a connector
+  delivers (accounts, bookings, MT940 fallback, unknown balances, …), with
+  empty defaults, and rejects unknown fields. It is not `FetchResult`
+  serialised: internal fields can be added or renamed without touching every
+  fixture.
 - **The expected outcome is a golden file.** Next to the fetches lies
-  `expected.json`: the resulting vault content, restricted to fields with a
-  business meaning (bookings with date, amount, counterparty, purpose,
-  category, role, transfer and savings plan flags, merge partner; balances;
-  holdings), sorted and without internal ids or timestamps. The test fails on
-  any difference. An explicit update mode rewrites golden files when a change
-  is intended.
+  `expected.json`: the vault content **after each fetch**, so a changed
+  intermediate result (e.g. a hold that disappears before it is booked) fails
+  too. It is restricted to fields with a
+  business meaning as the app shows them (e.g. accounts with balance; bookings
+  with date, amount, counterparty, purpose, category, flow, transfer reason,
+  salary and pending flags; later holdings and savings plans), sorted and
+  without row ids or timestamps. The test fails on any difference.
+  `BANKDATA_UPDATE=1` rewrites the golden files when a change is intended.
 - **Fixtures are files, one folder per bank and case**, under
-  `girocrab-core/tests/bankdata/<bank>/<case>/` with `fetches.json`,
-  `expected.json` and `meta.toml` (bank, access path, origin, issue). The test
-  discovers folders by itself; a new case needs no code.
+  `girocrab-core/tests/bankdata/<bank>/<case>/` with `case.json` (connector,
+  description with origin and issue, the fetches) and `expected.json`. The
+  test discovers folders by itself; a new case needs no code. Because
+  `store_fetch` is internal to the core, the runner is a unit test inside the
+  crate (`connectors/tests/bankdata.rs`).
 - **Real patterns, anonymised: keep the structure, remove the identity.**
   Fixtures come from real fetches. Names of private persons, IBANs, account
   numbers and mandate ids are replaced consistently within a fixture. Merchant
@@ -67,7 +76,7 @@ up reviewers per bank. This ADR decides how that base is built.
 - **Protocol fixtures are the exception.** Raw bank responses (FinTS messages,
   camt/MT940, portal JSON) as files, served by the existing local test servers,
   are added only where parsing itself is error-prone. Their expected outcome is
-  a `FetchResult`, which can serve as a bank data fixture.
+  what the connector delivers, which can serve as a bank data fixture.
 
 ## Not covered
 
@@ -90,6 +99,10 @@ up reviewers per bank. This ADR decides how that base is built.
   share, but it encodes the author's assumptions, which is exactly what #2762
   showed to fail (driver 1). Synthetic data stays fine for testing a
   connector's mapping, as ADR 0001 allows.
+- **`FetchResult` serialised directly (serde on the internal types).** Less
+  code, but every change of an internal field would touch every fixture, and
+  internal fields such as session state would be one step away from the
+  repository (drivers 3, 4).
 - **Individual assertions instead of golden files.** Precise, but they only
   check what the author thought of. A golden file shows every change in
   results, including unexpected ones (driver 5).
@@ -98,8 +111,8 @@ up reviewers per bank. This ADR decides how that base is built.
 
 ## Consequences
 
-- `FetchResult` and its parts derive `serde` behind the existing `serde`
-  feature, enabled for this test.
+- The fixture format needs a small mapping to `FetchResult` in the test. A
+  field a connector starts to deliver is added there when a fixture needs it.
 - Pull requests that change behaviour behind `store_fetch` will show diffs in
   golden files. Authors must explain them, and bank reviewers must accept
   them. This slows such changes down on purpose.
@@ -112,10 +125,15 @@ up reviewers per bank. This ADR decides how that base is built.
 
 ## Confirmation
 
-- CI runs `cargo test -p girocrab-core --features serde --test bankdata` on
-  every pull request.
+- The runner is part of `cargo test -p girocrab-core`, which CI runs on every
+  pull request.
 - `CODEOWNERS` lists the reviewers per bank folder.
 - The PR checklist asks for a bank data fixture for `fix:` changes behind
-  `store_fetch` where possible; together with Fix-Proof it fails without the
-  fix.
+  `store_fetch` where possible.
+- Fix-Proof selects changed Rust test functions only, so a `fix:` PR that adds
+  just a fixture is not covered yet. Fix-Proof is to be extended to treat a
+  changed fixture folder as a change of the runner test and to replay it
+  against the base (#3042). Until then such a PR states
+  `Fix-Proof: skip – bank data fixture` and shows the failing run without the
+  fix in its description.
 - A lint rejects fixtures with valid non-test IBANs or known credential fields.
