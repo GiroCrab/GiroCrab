@@ -2211,6 +2211,8 @@ vault_methods! {
     reorder_user_groups(uuids) reorder_accounts_in_group(group_uuid, account_ids)
     // --- account groups ---
     create_user_group(name, sf_symbol) update_user_group(uuid, name, sf_symbol, include_in_total)
+    // a subgroup right in its parent: only its siblings must not use the name (#2627)
+    create_user_group_in(name, sf_symbol, parent_uuid)
     delete_user_group(uuid) merge_user_groups(from_uuid, into_uuid) set_user_group_color(uuid, color_hex)
     set_account_archived(account_id, archived) set_account_color(account_id, color_hex)
     set_account_symbol(account_id, sf_symbol) reset_account_symbol(account_id)
@@ -2433,6 +2435,41 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
+    }
+
+    /// #2627: `create_user_group_in` puts the group right in its parent, where a name a
+    /// top-level group has is free; a sibling's name and `parent_uuid: null` beside a
+    /// top-level group of that name are refused.
+    #[test]
+    fn create_user_group_in_puts_the_group_in_its_parent() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let v = vault().unwrap();
+        let top: Vec<_> = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .filter(|g| !g.is_ungrouped && g.parent_uuid.is_none())
+            .collect();
+        let (name, parent) = (top[0].name.clone(), top[1].uuid.clone());
+        let create = |parent: Value| {
+            dispatch_vault(
+                &v,
+                "create_user_group_in",
+                &json!({"name": name, "sf_symbol": "folder", "parent_uuid": parent}),
+            )
+            .unwrap()
+        };
+        let made = create(json!(parent)).unwrap();
+        let group = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| json!(g.uuid) == made)
+            .unwrap();
+        assert_eq!(group.parent_uuid, Some(parent.clone()));
+        assert!(create(json!(parent)).is_err());
+        assert!(create(Value::Null).is_err());
     }
 
     /// Sets (`Some`) or removes (`None`) an environment variable for a test that holds
