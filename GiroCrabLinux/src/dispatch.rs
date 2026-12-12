@@ -1211,6 +1211,12 @@ fn call(method: &str, a: &Value) -> R {
                 .block_on(v.refresh_asset_prices(force))
                 .map_err(|e| e.to_string())?)
         }
+        // PositionLogoDomain (#2231): ETF issuer or company of a depot position, None = no logo
+        "security_logo_domain" => ok(girocrab_core::institutions::security_logo_domain(
+            arg(a, "isin")?,
+            arg(a, "wkn")?,
+            arg(a, "name")?,
+        )),
         // --- Händler-Logos (AppModel+Logos.swift, #33) --- network: called with Core.callAsync
         "merchant_logo" => merchant_logo(&*vault()?, a),
         // --- portal logins --- (src/web_login.rs: browser cookies, Amex/Amazon/FNZ/quirion/Schwäbisch Hall/EquatePlus imports)
@@ -6332,6 +6338,23 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
 
         drop(v);
+    }
+
+    /// Depot logos (#2231): the core's issuer or company domain reaches QML, none is guessed.
+    #[test]
+    fn security_logo_domain_names_issuer_or_nothing() {
+        let domain = |isin: &str, wkn: &str, name: &str| {
+            call_ok(
+                "security_logo_domain",
+                json!({"isin": isin, "wkn": wkn, "name": name}),
+            )
+        };
+        assert_eq!(
+            domain("IE00B4L5Y983", "", "Fondsname der Bank"),
+            json!("ishares.com")
+        );
+        assert_eq!(domain("", "716460", "716460"), json!("sap.com"));
+        assert_eq!(domain("", "", "Eigenes Gemälde"), json!(null));
     }
 }
 

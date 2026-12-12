@@ -31,7 +31,7 @@ QtObject {
         "chart.pie": "office-chart-pie", "chart.xyaxis.line": "office-chart-line", "arrow.down": "view-financial-category-income",
         "arrow.left.arrow.right": "exchange-positions", "cart": "view-financial-category-expense",
         "car": "car", "tram": "car", "fuelpump": "car", "fork.knife": "fork", "takeoutbag.and.cup.and.straw": "fork",
-        "bag": "view-financial-category-expense", "shippingbox": "package", "gift": "favorite", "sofa": "go-home",
+        "bag": "view-financial-category-expense", "shippingbox": "package", "cube": "package", "gift": "favorite", "sofa": "go-home",
         "bolt": "battery", "leaf": "games-hint", "cross.case": "security-high", "cross.vial": "security-high",
         "shield": "security-high", "shield.lefthalf.filled": "security-medium", "figure.run": "games-highscores",
         "gamecontroller": "applications-games", "play.tv": "media-playback-start", "briefcase": "view-financial-account",
