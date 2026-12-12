@@ -3032,6 +3032,19 @@ impl Vault {
             }
             let kind = ConnectorKind::from_str(&kind)
                 .ok_or_else(|| CoreError::invalid(format!("unknown connector {kind}")))?;
+            // a statement the user deleted is fetched again: the remembered ones follow the vault
+            let state = if kind == ConnectorKind::VolkswagenBank && !demo {
+                super::volkswagen_bank::forget_missing(&db, &state)?.unwrap_or(state)
+            } else if !demo
+                && ConnectorKind::fints_blz(&key_str)
+                    .and_then(super::sparkasse_postfach::portal_for_blz)
+                    .is_some()
+            {
+                super::sparkasse_postfach::forget_missing(&db, connection_id, &state)?
+                    .unwrap_or(state)
+            } else {
+                state
+            };
             let mut settings = HashMap::new();
             for (key, ..) in crate::vault::KNOWN_SETTINGS {
                 if let Some(v) = Vault::setting_inner(&db, key)? {

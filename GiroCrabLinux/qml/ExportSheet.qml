@@ -264,7 +264,7 @@ Sheet {
         }, () => {
             if (gen !== previewGeneration) return
             previewCount = 0
-        })
+        }, false, false)
     }
 
     /// A CAMT.053 refusal of the core (InvalidInput) arrives as its plain message (dispatch.rs).

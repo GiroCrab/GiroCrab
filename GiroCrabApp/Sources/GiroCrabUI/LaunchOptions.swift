@@ -19,7 +19,7 @@ import Foundation
 ///  --pick <text|pending|split>  (demo) select the first booking whose merchant or counterparty contains <text>,
 ///                         or the first pending / split booking
 ///  --demo-inspector-edit (demo) open the right-hand inspector in its edit mode (#448)
-///  --demo-sheet account-selection|transfer|moneymoney|moneymoney-db|moneymoney-db:categories|recurring|print|export|rules|palette|sidebar|
+///  --demo-sheet account-selection|transfer|moneymoney|moneymoney-db|moneymoney-db:categories|moneymoney-db:done|recurring|print|export|rules|palette|sidebar|
 ///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|icon-color|category|icon-color-category|
 ///               asset|asset-edit|asset-values|asset-quantities|mandate|collection|collection-files|mandate-select|
 ///               tags|tags-accounts|tag-filter|rule-tags|position-history|split|sync-run|sync-run-done
