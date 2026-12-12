@@ -64,15 +64,23 @@ up reviewers per bank. This ADR decides how that base is built.
   test discovers folders by itself; a new case needs no code. Because
   `store_fetch` is internal to the core, the runner is a unit test inside the
   crate (`connectors/tests/bankdata.rs`).
-- **Real patterns, anonymised: keep the structure, remove the identity.**
-  Fixtures come from real fetches. Names of private persons, IBANs, account
-  numbers and mandate ids are replaced consistently within a fixture. Merchant
+- **Two kinds of cases, one format.** *Standard cases* under
+  `standard/<area>/<case>/` are derived systematically from use cases (what
+  is booked), fetch sequences (how it is fetched) and edge cases in the data.
+  Each one states in its description the property it protects; together they
+  specify the intended behaviour. *Bank patterns* under `<bank>/<case>/` come
+  from real fetches and cover the variants nobody specified. The catalogue of
+  standard cases is kept in #3042.
+- **Bank patterns are anonymised: keep the structure, remove the identity.**
+  Names of private persons, IBANs, account numbers and mandate ids are
+  replaced consistently within a fixture. Merchant
   and institution names, keywords in purposes, GVC and purpose codes, signs,
   equalities and date distances are kept, because the logic depends on them.
   Credentials, sessions and TANs are never included. Data that cannot be
   anonymised safely is not committed.
-- **A changed golden file needs a reviewer of that bank.** Each bank folder is
-  assigned in `CODEOWNERS` to the reviewers listed in #2860.
+- **A changed golden file needs a reviewer of its area.** Each bank folder is
+  assigned in `CODEOWNERS` to the reviewers of that bank, each `standard/`
+  area to the reviewers of that functional area (both listed in #2860).
 - **Protocol fixtures are the exception.** Raw bank responses (FinTS messages,
   camt/MT940, portal JSON) as files, served by the existing local test servers,
   are added only where parsing itself is error-prone. Their expected outcome is
@@ -95,10 +103,15 @@ up reviewers per bank. This ADR decides how that base is built.
   one protocol and breaks with protocol code changes (driver 4). Anonymising
   raw FinTS or portal responses is harder for contributors (drivers 2, 3).
   Kept as the exception for parsers.
-- **Synthetic data written by developers as the regression base.** Easy to
-  share, but it encodes the author's assumptions, which is exactly what #2762
-  showed to fail (driver 1). Synthetic data stays fine for testing a
-  connector's mapping, as ADR 0001 allows.
+- **Test data written by developers for their own fix as the regression
+  base.** Easy to share, but it encodes the author's assumptions, which is
+  exactly what #2762 showed to fail (driver 1). Standard cases differ: they
+  are derived from a shared catalogue, not from one fix, and they complement
+  real bank patterns instead of replacing them. Synthetic data also stays fine
+  for testing a connector's mapping, as ADR 0001 allows.
+- **Only bank patterns, no standard cases.** Real data finds what nobody
+  thought of, but it only protects what some user happened to contribute.
+  Use cases without a contributing user stay unprotected (driver 1).
 - **`FetchResult` serialised directly (serde on the internal types).** Less
   code, but every change of an internal field would touch every fixture, and
   internal fields such as session state would be one step away from the
@@ -114,8 +127,11 @@ up reviewers per bank. This ADR decides how that base is built.
 - The fixture format needs a small mapping to `FetchResult` in the test. A
   field a connector starts to deliver is added there when a fixture needs it.
 - Pull requests that change behaviour behind `store_fetch` will show diffs in
-  golden files. Authors must explain them, and bank reviewers must accept
-  them. This slows such changes down on purpose.
+  golden files. Authors must explain them, and the reviewers of the area
+  must accept them. This slows such changes down on purpose.
+- The catalogue of standard cases needs an owner. The reviewers of the
+  functional areas in #2860 keep it and add a case when a use case or edge
+  case turns up in an issue.
 - Fixtures need care: anonymisation is checked before merging, and outdated
   cases are removed with a reason.
 - The size of the repository grows with the fixtures. Cases should be small:
@@ -127,7 +143,7 @@ up reviewers per bank. This ADR decides how that base is built.
 
 - The runner is part of `cargo test -p girocrab-core`, which CI runs on every
   pull request.
-- `CODEOWNERS` lists the reviewers per bank folder.
+- `CODEOWNERS` lists the reviewers per bank folder and per `standard/` area.
 - The PR checklist asks for a bank data fixture for `fix:` changes behind
   `store_fetch` where possible.
 - Fix-Proof selects changed Rust test functions only, so a `fix:` PR that adds
