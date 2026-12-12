@@ -90,7 +90,7 @@ impl Position {
         POSITIONS
             .iter()
             .filter(|p| p.account == self.account)
-            .position(|p| std::ptr::eq(p, self))
+            .position(|p| p.code() == self.code())
             .unwrap_or(0)
     }
 
@@ -428,6 +428,13 @@ pub(super) fn held(trades: &[Trade]) -> Vec<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `POSITIONS` is a `const`: a position has no fixed address, its place must not depend on it.
+    #[test]
+    fn a_position_knows_its_place_wherever_it_is_stored() {
+        let copy = Position { ..POSITIONS[1] };
+        assert_eq!(copy.index(), 1);
+    }
 
     #[test]
     fn exchange_holidays_are_no_trading_days() {
