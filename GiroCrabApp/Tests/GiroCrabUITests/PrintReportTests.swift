@@ -401,7 +401,8 @@ final class PrintReportTests: XCTestCase {
         ], for: booking))
 
         model.sidebarSelection = .category(catA)
-        let filtered = try XCTUnwrap(await model.loadPrintSource())
+        let filteredSource = await model.loadPrintSource()
+        let filtered = try XCTUnwrap(filteredSource)
         XCTAssertEqual(filtered.rows.count, 1)
         let filteredRow = try XCTUnwrap(filtered.rows.first)
         XCTAssertEqual(filteredRow.id, booking.id)
@@ -414,8 +415,9 @@ final class PrintReportTests: XCTestCase {
         XCTAssertEqual(filteredTotals.expenseCents, partA)
         XCTAssertEqual(filteredTotals.netCents, partA)
 
-        model.sidebarSelection = .overview
-        let whole = try XCTUnwrap(await model.loadPrintSource())
+        model.sidebarSelection = .allAccounts
+        let wholeSource = await model.loadPrintSource()
+        let whole = try XCTUnwrap(wholeSource)
         let wholeRow = try XCTUnwrap(whole.rows.first { $0.id == booking.id })
         XCTAssertNil(wholeRow.shownCents)
         XCTAssertEqual(wholeRow.displayAmountCents, booking.amountCents)
@@ -429,10 +431,12 @@ final class PrintReportTests: XCTestCase {
             anchorBalanceCents: 5_000_00, interestRatePpm: nil, matchExpr: ""
         ))
         model.reloadAccounts()
-        let storedSplits = await model.splits(for: booking)
+        let loadedSplits = await model.splits(for: booking)
+        let storedSplits = try XCTUnwrap(loadedSplits)
         try vault.setSplitPartLoan(transactionId: booking.id, partUuid: storedSplits[0].uuid, loanAccountId: loanId)
         model.sidebarSelection = .account(loanId)
-        let loanReport = try XCTUnwrap(await model.loadPrintSource())
+        let loanSource = await model.loadPrintSource()
+        let loanReport = try XCTUnwrap(loanSource)
         let loanRow = try XCTUnwrap(loanReport.rows.first { $0.id == booking.id })
         XCTAssertEqual(loanRow.shownCents, partA)
         XCTAssertEqual(loanRow.displayAmountCents, partA)
