@@ -201,6 +201,17 @@
         }
       }
     },
+    "%@ eingezahlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ paid in"
+          }
+        }
+      }
+    },
     "%@ einrichten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -267,6 +278,17 @@
         }
       }
     },
+    "%@ monatlich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ monthly"
+          }
+        }
+      }
+    },
     "%@ neue Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -285,6 +307,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ matching transactions"
+          }
+        }
+      }
+    },
+    "%@ von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ of %@"
           }
         }
       }
@@ -1779,6 +1812,47 @@
         }
       }
     },
+    "%lld aktive Pläne" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld aktiver Plan"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld aktive Pläne"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld active plan"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld active plans"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld aktive Sparpläne" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2163,6 +2237,17 @@
         }
       }
     },
+    "%lld von %lld Monaten mit Ausführung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld months with a run"
+          }
+        }
+      }
+    },
     "%lld von %lld Positionen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2198,6 +2283,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld of %lld selected"
+          }
+        }
+      }
+    },
+    "%lld von 1 Monat mit Ausführung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of 1 month with a run"
           }
         }
       }
@@ -2287,6 +2383,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "%lld× ausgesetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld× skipped"
           }
         }
       }
@@ -6344,6 +6451,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Share of total tangible assets"
+          }
+        }
+      }
+    },
+    "Anteil an der Sparrate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share of the savings rate"
           }
         }
       }
@@ -13389,6 +13507,17 @@
         }
       }
     },
+    "Die Buchung ist nicht mehr vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking no longer exists."
+          }
+        }
+      }
+    },
     "Die Buchung ist schon aufgeteilt, deshalb wurde „%@“ nicht eingetragen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15964,6 +16093,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collapsed"
+          }
+        }
+      }
+    },
+    "Eingezahlt je Monat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paid in per month"
           }
         }
       }
@@ -43450,6 +43590,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens the overview of recurring transactions"
+          }
+        }
+      }
+    },
+    "Ø %@ je Monat im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "avg. %@ per month in the period"
           }
         }
       }

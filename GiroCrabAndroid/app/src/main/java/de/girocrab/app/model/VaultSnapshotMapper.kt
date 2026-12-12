@@ -7,6 +7,7 @@ import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.BookingDirection
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.BookingPage as CorePage
@@ -247,6 +248,22 @@ object VaultSnapshotMapper {
         CategoryRole.Loan -> CoreCategoryRole.LOAN
         CategoryRole.Neutral -> CoreCategoryRole.NEUTRAL
     }
+
+    /**
+     * Eine Einstellung aus dem Kern (#1430). Ein Geheimnis kommt ohne Wert an (`isSecret`), damit
+     * eine Liste sie nicht auf den Bildschirm oder in einen Fehlerbericht trägt — den Wert holt nur
+     * `getSetting`, und nur auf Anforderung.
+     */
+    fun setting(row: CoreSettingEntry): VaultSetting = VaultSetting(
+        key = row.key,
+        label = row.label,
+        help = row.help,
+        group = row.group,
+        groupTitle = row.groupTitle,
+        value = row.value,
+        isSecret = row.isSecret,
+        hasValue = row.hasValue,
+    )
 
     /**
      * A rule comes from the core and goes back to it (#1880): the mapping keeps every field, so

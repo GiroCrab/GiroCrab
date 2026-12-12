@@ -28,6 +28,7 @@ import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
+import de.girocrab.app.ui.screens.SyncInteractionHost
 import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
@@ -44,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
@@ -57,6 +59,8 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -64,17 +68,20 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -221,13 +228,20 @@ fun GiroCrabRoot(
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
-    var dialog by remember { mutableStateOf<ManagementDialog?>(null) }
+    // Saveable: a process kill in the background must not lose which dialog was open — the
+    // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
+    // state (steps, query) is kept by the holder below, not by the process.
+    var dialog by rememberSaveable { mutableStateOf<ManagementDialog?>(null) }
+    val dialogStateHolder = rememberSaveableStateHolder()
+    val scaffoldStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
         (state.vaultState == VaultState.Locked && !state.loading) || state.backgroundLocked || lockPreview
-    LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode) }
+    // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
+    // locked window as well — otherwise the recents thumbnail shows real bookings.
+    LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode || locked) }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
     val context = LocalContext.current
@@ -307,113 +321,31 @@ fun GiroCrabRoot(
         return
     }
 
-    if (locked) {
-        BiometricLockScreen(
-            previewMode = lockPreview,
-            message = unlockMessage,
-            onUnlockRequest = {
-                val request = unlocker
-                when {
-                    request == null -> unlockMessage = "Entsperren ist auf diesem Gerät nicht verfügbar."
-                    // #1428 (2.5): the vault never closed, so this is one prompt and no second read.
-                    state.backgroundLocked -> {
-                        unlockMessage = null
-                        demoEscape = false
-                        request.releaseSoftLock { result ->
-                            if (result is UnlockResult.SoftReleased) {
-                                unlockMessage = null
-                                vm.clearBackgroundLock()
-                            } else {
-                                unlockMessage = describe(result)
-                            }
-                        }
-                    }
-                    else -> {
-                        unlockMessage = null
-                        demoEscape = false
-                        request.unlock { result ->
-                            // Reading the data is the mapper's job (#1429, 3.1). The handle goes to
-                            // the ViewModel, which keeps it for the unlocked session and closes it
-                            // on lock/teardown (#1880); only a failing read closes it right here.
-                            unlockMessage = if (result is UnlockResult.Opened) {
-                                adoptOwnSnapshot(vm, result.vault, "Tresor geöffnet, Inhalt aber nicht lesbar")
-                            } else {
-                                describe(result)
-                            }
-                            demoEscape = false
-                            // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
-                            offerSetup = result is UnlockResult.NoVaultOnDevice
-                        }
-                    }
-                }
-            },
-            onBackToDemo = { if (lockPreview) lockPreview = false else vm.showDemo() },
-            demoEscape = demoEscape,
-            onImportRequest = if (lockPreview || state.backgroundLocked) null else {{
-                pickBackup.launch(arrayOf("*/*"))
-            }},
-            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup) null else {{
-                val request = unlocker
-                if (request == null) {
-                    unlockMessage = "Einrichten ist auf diesem Gerät nicht verfügbar."
-                } else {
-                    unlockMessage = null
-                    request.setup { result ->
-                        unlockMessage = if (result is UnlockResult.Opened) {
-                            offerSetup = false
-                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
-                        } else {
-                            describe(result)
-                        }
-                    }
-                }
-            }},
-        )
-        pendingBackup?.let { file ->
-            ImportPasswordDialog(
-                fileName = file.name,
-                onSubmit = { password ->
-                    pendingBackup = null
-                    val request = importer
-                    if (request == null) {
-                        unlockMessage = "Import ist auf diesem Gerät nicht verfügbar."
-                    } else {
-                        unlockMessage = "Sicherung wird eingespielt …"
-                        request.import(file.path, password) { result ->
-                            try {
-                                unlockMessage = if (result is ImportResult.Imported) {
-                                    adoptOwnSnapshot(
-                                        vm, result.vault, "Sicherung eingespielt, Inhalt aber nicht lesbar",
-                                    )
-                                } else {
-                                    describeImport(result)
-                                }
-                            } finally {
-                                demoEscape = result is ImportResult.Imported
-                                file.delete()
-                            }
-                        }
-                    }
-                },
-                onDismiss = {
-                    pendingBackup?.delete()
-                    pendingBackup = null
-                },
-            )
-        }
-        return
-    }
+    // Everything below stays composed while the background lock is active: a short visit to
+    // a password safe must not throw away an in-progress flow (#2886). The lock screen is an
+    // in-app overlay on top; AlertDialog windows cannot sit underneath one, so they are gated
+    // off while locked — the holder keeps their content state and restores it on unlock.
+    Box(Modifier.fillMaxSize()) {
 
     // A rejected write has to be visible: `state.error` was set all along but never shown, so an
     // edit the vault did not take looked like it worked (#1430).
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(state.error) {
+    // #1430 rule: a rejected write has to be VISIBLE. While locked the snackbar would run
+    // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
+    // then appears right after the unlock.
+    LaunchedEffect(state.error, locked) {
+        if (locked) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
+
+    // While locked the lock overlay must not end up below a window-based dialog: the whole
+    // scaffold leaves the composition and the saved state restores it on unlock.
+    if (!locked) {
+        scaffoldStateHolder.SaveableStateProvider("scaffold") {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -478,10 +410,37 @@ fun GiroCrabRoot(
                             ),
                             onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
                             onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
+                            onSync = { vm.startAccountSync(it.id) },
                           )
+                          // Ergebnis des letzten Abrufs auch auf dem Konten-Reiter zeigen (#2809
+                          // review): Die Schaltflächen zum Abrufen leben hier — die Meldung darf
+                          // nicht nur im Mehr-Reiter stehen. Im Privatsphäre-Modus bleibt sie
+                          // ausgeblendet, wie in den Einstellungen.
+                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
+                            Card(
+                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (state.syncBusy) Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                state.syncWarnings.forEach { warning ->
+                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                if (!state.syncBusy) {
+                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Meldung schließen") }
+                                }
+                              }
+                            }
+                          }
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
-                        MainTab.Payments -> PaymentsScreen(
+                        MainTab.Payments -> if (locked) {
+                            // TransferRunDialogs is a sheet window and would sit above the lock;
+                            // transferChallenge is ViewModel state, so the TAN step returns
+                            // after the unlock (field inputs start fresh, as before this change).
+                            Box(Modifier.fillMaxSize())
+                        } else PaymentsScreen(
                             state = state,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
@@ -527,12 +486,33 @@ fun GiroCrabRoot(
                         )
                     }
                 }
+                // Abruf-Interaktion (PIN, Code, Freigabe) auf jedem Reiter, nicht nur „Mehr":
+                // ein Abruf je Konto (#2809) fragt vom Kontenreiter aus.
+                SyncInteractionHost(
+                    state = state,
+                    onStartSync = vm::startSync,
+                    onSyncCode = vm::submitSyncCode,
+                    onSkipSyncOrder = vm::skipSyncOrder,
+                    onCancelSync = vm::cancelSync,
+                    onDismissSync = {
+                        vm.dismissSyncPrompt()
+                        vm.dismissSyncNotice()
+                    },
+                )
             }
         }
     }
+        }
+    }
 
-    detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+    // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
+    // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
+    if (!locked) {
+        detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+    }
 
+        if (!locked) {
+            dialogStateHolder.SaveableStateProvider("dialog") {
     when (dialog) {
         ManagementDialog.AddBank -> AddBankDialog(
             state = state,
@@ -563,6 +543,105 @@ fun GiroCrabRoot(
             onDismiss = { dialog = null },
         )
         null -> Unit
+    }
+            }
+        }
+        if (locked) {
+        BiometricLockScreen(
+            previewMode = lockPreview,
+            message = unlockMessage,
+            onUnlockRequest = {
+                val request = unlocker
+                when {
+                    request == null -> unlockMessage = "Entsperren ist auf diesem Gerät nicht verfügbar."
+                    // #1428 (2.5): the vault never closed, so this is one prompt and no second read.
+                    state.backgroundLocked -> {
+                        unlockMessage = null
+                        demoEscape = false
+                        request.releaseSoftLock { result ->
+                            if (result is UnlockResult.SoftReleased) {
+                                unlockMessage = null
+                                vm.clearBackgroundLock()
+                            } else {
+                                unlockMessage = describe(result)
+                            }
+                        }
+                    }
+                    else -> {
+                        unlockMessage = null
+                        demoEscape = false
+                        request.unlock { result ->
+                            // Reading the data is the mapper's job (#1429, 3.1). The handle goes to
+                            // the ViewModel, which keeps it for the unlocked session and closes it
+                            // on lock/teardown (#1880); only a failing read closes it right here.
+                            unlockMessage = if (result is UnlockResult.Opened) {
+                                adoptOwnSnapshot(vm, result.vault, "Tresor geöffnet, Inhalt aber nicht lesbar")
+                            } else {
+                                describe(result)
+                            }
+                            demoEscape = false
+                            // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
+                            offerSetup = result is UnlockResult.NoVaultOnDevice
+                        }
+                    }
+                }
+
+            },
+            onBackToDemo = { if (lockPreview) lockPreview = false else vm.showDemo() },
+            demoEscape = demoEscape,
+            onImportRequest = if (lockPreview || state.backgroundLocked) null else {{
+                pickBackup.launch(arrayOf("*/*"))
+            }},
+            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup) null else {{
+                val request = unlocker
+                if (request == null) {
+                    unlockMessage = "Einrichten ist auf diesem Gerät nicht verfügbar."
+                } else {
+                    unlockMessage = null
+                    request.setup { result ->
+                        unlockMessage = if (result is UnlockResult.Opened) {
+                            offerSetup = false
+                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                        } else {
+                            describe(result)
+                        }
+                    }
+                }
+            }},
+        )
+        pendingBackup?.let { file ->
+            ImportPasswordDialog(
+                fileName = file.name,
+                onSubmit = { password ->
+                    pendingBackup = null
+                    val request = importer
+                    if (request == null) {
+                        unlockMessage = "Import ist auf diesem Gerät nicht verfügbar."
+                    } else {
+                        unlockMessage = "Sicherung wird eingespielt …"
+                        request.import(file.path, password) { result ->
+                            try {
+                                unlockMessage = if (result is ImportResult.Imported) {
+                                    adoptOwnSnapshot(
+                                        vm, result.vault, "Sicherung eingespielt, Inhalt aber nicht lesbar",
+                                    )
+                                } else {
+                                    describeImport(result)
+                                }
+                            } finally {
+                                demoEscape = result is ImportResult.Imported
+                                file.delete()
+                            }
+                        }
+                    }
+                },
+                onDismiss = {
+                    pendingBackup?.delete()
+                    pendingBackup = null
+                },
+            )
+        }
+        }
     }
 }
 

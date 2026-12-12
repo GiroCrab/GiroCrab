@@ -1,5 +1,13 @@
 package de.girocrab.app.ui.screens
 
+import de.girocrab.app.model.VaultState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import uniffi.girocrab_core.BankAccessMode
+import uniffi.girocrab_core.BankSearchResult
+import uniffi.girocrab_core.ConnectorKind as CoreConnectorKind
+import uniffi.girocrab_core.searchBanks
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -56,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -68,8 +77,11 @@ import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
+import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
 import de.girocrab.app.security.ChallengeKind
@@ -81,15 +93,9 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.MatchKind
 import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
-import de.girocrab.app.model.VaultState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import uniffi.girocrab_core.BankAccessMode
-import uniffi.girocrab_core.ConnectorKind as CoreConnectorKind
-import uniffi.girocrab_core.BankSearchResult
-import uniffi.girocrab_core.searchBanks
+import de.girocrab.app.model.VaultSetting
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
 // Add Bank assistant (#789)
@@ -783,6 +789,8 @@ fun SettingsScreen(
     onAddBank: () -> Unit,
     onDeleteBank: (Long) -> Unit = {},
     onSyncBank: (BankConnection) -> Unit = {},
+    /** Stillabgleich über alle Zugänge (`begin_quiet_sync`, ohne Frage an den Nutzer). */
+    onStartQuietSync: () -> Unit = {},
     onStartSync: (Long, String) -> Unit = { _, _ -> },
     onSyncCode: (String) -> Unit = {},
     onSkipSyncOrder: () -> Unit = {},
@@ -792,6 +800,8 @@ fun SettingsScreen(
     onSyncNow: (folder: String) -> Unit = {},
     onCopyVaultKey: () -> Unit = {},
     onVaultSwitch: (String) -> Unit = {},
+    onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
+    onRevealSetting: suspend (key: String) -> String = { "" },
     onVaultCreate: (String) -> Unit = {},
     onVaultDelete: (String) -> Unit = {},
     vaultNames: List<String> = listOf("Haupttresor"),
@@ -858,25 +868,41 @@ fun SettingsScreen(
                     },
                 )
             }
-            TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+                TextButton(
+                    onClick = onStartQuietSync,
+                    enabled = state.bankConnections.isNotEmpty() && !state.syncBusy && !state.demoActive,
+                ) { Text("Alle still abrufen") }
+            }
+            Text(
+                "Still abrufen fragt niemanden: läuft der Abruf mit der gespeicherten PIN und eine " +
+                    "Bank will trotzdem etwas wissen, erscheint der Zugang unten als eigene Zeile.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
         // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
         if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
-            SettingsSection("Letzter Abruf") {
-                if (state.syncBusy) {
-                    Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
-                }
-                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                state.syncWarnings.forEach { warning ->
-                    Text(
-                        warning,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+            // Privater Modus blendet diese Zeilen ganz aus (#2809 review): Kern-Warnungen können
+            // Kontonamen tragen (persist.rs nennt die betroffenen Konten beim Namen), und der
+            // Umschalter wirkt nachträglich — maskiert wird beim Zeichnen, nicht beim Speichern.
+            if (!state.privacyMode) {
+                SettingsSection("Letzter Abruf") {
+                    if (state.syncBusy) {
+                        Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                    }
+                    state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    state.syncWarnings.forEach { warning ->
+                        Text(
+                            warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 if (!state.syncBusy) {
                     TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
+                }
                 }
             }
         }
@@ -904,53 +930,9 @@ fun SettingsScreen(
             )
         }
 
-        // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
-        val pinFor = state.syncPinFor
-        if (pinFor != null) {
-            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
-            var pin by remember(pinFor.id) { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = onDismissSync,
-                title = { Text("Abruf: ${pinFor.displayName}") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Für den Abruf braucht die Bank die PIN. Sie geht nur an die Bank und wird " +
-                                "nicht gespeichert. Leer lassen, wenn sie im Tresor liegt.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { pin = it },
-                            label = { Text("PIN") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { onStartSync(pinFor.id, pin) }) { Text("Abrufen") }
-                },
-                dismissButton = {
-                    TextButton(onClick = onDismissSync) { Text("Abbrechen") }
-                },
-            )
-        }
-
-        // Die Frage der Bank: Code, Freigabe in ihrer App, Weiterleitung oder ein laufender Download.
-        state.syncChallenge?.let { challenge ->
-            SyncChallengeDialog(
-                challenge = challenge,
-                fetching = state.syncFetching,
-                busy = state.syncBusy,
-                onCode = onSyncCode,
-                onSkip = onSkipSyncOrder,
-                onCancel = onCancelSync,
-            )
-        }
 
         var couple by rememberSaveable { mutableStateOf(false) }
+
         var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
         var newBank by rememberSaveable { mutableStateOf("") }
         var newAmount by rememberSaveable { mutableStateOf("") }
@@ -1024,6 +1006,48 @@ fun SettingsScreen(
             exportMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
 
+        if (state.settings.isNotEmpty()) {
+            var editing by remember { mutableStateOf<VaultSetting?>(null) }
+            SettingsSection("Zugangsdaten & Verbindungen (aus dem Tresor)") {
+                Text(
+                    "Diese Einstellungen liegen im verschlüsselten Tresor, nicht in der App: sie gelten auf jedem Gerät mit diesem Tresor. Geheimnisse zeigt die Liste nie an — den Wert holen Sie bewusst im Eintrag.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                state.settings.groupBy { it.groupTitle }.forEach { (group, entries) ->
+                    Text(group, style = MaterialTheme.typography.labelMedium)
+                    entries.forEach { entry ->
+                        ListItem(
+                            headlineContent = { Text(entry.label) },
+                            supportingContent = {
+                                // Die Liste trägt die wirksame Einstellung: den gespeicherten Wert
+                                // oder den Standard des Kerns. Bei Geheimnissen steht dort nichts.
+                                Text(
+                                    when {
+                                        entry.isSecret && entry.hasValue -> "Wert hinterlegt (nicht sichtbar)"
+                                        entry.isSecret -> "nicht gesetzt"
+                                        entry.value.isEmpty() -> "leer"
+                                        else -> entry.value
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            modifier = Modifier.clickable { editing = entry },
+                        )
+                    }
+                }
+            }
+            editing?.let { setting ->
+                SettingEditDialog(
+                    setting = setting,
+                    onSave = { onSaveSetting(setting.key, it) },
+                    onReveal = onRevealSetting,
+                    onDismiss = { editing = null },
+                )
+            }
+        }
+
         SettingsSection("Allgemein") {
             Text("Sprache", style = MaterialTheme.typography.labelMedium)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -1064,8 +1088,13 @@ fun SettingsScreen(
                 )
             }
             if (state.useOwnFintsId) {
+                // Die ID liegt im Tresor und ist dort ein Geheimnis (#1430): sie wird nicht aus dem
+                // Zustand vorgefüllt, sondern bei Bedarf neu eingegeben.
+                var draft by rememberSaveable { mutableStateOf("") }
+                val stored = state.settings
+                    .firstOrNull { it.key == AppViewModel.FINTS_PRODUCT_ID_KEY }?.hasValue == true
                 OutlinedTextField(
-                    state.fintsProductId, onFintsProductId, label = { Text("Produkt-ID") },
+                    draft, { draft = it }, label = { Text("Produkt-ID") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { onCommitFintsProductId() }),
@@ -1163,6 +1192,78 @@ private fun lastSyncText(unix: Long?): String {
         .withZone(java.time.ZoneId.systemDefault())
         .format(java.time.Instant.ofEpochSecond(unix))
     return "zuletzt abgerufen $day"
+}
+
+/**
+ * Bearbeitet eine Einstellung des Kerns. Ein Geheimnis kommt ohne Wert an; „Gespeicherten Wert
+ * anzeigen" ist der einzige Weg daran, und er ist eine bewusste Handlung des Nutzers (`get_setting`).
+ */
+@Composable
+private fun SettingEditDialog(
+    setting: VaultSetting,
+    onSave: (String) -> Unit,
+    onReveal: suspend (String) -> String,
+    onDismiss: () -> Unit,
+) {
+    var text by rememberSaveable(setting.key) { mutableStateOf(if (setting.isSecret) "" else setting.value) }
+    var revealed by rememberSaveable(setting.key) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(setting.label) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (setting.help.isNotBlank()) {
+                    Text(setting.help, style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedTextField(
+                    text, { text = it },
+                    label = { Text("Wert") },
+                    singleLine = true,
+                    visualTransformation = if (setting.isSecret && !revealed) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    supportingText = {
+                        Text(
+                            when {
+                                setting.isSecret && setting.hasValue ->
+                                    "Ein Wert ist hinterlegt, angezeigt wird er nicht — zum Ändern neu eingeben."
+                                setting.isSecret -> "Noch kein Wert hinterlegt."
+                                else -> "Gespeicherter Wert oder Standard des Kerns."
+                            },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (setting.isSecret && setting.hasValue) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                text = onReveal(setting.key)
+                                revealed = true
+                            }
+                        },
+                    ) { Text("Gespeicherten Wert anzeigen") }
+                }
+                if (setting.hasValue) {
+                    // Ein leerer Wert löscht die gespeicherte Zeile; danach gilt wieder der
+                    // Standard des Kerns (`setting_inner`), nicht „nichts".
+                    TextButton(onClick = { onSave(""); onDismiss() }) {
+                        Text("Auf Standard zurücksetzen")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = text.isNotBlank(),
+                onClick = { onSave(text.trim()); onDismiss() },
+            ) { Text("Speichern") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
 }
 
 @Composable
@@ -1293,4 +1394,66 @@ private fun SyncChallengeDialog(
             }
         },
     )
+}
+
+/**
+ * Der Interaktionshost des Abrufs (PIN-Abfrage und Frage der Bank). Er hängt an MainActivity,
+ * nicht an einer Karte: ein Abruf je Konto (#2809) kann von jedem Reiter aus fragen, nicht
+ * nur von „Mehr" — sonst wartet eine Eingabe, die der Nutzer auf dem Kontenreiter nie sieht.
+ */
+@Composable
+internal fun SyncInteractionHost(
+    state: AppUiState,
+    onStartSync: (Long, String) -> Unit,
+    onSyncCode: (String) -> Unit,
+    onSkipSyncOrder: () -> Unit,
+    onCancelSync: () -> Unit,
+    onDismissSync: () -> Unit,
+) {
+        // PIN-Abfrage: sie geht je Lauf an die Bank, nicht in den Tresor.
+        val pinFor = state.syncPinFor
+        if (pinFor != null) {
+            // PIN nicht in den gespeicherten Zustand (#2660 review), siehe AddBankDialog.
+            var pin by remember(pinFor.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = onDismissSync,
+                title = { Text("Abruf: ${pinFor.displayName}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Für den Abruf braucht die Bank die PIN. Sie geht nur an die Bank und wird " +
+                                "nicht gespeichert. Leer lassen, wenn sie im Tresor liegt.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it },
+                            label = { Text("PIN") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onStartSync(pinFor.id, pin) }) { Text("Abrufen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissSync) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        // Die Frage der Bank: Code, Freigabe in ihrer App, Weiterleitung oder ein laufender Download.
+        state.syncChallenge?.let { challenge ->
+            SyncChallengeDialog(
+                challenge = challenge,
+                fetching = state.syncFetching,
+                busy = state.syncBusy,
+                onCode = onSyncCode,
+                onSkip = onSkipSyncOrder,
+                onCancel = onCancelSync,
+            )
+        }
+
 }

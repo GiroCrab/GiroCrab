@@ -19,8 +19,19 @@ Item {
     /// load of the same selection may stand in, another selection's never, also not after a
     /// failed load.
     property var loaded: null
-    readonly property string cover: isCategory ? "" : JSON.stringify([AppModel.historyRequest().ids, AppModel.periodRange()])
+    readonly property string cover: isCategory ? "" : JSON.stringify([AppModel.chartAccountIDs(), AppModel.periodRange()])
     readonly property bool expensesShown: loaded !== null && loaded.cover === cover
+    /// Currency of the shown slices: a single queried account uses its own currency, sums use EUR.
+    function queryCurrency(ids, byId) {
+        const one = ids.length === 1 ? byId[ids[0]] : null
+        return one ? (one.currency || "EUR") : "EUR"
+    }
+    /// Accessible description of a legend entry, masked when amount redaction is active.
+    function entryDescription(cents, cur, shareTextValue, redactAmounts) {
+        return AppModel.masking(Fmt.money(cents, cur) + " · " + shareTextValue, redactAmounts)
+    }
+    readonly property string currency: isCategory ? "EUR"
+        : (expensesShown && loaded.currency ? loaded.currency : queryCurrency(AppModel.chartAccountIDs(), AppModel.accountsByID))
     readonly property var parts: isCategory ? subcategories(Number(AppModel.sidebarSelection.slice(9)), AppModel.categories)
         : expensesShown ? loaded.parts : []
     readonly property var slices: fold(parts, limit)
@@ -93,17 +104,18 @@ Item {
 
     // AccountExpensePie: reloads when the accounts, the period or the category sums change.
     readonly property string loadKey: isCategory || !visible ? ""
-        : JSON.stringify([AppModel.historyRequest().ids, AppModel.periodRange(), AppModel.categories.map(c => c.total_cents)])
+        : JSON.stringify([AppModel.chartAccountIDs(), AppModel.periodRange(), AppModel.categories.map(c => c.total_cents)])
     onLoadKeyChanged: if (loadKey !== "") Qt.callLater(load)
     function load() {
         if (loadKey === "" || !AppModel.isUnlocked) return
-        let cover = ""
+        let cover = "", cur = "EUR"
         AppModel.loadOffMain("headerPie", () => {
-            const r = AppModel.periodRange(), ids = AppModel.historyRequest().ids
+            const r = AppModel.periodRange(), ids = AppModel.chartAccountIDs()
             cover = JSON.stringify([ids, r])
+            cur = pie.queryCurrency(ids, AppModel.accountsByID)
             return [["list_categories_filtered", { date_from: r[0], date_to: r[1], account_ids: ids,
                                                    checked: null, direction: "Expense" }]]
-        }, r => { pie.loaded = { cover: cover, parts: pie.expenses(r[0]) } }, () => {})
+        }, r => { pie.loaded = { cover: cover, currency: cur, parts: pie.expenses(r[0]) } }, () => {})
     }
 
     // .contextMenu { ChartStyleInlinePicker() }
@@ -197,7 +209,7 @@ Item {
                                        Layout.preferredWidth: Math.ceil(Math.min(implicitWidth, 200 * Theme.textScale - 12 - share.implicitWidth))
                                        Sensitive { labels: true } }
                                 // PieValueMode: the share (default) or the amount
-                                Text { id: share; text: BalanceChartPrefs.pieValueMode === "amount" ? Fmt.money(entry.modelData.cents)
+                                Text { id: share; text: BalanceChartPrefs.pieValueMode === "amount" ? Fmt.money(entry.modelData.cents, pie.currency)
                                                                                                     : pie.percent(entry.modelData.cents / pie.total)
                                        font.pixelSize: Theme.caption2
                                        font.features: { "tnum": 1 }; color: Theme.secondary
@@ -217,7 +229,7 @@ Item {
                                          onTapped: AppModel.sidebarSelection = "category:" + entry.modelData.id }
                             Accessible.role: entry.selectable ? Accessible.Button : Accessible.StaticText
                             Accessible.name: AppModel.masking(entry.modelData.label, AppModel.redactLabels)
-                            Accessible.description: AppModel.masking(Fmt.money(entry.modelData.cents) + " · " + pie.shareText(entry.modelData.cents), AppModel.redactAmounts)
+                            Accessible.description: pie.entryDescription(entry.modelData.cents, pie.currency, pie.shareText(entry.modelData.cents), AppModel.redactAmounts)
                         }
                     }
                 }
@@ -233,7 +245,7 @@ Item {
         Text { text: pie.hoveredSlice ? pie.hoveredSlice.label : ""; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.text
                width: Math.min(implicitWidth, 184 * Theme.textScale); wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
                Sensitive { labels: true } }
-        Text { text: pie.hoveredSlice ? Fmt.money(pie.hoveredSlice.cents) : ""; font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.text
+        Text { text: pie.hoveredSlice ? Fmt.money(pie.hoveredSlice.cents, pie.currency) : ""; font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.text
                Sensitive { amounts: true } }
         Text { text: pie.hoveredSlice ? pie.shareText(pie.hoveredSlice.cents) : ""; font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: Theme.secondary
                Sensitive { amounts: true } }

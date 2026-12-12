@@ -189,7 +189,7 @@ fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
 /// Order evidence mirrors the existing Amazon card payments. Only the card
 /// settlement enters totals; the separate order account starts excluded.
 fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
-    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox')", [])?;
+    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol,sync_key,sync_origins) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox',?1,json_array(lower(hex(randomblob(16)))))", [crate::sync_merge::key_of_connection("amazon-orders", "demo-amazon-orders", "")])?;
     let cid = conn.last_insert_rowid();
     let (name, symbol, order) = group_for(AccountKind::Order);
     let group = Vault::ensure_group(conn, name, symbol, order)?;
@@ -1806,9 +1806,9 @@ impl Vault {
         for (kind, login) in logins {
             let d = descriptor(kind);
             tx.execute(
-                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600)",
-                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol],
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key, sync_origins)
+                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600, ?6, json_array(lower(hex(randomblob(16)))))",
+                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol, crate::sync_merge::key_of_connection(kind.as_str(), login, &d.bank_code)],
             )?;
             conn_ids.insert(kind, tx.last_insert_rowid());
         }

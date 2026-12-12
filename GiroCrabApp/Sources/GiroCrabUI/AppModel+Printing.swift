@@ -78,18 +78,44 @@ extension AppModel {
     /// Accounts of the sidebar selection (empty = all) – which accounts the export sheet ticks.
     var exportScopeAccountIDs: [Int64] { selectionAccountIDs }
 
-    /// Everything the list shows (account, period, search, scope, status) without the list limit.
-    func printSource() -> PrintReport? {
-        guard let vault else { return nil }
-        var filter = currentFilter
-        filter.limit = 0
+    /// Everything the list shows (account, period, search, scope, status) without the list
+    /// limit, off the main thread (the list pass enriches every row); rows and their KPI shares
+    /// come from one vault. `nil` when the vault was locked or swapped meanwhile or on an
+    /// error, which is shown.
+    func loadPrintSource() async -> PrintReport? {
         do {
-            let rows = try vault.listTransactions(filter: filter).transactions
-            return exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil)
+            let filter = currentFilter
+            guard let loaded = try await vaultOffMain({ try Self.printRows($0, filter: filter) }) else {
+                return nil
+            }
+            let (rows, kpi) = loaded
+            return exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil,
+                                kpi: kpi)
         } catch {
             showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
             return nil
         }
+    }
+
+    /// The list's bookings without the limit, with their KPI shares, from `vault`.
+    nonisolated private static func printRows(_ vault: Vault, filter: BookingFilter) throws
+    -> ([Booking], [Int64: BookingKpiShare]) {
+        var filter = filter
+        filter.limit = 0
+        let rows = try vault.listTransactions(filter: filter).transactions
+        return (rows, try kpiShares(vault, rows.map(\.id)))
+    }
+
+    /// What each booking adds to the income / expense tiles (`booking_kpi_shares`, ADR 0003:
+    /// the role of its category decides, not the sign of the amount), by id.
+    nonisolated private static func kpiShares(_ vault: Vault, _ ids: [Int64]) throws -> [Int64: BookingKpiShare] {
+        Dictionary(try vault.bookingKpiShares(ids: ids).map { ($0.bookingId, $0) },
+                   uniquingKeysWith: { _, last in last })
+    }
+
+    /// The same off the main thread; `nil` when the vault was locked or swapped meanwhile.
+    func loadKpiShares(_ ids: [Int64]) async throws -> [Int64: BookingKpiShare]? {
+        try await vaultOffMain { try Self.kpiShares($0, ids) }
     }
 
     /// Vault filter for an export: the list's filter with the sheet's accounts and period.
@@ -124,27 +150,36 @@ extension AppModel {
     }
 
     /// Bookings for an export, read off the main thread (`list_transactions` enriches every
-    /// row). `nil` when the vault was locked or swapped meanwhile.
+    /// row), with their KPI shares from the same vault. `nil` when the vault was locked or
+    /// swapped meanwhile.
     /// `withBalances`: also the balance after each booking (#577, CSV „Saldo“ column),
     /// only for a selection of accounts, as in the list.
+    /// `withKpi`: the shares (a second core pass); a mere count needs none.
     func loadExportPage(accountIDs: [Int64]?, period: ExportPeriodPreset, bookingIDs: Set<Int64>?,
-                        options: ExportOptions?, ignoreListFilters: Bool = false, withBalances: Bool = false)
-        async throws -> (bookings: [Booking], balances: [Int64: Int64])? {
+                        options: ExportOptions?, ignoreListFilters: Bool = false, withBalances: Bool = false,
+                        withKpi: Bool = true) async throws
+    -> (bookings: [Booking], balances: [Int64: Int64], kpi: [Int64: BookingKpiShare])? {
         var filter = exportFilter(accountIDs: accountIDs, period: period, options: options,
                                   ignoreListFilters: ignoreListFilters)
         filter.withBalances = withBalances && selectionHasBalances
-        guard let page = try await vaultOffMain({ try $0.listTransactions(filter: filter) }) else {
+        guard let loaded = try await vaultOffMain({ vault -> ([Booking], [Int64: Int64], [Int64: BookingKpiShare]) in
+            let page = try vault.listTransactions(filter: filter)
+            var rows = page.transactions
+            if let bookingIDs { rows = rows.filter { bookingIDs.contains($0.id) } }
+            var kpi: [Int64: BookingKpiShare] = [:]
+            if withKpi { kpi = try Self.kpiShares(vault, rows.map(\.id)) }
+            let balances = Dictionary(uniqueKeysWithValues: page.runningBalances.map { ($0.bookingId, $0.balanceCents) })
+            return (rows, balances, kpi)
+        }) else {
             return nil
         }
-        var rows = page.transactions
-        if let bookingIDs { rows = rows.filter { bookingIDs.contains($0.id) } }
-        let balances = Dictionary(uniqueKeysWithValues: page.runningBalances.map { ($0.bookingId, $0.balanceCents) })
-        return (rows, balances)
+        return loaded
     }
 
     /// Report for already loaded export bookings (cheap: no vault access).
+    /// `kpi`: the KPI share of each booking (`loadExportPage`); without it the totals are zero.
     func exportReport(bookings: [Booking], accountIDs: [Int64]?, period: ExportPeriodPreset,
-                      bookingIDs: Set<Int64>?, options: ExportOptions?) -> PrintReport {
+                      bookingIDs: Set<Int64>?, options: ExportOptions?, kpi: [Int64: BookingKpiShare] = [:]) -> PrintReport {
         let accounts = allAccounts.map {
             PrintAccount(id: $0.id, name: $0.name, iban: $0.iban, balanceCents: $0.balanceCents,
                          balanceDate: $0.balanceDate, currency: $0.currency, owner: $0.owner)
@@ -157,8 +192,8 @@ extension AppModel {
             }
             return self.title
         }()
-        var report = PrintReport(title: title, periodLabel: periodLabel, rows: bookings.map(PrintRow.init),
-                                 accounts: accounts)
+        var report = PrintReport(title: title, periodLabel: periodLabel,
+                                 rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, accounts: accounts)
         // The list's own income/expense filter is named in the printout header.
         switch directionFilter {
         case .all: break

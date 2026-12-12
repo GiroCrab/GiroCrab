@@ -1211,6 +1211,12 @@ fn call(method: &str, a: &Value) -> R {
                 .block_on(v.refresh_asset_prices(force))
                 .map_err(|e| e.to_string())?)
         }
+        // PositionLogoDomain (#2231): ETF issuer or company of a depot position, None = no logo
+        "security_logo_domain" => ok(girocrab_core::institutions::security_logo_domain(
+            arg(a, "isin")?,
+            arg(a, "wkn")?,
+            arg(a, "name")?,
+        )),
         // --- Händler-Logos (AppModel+Logos.swift, #33) --- network: called with Core.callAsync
         "merchant_logo" => merchant_logo(&*vault()?, a),
         // --- portal logins --- (src/web_login.rs: browser cookies, Amex/Amazon/FNZ/quirion/Schwäbisch Hall/EquatePlus imports)
@@ -2161,6 +2167,7 @@ vault_methods! {
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
+    balance_history_aggregate(account_ids, days)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
@@ -2218,6 +2225,8 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
+    booking_kpi_shares(ids)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -2309,7 +2318,8 @@ vault_methods! {
     // --- Anlageklassen (AssetClassificationUI, DepotMetrics) ---
     classified_assets(account_id)
     // --- Depot-Wertverlauf (DepotValueHistory.swift, PositionHistorySheet.swift, #578/#761) ---
-    depot_value_history(account_ids, days) depot_value_positions(account_id)
+    depot_value_history(account_ids, days) depot_value_history_aggregate(account_ids, days)
+    depot_value_positions(account_id)
     position_value_history(account_id, position)
     wealth_snapshot_on(date, account_ids)
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
@@ -6330,6 +6340,23 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
 
         drop(v);
+    }
+
+    /// Depot logos (#2231): the core's issuer or company domain reaches QML, none is guessed.
+    #[test]
+    fn security_logo_domain_names_issuer_or_nothing() {
+        let domain = |isin: &str, wkn: &str, name: &str| {
+            call_ok(
+                "security_logo_domain",
+                json!({"isin": isin, "wkn": wkn, "name": name}),
+            )
+        };
+        assert_eq!(
+            domain("IE00B4L5Y983", "", "Fondsname der Bank"),
+            json!("ishares.com")
+        );
+        assert_eq!(domain("", "716460", "716460"), json!("sap.com"));
+        assert_eq!(domain("", "", "Eigenes Gemälde"), json!(null));
     }
 }
 

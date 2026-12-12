@@ -511,7 +511,7 @@ struct StreamHeaderCard: View {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.history, usesLargerAxisLabels: usesLargerBalanceAxes,
+            BalanceChart(points: model.history, currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
                          preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }
@@ -1302,6 +1302,8 @@ struct BalanceChart: View {
     @Environment(\.onHeaderBand) private var onBand
     private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
+    /// Currency of the points (the header chart: `AppModel.historyCurrency`).
+    var currency = "EUR"
     var usesLargerAxisLabels = false
     var preferredChartHeight: CGFloat? = nil
     /// Click on a day (jump to its bookings or pin a reference date).
@@ -1551,16 +1553,16 @@ struct BalanceChart: View {
             return String(localized: "Keine Daten")
         }
         let d = Date.FormatStyle.dateTime.day().month(.wide)
-        let cur = model.balanceCurrency
+        let cur = currency
         return String(localized: "Von \(Money.format(first.cents, currency: cur)) am \(first.date.formatted(d)) auf \(Money.format(last.cents, currency: cur)) am \(last.date.formatted(d)). Tiefststand \(Money.format(low.cents, currency: cur)) am \(low.date.formatted(d)), Höchststand \(Money.format(high.cents, currency: cur)) am \(high.date.formatted(d)).")
     }
 
     private var currentValue: String {
         if drawStyle == .bars, let b = hover.bar {
-            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: model.balanceCurrency)), Ende \(Money.format(b.closingCents, currency: model.balanceCurrency))")
+            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
         }
         guard let h = hover.point else { return summary }
-        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: model.balanceCurrency))"
+        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: currency))"
     }
 
     private func barTitle(_ b: BalanceBucket) -> String {
@@ -1626,7 +1628,7 @@ struct BalanceChart: View {
                 }
             }
             .accessibilityAction(named: selectAccessibilityAction) { selectHovered() }
-            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: model.balanceCurrency))
+            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency))
     }
 
     @ViewBuilder private var interactiveChart: some View {
@@ -1987,7 +1989,7 @@ struct BalanceChart: View {
             AxisValueLabel {
                 if let d = v.as(Double.self) {
                     // fixed minimum width: changing values never shift the plot sideways
-                    Text(verbatim: Self.compactEuros(d, currency: model.balanceCurrency))
+                    Text(verbatim: Self.compactEuros(d, currency: currency))
                         .sensitive(.amounts)
                         .appFont(.caption2, monospacedDigit: true)
                         .foregroundStyle(BandText.tertiary)
@@ -2094,7 +2096,7 @@ struct BalanceChart: View {
                 .appFont(.caption2)
                 .foregroundStyle(BandText.secondary)
                 .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
-            Text(verbatim: prefix + Money.format(cents, currency: model.balanceCurrency))
+            Text(verbatim: prefix + Money.format(cents, currency: currency))
                 .sensitive(.amounts)
                 .appFont(.caption, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(cents < 0 ? Theme.outflow : Theme.text)
