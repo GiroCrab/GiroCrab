@@ -111,7 +111,13 @@ struct BookingStreamView: View {
                                 switch item {
                                 case .header(let day, let n):
                                     // Mac: one continuous table, the grey day band separates the days
-                                    DayHeader(day: day, balance: model.listBalances.days[day.date]).padding(.top, n == 0 ? ViewLayout.cardGap : Self.dayGap)
+                                    DayHeader(day: day, balance: model.listBalances.days[day.date])
+                                        #if os(macOS)
+                                        // The analyses meet the table at its separator, without a second gap (#932).
+                                        .padding(.top, Self.dayGap)
+                                        #else
+                                        .padding(.top, n == 0 ? ViewLayout.cardGap : Self.dayGap)
+                                        #endif
                                         .trackScrollDay(day.date)
                                 case .row(let b, let isLast, let n):
                                     DayCardRow(booking: b, isLast: isLast, balance: model.listBalances.bookings[b.id],
@@ -166,6 +172,10 @@ struct BookingStreamView: View {
                 .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
+                #if os(macOS)
+                // Keep both rounded scroller ends clear of the fixed header/footer (#932).
+                .contentMargins(.vertical, 4, for: .scrollIndicators)
+                #endif
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
                         SelectionSummaryBar()
@@ -176,7 +186,11 @@ struct BookingStreamView: View {
                     }
                 }
             }
+            #if os(macOS)
+            .background(Theme.row)
+            #else
             .background(Theme.systemBackground)
+            #endif
             // Drop a receipt anywhere on the stream: matched by amount/date/merchant.
             .dropDestination(for: URL.self) { urls, _ in
                 model.dropAnywhere(urls)
@@ -303,7 +317,7 @@ struct BookingStreamView: View {
                 VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                     if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                        DemoBanner().modifier(OffBandCard())
+                        DemoBanner().modifier(OffBandCard()).macStreamInset()
                     }
                     #if os(iOS)
                     // writes through `selectScope` like the macOS toolbar picker: a chosen category ends
@@ -321,7 +335,8 @@ struct BookingStreamView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 6)
                 #else
-                .padding(.horizontal, 16)
+                // StreamHeaderCard already carries the section inset. Adding it here
+                // again shifted the title, chart and filters relative to the analyses (#932).
                 .padding(.top, 10)
                 .padding(.bottom, ViewLayout.sectionSpacing)
                 #endif
@@ -408,7 +423,6 @@ private struct StreamAnalysisCards: View {
                     BudgetProgressCard().transition(Motion.slide(.top))
                 }
             }
-            .padding(.bottom, 8)
             // continues the header band above it: one flat block from edge to edge, then the list
             .headerBand(topBleed: 2 * ViewLayout.cardGap)
             .overlay(alignment: .bottom) { Divider() }

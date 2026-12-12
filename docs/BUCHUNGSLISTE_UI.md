@@ -14,11 +14,12 @@ weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links stehen 
 
 Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen, Filterzeile; `StreamHeaderCard`) und die
 Karten Cashflow und Monatsbudgets darunter liegen auf einem durchgehenden farbigen Band (`HeaderBand.swift`,
-`.headerBand()`). Erst darunter beginnt die Buchungsliste.
+`.headerBand()`). Die Buchungsliste schließt ohne zusätzliches Leerband direkt an die Analysen an; eine Trennlinie gliedert den Übergang. Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
+Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
 | Element | Verhalten |
 | --- | --- |
-| Farbe | Standard Schieferblau (`Theme.headerBand`, Ausgangswerte hell `#52627A`, dunkel `#26344A`). Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
+| Farbe | Der Standard folgt dem Farbstil und verwendet auf macOS dieselbe Grundfläche wie Seitenleiste, Buchungszeilen und Inspektor. Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
 | Schrift | Dunkles Band (relative Leuchtdichte < 0,18): Inhalt in den dunklen Theme-Farben, weiße Schrift. Helles Band: normale Farben, dunkle Schrift. Neben-, Dritt- und grüner Text nehmen auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`); außerhalb des Bands die normalen Farben. |
 | Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
 | Saldo-Diagramm | Auf dunklem Band Linie, Fläche und Balken weiß (`EnvironmentValues.onHeaderBand`), negative Balken rot. Der Balken unter dem Mauszeiger und das Wertekästchen sind dunkelgrau (`Theme.bandBarHover`). Auf hellem Band das normale blaue Diagramm. Der Wertverlauf der Depot- und Sachwerte-Ansicht liegt auf demselben Band und ist dort ebenso weiß (`DepotValueChart`); die Vermögensansicht hat kein Band. |

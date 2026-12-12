@@ -93,8 +93,14 @@ public enum WindowScreenshot {
         // GIROCRAB_SCREENSHOT_NATIVE=1: activate the app and let `screencapture`
         // grab the real window, so default buttons and focus look as on screen.
         if nativeCapture {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            // Compare native active/inactive frame decoration without changing saved settings.
+            let inactive = ProcessInfo.processInfo.environment["GIROCRAB_SCREENSHOT_INACTIVE"] == "1"
+            if inactive {
+                NSApp.deactivate()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
             if let title = LaunchOptions.current.demoMenu {
                 captureMenu(title, over: window, to: path)
                 return
@@ -102,7 +108,8 @@ public enum WindowScreenshot {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                 // A sheet or alert may have appeared meanwhile: take the topmost one.
                 let target = window.attachedSheet?.attachedSheet ?? window.attachedSheet ?? window
-                window.makeKeyAndOrderFront(nil) // looks active, not greyed out
+                if !inactive { window.makeKeyAndOrderFront(nil) }
+                print("screenshot window key=\(window.isKeyWindow), main=\(window.isMainWindow)")
                 // Alerts come out blank with `screencapture -l`: draw those in-process.
                 if target != window, target.className.contains("Alert") || target.contentViewController == nil {
                     render(target, to: path)

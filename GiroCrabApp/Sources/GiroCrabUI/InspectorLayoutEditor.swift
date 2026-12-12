@@ -94,11 +94,15 @@ struct InspectorLayoutBar: View {
             .buttonStyle(.borderless)
             .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ViewLayout.sectionInset)
         .padding(.top, 6)
         .padding(.bottom, 3)
         .frame(maxWidth: .infinity)
+        #if os(macOS)
+        .background(Theme.inspectorBackground)
+        #else
         .background(Theme.systemBackground)
+        #endif
     }
 }
 

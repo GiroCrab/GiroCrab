@@ -505,6 +505,7 @@ struct LockView: View {
 
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
     @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
@@ -600,6 +601,12 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        // The native sidebar leaves a window-background inset. Match it to the panes
+        // instead of exposing the blue start/lock-screen background around the list (#932).
+        .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
+        .background(Theme.row)
+        .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .sidebarDividerToTop()
     }
 

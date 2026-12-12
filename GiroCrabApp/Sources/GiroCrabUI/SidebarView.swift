@@ -122,8 +122,6 @@ struct SidebarView: View {
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @Environment(\.surfaceStyle) private var surfaceStyle
-    @Environment(\.effectiveReduceTransparency) private var reduceTransparency
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
     /// Collapsed state of the section headers (Kategorien lives in the model).
@@ -133,7 +131,19 @@ struct SidebarView: View {
 
     /// One inset for every sidebar row, so chevrons and icons share their columns.
     static let captionInsets = rowInsets
+    #if os(macOS)
+    private static let rowInsets = EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6)
+    #else
     private static let rowInsets = EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 6)
+    #endif
+
+    private var footerSpacing: CGFloat? {
+        #if os(macOS)
+        0
+        #else
+        nil
+        #endif
+    }
 
     private func groupVerticalPadding(depth: UInt32 = 0) -> CGFloat {
         depth == 0 ? 3 : 2
@@ -357,7 +367,7 @@ struct SidebarView: View {
         #if os(iOS)
         .modifier(AppMenuToolbar())
         #endif
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: footerSpacing) {
             HStack(spacing: 6) {
                 // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                 if model.isDemo && LaunchOptions.current.screenshotPath == nil {
@@ -393,7 +403,12 @@ struct SidebarView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+            #if os(macOS)
+            .background(Theme.sidebar)
+            .overlay(alignment: .top) { Divider() }
+            #else
             .background(.bar)
+            #endif
         }
         .confirmationDialog(
             dialog?.title ?? Text(verbatim: ""),
@@ -897,17 +912,18 @@ private struct SidebarSelectionList<Content: View>: View {
             content.listRowSeparator(.hidden)
         }
         .contentMargins(.top, 14, for: .scrollContent)
+        .contentMargins(.top, 14, for: .scrollIndicators)
+        .contentMargins(.bottom, 4, for: .scrollIndicators)
         .environment(\.sidebarValueColumns, valueColumns)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         .focused($focused)
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
         // locked: the state goes with the view, without a change
         .onDisappear { model.sidebarHasKeyboardFocus = false }
-        // One list style for both densities (#2616): `.sidebar` has its own top and side insets,
-        // so switching between it and `.inset` moved the whole list up and to the side.
-        // Compact only lowers the minimum row height, which `.sidebar` would not allow.
+        // One flat list style for both densities: no inset panel exposing a differently
+        // coloured rim around the account tree (#932). Compact only lowers the row height.
         let styled = list
-            .listStyle(.inset)
+            .listStyle(.plain)
             .background(SidebarDoubleClickMonitor(
                 chevronIndent: { model.selectedSidebarChevronIndent() },
                 onDoubleClick: { recursive in
@@ -1900,16 +1916,8 @@ private struct CategoryChipToggle: View {
 }
 
 extension SidebarView {
-    /// macOS keeps the system's translucent source list: untouched in the neutral style, lightly
-    /// tinted in the accent style. With reduced transparency (app or system) it is opaque, as on iOS.
-    var sidebarFill: AnyShapeStyle {
-        #if os(macOS)
-        if !reduceTransparency {
-            return surfaceStyle == .neutral ? AnyShapeStyle(Color.clear) : AnyShapeStyle(Theme.sidebar.opacity(0.6))
-        }
-        #endif
-        return AnyShapeStyle(Theme.sidebar)
-    }
+    /// An opaque shared surface avoids different colours behind the list, scroller and footer (#932).
+    var sidebarFill: AnyShapeStyle { AnyShapeStyle(Theme.sidebar) }
 }
 
 extension View {

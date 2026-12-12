@@ -37,7 +37,12 @@ enum ViewLayout {
     /// Flat sections of the main columns: tighter than the old cards, but with
     /// enough air for labels and controls. The card constants stay for the
     /// unrelated screens that still use `.card()`.
+    #if os(macOS)
+    /// One content edge for header, analyses, booking rows and inspector (#932).
+    static let sectionInset: CGFloat = 16
+    #else
     static let sectionInset: CGFloat = 12
+    #endif
     static let sectionPadding: CGFloat = 8
     static let sectionSpacing: CGFloat = 4
     /// Shared card spacing so the three cards above the list line up (GitHub #603).
