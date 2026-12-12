@@ -37,12 +37,20 @@ struct NewCategorySheet: View {
     @Environment(\.dismiss) private var dismiss
     let request: NewCategoryRequest
     /// Called after the category was created (the categorizer closes itself then).
-    var onCreate: () -> Void = {}
+    var onCreate: () -> Void
 
-    @State private var name = ""
+    @State private var name: String
     @State private var parent: Int64?
     @State private var symbol = SymbolCatalog.defaultCategorySymbol
     @State private var colorHex = "#7A808A"
+
+    init(request: NewCategoryRequest, onCreate: @escaping () -> Void = {}) {
+        self.request = request
+        self.onCreate = onCreate
+        // set here, not in onAppear: the title depends on `parent` from the first frame
+        _name = State(initialValue: request.name)
+        _parent = State(initialValue: request.parent)
+    }
 
     private static let palette = accountColorPalette()
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -102,11 +110,7 @@ struct NewCategorySheet: View {
         #if os(macOS)
         .desktopFrame(minWidth: 420, minHeight: 280)
         #endif
-        .onAppear {
-            name = request.name
-            parent = request.parent
-            adoptParentColor()
-        }
+        .onAppear { adoptParentColor() }
         .onChange(of: parent) { adoptParentColor() }
     }
 
@@ -119,9 +123,10 @@ struct NewCategorySheet: View {
 
     private func create() {
         guard !trimmed.isEmpty else { return }
-        model.createCategory(name: trimmed, parent: parent, symbol: symbol, color: colorHex,
-                             assigning: request.bookings)
-        onCreate()
+        if model.createCategory(name: trimmed, parent: parent, symbol: symbol, color: colorHex,
+                                assigning: request.bookings) {
+            onCreate()
+        }
         dismiss()
     }
 }
