@@ -138,6 +138,10 @@ Regeln:
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.
 
+- **Sortierung der Aktivitäten**: Spaltenköpfe (schmal: Menü „Sortierung“) für Datum, Wertpapier, Art, Bruttobetrag,
+  Gebühren und Steuern; Standard Datum absteigend. Beträge verschiedener Währungen werden nie verglichen: die Währungen
+  bleiben zusammen (Euro zuerst), Zeilen ohne Betrag stehen am Ende. Der CSV-Export folgt der Reihenfolge.
+
 ## Positionstabelle
 
 Spalten (breit): Position | Menge / Einheit | Kurs | Marktwert ▾ | Anteil | GuV € / % und ✎ (Klassifizierung ändern),

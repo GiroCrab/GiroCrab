@@ -35,6 +35,32 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertFalse(DepotActivitiesView.showsTable(width: 1100, textScale: 1.3), "larger text needs more room")
     }
 
+    // MARK: activity order
+
+    func testActivitySortNeverComparesAmountsAcrossCurrencies() {
+        let rows = [
+            tx(1, .dividend, value: 500, date: "2026-03-01", currency: "USD"),
+            tx(2, .buy, value: 100, date: "2026-02-01"),
+            tx(3, .fee, value: 900, date: "2026-02-15"),       // a cost line shows no value: always last
+            tx(4, .buy, value: 300, date: "2026-01-01"),
+        ]
+        func ids(_ s: ActivitySort) -> [Int64] { DepotActivities.sorted(rows, by: s).map(\.id) }
+        XCTAssertEqual(ids(ActivitySort(key: .value, ascending: false)), [4, 2, 1, 3])
+        XCTAssertEqual(ids(ActivitySort(key: .value, ascending: true)), [2, 4, 1, 3])
+        XCTAssertEqual(ids(ActivitySort()), [1, 3, 2, 4], "newest first")
+        XCTAssertEqual(ids(ActivitySort(key: .date, ascending: true)), [4, 2, 3, 1])
+    }
+
+    func testActivitySortBreaksTiesNewestFirstAndToggles() {
+        let rows = [tx(1, .buy, date: "2026-01-01", name: "B"), tx(2, .buy, date: "2026-02-01", name: "A"),
+                    tx(3, .buy, date: "2026-03-01", name: "B")]
+        var sort = ActivitySort()
+        sort.toggle(.security)
+        XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [2, 3, 1])
+        sort.toggle(.security)
+        XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [3, 1, 2])
+    }
+
     // MARK: P&L
 
     func testGainPercentIsSumOverCostNotAverageOfPercentages() throws {

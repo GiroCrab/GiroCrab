@@ -121,6 +121,7 @@ struct DepotDetailView: View {
     @State private var query = ""
     @State private var sort = DepotSort()
     @State private var activityFilter = DepotActivityFilter.all
+    @State private var activitySort = ActivitySort()
     @State private var activityYear: Int?
     /// The plans grid page: how many months before the period's last month it ends (0: the newest).
     @State private var planGridBack = 0
@@ -212,7 +213,7 @@ struct DepotDetailView: View {
         let (from, to) = model.depotPeriodRange
         let items = DepotActivities.filtered(data.transactions, accountId: account.id, filter: activityFilter,
                                              query: query, from: from, to: to)
-        return DepotActivities.inYear(items, activityYear)
+        return DepotActivities.sorted(DepotActivities.inYear(items, activityYear), by: activitySort)
     }
 
     private func exportCSV(_ data: DepotData) {
@@ -643,7 +644,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func activitiesTab(_ data: DepotData, wide: Bool) -> some View {
         let shown = shownActivities(data)
-        DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, query: query,
+        DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, sort: $activitySort, query: query,
                             periodTitle: model.depotPeriodTitle, wide: wide)
     }
 }

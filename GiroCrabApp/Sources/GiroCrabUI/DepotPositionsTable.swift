@@ -144,20 +144,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     }
 
     private func sortButton(_ title: LocalizedStringKey, _ key: DepotSortKey, alignment: HorizontalAlignment) -> some View {
-        let active = sort.key == key
-        return Button { sort.toggle(key) } label: {
-            HStack(spacing: 3) {
-                Text(title).lineLimit(1)
-                Image(systemName: sort.ascending ? "chevron.up" : "chevron.down")
-                    .imageScale(.small).opacity(active ? 1 : 0)
-            }
-            .appFont(.caption, weight: .semibold)
-            .foregroundStyle(active ? Theme.text : Theme.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Nach dieser Spalte sortieren")
-        .accessibilityValue(active ? (sort.ascending ? Text("aufsteigend sortiert") : Text("absteigend sortiert")) : Text(""))
+        SortHeaderButton(title: title, active: sort.key == key, ascending: sort.ascending) { sort.toggle(key) }
     }
 
     private var narrowHeader: some View {
@@ -567,6 +554,30 @@ extension DepotPositionsTable where RowMenu == EmptyView {
          onClassify: @escaping (ClassificationEditRequest) -> Void, copyAll: @escaping () -> Void) {
         self.init(positions: positions, totalCount: totalCount, sort: sort, wide: wide, currency: currency,
                   onClassify: onClassify, copyAll: copyAll, rowMenu: { _ in EmptyView() })
+    }
+}
+
+/// A column header that sorts its table: the chevron marks the active column.
+struct SortHeaderButton: View {
+    let title: LocalizedStringKey
+    let active: Bool
+    let ascending: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 3) {
+                Text(title).lineLimit(1)
+                // the room of the chevron only where it shows: narrow columns keep their title
+                if active { Image(systemName: ascending ? "chevron.up" : "chevron.down").imageScale(.small) }
+            }
+            .appFont(.caption, weight: .semibold)
+            .foregroundStyle(active ? Theme.text : Theme.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Nach dieser Spalte sortieren")
+        .accessibilityValue(active ? (ascending ? Text("aufsteigend sortiert") : Text("absteigend sortiert")) : Text(""))
     }
 }
 

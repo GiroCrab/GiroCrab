@@ -16,6 +16,8 @@ struct DepotActivitiesView: View {
     @Binding var year: Int?
     /// Exports what the table shows as CSV; the button sits in the filter row, next to the table.
     var export: (() -> Void)?
+    /// The order of the rows in `shown` (the caller sorts, so the CSV follows).
+    @Binding var sort: ActivitySort
     let query: String
     let periodTitle: String
     let wide: Bool
@@ -150,19 +152,22 @@ struct DepotActivitiesView: View {
         return VStack(spacing: 0) {
             if wide {
                 HStack(spacing: 10) {
-                    head("Datum").frame(width: dateW, alignment: .leading)
-                    head("Wertpapier").frame(maxWidth: .infinity, alignment: .leading)
-                    head("Art").frame(width: kindW, alignment: .leading)
+                    sortHead(.date).frame(width: dateW, alignment: .leading)
+                    sortHead(.security).frame(maxWidth: .infinity, alignment: .leading)
+                    sortHead(.kind).frame(width: kindW, alignment: .leading)
                     head("Menge").frame(width: qtyW, alignment: .trailing)
-                    head("Bruttobetrag").frame(width: valueW, alignment: .trailing)
+                    sortHead(.value).frame(width: valueW, alignment: .trailing)
                         .help("Bruttobetrag der Aktivität ohne Gebühren und Steuern, bei Ausschüttungen vor Quellensteuer. Gebühren und Steuern stehen in eigenen Spalten; der tatsächliche Geldbetrag steht in der verknüpften Buchung des Verrechnungskontos.")
-                    head("Gebühren").frame(width: costW, alignment: .trailing)
-                    head("Steuern").frame(width: costW, alignment: .trailing)
+                    sortHead(.fees).frame(width: costW, alignment: .trailing)
+                    sortHead(.taxes).frame(width: costW, alignment: .trailing)
                     Color.clear.frame(width: linkW)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 // column row in the day band's colour, like the booking list's day headers
                 .background(Theme.dayBand)
+                Rectangle().fill(Theme.border).frame(height: 1)
+            } else {
+                sortMenu
                 Rectangle().fill(Theme.border).frame(height: 1)
             }
             LazyVStack(spacing: 0) {
@@ -185,11 +190,31 @@ struct DepotActivitiesView: View {
         Text(title).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).lineLimit(1)
     }
 
+    private func sortHead(_ key: ActivitySortKey) -> some View {
+        SortHeaderButton(title: key.title, active: sort.key == key, ascending: sort.ascending) { sort.toggle(key) }
+    }
+
+    private var sortMenu: some View {
+        HStack {
+            Text("Sortierung").appFont(.caption).foregroundStyle(Theme.secondary)
+            Menu {
+                Picker("Sortieren nach", selection: Binding(get: { sort.key }, set: { sort = ActivitySort(key: $0, ascending: $0.startsAscending) })) {
+                    ForEach(ActivitySortKey.allCases) { Text($0.title).tag($0) }
+                }
+                Divider()
+                Toggle("Aufsteigend", isOn: $sort.ascending)
+            } label: {
+                Label(sort.key.title, systemImage: sort.ascending ? "arrow.up" : "arrow.down").appFont(.caption, weight: .medium)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
     private func kindText(_ t: SecurityTransaction) -> String { DepotActivities.kindTitle(t) }
 
-    private func nameText(_ t: SecurityTransaction) -> String {
-        t.name.isEmpty ? (t.isin.isEmpty ? t.wkn : t.isin) : t.name
-    }
+    private func nameText(_ t: SecurityTransaction) -> String { DepotActivities.displayName(t) }
 
     private func idText(_ t: SecurityTransaction) -> String { t.isin.isEmpty ? t.wkn : t.isin }
 
@@ -202,7 +227,7 @@ struct DepotActivitiesView: View {
     private func isCostLine(_ t: SecurityTransaction) -> Bool { t.direction == .fee || t.direction == .tax }
 
     private func valueText(_ t: SecurityTransaction) -> String {
-        isCostLine(t) ? "–" : Money.format(t.valueCents, currency: currency(t))
+        DepotActivities.shownValueCents(t).map { Money.format($0, currency: currency(t)) } ?? "–"
     }
 
     private func feeText(_ t: SecurityTransaction) -> String {
