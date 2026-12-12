@@ -10186,6 +10186,16 @@
         }
       }
     },
+    "Bisher %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ so far"
+          }
+        }
+      }
+    },
     "Bitcoin Core (eigener Knoten)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17374,17 +17384,6 @@
         }
       }
     },
-    "Erst eine Zahlung" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only one payment so far"
-          }
-        }
-      }
-    },
     "Erst einmal ansehen?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19638,6 +19637,36 @@
         }
       }
     },
+    "Gesamtrendite (12 M) %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total yield (12 mo) %@"
+          }
+        }
+      }
+    },
+    "Gesamtrendite (12 M) %@ · auf den Einstand %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total yield (12 mo) %1$@ · on cost %2$@"
+          }
+        }
+      }
+    },
+    "Gesamtrendite auf den Einstand (12 M) %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total yield on cost (12 mo) %@"
+          }
+        }
+      }
+    },
     "Gesamtsumme" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19810,16 +19839,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shared Accounts"
-          }
-        }
-      }
-    },
-    "Getrennt geführt, %@ netto je Jahr: %@. Nicht in %@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kept separately, %1$@ net per year: %2$@. Not converted to %3$@, not included in the total, chart or table."
           }
         }
       }
@@ -22332,17 +22351,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No transactions were recognised in %@. Expected: CSV with date, description, amount, or a PDF statement with a text layer."
-          }
-        }
-      }
-    },
-    "In %@, getrennt" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In %@, kept apart"
           }
         }
       }
@@ -32818,6 +32826,36 @@
         }
       }
     },
+    "Positionsrendite (12 M) %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield (12 mo) %@"
+          }
+        }
+      }
+    },
+    "Positionsrendite auf den Einstand (12 M) %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield on cost (12 mo) %@"
+          }
+        }
+      }
+    },
+    "Positionsrendite: Brutto der letzten zwölf Monate." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield: gross of the last twelve months."
+          }
+        }
+      }
+    },
     "Post" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33933,76 +33971,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yield, 12 months"
-          }
-        }
-      }
-    },
-    "Rendite aller Positionen auf den Einstand, 12 Monate %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yield on cost of all positions, 12 months %@"
-          }
-        }
-      }
-    },
-    "Rendite aller Positionen, 12 Monate %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yield of all positions, 12 months %@"
-          }
-        }
-      }
-    },
-    "Rendite aller Positionen, 12 Monate %@ (auf den Einstand %@)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Rendite aller Positionen, 12 Monate %1$@ (auf den Einstand %2$@)"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yield of all positions, 12 months %1$@ (on cost %2$@)"
-          }
-        }
-      }
-    },
-    "Rendite der Position auf den Einstand, 12 Monate %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Position yield on cost, 12 months %@"
-          }
-        }
-      }
-    },
-    "Rendite der Position, 12 Monate %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Position yield, 12 months %@"
-          }
-        }
-      }
-    },
-    "Rendite je Position: Brutto der letzten zwölf Monate." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Yield per position: gross of the last twelve months."
           }
         }
       }
@@ -38994,17 +38962,6 @@
         }
       }
     },
-    "Unregelmäßig" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Irregular"
-          }
-        }
-      }
-    },
     "Unsichere Seite blockiert (%@) – nur HTTPS-Seiten werden geöffnet." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42926,6 +42883,36 @@
         }
       }
     },
+    "Zusätzlich" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Additionally"
+          }
+        }
+      }
+    },
+    "Zusätzlich in %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Additionally in %@"
+          }
+        }
+      }
+    },
+    "Zusätzlich in %@: %@. Nicht umgerechnet, nicht in Summe und Diagramm enthalten." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Additionally in %1$@: %2$@. Not converted, not included in the total and chart."
+          }
+        }
+      }
+    },
     "Zusätzlich: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43720,6 +43707,16 @@
         }
       }
     },
+    "quartalsweise" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "quarterly"
+          }
+        }
+      }
+    },
     "quirion: %u Konten/Depots aktualisiert, %u neue Buchungen, %lld neue PDFs." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43804,6 +43801,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "unreadable"
+          }
+        }
+      }
+    },
+    "unregelmäßig" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "irregular"
           }
         }
       }

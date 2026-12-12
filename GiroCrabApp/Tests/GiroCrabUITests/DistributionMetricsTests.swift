@@ -148,6 +148,13 @@ final class DistributionMetricsTests: XCTestCase {
     }
 
     @MainActor
+    func testAnUnfinishedYearSaysSoFarBesideTheRhythm() {
+        XCTAssertEqual(DistributionRhythm.paymentsLine(3, rhythm: .quarterly, running: true), "Bisher 3 Zahlungen (quartalsweise)")
+        XCTAssertEqual(DistributionRhythm.paymentsLine(4, rhythm: .quarterly, running: false), "4 Zahlungen (quartalsweise)")
+        XCTAssertEqual(DistributionRhythm.paymentsLine(1, rhythm: .unknown, running: false), "1 Zahlung")
+        XCTAssertEqual(DistributionRhythm.paymentsLine(2, rhythm: nil, running: false), "2 Zahlungen")
+    }
+
     func testOnlyTheDistributionsTileOpensTheDistributions() {
         var opened = 0
         let tiles = DepotKPIs.securities(assets: [], transactions: [], currency: "EUR", periodTitle: "2026",

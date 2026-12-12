@@ -514,7 +514,7 @@ struct WealthView: View {
             VStack(alignment: .leading, spacing: 16) {
                 #if os(iOS)
                 // title above the picker: side by side the word breaks letter by letter on the iPhone
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
                     Text("Vermögen").appFont(.title2, weight: .semibold).lineLimit(1)
                     WealthScopePicker()
                     if scope == .securities { securitiesPagePicker }
@@ -1026,9 +1026,11 @@ struct WealthView: View {
                                     }
                                 }
                                 .appFont(.callout, weight: .semibold)
-                                Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
-                                    .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
-                                    .contentTransition(.numericText())
+                                if showsOwnerTotals {
+                                    Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
+                                        .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
+                                        .contentTransition(.numericText())
+                                }
                             }
                             .padding(.horizontal, 12).padding(.vertical, 7)
                             .background(option == selected ? Theme.accent.opacity(0.14) : Theme.neutralTile,
@@ -1047,6 +1049,15 @@ struct WealthView: View {
             }
             .accessibilityLabel("Inhaber")
         }
+    }
+
+    /// The chips' figures are depot values: on the iPhone's Ausschüttungen page they only crowd the head.
+    private var showsOwnerTotals: Bool {
+        #if os(iOS)
+        !(showsDistributions && UIDevice.current.userInterfaceIdiom == .phone)
+        #else
+        true
+        #endif
     }
 
     private struct HistoryTaskKey: Equatable {

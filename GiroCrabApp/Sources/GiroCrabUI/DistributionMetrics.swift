@@ -321,14 +321,25 @@ struct DistributionPayment: Identifiable, Equatable {
 }
 
 extension DistributionRhythm {
-    var title: String {
+    /// The rhythm in brackets behind a number of payments; nil: a single payment has none.
+    private var adverb: String? {
         switch self {
-        case .monthly: String(localized: "Monatlich")
-        case .quarterly: String(localized: "Vierteljährlich")
-        case .semiAnnual: String(localized: "Halbjährlich")
-        case .annual: String(localized: "Jährlich")
-        case .irregular: String(localized: "Unregelmäßig")
-        case .unknown: String(localized: "Erst eine Zahlung")
+        case .monthly: String(localized: "monatlich")
+        case .quarterly: String(localized: "quartalsweise")
+        case .semiAnnual: String(localized: "halbjährlich")
+        case .annual: String(localized: "jährlich")
+        case .irregular: String(localized: "unregelmäßig")
+        case .unknown: nil
         }
+    }
+
+    /// "Bisher 3 Zahlungen (quartalsweise)": `running` while more may still be booked in the shown
+    /// period, so the count of an unfinished year does not read as all of its rhythm. `rhythm` nil:
+    /// the count alone (at a Stichtag).
+    static func paymentsLine(_ count: Int, rhythm: DistributionRhythm?, running: Bool) -> String {
+        var line = count == 1 ? String(localized: "1 Zahlung") : String(localized: "\(count) Zahlungen")
+        if running { line = String(localized: "Bisher \(line)") }
+        guard let adverb = rhythm?.adverb else { return line }
+        return "\(line) (\(adverb))"
     }
 }
