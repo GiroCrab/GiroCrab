@@ -2,6 +2,9 @@ package de.girocrab.app.ui.screens
 
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -39,9 +42,10 @@ class AutofillExclusionTest {
     @Test
     fun previousValueIsRestoredAfterDispose() {
         val before = windowRoot().importantForAutofill
-        rule.setContent { excludeWindowFromAutofill() }
+        var present by mutableStateOf(true)
+        rule.setContent { if (present) excludeWindowFromAutofill() }
         rule.waitForIdle()
-        rule.setContent { } // helper leaves the composition
+        rule.runOnUiThread { present = false } // helper leaves the composition
         rule.waitForIdle()
         assertEquals(before, windowRoot().importantForAutofill)
     }
