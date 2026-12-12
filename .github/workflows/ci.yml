@@ -229,6 +229,10 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
       - name: Test the possible duplicates of the Linux app (#1497)
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
+      - name: Test the header band colours of the Linux app
+        run: node --test GiroCrabLinux/scripts/test-header-band.mjs
+      - name: Test the header layout of the Linux booking list (#2876)
+        run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)

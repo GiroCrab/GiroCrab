@@ -5938,6 +5938,8 @@ QtObject {
             }, undefined, true)
             break
         }
+        // Darstellung › Kopfleiste anpassen … (#2876)
+        case "header-layout": BookingHeaderLayout.showCustomizer = true; screenshotWindow = qsTr("Kopfleiste anpassen"); break
         case "account-selection":
             // choice of accounts another login already delivers (#346)
             accountSelectionConnection = connections.length ? connections[connections.length - 1] : null
