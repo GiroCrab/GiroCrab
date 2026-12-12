@@ -690,6 +690,9 @@ pub struct FetchResult {
     /// account of a PSD2 consent was fetched): the connection's other
     /// accounts are marked as revoked.
     pub accounts_complete: bool,
+    /// Full offered account references, independent of which account data
+    /// was fetched. Used for pruning deleted entries in the account picker.
+    pub account_inventory: Option<HashSet<String>>,
     /// Bank name for these accounts when it differs from the connector's
     /// generic name (e.g. "C24" for an Enable Banking connection).
     pub bank_name: Option<String>,
@@ -753,6 +756,7 @@ impl FetchResult {
             .map(|(_, new)| new.clone());
         self.retain_accounts(|r| r == account_ref || renamed.as_deref() == Some(r));
         self.accounts_complete = false;
+        self.account_inventory = None;
         self.single_account = true;
     }
 }

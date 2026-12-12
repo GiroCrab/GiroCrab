@@ -49,6 +49,7 @@ fn exact_examples_cover_shares_bonds_equity_etfs_multiasset_and_gold() {
         ("IE00B4L5Y983", A::Equity, I::Etf),
         ("IE00BKM4GZ66", A::Equity, I::Etf),
         ("IE00BK5BQT80", A::Equity, I::Etf),
+        ("IE00B3RBWM25", A::Equity, I::Etf),
         ("LU0360863863", A::MultiAsset, I::Fund),
         ("DE000A0S9GB0", A::Commodity, I::EtcEtn),
     ] {

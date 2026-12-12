@@ -343,6 +343,43 @@ fn chosen_color(index: i32) -> Option<String> {
         .and_then(|i| with_ui(|u| u.palette.get(i).cloned()))
 }
 
+/// Saves the group form: name, symbol, total, colour and parent. A move goes before the
+/// rename when `groups::move_first` says so (#2627).
+fn save_group(
+    v: &Vault,
+    uuid: &str,
+    name: String,
+    symbol: String,
+    total: bool,
+    color: Option<String>,
+    parent: Option<String>,
+) -> Result<(), String> {
+    let all = v.list_user_groups().map_err(|e| e.to_string())?;
+    let group = all
+        .iter()
+        .find(|g| g.uuid == uuid)
+        .ok_or("Die Gruppe gibt es nicht mehr.")?;
+    let moves = parent != group.parent_uuid;
+    let move_first = moves && groups::move_first(&all, group, &name, parent.as_deref())?;
+    let set_parent = |parent| {
+        v.set_user_group_parent(uuid.to_string(), parent)
+            .map_err(|e| e.to_string())
+    };
+    if move_first {
+        set_parent(parent.clone())?;
+    }
+    v.update_user_group(uuid.to_string(), name, symbol, total)
+        .map_err(|e| e.to_string())?;
+    if color.is_some() && color.as_deref() != Some(group.color_hex.as_str()) {
+        v.set_user_group_color(uuid.to_string(), color)
+            .map_err(|e| e.to_string())?;
+    }
+    if moves && !move_first {
+        set_parent(parent)?;
+    }
+    Ok(())
+}
+
 // -------------------------------------------------------------------------------- wiring
 
 fn wire_groups(win: &MainWindow, slot: &VaultSlot) {
@@ -431,19 +468,9 @@ fn wire_groups(win: &MainWindow, slot: &VaultSlot) {
             return;
         };
         job(&win, &v, "Gruppe gespeichert.", false, move |v| {
-            let uuid = group.uuid.clone();
-            v.update_user_group(uuid.clone(), name, symbol, total)
-                .map_err(|e| e.to_string())?;
-            if color.is_some() && color.as_deref() != Some(group.color_hex.as_str()) {
-                v.set_user_group_color(uuid.clone(), color)
-                    .map_err(|e| e.to_string())?;
-            }
-            if new_parent != group.parent_uuid {
-                v.set_user_group_parent(uuid.clone(), new_parent)
-                    .map_err(|e| e.to_string())?;
-            }
+            save_group(v, &group.uuid, name, symbol, total, color, new_parent)?;
             Ok(Sel {
-                group: Some(uuid),
+                group: Some(group.uuid),
                 account: None,
             })
         });
@@ -835,6 +862,63 @@ mod tests {
             slint::Color::from_rgb_u8(0x8b, 0x8d, 0x98)
         );
         assert_eq!(color_of("#FF0000"), slint::Color::from_rgb_u8(255, 0, 0));
+    }
+
+    #[test]
+    fn renaming_and_moving_in_one_save() {
+        let path = crate::test_tmp::path("v.db");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        let new = |name: &str, parent: Option<&str>| {
+            v.create_user_group_in(name.into(), "folder".into(), parent.map(String::from))
+                .unwrap()
+        };
+        let get = |uuid: &str| {
+            let g = v.list_user_groups().unwrap();
+            let g = g.into_iter().find(|g| g.uuid == uuid).unwrap();
+            (g.name, g.sf_symbol, g.parent_uuid)
+        };
+        let save = |uuid: &str, name: &str, parent: &str| {
+            save_group(
+                &v,
+                uuid,
+                name.into(),
+                "star".into(),
+                true,
+                None,
+                Some(parent.into()),
+            )
+        };
+        let tagesgeld = new("Tagesgelder", None);
+        let aufgeloest = new("Aufgelöste", None);
+        let alt = new("Alt", None);
+
+        // the top level has "Aufgelöste" already: renamed there first, this was refused
+        save(&alt, "Aufgelöste", &tagesgeld).unwrap();
+        let in_tg = Some(tagesgeld.clone());
+        assert_eq!(
+            get(&alt),
+            ("Aufgelöste".into(), "star".into(), in_tg.clone())
+        );
+
+        // "Tagesgelder" holds the old name "Alt": this one is renamed before it moves
+        let alt_tg = new("Alt", Some(&tagesgeld));
+        let alt2 = new("Alt", None);
+        save(&alt2, "Sparbriefe", &tagesgeld).unwrap();
+        assert_eq!(
+            get(&alt2),
+            ("Sparbriefe".into(), "star".into(), in_tg.clone())
+        );
+
+        // "Tagesgelder" holds the new name: nothing changes, not even the symbol
+        assert_eq!(
+            save(&aufgeloest, "alt", &tagesgeld),
+            Err("Es gibt schon eine Gruppe „alt“".to_string())
+        );
+        assert_eq!(
+            get(&aufgeloest),
+            ("Aufgelöste".into(), "folder".into(), None)
+        );
+        assert_eq!(get(&alt_tg), ("Alt".into(), "folder".into(), in_tg));
     }
 
     #[test]

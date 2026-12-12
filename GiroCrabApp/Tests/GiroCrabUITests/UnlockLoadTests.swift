@@ -1,5 +1,6 @@
 // test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
+import WebKit
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -64,6 +65,26 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertEqual(model.groups.map(\.id), groups)
     }
 
+    /// A login deleted while its portal session could not go (vault locked, store still in
+    /// use): unlocking removes the session (#3001).
+    func testUnlockRemovesThePortalSessionsOfDeletedLogins() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let id = UUID()
+        do { try await PortalSessionStoreTests.signIn(WKWebsiteDataStore(forIdentifier: id)) }
+        let before = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertTrue(before.contains(id))
+        try v.setSetting(key: AppModel.removedPortalStoresKey, value: id.uuidString)
+        model.vaultState = .unlocking
+
+        await model.useOwnVaultAfterUnlock(v, hop: Task {})
+        model.stopAutoSync()
+
+        let removed = try await PortalSessionStoreTests.storeRemoved(id, from: v)
+        if !removed { await removePortalDataStore(id) }
+        XCTAssertTrue(removed)
+    }
+
     /// Locked again (or switched to the demo) while loading: the main view must not open.
     func testLockDuringLoadKeepsTheLockScreen() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -76,4 +97,103 @@ final class UnlockLoadTests: XCTestCase {
         model.stopAutoSync()
         XCTAssertEqual(model.vaultState, .locked)
     }
+
+    #if os(macOS)
+    /// Stands in for the menu bar: reports tracking like AppKit, without showing anything.
+    private final class FakeMainMenu: NSMenu {
+        var closes = true
+        private(set) var cancelCount = 0
+
+        func open() { NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: self) }
+        func close() { NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: self) }
+        override func cancelTracking() {
+            cancelCount += 1
+            if closes { DispatchQueue.main.async { self.close() } }
+        }
+    }
+
+    private func installFakeMenu() -> FakeMainMenu {
+        let previous = NSApplication.shared.mainMenu
+        let menu = FakeMainMenu(title: "main")
+        NSApp.mainMenu = menu
+        MenuBarTracking.install()
+        addTeardownBlock { @MainActor in
+            menu.close()
+            NSApp.mainMenu = previous
+        }
+        return menu
+    }
+
+    /// #3055: an open menu is closed before the vault is swapped under the menu bar.
+    func testUnlockClosesAnOpenMenuBeforeSwappingTheVault() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        let load = Task { await model.useOwnVaultAfterUnlock(v, hop: Task {}) }
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(menu.cancelCount, 1)
+        XCTAssertFalse(model.vault === v, "the vault waits for the menu")
+        menu.close()
+        await load.value
+        model.stopAutoSync()
+        XCTAssertTrue(model.vault === v)
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
+    /// #3055: a menu opened while the lists load is closed before the main view appears.
+    func testUnlockClosesAMenuOpenedWhileLoading() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        model.vaultState = .unlocking
+        await model.useOwnVaultAfterUnlock(v, hop: Task { menu.open() })
+        model.stopAutoSync()
+        XCTAssertEqual(menu.cancelCount, 1)
+        XCTAssertFalse(MenuBarTracking.isMenuOpen)
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
+    func testLockWhileTheMenuClosesKeepsTheLockScreen() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        let load = Task { await model.useOwnVaultAfterUnlock(v, hop: Task {}) }
+        try await Task.sleep(for: .milliseconds(60))
+        model.vaultState = .locked
+        menu.close()
+        await load.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.vault === v)
+    }
+
+    /// A menu that never reports its end must not block the unlock for good.
+    func testAMenuThatNeverEndsDoesNotBlockTheUnlock() async {
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        await MenuBarTracking.closeOpenMenu()
+        XCTAssertFalse(MenuBarTracking.isMenuOpen)
+    }
+
+    func testOnlyMenusOfTheMenuBarCount() {
+        let menu = installFakeMenu()
+        let item = NSMenuItem(title: "Konten", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "Konten")
+        item.submenu = submenu
+        menu.addItem(item)
+        let center = NotificationCenter.default
+        center.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "context"))
+        XCTAssertFalse(MenuBarTracking.isMenuOpen)
+        center.post(name: NSMenu.didBeginTrackingNotification, object: submenu)
+        XCTAssertTrue(MenuBarTracking.isMenuOpen)
+        center.post(name: NSMenu.didEndTrackingNotification, object: submenu)
+        XCTAssertFalse(MenuBarTracking.isMenuOpen)
+    }
+    #endif
 }

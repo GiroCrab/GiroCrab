@@ -33,7 +33,7 @@ final class PositionHistoryTests: XCTestCase {
             XCTAssertEqual(data.valuePosition(p)?.position, p.holding.isin, "history of \(p.holding.isin)")
         }
         // the sold ETF and the demo's imported USD series of a security no longer held
-        XCTAssertEqual(Set(data.soldPositions.map(\.position)), ["IE00BKM4GZ66", "US0378331005"])
+        XCTAssertEqual(Set(data.soldPositions.map(\.position)), ["IE00BKM4GZ66", "IE00B0M62Q58"])
         XCTAssertEqual(data.soldPositions.first { $0.position == "IE00BKM4GZ66" }?.lastValueCents, 0)
     }
 

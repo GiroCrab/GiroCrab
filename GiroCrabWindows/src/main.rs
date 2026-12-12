@@ -3607,7 +3607,7 @@ mod depot_export_ui;
 /// "Umsätze exportieren" card: format 0 = PDF, 1 = CSV, 2 = CAMT.053; range 0 = month, 1 = year, 2 = all.
 fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
     let weak = win.as_weak();
-    win.on_export_statements(move |format, range, iban, tags| {
+    win.on_export_statements(move |format, range, iban, tags, value_date, bank| {
         let Some(win) = weak.upgrade() else { return };
         if privacy_on(&win) {
             win.set_sync_status("Export im Privatmodus nicht möglich".into());
@@ -3648,6 +3648,8 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
                         category: true,
                         iban,
                         tags,
+                        value_date,
+                        bank,
                         ..Default::default()
                     },
                     ..Default::default()

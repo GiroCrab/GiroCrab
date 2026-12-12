@@ -162,6 +162,7 @@ public struct BankingGate: Equatable, Sendable {
         case "comdirect": base = "comdirect"
         case "paypal": base = "PayPal"
         case "traderepublic": base = "Trade Republic"
+        case "trading212": base = "Trading 212"
         case "enablebanking": base = "Enable Banking"
         case "bunq": base = "bunq"
         case "scalable": base = "Scalable Capital"

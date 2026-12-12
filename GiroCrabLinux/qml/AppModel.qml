@@ -3877,6 +3877,24 @@ QtObject {
         refreshDocumentsOff()
         return ok
     }
+    /// AppModel+Connections.swift › finTsTanFunctions (#2047): the TAN methods the bank allowed
+    /// FinTS login `id` at its last sync, `[{ code, name }]`; empty before the first.
+    function finTsTanFunctions(id) { return coreOrNull("fints_tan_functions", { connection_id: id }) || [] }
+    function finTsTanChoiceKey(id) { return "fints.tan_function." + id }
+    /// The TAN method chosen for login `id` among `offered`, "" = automatic: also when the bank
+    /// no longer offers the stored one, as the core then picks automatically.
+    function finTsTanChoice(id, offered) {
+        const chosen = revealSetting(finTsTanChoiceKey(id))
+        return offered.some(f => f.code === chosen) ? chosen : ""
+    }
+    /// Stores the TAN method for login `id` ("" = automatic). False when it was not stored (the
+    /// error is shown), like `setFullHistory`.
+    function setFinTsTanChoice(id, code) {
+        try { core("set_setting", { key: finTsTanChoiceKey(id), value: code }) }
+        catch (e) { errorMessage = e.message; return false }
+        reloadSettings()
+        return true
+    }
     /// Connections whose bank delivers documents but whose retrieval is switched off. Read once on
     /// a change of the connections and of the switch, so views never ask the core while they render.
     property var documentsOffConnectionIDs: []
@@ -3941,12 +3959,13 @@ QtObject {
         if (run(() => { core("move_account_to_group", { account_id: accountID, group_uuid: target, index: index === undefined || index === null ? null : Math.max(0, index) }); return true }))
             afterGroupChange()
     }
+    /// Returns whether it moved.
     function setUserGroupParent(g, parent) {
-        if (g.is_ungrouped) return
-        if (run(() => { core("set_user_group_parent", { uuid: g.uuid, parent_uuid: parent }); return true })) {
-            if (parent && collapsedUserGroups[parent]) toggleCollapsedUserGroup(parent)
-            afterGroupChange()
-        }
+        if (g.is_ungrouped) return false
+        if (!run(() => { core("set_user_group_parent", { uuid: g.uuid, parent_uuid: parent }); return true })) return false
+        if (parent && collapsedUserGroups[parent]) toggleCollapsedUserGroup(parent)
+        afterGroupChange()
+        return true
     }
     function reorderUserGroups(uuids) { run(() => core("reorder_user_groups", { uuids: uuids.filter(u => u) })); reloadAccounts() }
     function canDropGroup(uuid, target, into) {
@@ -3958,7 +3977,8 @@ QtObject {
         const moving = userGroups.find(g => g.uuid === uuid)
         if (!uuid || uuid === target.uuid || !moving || userGroupSubtree(uuid).some(g => g.uuid === target.uuid)) return false
         const parent = target.is_ungrouped ? null : (before ? target.parent_uuid : target.uuid)
-        if ((moving.parent_uuid || null) !== parent) setUserGroupParent(moving, parent)
+        // a refused move (a sibling there has the name, #2627) changes nothing, not even the order
+        if ((moving.parent_uuid || null) !== parent && !setUserGroupParent(moving, parent)) return false
         if (target.is_ungrouped || before) {
             const order = namedUserGroups.map(g => g.uuid).filter(u => u !== uuid)
             const at = target.is_ungrouped ? order.length : (order.indexOf(target.uuid) < 0 ? order.length : order.indexOf(target.uuid))
@@ -4023,18 +4043,22 @@ QtObject {
     function menuText(s) { return (s || "").split("&").join("&&") }
     /// UserGroup.indentedName
     function indentedName(g) { return " ".repeat(g.depth) + g.name }
-    /// Another group with this name (case-insensitive), if any.
-    function userGroupNamed(name, exceptUUID) {
+    /// A sibling of `g` with this name (case-insensitive), if any. Groups in
+    /// other parents may share it (#2627).
+    function siblingGroupNamed(name, g) {
         const key = name.trim().toLowerCase()
-        return namedUserGroups.find(g => g.uuid !== exceptUUID && g.name.toLowerCase() === key) || null
+        const parent = g.parent_uuid || null
+        return namedUserGroups.find(x => x.uuid !== g.uuid && (x.parent_uuid || null) === parent
+                                         && x.name.toLowerCase() === key) || null
     }
     function uncollapseUserGroup(uuid) { if (collapsedUserGroups[uuid]) toggleCollapsedUserGroup(uuid) }
 
     /// Creates a group (and moves `accountID` into it). Returns the uuid.
     function createUserGroup(name, accountID, parent) {
         const uuid = run(() => {
-            const u = core("create_user_group", { name: name, sf_symbol: "folder" })
-            if (parent) { core("set_user_group_parent", { uuid: u, parent_uuid: parent }); uncollapseUserGroup(parent) }
+            // created right in its parent: only its siblings must not use the name (#2627)
+            const u = core("create_user_group_in", { name: name, sf_symbol: "folder", parent_uuid: parent || null })
+            if (parent) uncollapseUserGroup(parent)
             if (accountID !== null && accountID !== undefined) core("move_account_to_group", { account_id: accountID, group_uuid: u, index: null })
             return u
         })
@@ -4055,11 +4079,13 @@ QtObject {
         if (g.is_ungrouped) return
         if (run(() => { core("set_user_group_color", { uuid: g.uuid, color_hex: hex }); return true })) afterGroupChange()
     }
-    /// Renames a group; on a name clash nothing changes and the merge question is returned.
+    /// Renames a group; on a clash with a sibling nothing changes and the merge question is returned.
     function renameUserGroup(g, name) {
-        const other = userGroupNamed(name, g.uuid)
-        if (other) return { kind: "merge", from: g, into: other }
-        updateUserGroup(g, { name: name })
+        // the dialog keeps the group as it was opened; a sync may have moved it since
+        const current = userGroups.find(x => x.uuid === g.uuid) || g
+        const other = siblingGroupNamed(name, current)
+        if (other) return { kind: "merge", from: current, into: other }
+        updateUserGroup(current, { name: name })
         return null
     }
     function mergeUserGroups(from, into) {
@@ -4628,6 +4654,9 @@ QtObject {
     /// When set, the export sheet defaults to these booking ids (context menu).
     property var exportBookingIDs: null
     property bool exportPreferSelection: false
+    /// Account ids a sidebar context menu opened the export for (#2400): ExportSheet
+    /// pre-ticks exactly these and clears the property when it closes.
+    property var exportAccountScope: null
     /// A built export file waiting for the save dialog (Main.qml).
     property var exportSaveRequest: null
     /// Built export files (one per account) waiting for the folder dialog (Main.qml).
@@ -4645,6 +4674,7 @@ QtObject {
     /// Opens the export dialog; `selection`: use the current multi-/single selection (context menu).
     function openBookingExport(selection) {
         if (!exportAllowed) return
+        exportAccountScope = null
         if (selection) {
             exportBookingIDs = Object.keys(selectedBookingIDs).map(Number)
             if (!exportBookingIDs.length && selectedBookingID !== null) exportBookingIDs = [selectedBookingID]
@@ -4653,6 +4683,15 @@ QtObject {
             exportBookingIDs = null
             exportPreferSelection = false
         }
+        showExportSheet = true
+    }
+    /// Opens the export dialog for a fixed set of accounts (sidebar context menu, #2400):
+    /// the sheet pre-ticks exactly these and leaves the remembered choice alone.
+    function openBookingExportForAccounts(ids) {
+        if (!exportAllowed || !ids || !ids.length) return
+        exportBookingIDs = null
+        exportPreferSelection = false
+        exportAccountScope = ids.slice()
         showExportSheet = true
     }
 

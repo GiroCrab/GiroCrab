@@ -8,7 +8,7 @@
 //!
 //! Sync keys:
 //! - category, rule: `uuid`
-//! - connection: `connector|normalized login|bank_code`
+//! - connection: `connector|normalized login|bank_code` at creation, kept across edits
 //! - account: `<connection key>|external_ref` (`|external_ref` without connection)
 //! - booking: `<account key>|external_id`
 //!
@@ -32,11 +32,12 @@ use crate::schema::{has_column, has_table};
 mod accounts;
 mod bookings;
 mod categories;
+pub(crate) mod connection_ids;
 mod rules;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
-pub(crate) use bookings::merge_bookings;
+pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
 pub(crate) use rules::merge_rules;
 
@@ -418,6 +419,14 @@ pub(crate) fn soft_delete_account(conn: &Connection, id: i64) -> CoreResult<()> 
 /// The cascade shares one stamp, so a revive can tell the bookings deleted
 /// together with the account from individually deleted ones.
 fn soft_delete_account_at(conn: &Connection, id: i64, now: i64) -> CoreResult<()> {
+    let now = conn
+        .query_row(
+            "SELECT max(created_ms, ?2) FROM accounts WHERE id = ?1",
+            params![id, now],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(now);
     // derived loan links went with the rows (FK cascade) before
     conn.execute(
         "DELETE FROM loan_links WHERE loan_account_id = ?1
@@ -443,7 +452,11 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
         let rows = q.query_map([id], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
-    let now = now_ms();
+    let now = conn.query_row(
+        "SELECT max(created_ms, ?2, IFNULL((SELECT max(created_ms) FROM accounts WHERE connection_id = ?1), 0))
+           FROM bank_connections WHERE id = ?1",
+        params![id, now_ms()], |r| r.get::<_, i64>(0),
+    ).optional()?.unwrap_or_else(now_ms);
     for a in accounts {
         soft_delete_account_at(conn, a, now)?;
     }
@@ -462,7 +475,8 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
 /// A deleted connection added again comes back as a new row in time.
 pub(crate) fn revive_connection(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
-        "UPDATE bank_connections SET deleted_ms = NULL, created_ms = ?1 WHERE id = ?2",
+        "UPDATE bank_connections SET created_ms = max(?1, IFNULL(deleted_ms + 1, 0)),
+         deleted_ms = NULL WHERE id = ?2",
         params![now_ms(), id],
     )?;
     Ok(())
@@ -492,9 +506,23 @@ pub(crate) fn fetch_keeps_account_deleted(
         .unwrap_or(false))
 }
 
+/// Move a deleted account aside so a new import can use its reference without
+/// inheriting its bookings, settings or device-sync identity.
+pub(crate) fn retire_deleted_account(conn: &Connection, id: i64) -> CoreResult<bool> {
+    let retired = conn.execute(
+        "UPDATE accounts SET external_ref = 'retired-account:' || deleted_ms || ':' ||
+             CASE WHEN substr(external_ref, 1, length(?2)) = ?2
+                  THEN substr(external_ref, length(?2) + 1) ELSE external_ref END
+          WHERE id = ?1 AND deleted_ms IS NOT NULL AND external_ref NOT LIKE 'retired-account:%'",
+        params![id, crate::vault::connections::SWITCH_MARK],
+    )?;
+    Ok(retired != 0)
+}
+
 /// A deleted account the bank (or an import) delivers again comes back with a
 /// new `created_ms`, together with the bookings deleted in the same cascade;
 /// individually deleted bookings stay deleted. `true` if it was deleted.
+#[cfg(test)]
 pub(crate) fn revive_account_if_deleted(conn: &Connection, id: i64) -> CoreResult<bool> {
     let stamp: Option<i64> = conn
         // includes soft-deleted rows
@@ -523,6 +551,20 @@ pub(crate) fn revive_account_if_deleted(conn: &Connection, id: i64) -> CoreResul
 }
 
 pub(crate) fn connection_key(conn: &Connection, id: i64) -> CoreResult<String> {
+    // Older schema steps also call this when deriving rule and split identities.
+    match conn.prepare_cached("SELECT sync_key FROM bank_connections WHERE id = ?1") {
+        Ok(mut st) => {
+            if let Some(key) = st
+                .query_row([id], |r| r.get::<_, Option<String>>(0))
+                .optional()?
+                .flatten()
+            {
+                return Ok(key);
+            }
+        }
+        Err(_) if !has_column(conn, "main", "bank_connections", "sync_key")? => {}
+        Err(e) => return Err(e.into()),
+    }
     let (connector, login, bank): (String, String, String) = conn
         .query_row(
             // includes soft-deleted rows
@@ -549,7 +591,9 @@ pub(crate) fn key_of_connection(connector: &str, login: &str, bank: &str) -> Str
     format!("{connector}|{login}|{bank}")
 }
 
-/// Reusing an edited connection's original login creates a separate access.
+/// An old login can be added as a separate connection after a rename. Both
+/// devices derive the same successor if the original key is already taken by
+/// the renamed connection (even if it has since been deleted).
 pub(crate) fn new_connection_key(
     conn: &Connection,
     connector: &str,
@@ -557,15 +601,18 @@ pub(crate) fn new_connection_key(
     bank: &str,
 ) -> CoreResult<String> {
     let mut key = key_of_connection(connector, login, bank);
-    // includes soft-deleted rows: their identities also travel with snapshots
+    // includes soft-deleted rows: a peer may still send their tombstones
     let mut occupied = conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE sync_key = ?1 AND login_ms > 0 AND login_name <> ?2)",
     )?;
     while occupied.query_row(params![key, login], |r| r.get::<_, bool>(0))? {
-        key =
-            Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string();
+        key = successor_connection_key(&key);
     }
     Ok(key)
+}
+
+fn successor_connection_key(key: &str) -> String {
+    Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string()
 }
 
 fn is_comdirect_route(connector: &str) -> bool {
@@ -814,7 +861,7 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     section(
         "connection",
         keyed(
-            "SELECT id, created_ms, deleted_ms FROM bank_connections",
+            "SELECT id, created_ms, deleted_ms, login_name, login_ms FROM bank_connections",
             &|id| connection_key(&db, id).unwrap(),
         ),
     );

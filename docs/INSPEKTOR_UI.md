@@ -24,7 +24,7 @@ Auf dem Mac öffnet ein Klick auf die Kategorie in der Buchungszeile eine scroll
 
 ## Darstellung und Prüfung
 
-- Abschnitte sitzen auf Systemflächen und werden durch Trennlinien gegliedert. Hervorhebungen kennzeichnen eine Auswahl oder einen Vorschlag.
+- Auf macOS haben Abschnitte und Anpassen-Leiste dieselbe Grundfläche wie die übrigen Hauptspalten. Die Inhalte stehen 16 pt von der Spaltenkante entfernt; ein zusätzlicher Außenabstand entfällt (#932). Abschnitte werden durch Trennlinien gegliedert. Hervorhebungen kennzeichnen eine Auswahl oder einen Vorschlag.
 - IBANs sind gleichbreit gesetzt. Bei einem eigenen Gegenkonto bleibt dessen Name proportional gesetzt.
 - Händlername, Kontoname, IBAN, Zweck, Notiz und Beträge sind sensibel. Auch der Sheet-Titel wird bei der Schwärzung berücksichtigt.
 - Änderungen mit Demo-Daten auf dem Mac und iPhone prüfen. Dazu gehören Hell- und Dunkelmodus, ein schmales Fenster, große Schrift und „Problem melden“ mit Schwärzung.
