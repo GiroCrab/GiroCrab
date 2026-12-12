@@ -7,6 +7,7 @@ import { test } from "node:test";
 const bookingExportQml = readFileSync(new URL("../qml/BookingExport.qml", import.meta.url), "utf8");
 const exportSheetQml = readFileSync(new URL("../qml/ExportSheet.qml", import.meta.url), "utf8");
 const pickerQml = readFileSync(new URL("../qml/ExportAccountPicker.qml", import.meta.url), "utf8");
+const sensitiveQml = readFileSync(new URL("../qml/Sensitive.qml", import.meta.url), "utf8");
 const appModelQml = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
 
 function bodyAfter(marker, text) {
@@ -145,33 +146,149 @@ test("archived accounts are grouped under Archiviert, masked with Sensitive, and
     ctx.persistOptions();
     assert.deepEqual(Array.from(saved[0].selectedAccountIDs), [2]);
 
-    // Archived rows in ExportAccountPicker keep dimming and Sensitive redaction on name and subtitle.
+    // Archived rows in ExportAccountPicker keep dimming and attach Sensitive {} to name and subtitle.
     assert.match(pickerQml, /opacity:\s*!usable\s*\?\s*0\.5\s*:\s*\(archived\s*\?\s*0\.55\s*:\s*1\)/);
     assert.match(pickerQml, /row\.modelData\.name[\s\S]*?Sensitive\s*\{\}/);
     assert.match(pickerQml, /row\.caption[\s\S]*?Sensitive\s*\{\}/);
+
+    // Evaluate Sensitive.qml's actual `visible:` expression for default `Sensitive {}` on an archived row.
+    const visMatch = sensitiveQml.match(/visible:\s*([^\n]+(?:\n\s+&&[^\n]+)*)/);
+    assert.ok(visMatch, "Sensitive.qml visible binding");
+    const evalSensitive = (effectiveRedaction) => vm.runInContext(`(${visMatch[1]})`, vm.createContext({
+        when: true,
+        labels: false,
+        amounts: false,
+        parent: { paintedWidth: 80 },
+        AppModel: { effectiveRedaction, redactPersonal: 1, redactAmounts: 2, redactLabels: 4 },
+    }));
+    assert.equal(evalSensitive(0), false);
+    assert.equal(evalSensitive(1), true);
+    assert.equal(evalSensitive(1 | 2), true);
 });
 
-test("openBookingExportForAccounts blocks export when privacy mode is on or vault is locked", () => {
-    const ctx = vm.createContext({
-        exportAllowed: false,
+test("privacy mode and vault lock block opening the sheet AND prevent file writes mid-dialog", () => {
+    const allowedMatch = appModelQml.match(/readonly property bool exportAllowed:\s*([^\n]+)/);
+    assert.ok(allowedMatch, "AppModel.exportAllowed binding");
+    const PrivacyMode = { enabled: false };
+    const coreCalls = [];
+    const remembered = [];
+    const AppModel = {
+        isUnlocked: true,
         exportBookingIDs: [99],
         exportPreferSelection: true,
         exportAccountScope: null,
         showExportSheet: false,
+        exportSaveRequest: null,
+        exportFolderRequest: null,
+        errorTitle: "",
+        errorMessage: "",
+        get exportAllowed() {
+            return vm.runInContext(`(${allowedMatch[1]})`, vm.createContext({
+                PrivacyMode,
+                isUnlocked: AppModel.isUnlocked,
+            }));
+        },
+        core(method, args) {
+            coreCalls.push({ method, args: Object.assign({}, args) });
+            return args.path || `${args.dir}/${args.filename}`;
+        },
+    };
+    const ctx = vm.createContext({
+        AppModel,
+        PrivacyMode,
+        qsTr: s => s,
+        remember: p => remembered.push(p),
+        get exportAllowed() { return AppModel.exportAllowed; },
+        get exportBookingIDs() { return AppModel.exportBookingIDs; },
+        set exportBookingIDs(v) { AppModel.exportBookingIDs = v; },
+        get exportPreferSelection() { return AppModel.exportPreferSelection; },
+        set exportPreferSelection(v) { AppModel.exportPreferSelection = v; },
+        get exportAccountScope() { return AppModel.exportAccountScope; },
+        set exportAccountScope(v) { AppModel.exportAccountScope = v; },
+        get showExportSheet() { return AppModel.showExportSheet; },
+        set showExportSheet(v) { AppModel.showExportSheet = v; },
     });
-    vm.runInContext(`function openBookingExportForAccounts(ids) {${bodyAfter("function openBookingExportForAccounts(ids)", appModelQml)}}`, ctx);
+    vm.runInContext(`
+        function openBookingExportForAccounts(ids) {${bodyAfter("function openBookingExportForAccounts(ids)", appModelQml)}}
+        function discard(files) {${bodyAfter("function discard(files)", bookingExportQml)}}
+        function presentExportFile(file) {${bodyAfter("function presentExportFile(file)", bookingExportQml)}}
+        function saveExportRequest(path) {${bodyAfter("function saveExportRequest(path)", bookingExportQml)}}
+        function presentExportFiles(files) {${bodyAfter("function presentExportFiles(files)", bookingExportQml)}}
+        function saveExportFiles(dir) {${bodyAfter("function saveExportFiles(dir)", bookingExportQml)}}
+    `, ctx);
 
+    // 1. Privacy mode blocks opening the sheet.
+    PrivacyMode.enabled = true;
     ctx.openBookingExportForAccounts([1, 2]);
-    assert.equal(ctx.showExportSheet, false);
-    assert.equal(ctx.exportAccountScope, null);
+    assert.equal(AppModel.showExportSheet, false);
+    assert.equal(AppModel.exportAccountScope, null);
 
-    ctx.exportAllowed = true;
+    // 2. Vault lock blocks opening the sheet.
+    PrivacyMode.enabled = false;
+    AppModel.isUnlocked = false;
+    ctx.openBookingExportForAccounts([1, 2]);
+    assert.equal(AppModel.showExportSheet, false);
+
+    // 3. Unlocked + privacy off opens the sheet with exact scope.
+    AppModel.isUnlocked = true;
     ctx.openBookingExportForAccounts([]);
-    assert.equal(ctx.showExportSheet, false);
-
+    assert.equal(AppModel.showExportSheet, false);
     ctx.openBookingExportForAccounts([1, 2]);
-    assert.equal(ctx.showExportSheet, true);
-    assert.equal(ctx.exportBookingIDs, null);
-    assert.equal(ctx.exportPreferSelection, false);
-    assert.deepEqual(Array.from(ctx.exportAccountScope), [1, 2]);
+    assert.equal(AppModel.showExportSheet, true);
+    assert.equal(AppModel.exportBookingIDs, null);
+    assert.equal(AppModel.exportPreferSelection, false);
+    assert.deepEqual(Array.from(AppModel.exportAccountScope), [1, 2]);
+
+    // 4. Privacy mode enabled while single-file save dialog is open prevents write & discards temp file.
+    coreCalls.length = 0;
+    remembered.length = 0;
+    ctx.presentExportFile({ text: "Datum;Betrag\r\n", from_path: "/tmp/a.pdf", filename: "out.csv" });
+    assert.ok(AppModel.exportSaveRequest !== null);
+    PrivacyMode.enabled = true;
+    ctx.saveExportRequest("/tmp/final.csv");
+    assert.equal(AppModel.exportSaveRequest, null);
+    assert.deepEqual(coreCalls, [{ method: "save_export_file", args: { from_path: "/tmp/a.pdf", discard: true } }]);
+    assert.deepEqual(remembered, []);
+
+    // 5. Vault locked while single-file save dialog is open prevents write.
+    PrivacyMode.enabled = false;
+    coreCalls.length = 0;
+    ctx.presentExportFile({ text: "Datum;Betrag\r\n", from_path: null, filename: "out.csv" });
+    AppModel.isUnlocked = false;
+    ctx.saveExportRequest("/tmp/final.csv");
+    assert.deepEqual(coreCalls, []);
+    assert.deepEqual(remembered, []);
+
+    // 6. Privacy mode or vault lock while per-account folder dialog is open prevents all writes.
+    AppModel.isUnlocked = true;
+    coreCalls.length = 0;
+    ctx.presentExportFiles([
+        { text: "a", from_path: "/tmp/1.pdf", filename: "1.pdf" },
+        { text: "b", from_path: "/tmp/2.pdf", filename: "2.pdf" },
+    ]);
+    assert.equal(AppModel.exportFolderRequest.length, 2);
+    PrivacyMode.enabled = true;
+    ctx.saveExportFiles("/tmp/export-dir");
+    assert.equal(AppModel.exportFolderRequest, null);
+    assert.deepEqual(coreCalls, [
+        { method: "save_export_file", args: { from_path: "/tmp/1.pdf", discard: true } },
+        { method: "save_export_file", args: { from_path: "/tmp/2.pdf", discard: true } },
+    ]);
+    assert.deepEqual(remembered, []);
+
+    PrivacyMode.enabled = false;
+    coreCalls.length = 0;
+    ctx.presentExportFiles([{ text: "a", from_path: null, filename: "1.csv" }]);
+    AppModel.isUnlocked = false;
+    ctx.saveExportFiles("/tmp/export-dir");
+    assert.deepEqual(coreCalls, []);
+    assert.deepEqual(remembered, []);
+
+    // 7. Positive control: unlocked + privacy off writes the file and remembers the path.
+    AppModel.isUnlocked = true;
+    coreCalls.length = 0;
+    ctx.presentExportFile({ text: "Datum;Betrag\r\n", from_path: null, filename: "out.csv" });
+    ctx.saveExportRequest("/tmp/final.csv");
+    assert.deepEqual(coreCalls, [{ method: "save_export_file", args: { text: "Datum;Betrag\r\n", from_path: null, path: "/tmp/final.csv" } }]);
+    assert.deepEqual(remembered, ["/tmp/final.csv"]);
 });
