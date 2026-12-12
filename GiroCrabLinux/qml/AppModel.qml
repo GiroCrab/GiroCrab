@@ -308,7 +308,7 @@ QtObject {
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
         if (stickyBookingID !== null && stickyBookingID !== selectedBookingID) stickyBookingID = null
-        if (Object.keys(freshBookings).length) freshBookings = ({})
+        pruneHeldBookings()
         if (lingeringBookingID !== null && lingeringBookingID !== selectedBookingID) {
             const gone = lingeringBookingID
             lingeringBookingID = null
@@ -325,18 +325,49 @@ QtObject {
     /// selected and visible in the inspector until the user selects something else;
     /// `freshBookings` holds it at the current state.
     property var stickyBookingID: null
-    /// #2710: the bookings the inspector holds (`heldBookingIDs`), read by id at the vault's
-    /// current state: after every write through `run()` and with every list load. They come
-    /// before the list rows in `bookingByID`, so the inspector shows an edit at once.
+    /// #2710: the bookings the inspector and the open sheets hold (`heldBookingIDs`), read by id
+    /// at the vault's current state: after every write through `run()` and with every list load.
+    /// They come before the list rows in `bookingByID`, so an edit shows at once.
     property var freshBookings: ({})
-    function heldBookingIDs() { return selectedBookingID !== null ? [selectedBookingID] : [] }
+    /// Held ids whose booking the last read did not find (deleted, merged on sync): a sheet
+    /// shows that and saves nothing.
+    property var goneBookingIDs: ({})
+    function heldBookingIDs() {
+        const ids = []
+        for (const id of [selectedBookingID, splitBookingID, customRecurringBookingID])
+            if (id !== null && ids.indexOf(id) < 0) ids.push(id)
+        return ids
+    }
+    function isBookingGone(id) { return id !== null && goneBookingIDs[id] === true }
     /// Takes a read of `ids` (`list_bookings_by_ids`): only what is still held; a sticky booking
-    /// that was asked for and is gone (deleted, merged) is no longer kept.
+    /// that was asked for and is gone is no longer kept.
     function applyHeldBookings(ids, found) {
-        const fresh = {}
-        for (const b of found) if (b.id === selectedBookingID) fresh[b.id] = b
+        const held = heldBookingIDs(), fresh = {}, gone = {}
+        for (const b of found) if (held.indexOf(b.id) >= 0) fresh[b.id] = b
+        for (const id of held) {
+            if (ids.indexOf(id) >= 0) { if (!fresh[id]) gone[id] = true; continue }
+            // held after the read started (a sheet opened during a list load): keep what it has
+            if (freshBookings[id]) fresh[id] = freshBookings[id]
+            if (goneBookingIDs[id]) gone[id] = true
+        }
         freshBookings = fresh
-        if (stickyBookingID !== null && ids.indexOf(stickyBookingID) >= 0 && !fresh[stickyBookingID]) stickyBookingID = null
+        goneBookingIDs = gone
+        if (stickyBookingID !== null && gone[stickyBookingID]) stickyBookingID = null
+    }
+    /// After the selection moved or a sheet closed: drops what is no longer held.
+    function pruneHeldBookings() {
+        const held = heldBookingIDs(), fresh = {}, gone = {}
+        for (const id of held) {
+            if (freshBookings[id]) fresh[id] = freshBookings[id]
+            if (goneBookingIDs[id]) gone[id] = true
+        }
+        if (Object.keys(fresh).length !== Object.keys(freshBookings).length) freshBookings = fresh
+        if (Object.keys(gone).length !== Object.keys(goneBookingIDs).length) goneBookingIDs = gone
+    }
+    /// Holds `b` from now on (a sheet opens for it, it stays in the inspector), with the row
+    /// it was opened from until the next read.
+    function holdBooking(b) {
+        if (!freshBookings[b.id]) { const f = Object.assign({}, freshBookings); f[b.id] = b; freshBookings = f }
     }
     /// Counts the reads after a write: a list load started before one carries an older read
     /// and leaves `freshBookings` alone (`publish`).
@@ -352,7 +383,7 @@ QtObject {
     /// Keeps `b` (selected) in the inspector after it leaves the list.
     function keepSticky(b) {
         stickyBookingID = b.id
-        if (!freshBookings[b.id]) { const f = Object.assign({}, freshBookings); f[b.id] = b; freshBookings = f }
+        holdBooking(b)
     }
     /// The sticky booking was checked while selected in „Neue Umsätze“ or under "Neu": its row
     /// stays in place (shown as checked) until the user selects something else,
@@ -580,8 +611,11 @@ QtObject {
         revealTimer.stop()
         revealTimer.request++
         cancelLoad("revealBooking")
-        refundBooking = null
+        refundBookingID = null
         refundEditing = false
+        // held ids belong to the previous vault (#2710): their sheets close, their reads go
+        splitBookingID = null; customRecurringBookingID = null
+        freshBookings = ({}); goneBookingIDs = ({})
         // their bookings are the previous vault's: a confirmation must not write them here
         newCategoryRequest = null
         splitCategoryRequest = null
@@ -641,7 +675,8 @@ QtObject {
         groups = []; userGroups = []; accountsByID = ({}); accountMarkers = ({}); bookings = []; categories = []; categoryTree = []; uncategorizedFilteredCount = null
         connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []
         rules = []; settings = []; dashboard = null; budgets = []; recurring = []; recurringMonth = null; recurringHidden = []
-        selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); salaryCycle = null
+        selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); goneBookingIDs = ({}); salaryCycle = null
+        splitBookingID = null; customRecurringBookingID = null
         ++loanGeneration; loans = []; loanLinks = ({}); loanEditor = null; openingBalanceRequest = null
         tangibleAccountIDs = ({}); assetItemsByAccount = ({}); selectedAssetItemID = null; selectedAssetHistory = []
         assetEditor = null; assetAction = null
@@ -4209,15 +4244,17 @@ QtObject {
     property var budgetCategoryID: null
     /// Category whose "Symbol & Farbe" popover is open.
     property var iconColorCategoryID: null
-    /// The booking whose SplitSheet is open; closing it drops the preset share.
-    property var splitBooking: null
-    onSplitBookingChanged: if (splitBooking === null) splitPresetPercent = null
+    /// The booking whose SplitSheet is open (#2710: its id, the sheet reads it with `bookingByID`);
+    /// closing it drops the preset share.
+    property var splitBookingID: null
+    onSplitBookingIDChanged: { if (splitBookingID === null) splitPresetPercent = null; pruneHeldBookings() }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `splitShares`).
     property var splitPresetPercent: null
     /// SplitMath.shares: the shares offered in one click (row menu under „Umsatz aufteilen“ and the
     /// buttons in the sheet), in percent of the booking's amount: plain shares, not the VAT in it.
     readonly property var splitShares: [7, 19, 50]
-    property var refundBooking: null
+    /// The booking whose RefundSheet is open; the sheet reads it from the core (`refund_sheet`).
+    property var refundBookingID: null
     property int refundLinksRevision: 0
     property bool refundEditing: false
 
@@ -4431,11 +4468,15 @@ QtObject {
     }
     /// `done(null)` = could not be read – not the same as "not split".
     function splitEditorData(booking, done) {
+        if (!booking) { done(null); return }   // not known (any more)
         coreAsync("split_editor_data", { transaction_id: booking.id }, done, () => done(null))
     }
-    /// Error text, or "" on success.
+    /// Error text, or "" on success. Through `run()`, so the held bookings show the new parts;
+    /// the error goes to the sheet, not the alert.
     function saveSplits(parts, booking) {
-        try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { return e.message }
+        let failed = ""
+        run(() => { try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { failed = e.message } })
+        if (failed !== "") return failed
         refundLinksRevision++
         reloadBookings(); reloadCategories(); reloadAccounts(); reloadPlanning()
         // splitting drops a loan link a rule made (#1662)
@@ -4445,8 +4486,10 @@ QtObject {
     /// openSplit(_:percent:) (#1663): opens „Umsatz aufteilen“; `percent` puts that share of the
     /// booking into the second part of a booking that is not split yet.
     function openSplit(b, percent) {
+        if (!b) return
         splitPresetPercent = percent === undefined ? null : percent
-        splitBooking = b
+        holdBooking(b)
+        splitBookingID = b.id
     }
     /// Amounts cross the QML bridge as strings to preserve exact cents.
     function splitDraft(bookingCents, texts) {
@@ -5460,8 +5503,14 @@ QtObject {
     /// such as an empty state that repeats the search).
     function redactedSearch(text) { return (redaction & redactPersonal) !== 0 && text !== "" ? searchPlaceholder : text }
     property bool showRecurringSheet: false
-    /// Booking whose custom recurrence dates are being edited (CustomDatesSheet).
-    property var customRecurringBooking: null
+    /// Booking whose custom recurrence dates are being edited (CustomDatesSheet; #2710: its id).
+    property var customRecurringBookingID: null
+    onCustomRecurringBookingIDChanged: pruneHeldBookings()
+    function openCustomRecurring(b) {
+        if (!b) return
+        holdBooking(b)
+        customRecurringBookingID = b.id
+    }
     /// The start/end date dialog of the period filter.
     property bool showCustomPeriod: false
     /// Title of the separate window `--screenshot` grabs ("" = main window).
@@ -5826,7 +5875,7 @@ QtObject {
                 reloadAll()
                 sidebarSelection = "account:" + r[0].account
                 reloadBookings()
-                if (name === "refund" || name === "refund-reverse") refundBooking = { id: name === "refund" ? r[0].refund : r[0].original }
+                if (name === "refund" || name === "refund-reverse") refundBookingID = name === "refund" ? r[0].refund : r[0].original
             }, undefined, true)
             break
         }
