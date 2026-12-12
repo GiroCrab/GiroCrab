@@ -96,7 +96,7 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    und Netto. Kacheln mit Zahlung auf `Theme.neutralTile` mit Rand `Theme.border`, leere nur blass umrandet; Monate ohne Zahlung, auch
    künftige, bleiben als Kachel mit „–“ stehen, keine Prognose. Die Auswahl (Kachel oder Diagramm) ist blau umrandet und getönt
    und zeigt die Zahlungen darunter, ein zweiter Klick blendet sie aus. Spalten: die größte Zahl aus 6, 4, 3, 2, 1, bei der jede Kachel mindestens 190 pt
-   breit bleibt (Text-Skalierung eingerechnet), so sind alle Zeilen voll; ein `Grid`, damit die Kacheln einer Zeile
+   breit bleibt (Text-Skalierung eingerechnet; bei den Bedienungshilfen-Schriftgrößen von iOS immer eine), so sind alle Zeilen voll; ein `Grid`, damit die Kacheln einer Zeile
    gleich hoch sind.
 3. **Gewählter Monat: ‹Monat›**: erscheint erst, wenn ein Monat gewählt ist (Kachel, Balken oder Tabellenzelle; keine
    Vorauswahl), direkt unter den Kacheln; dieselbe Auswahl noch einmal hebt sie auf. Je Zahlung Logo und Wertpapier

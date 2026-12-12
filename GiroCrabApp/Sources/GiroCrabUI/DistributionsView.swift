@@ -24,6 +24,7 @@ final class DistributionsState {
 struct DistributionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The depots shown (empty: nothing to show).
     let depots: [Account]
     /// Changes when the caller's data does (`DistributionData.revision`): load again.
@@ -811,6 +812,8 @@ struct DistributionsView: View {
     /// The most columns of 6, 4, 3, 2 and 1 whose tiles stay at least 190 points wide (logo, name and amount
     /// readable): a divisor of twelve, so every row is full. A `Grid`, so the tiles of a row keep one height.
     private var tileColumns: Int {
+        // the accessibility sizes of iOS would cut every name short in two columns
+        if typeSize.isAccessibilitySize { return 1 }
         let minimum = 190 * textScale, spacing: CGFloat = 8
         return [6, 4, 3, 2].first { CGFloat($0) * minimum + CGFloat($0 - 1) * spacing <= tilesWidth } ?? 1
     }
