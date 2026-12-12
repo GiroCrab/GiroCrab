@@ -199,6 +199,7 @@ struct SidebarView: View {
                 .contextMenu {
                     Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") { model.markAllChecked(accountIDs: model.allAccounts.map(\.id)) }
                         .disabled(model.newCount == 0)
+                    ExportBookingsMenuItem(item: .allAccounts)
                 }
             if model.showsAccountTree {
                 Group {
@@ -455,11 +456,12 @@ struct SidebarView: View {
                 .modifier(SidebarRowMinHeight())
                 .listRowInsets(Self.rowInsets)
                 .groupHeaderTap(SidebarItem.group(group.id), toggle: toggle)
-                #if os(iOS)
                 .contextMenu {
+                    #if os(iOS)
                     Button("Gruppenübersicht", systemImage: "list.bullet.rectangle") { model.interactiveSidebarSelection = .group(group.id) }
+                    #endif
+                    ExportBookingsMenuItem(item: .group(group.id))
                 }
-                #endif
             ForEach(open ? listed : []) { account in
                 accountRow(account)
                     // one step in from the section header's icon, as under „Gruppen“ and „Banken“
@@ -494,11 +496,12 @@ struct SidebarView: View {
                 .modifier(SidebarRowMinHeight())
                 .listRowInsets(Self.rowInsets)
                 .groupHeaderTap(SidebarItem.bank(group.id), toggle: toggle)
-                #if os(iOS)
                 .contextMenu {
+                    #if os(iOS)
                     Button("Bankübersicht", systemImage: "list.bullet.rectangle") { model.interactiveSidebarSelection = .bank(group.id) }
+                    #endif
+                    ExportBookingsMenuItem(item: .bank(group.id))
                 }
-                #endif
                 ForEach(open ? listed : []) { account in
                     accountRow(account)
                         // one step in from the bank header's icon, as under „Gruppen“ and „Kontoart“
@@ -671,6 +674,7 @@ struct SidebarView: View {
         }
         Divider()
         Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") { model.markAllChecked(accountIDs: [account.id]) }
+        ExportBookingsMenuItem(item: .account(account.id))
         ManualLoanAccountMenu(model: model, account: account)
         OfflineAccountMenuItems(model: model, account: account)
         if !account.isArchived, let cid = account.connectionId, let conn = model.connections.first(where: { $0.id == cid }) {
