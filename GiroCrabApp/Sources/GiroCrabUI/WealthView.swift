@@ -403,7 +403,7 @@ struct WealthView: View {
     }
     @State private var coverageShown = false
     /// Year of the distributions page (nil: every year); its own, not the depot period.
-    @State private var distributionYear: Int? = Calendar.current.component(.year, from: Date())
+    @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
 
     @State private var ownerFilter = WealthOwnerFilter.all
@@ -526,11 +526,6 @@ struct WealthView: View {
                     if scope == .securities { securitiesPagePicker }
                 }
                 #endif
-                if showsDistributions {
-                    // booked payments of the live depots: a chosen Stichtag does not apply here
-                    ownerChips(d)
-                    distributionsPage(d)
-                } else {
                 if displayMode.showsBreakdown {
                     ownerChips(d)
                 }
@@ -538,7 +533,10 @@ struct WealthView: View {
                 if case .failedHistorical(let message) = displayMode {
                     snapshotFailedCard(message)
                 }
-                wealthContent(s, d, liveScope: d.liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
+                if !showsDistributions {
+                    wealthContent(s, d, liveScope: d.liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
+                } else if displayMode.showsBreakdown {
+                    distributionsPage(d)
                 }
             }
             .padding(20)
@@ -977,14 +975,19 @@ struct WealthView: View {
         .pickerStyle(.segmented).labelsHidden().fixedSize()
     }
 
+    /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
+    private func distributionDepots(_ d: Derived) -> [Account] {
+        let accounts = activeSnapshot.map { $0.accounts + $0.missingAccounts } ?? model.allAccounts.filter { $0.archivedUnix == nil }
+        let depotIds = Set(WealthSummary.coverageDepotIds(accounts.map { var a = $0; a.archivedUnix = nil; return a },
+                                                          tangibleIds: tangibleAccountIds))
+        return accounts.filter { depotIds.contains($0.id) && $0.inTotal && (d.activeOwner == .all || d.activeOwner.keeps($0)) }
+    }
+
     private func distributionsPage(_ d: Derived) -> some View {
-        let depots = d.liveScope.depots
-        let ids = Set(depots.map(\.id))
-        let shown = securityTransactions.filter { ids.contains($0.accountId) }
-        let paying = Set(shown.filter { $0.direction == .dividend }.map(\.accountId))
-        return DistributionsView(accountIds: depots.map(\.id).sorted(), transactions: shown, assets: depots.flatMap { classified[$0.id] ?? [] }, state: distributionState,
-                                 silentDepots: depots.filter { !paying.contains($0.id) }.map(\.name),
-                                 wide: wide, year: $distributionYear)
+        let depots = distributionDepots(d)
+        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: securityTransactions),
+                                 until: activeSnapshot?.date, assets: depots.flatMap { effectiveClassified[$0.id] ?? [] },
+                                 state: distributionState, listsSilent: true, wide: wide, year: $distributionYear)
     }
 
     // MARK: owner filter

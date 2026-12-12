@@ -115,7 +115,7 @@ struct DepotDetailView: View {
 
     @State private var load: DepotLoadState = .loading
     /// Year of the distributions tab (nil: every year); its own, not the depot period.
-    @State private var distributionYear: Int? = Calendar.current.component(.year, from: Date())
+    @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0
     @State private var query = ""
@@ -287,7 +287,7 @@ extension DepotDetailView {
     }
 
     private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
-        DistributionsView(accountIds: [account.id], transactions: data.transactions, assets: data.assets,
+        DistributionsView(depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
                           state: distributionState, part: part, wide: wide, year: $distributionYear)
     }
 

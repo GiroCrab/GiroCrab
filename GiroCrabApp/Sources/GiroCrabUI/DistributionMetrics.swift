@@ -3,7 +3,8 @@ import GiroCrabCore
 
 /// What the distributions view shows, computed from the core's summaries (`Vault.distributionSummary`),
 /// the depots' activities and their positions. Only booked payments: nothing is estimated.
-/// Sums never mix currencies (#569): charts, grid and figures are in euro, other currencies stand apart.
+/// Sums never mix currencies (#569): charts, grid and figures are in one currency (euro; the other one
+/// when nothing was paid in euro), the others stand apart.
 struct DistributionData: Equatable {
     /// Every payment of the shown depots.
     var all: [DistributionCurrency] = []
@@ -16,22 +17,50 @@ struct DistributionData: Equatable {
     var spanBefore: [DistributionCurrency] = []
 
     var isEmpty: Bool { all.isEmpty }
-    var euroAll: DistributionCurrency? { all.first { $0.currency == "EUR" } }
-    var euroPeriod: DistributionCurrency? { period.first { $0.currency == "EUR" } }
-    var euroLastYear: DistributionCurrency? { lastYear.first { $0.currency == "EUR" } }
-    /// Net in euro of the chosen year against the year before over the same span; nil without a payment before.
+    /// The currency of charts, grid and figures: euro if anything was ever paid in euro (the core lists it first).
+    var currency: String { all.first?.currency ?? "EUR" }
+    private func primary(_ c: [DistributionCurrency]) -> DistributionCurrency? { c.first { $0.currency == currency } }
+    var primaryAll: DistributionCurrency? { primary(all) }
+    var primaryPeriod: DistributionCurrency? { primary(period) }
+    var primaryLastYear: DistributionCurrency? { primary(lastYear) }
+    /// Net of the chosen year against the year before over the same span; nil without a payment before.
     var growth: (now: Int64, before: Int64, percent: Double)? {
-        let net = { (c: [DistributionCurrency]) in c.first { $0.currency == "EUR" }?.amounts.netCents ?? 0 }
+        let net = { (c: [DistributionCurrency]) in primary(c)?.amounts.netCents ?? 0 }
         return DistributionGrowth.make(now: net(spanNow), before: net(spanBefore))
     }
     /// Net of the period per other currency, for the "Zusätzlich" line.
     var otherCurrencies: [(currency: String, netCents: Int64)] {
-        period.filter { $0.currency != "EUR" }.map { ($0.currency, $0.amounts.netCents) }
+        period.filter { $0.currency != currency }.map { ($0.currency, $0.amounts.netCents) }
+    }
+    /// Net per year of every other currency, oldest year first.
+    var otherCurrencyYears: [(currency: String, years: [(year: String, netCents: Int64)])] {
+        all.filter { $0.currency != currency }.map { c in
+            let byYear = Dictionary(grouping: c.months) { String($0.month.prefix(4)) }
+            return (c.currency, byYear.keys.sorted().map { y in (y, byYear[y]!.reduce(0) { $0 + $1.amounts.netCents }) })
+        }
     }
 
-    /// Years with a payment in euro, oldest first.
+    /// Years with a payment in any currency, oldest first.
     var years: [Int] {
-        Array(Set((euroAll?.months ?? []).compactMap { Int($0.month.prefix(4)) })).sorted()
+        Array(Set(all.flatMap(\.months).compactMap { Int($0.month.prefix(4)) })).sorted()
+    }
+
+    /// Booking dates are Gregorian whatever calendar the system shows.
+    static let calendar: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .autoupdatingCurrent
+        return cal
+    }()
+    static func year(of date: Date) -> Int { calendar.component(.year, from: date) }
+
+    /// Changes with anything a sync or a correction can change in the activities.
+    static func revision(of transactions: [SecurityTransaction]) -> Int {
+        var h = Hasher()
+        for t in transactions {
+            h.combine(t.id); h.combine(t.bookingDate); h.combine(t.currency); h.combine(t.quantity)
+            h.combine(t.valueCents); h.combine(t.taxesCents); h.combine(t.feesCents); h.combine(t.name)
+        }
+        return h.finalize()
     }
 
     /// Name of a security key, from its newest payment.
@@ -40,12 +69,12 @@ struct DistributionData: Equatable {
         return key
     }
 
-    /// Net per month (`YYYY-MM`) in euro.
+    /// Net per month (`YYYY-MM`) in `currency`.
     var netByMonth: [String: Int64] {
-        Dictionary((euroAll?.months ?? []).map { ($0.month, $0.amounts.netCents) }, uniquingKeysWith: +)
+        Dictionary((primaryAll?.months ?? []).map { ($0.month, $0.amounts.netCents) }, uniquingKeysWith: +)
     }
 
-    /// Net of a calendar year in euro, of its first `months` months.
+    /// Net of a calendar year in `currency`, of its first `months` months.
     func net(year: Int, months: Int = 12) -> Int64 {
         let byMonth = netByMonth
         return (1...max(months, 1)).reduce(0) { $0 + (byMonth[Self.monthKey(year, $1)] ?? 0) }
@@ -56,14 +85,13 @@ struct DistributionData: Equatable {
 
     /// Months of `year` that have begun: up to the current one in the running year, else all twelve.
     static func monthsBegun(year: Int, today: Date = Date()) -> Int {
-        let cal = Calendar.current
-        return year == cal.component(.year, from: today) ? cal.component(.month, from: today) : 12
+        return year == Self.year(of: today) ? calendar.component(.month, from: today) : 12
     }
 
     /// Months begun in the period by `today`: of `year`, or with every year (nil) from January of `firstYear` on;
     /// zero for a year still to come or without payments at all.
     static func monthsCovered(year: Int?, firstYear: Int?, today: Date = Date()) -> Int {
-        let now = Calendar.current.component(.year, from: today)
+        let now = Self.year(of: today)
         guard let from = year ?? firstYear, from <= now else { return 0 }
         return (from...(year ?? now)).reduce(0) { $0 + monthsBegun(year: $1, today: today) }
     }
@@ -75,14 +103,19 @@ struct DistributionData: Equatable {
 }
 
 enum DistributionRange {
-    /// ISO bounds of a calendar year; nil = everything ("" for the core's open ends).
-    static func bounds(year: Int?) -> (from: String, to: String) {
-        guard let year else { return ("", "") }
-        return ("\(year)-01-01", "\(year)-12-31")
+    /// ISO bounds of a calendar year; nil = everything ("" for the core's open start). Nothing after
+    /// `today` (the day the page shows: today or the Stichtag) counts.
+    static func bounds(year: Int?, today: Date = Date()) -> (from: String, to: String) {
+        let last = DateText.iso(today)
+        guard let year else { return ("", last) }
+        return ("\(year)-01-01", min("\(year)-12-31", last))
     }
 
+    /// The twelve calendar months ending today: from the day after the same day a year earlier.
     static func lastTwelveMonths(today: Date = Date()) -> (from: String, to: String) {
-        let from = Calendar.current.date(byAdding: .day, value: -364, to: today) ?? today
+        let cal = DistributionData.calendar
+        let yearAgo = cal.date(byAdding: .year, value: -1, to: today) ?? today
+        let from = cal.date(byAdding: .day, value: 1, to: yearAgo) ?? today
         return (DateText.iso(from), DateText.iso(today))
     }
 }
@@ -99,16 +132,15 @@ struct DistributionBar: Identifiable, Equatable {
     let parts: [Part]
     var totalCents: Int64 { parts.reduce(0) { $0 + $1.cents } }
 
-    static let restKey = "rest"
+    static let restKey = "\u{1}rest"
     /// Named series in the chart; the rest is folded.
     static let namedSeries = 5
 
-    /// One bar per calendar year of `DistributionYears.span` (the newest five up to the running year), net in
-    /// euro and stacked by security, with the keys that get their own colour (largest net over these years first).
-    static func years(_ data: DistributionData, currentYear: Int) -> (bars: [DistributionBar], named: [String]) {
-        let ids = DistributionYears.span(data, currentYear: currentYear).map(String.init)
+    /// One bar per calendar year of `DistributionYears.span`, net in the page's currency and stacked by security, with the keys that get their own colour (largest net over these years first).
+    static func years(_ data: DistributionData, currentYear: Int, chosen: Int? = nil) -> (bars: [DistributionBar], named: [String]) {
+        let ids = DistributionYears.span(data, currentYear: currentYear, chosen: chosen).map(String.init)
         let shown = Set(ids)
-        let cells = (data.euroAll?.cells ?? []).filter { shown.contains(String($0.month.prefix(4))) }
+        let cells = (data.primaryAll?.cells ?? []).filter { shown.contains(String($0.month.prefix(4))) }
         var byKey: [String: Int64] = [:]
         for c in cells { byKey[c.securityKey, default: 0] += c.amounts.netCents }
         let named = byKey.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
@@ -127,7 +159,7 @@ struct DistributionBar: Identifiable, Equatable {
     }
 }
 
-/// One bar of the months chart: a month of one year, net in euro.
+/// One bar of the months chart: a month of one year, net.
 struct DistributionMonthBar: Identifiable, Equatable {
     let year: Int
     let month: Int
@@ -148,11 +180,18 @@ enum DistributionYears {
     /// The most years the charts and the table show.
     static let maxShown = 5
 
-    /// The newest five years up to the running year, from the year of the first payment at most; empty without payments.
-    static func span(_ data: DistributionData, currentYear: Int) -> [Int] {
+    /// Five years at most, from the year of the first payment on: up to the running year, or up to the last
+    /// payment when that is so long ago that only empty years would show. A chosen year with payments before
+    /// them moves the window back to it. Empty without payments.
+    static func span(_ data: DistributionData, currentYear: Int, chosen: Int? = nil) -> [Int] {
         guard let first = data.years.first, let last = data.years.last else { return [] }
-        let end = max(last, currentYear)
-        return Array(max(first, end - maxShown + 1)...end)
+        var end = currentYear - last < maxShown ? max(last, currentYear) : last
+        var start = max(first, end - maxShown + 1)
+        if let chosen, chosen < start, data.years.contains(chosen) {
+            start = chosen
+            end = min(end, chosen + maxShown - 1)
+        }
+        return Array(start...end)
     }
 
     /// Shown in the months chart until the user picks others: the newest three.
@@ -175,22 +214,22 @@ enum DistributionGrowth {
     /// The two spans compared: in the running year 1 January up to today against 1 January up to the
     /// same day a year earlier (29 February: the 28th), else the whole year against the whole year before.
     static func spans(year: Int, today: Date = Date()) -> (now: (from: String, to: String), before: (from: String, to: String), toDate: Bool) {
-        let cal = Calendar.current
-        guard year == cal.component(.year, from: today) else {
-            return (DistributionRange.bounds(year: year), DistributionRange.bounds(year: year - 1), false)
+        let cal = DistributionData.calendar
+        guard year == DistributionData.year(of: today) else {
+            return (DistributionRange.bounds(year: year, today: today), DistributionRange.bounds(year: year - 1, today: today), false)
         }
         let yearAgo = cal.date(byAdding: .year, value: -1, to: today) ?? today
         return (("\(year)-01-01", DateText.iso(today)), ("\(year - 1)-01-01", DateText.iso(yearAgo)), true)
     }
 
-    /// Net in euro of the compared spans and the change in percent; nil without a payment before.
+    /// Net of the compared spans and the change in percent; nil without a payment before.
     static func make(now: Int64, before: Int64) -> (now: Int64, before: Int64, percent: Double)? {
         guard before > 0 else { return nil }
         return (now, before, (Double(now) / Double(before) - 1) * 100)
     }
 }
 
-/// Gross distributions of the last twelve months against today's value and cost of the positions (euro).
+/// Gross distributions of the last twelve months against today's value and cost of the positions (same currency).
 struct DistributionYield: Equatable {
     var current: Double?
     var onCost: Double?
@@ -200,15 +239,16 @@ struct DistributionYield: Equatable {
                           onCost: costCents > 0 && grossCents > 0 ? Double(grossCents) / Double(costCents) * 100 : nil)
     }
 
-    /// Value and cost per security key (ISIN, else WKN, else name: the core's key).
-    static func positions(_ assets: [ClassifiedAsset]) -> [String: (value: Int64, cost: Int64)] {
-        var out: [String: (value: Int64, cost: Int64)] = [:]
+    /// Value and cost per security key (ISIN, else WKN, else name: the core's key). The cost is nil as
+    /// soon as one of its positions has none: a yield on part of the cost would be too high.
+    static func positions(_ assets: [ClassifiedAsset]) -> [String: (value: Int64, cost: Int64?)] {
+        var out: [String: (value: Int64, cost: Int64?)] = [:]
         for a in assets {
             let h = a.holding
             let key = DistributionData.securityKey(isin: h.isin, wkn: h.wkn, name: h.name)
-            let cost = HoldingFigures.gain(a)?.costCents ?? 0
+            let cost = HoldingFigures.gain(a)?.costCents
             let old = out[key] ?? (0, 0)
-            out[key] = (old.value + h.valueCents, old.cost + cost)
+            out[key] = (old.value + h.valueCents, old.cost.flatMap { sum in cost.map { sum + $0 } })
         }
         return out
     }
@@ -246,19 +286,35 @@ struct DistributionPayment: Identifiable, Equatable {
     /// Payments of `month` (`YYYY-MM`) among `transactions`, largest net first.
     static func month(_ month: String, in transactions: [SecurityTransaction]) -> [DistributionPayment] {
         let paid = transactions.filter { $0.direction == .dividend && !$0.bookingDate.isEmpty }
-        return paid.filter { $0.bookingDate.hasPrefix(month + "-") }.map { t in
-            let share = perShare(t)
-            let earlier = paid.first { e in
-                guard key(e) == key(t), e.currency == t.currency,
-                      let a = DateText.date(e.bookingDate), let b = DateText.date(t.bookingDate) else { return false }
-                let days = Calendar.current.dateComponents([.day], from: a, to: b).day ?? 0
-                return (335...395).contains(days)
+        // one event per security, currency and day: the bookings of one depot add up (regular and special
+        // payment), several depots paid the same per share
+        let events = Dictionary(grouping: paid) { "\(key($0))|\($0.currency)" }.mapValues { list in
+            Dictionary(grouping: list, by: \.bookingDate).compactMapValues { day -> Int64? in
+                Dictionary(grouping: day, by: \.accountId).values
+                    .compactMap { depot in
+                        let shares = depot.compactMap(perShare)
+                        return shares.count == depot.count ? shares.reduce(0, +) : nil
+                    }
+                    .max()
             }
+        }
+        return paid.filter { $0.bookingDate.hasPrefix(month + "-") }.map { t in
+            let days = events["\(key(t))|\(t.currency)"] ?? [:]
             let change: Double? = {
-                guard let share, let earlier, let before = perShare(earlier), before > 0 else { return nil }
-                return (Double(share) / Double(before) - 1) * 100
+                guard let now = days[t.bookingDate], let date = DateText.date(t.bookingDate),
+                      let target = DistributionData.calendar.date(byAdding: .year, value: -1, to: date) else { return nil }
+                // the day closest to a year before, a month around it
+                let earlier = days.keys.compactMap { d -> (day: String, distance: Int)? in
+                    guard let e = DateText.date(d),
+                          let n = DistributionData.calendar.dateComponents([.day], from: target, to: e).day,
+                          abs(n) <= 30 else { return nil }
+                    return (d, abs(n))
+                }
+                .min { $0.distance != $1.distance ? $0.distance < $1.distance : $0.day < $1.day }
+                guard let earlier, let before = days[earlier.day], before > 0 else { return nil }
+                return (Double(now) / Double(before) - 1) * 100
             }()
-            return DistributionPayment(id: t.id, transaction: t, perShareCents: share, changePercent: change)
+            return DistributionPayment(id: t.id, transaction: t, perShareCents: perShare(t), changePercent: change)
         }
         .sorted { $0.netCents != $1.netCents ? $0.netCents > $1.netCents : $0.transaction.name < $1.transaction.name }
     }

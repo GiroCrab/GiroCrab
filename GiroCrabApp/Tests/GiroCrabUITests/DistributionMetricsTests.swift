@@ -144,7 +144,7 @@ final class DistributionMetricsTests: XCTestCase {
         var d = data([("2026-01", "A", 100)])
         d.period.append(usd)
         XCTAssertEqual(d.otherCurrencies.map(\.currency), ["USD"])
-        XCTAssertEqual(d.euroPeriod?.amounts.netCents, 100)
+        XCTAssertEqual(d.primaryPeriod?.amounts.netCents, 100)
     }
 
     @MainActor

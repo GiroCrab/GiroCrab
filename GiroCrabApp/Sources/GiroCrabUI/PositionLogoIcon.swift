@@ -41,6 +41,7 @@ struct PositionLogoIcon: View {
 
 /// The same tile in front of a security of "Ausschüttungen" (month tiles, payments, list by security): the logo
 /// of the security, else the symbol of its class (`classification` from the held position, nil once sold).
+/// Only a logo already stored on this device: opening the page asks no provider.
 struct PaymentLogoIcon: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -55,7 +56,7 @@ struct PaymentLogoIcon: View {
             let symbol = classification.map(PositionLogoIcon.symbol) ?? "chart.pie.fill"
             Group {
                 if let domain = PositionLogoDomain.domain(isin: isin, wkn: wkn, name: name) {
-                    InstitutionLogoIcon(domain: domain, size: size) { AssetSymbolTile(symbol: symbol, size: size * textScale) }
+                    InstitutionLogoIcon(domain: domain, size: size, localOnly: true) { AssetSymbolTile(symbol: symbol, size: size * textScale) }
                 } else {
                     AssetSymbolTile(symbol: symbol, size: size * textScale)
                 }

@@ -7,7 +7,12 @@ import GiroCrabCore
 @Observable @MainActor
 final class DistributionsState {
     var data = DistributionData()
-    var loaded = false
+    /// The activities of the shown depots, read together with `data` so both always agree.
+    var transactions: [SecurityTransaction] = []
+    /// What `data` was loaded for (`DistributionsView.loadKey`); nothing else is shown with it.
+    var loadedKey: String?
+    var failure: (key: String, message: String)?
+    var retries = 0
     /// `YYYY-MM` picked in a tile, the chart or the table; its payments are listed below the tiles. Nil: no list.
     var pickedMonth: String?
 }
@@ -20,17 +25,19 @@ struct DistributionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     /// The depots shown (empty: nothing to show).
-    let accountIds: [Int64]
-    /// Their securities activities (the payments of a month come from here).
-    let transactions: [SecurityTransaction]
-    /// Their held positions, for the yields.
+    let depots: [Account]
+    /// Changes when the caller's data does (`DistributionData.revision`): load again.
+    var stamp = 0
+    /// The Stichtag (ISO) the page shows; nil: today.
+    var until: String?
+    /// Their positions on that day, for the yields.
     let assets: [ClassifiedAsset]
     /// What the view loaded and picked; owned by the caller, so the chart and the details can be shown apart.
     let state: DistributionsState
     /// The whole view, or only the chart card (on the depot's header band, macOS) or only what follows it.
     var part = Part.all
-    /// Depots without a single distribution (wealth view only).
-    var silentDepots: [String] = []
+    /// Name the depots without a single distribution (wealth view only).
+    var listsSilent = false
     let wide: Bool
     /// The calendar year shown; nil: every year.
     @Binding var year: Int?
@@ -45,17 +52,22 @@ struct DistributionsView: View {
     /// Width of the month tiles card, for its number of columns.
     @State private var tilesWidth: CGFloat = 0
 
-    private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
+    /// The day the page shows: everything is counted up to it.
+    private var today: Date { until.flatMap(DateText.date) ?? Date() }
+    private var currentYear: Int { DistributionData.year(of: today) }
+    private var currency: String { data.currency }
+    /// "Euro", "US-Dollar": the currency in a sentence.
+    private var currencyName: String { Locale.current.localizedString(forCurrencyCode: currency) ?? currency }
+    private var transactions: [SecurityTransaction] { state.transactions }
+    private var accountIds: [Int64] { depots.map(\.id).sorted() }
+    /// "bis heute", at a Stichtag "bis Stichtag".
+    private var toDateLabel: LocalizedStringKey { until == nil ? "bis heute" : "bis Stichtag" }
 
     enum Part { case all, chart, details }
 
     private var data: DistributionData {
         get { state.data }
         nonmutating set { state.data = newValue }
-    }
-    private var loaded: Bool {
-        get { state.loaded }
-        nonmutating set { state.loaded = newValue }
     }
     private var pickedMonth: String? {
         get { state.pickedMonth }
@@ -64,9 +76,14 @@ struct DistributionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if loaded && data.isEmpty {
+            if let failure = state.failure, failure.key == loadKey {
+                if part != .details { failed(failure.message) }
+            } else if state.loadedKey != loadKey {
+                // never the figures of another year, depot or Stichtag under the new choice
+                if part != .details { ProgressView().frame(maxWidth: .infinity, minHeight: 120) }
+            } else if data.isEmpty {
                 if part != .chart { empty }
-            } else if loaded {
+            } else {
                 if part != .details { chartCard }
                 if part != .chart {
                     monthTilesCard
@@ -77,39 +94,66 @@ struct DistributionsView: View {
             }
         }
         // the chart part loads (it is shown first); the details only read
-        .task(id: part == .details ? "" : loadKey) { if part != .details { await load() } }
+        .task(id: part == .details ? "" : "\(loadKey)|\(state.retries)") { if part != .details { await load() } }
+        // a year after the Stichtag has nothing to show: the Stichtag's year instead
+        .task(id: until ?? "") { if let y = year, y > currentYear { year = currentYear } }
         // a picked month stays only while it belongs to the chosen year (the grid picks month and year at once)
         .onChange(of: year) { _, y in
             if let m = pickedMonth, let y, m.hasPrefix("\(y)-") { return }
             pickedMonth = nil
         }
+        .onChange(of: until) { pickedMonth = nil }
     }
 
     // MARK: loading
 
     private var loadKey: String {
-        "\(accountIds)|\(year.map(String.init) ?? "all")|\(transactions.count)|\(transactions.first?.bookingDate ?? "")"
+        let syncs = depots.map { d in model.connections.first { $0.id == d.connectionId }?.lastSyncUnix ?? 0 }
+        return "\(accountIds)|\(year.map(String.init) ?? "all")|\(DateText.iso(today))|\(stamp)|\(syncs)|\(model.vaultRevision)"
     }
 
     private func load() async {
-        let ids = accountIds
-        let (from, to) = DistributionRange.bounds(year: year)
-        let (lastFrom, lastTo) = DistributionRange.lastTwelveMonths()
-        let spans = year.map { DistributionGrowth.spans(year: $0) }
-        guard !ids.isEmpty else { data = DistributionData(); loaded = true; return }
-        let result = try? await model.vaultOffMain { vault in
-            var d = DistributionData(all: try vault.distributionSummary(accountIds: ids, from: "", to: ""),
-                                     period: try vault.distributionSummary(accountIds: ids, from: from, to: to),
-                                     lastYear: try vault.distributionSummary(accountIds: ids, from: lastFrom, to: lastTo))
-            if let spans {
-                d.spanNow = try vault.distributionSummary(accountIds: ids, from: spans.now.from, to: spans.now.to)
-                d.spanBefore = try vault.distributionSummary(accountIds: ids, from: spans.before.from, to: spans.before.to)
-            }
-            return d
+        let ids = accountIds, key = loadKey, day = today
+        guard !ids.isEmpty else {
+            data = DistributionData(); state.transactions = []; state.loadedKey = key
+            return
         }
-        guard !Task.isCancelled, let result else { return }
-        data = result
-        loaded = true
+        let (allFrom, allTo) = DistributionRange.bounds(year: nil, today: day)
+        let (from, to) = DistributionRange.bounds(year: year, today: day)
+        let (lastFrom, lastTo) = DistributionRange.lastTwelveMonths(today: day)
+        let spans = year.map { DistributionGrowth.spans(year: $0, today: day) }
+        do {
+            let result = try await model.vaultOffMain { vault in
+                var d = DistributionData(all: try vault.distributionSummary(accountIds: ids, from: allFrom, to: allTo),
+                                         period: try vault.distributionSummary(accountIds: ids, from: from, to: to),
+                                         lastYear: try vault.distributionSummary(accountIds: ids, from: lastFrom, to: lastTo))
+                if let spans {
+                    d.spanNow = try vault.distributionSummary(accountIds: ids, from: spans.now.from, to: spans.now.to)
+                    d.spanBefore = try vault.distributionSummary(accountIds: ids, from: spans.before.from, to: spans.before.to)
+                }
+                let booked = try ids.flatMap { try vault.listSecurityTransactions(accountId: $0) }
+                return (d, booked.filter { $0.bookingDate <= allTo })
+            }
+            guard !Task.isCancelled, let result else { return }
+            data = result.0
+            state.transactions = result.1
+            state.failure = nil
+            state.loadedKey = key
+        } catch {
+            guard !Task.isCancelled else { return }
+            state.failure = (key, error.localizedDescription)
+        }
+    }
+
+    private func failed(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("Ausschüttungen konnten nicht geladen werden", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Erneut versuchen") { state.failure = nil; state.retries += 1 }
+        }
+        .padding(.top, 20)
     }
 
     // MARK: figures
@@ -121,11 +165,11 @@ struct DistributionsView: View {
     /// The figures of the period at the top of the card: net in euro with the change against the year before,
     /// below gross, taxes, payments, the average per month and the yield; each figure once.
     private var summaryHeader: some View {
-        let a = data.euroPeriod?.amounts
+        let a = data.primaryPeriod?.amounts
         let net = a?.netCents ?? 0
         let growth = year == nil ? nil : data.growth
         let line = HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(Money.format(net)).sensitive(.amounts)
+            Text(Money.format(net, currency: currency)).sensitive(.amounts)
                 .appFont(.title2, weight: .semibold, monospacedDigit: true).fixedSize()
             Text(year.map { String(localized: "netto \(String($0))") } ?? String(localized: "netto, alle Jahre"))
                 .appFont(.callout).foregroundStyle(Theme.secondary)
@@ -148,7 +192,7 @@ struct DistributionsView: View {
     private func growthBadge(_ g: (now: Int64, before: Int64, percent: Double)?) -> some View {
         if let g, let year {
             let up = g.percent >= 0
-            let toDate = DistributionGrowth.spans(year: year).toDate
+            let toDate = DistributionGrowth.spans(year: year, today: today).toDate
             let percent = Self.signedPercent(g.percent)
             let label: LocalizedStringKey = toDate ? "\(percent) zum Vorjahreszeitraum" : "\(percent) zum Vorjahr"
             Text(label).sensitive(.amounts)
@@ -157,24 +201,26 @@ struct DistributionsView: View {
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(up ? Theme.inflowBadge : Theme.outflowBadge, in: Capsule())
                 .fixedSize()
-                .help(toDate ? "Netto vom 1. Januar bis heute gegenüber denselben Tagen des Vorjahres" : "Netto gegenüber dem ganzen Vorjahr")
+                .help(toDate ? "Netto vom 1. Januar bis zum Bezugstag gegenüber denselben Tagen des Vorjahres" : "Netto gegenüber dem ganzen Vorjahr")
         }
     }
 
     /// Brutto · Steuern · (Gebühren) · Zahlungen · Ø pro Monat · Rendite 12 Monate (auf den Einstand).
     private func summaryDetails(_ a: DistributionAmounts?) -> String {
-        var parts = [String(localized: "Brutto \(Money.format(a?.grossCents ?? 0))"),
-                     String(localized: "Steuern \(Money.format(a?.taxesCents ?? 0))")]
-        if let fees = a?.feesCents, fees != 0 { parts.append(String(localized: "Gebühren \(Money.format(fees))")) }
+        var parts = [String(localized: "Brutto \(Money.format(a?.grossCents ?? 0, currency: currency))"),
+                     String(localized: "Steuern \(Money.format(a?.taxesCents ?? 0, currency: currency))")]
+        if let fees = a?.feesCents, fees != 0 { parts.append(String(localized: "Gebühren \(Money.format(fees, currency: currency))")) }
         parts.append(Self.payments(Int(a?.count ?? 0)))
-        let months = DistributionData.monthsCovered(year: year, firstYear: data.years.first)
-        if months > 0 { parts.append(String(localized: "Ø \(Money.format((a?.netCents ?? 0) / Int64(months))) pro Monat")) }
+        let months = DistributionData.monthsCovered(year: year, firstYear: data.years.first, today: today)
+        if months > 0 { parts.append(String(localized: "Ø \(Money.format((a?.netCents ?? 0) / Int64(months), currency: currency)) pro Monat")) }
         // each short figure stays on one line ("Ø 13,78 € pro Monat"); the long yield below may wrap inside
         parts = parts.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }
-        let positions = DistributionYield.positions(assets)
-        let yield = DistributionYield.make(grossCents: data.euroLastYear?.amounts.grossCents ?? 0,
+        let positions = yieldPositions
+        // the yield on cost only when every position has a known cost
+        let cost = positions.values.reduce(Int64(0) as Int64?) { sum, p in sum.flatMap { s in p.cost.map { s + $0 } } }
+        let yield = DistributionYield.make(grossCents: data.primaryLastYear?.amounts.grossCents ?? 0,
                                            valueCents: positions.values.reduce(0) { $0 + $1.value },
-                                           costCents: positions.values.reduce(0) { $0 + $1.cost })
+                                           costCents: cost ?? 0)
         switch (yield.current, yield.onCost) {
         case let (current?, onCost?):
             parts.append(String(localized: "Rendite 12 Monate \(Self.percent(current)) (auf den Einstand \(Self.percent(onCost)))"))
@@ -185,12 +231,19 @@ struct DistributionsView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// Positions count in their account's currency: a yield only when every shown depot has the currency
+    /// of the payments.
+    private var yieldPositions: [String: (value: Int64, cost: Int64?)] {
+        guard depots.allSatisfy({ ($0.currency.isEmpty ? "EUR" : $0.currency) == currency }) else { return [:] }
+        return DistributionYield.positions(assets)
+    }
+
     @ViewBuilder
     private var otherCurrencyNote: some View {
         let others = data.otherCurrencies
         if !others.isEmpty {
             let list = others.map { Money.format($0.netCents, currency: $0.currency) }.joined(separator: ", ")
-            Text("Zusätzlich netto \(list): nicht in Euro umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten.")
+            Text("Zusätzlich netto \(list): nicht in \(currencyName) umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten.")
                 .sensitive(.amounts)
                 .appFont(.caption).foregroundStyle(Theme.secondary)
         }
@@ -223,7 +276,7 @@ struct DistributionsView: View {
             }
             summaryHeader
             Divider()
-            Text(mode == .years ? Self.yearsHint : Self.monthsHint).appFont(.caption).foregroundStyle(Theme.secondary)
+            Text(mode == .years ? Self.yearsHint(currencyName) : Self.monthsHint(currencyName)).appFont(.caption).foregroundStyle(Theme.secondary)
             if mode == .years { yearsChart } else { monthsChart }
         }
         // a card off the band; on the depot's header band (macOS) a veil of the band's tone, like the composition card
@@ -243,20 +296,30 @@ struct DistributionsView: View {
         .help("Ausschüttungen je Jahr oder je Monat")
     }
 
-    private static var yearsHint: LocalizedStringKey {
+    private static func yearsHint(_ currency: String) -> LocalizedStringKey {
         #if os(macOS)
-        "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in Euro. Ein Klick auf ein Jahr zeigt seine Monate."
+        "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in \(currency). Ein Klick auf ein Jahr zeigt seine Monate."
         #else
-        "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in Euro. Tippen auf ein Jahr zeigt seine Monate."
+        "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in \(currency). Tippen auf ein Jahr zeigt seine Monate."
         #endif
     }
 
-    private static var monthsHint: LocalizedStringKey {
+    private static func monthsHint(_ currency: String) -> LocalizedStringKey {
         #if os(macOS)
-        "Netto je Monat in Euro, ein Balken je Jahr. Ein Klick auf ein Jahr darüber blendet es ein oder aus, ein Klick auf einen Monat zeigt seine Zahlungen."
+        "Netto je Monat in \(currency), ein Balken je Jahr. Ein Klick auf ein Jahr darüber blendet es ein oder aus, ein Klick auf einen Monat zeigt seine Zahlungen."
         #else
-        "Netto je Monat in Euro, ein Balken je Jahr. Tippen auf ein Jahr darüber blendet es ein oder aus, Tippen auf einen Monat zeigt seine Zahlungen."
+        "Netto je Monat in \(currency), ein Balken je Jahr. Tippen auf ein Jahr darüber blendet es ein oder aus, Tippen auf einen Monat zeigt seine Zahlungen."
         #endif
+    }
+
+    /// The other currencies per year, so their years can be compared without converting.
+    @ViewBuilder
+    private var otherCurrencyYears: some View {
+        ForEach(data.otherCurrencyYears, id: \.currency) { c in
+            let list = c.years.map { "\($0.year): \(Money.format($0.netCents, currency: c.currency))" }.joined(separator: " · ")
+            Text("\(c.currency) je Jahr, netto: \(list)").sensitive(.amounts)
+                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+        }
     }
 
     // MARK: per year
@@ -264,7 +327,7 @@ struct DistributionsView: View {
     /// One bar per year, stacked by security, the sum above; the chosen year stands out.
     /// Selecting a year chooses it and opens its months.
     private var yearsChart: some View {
-        let (bars, named) = DistributionBar.years(data, currentYear: currentYear)
+        let (bars, named) = DistributionBar.years(data, currentYear: currentYear, chosen: year)
         let hasRest = bars.contains { $0.parts.contains { $0.id == DistributionBar.restKey } }
         let series = named + (hasRest ? [DistributionBar.restKey] : [])
         let chosen: String? = year.map { String($0) }
@@ -273,7 +336,7 @@ struct DistributionsView: View {
             .chartForegroundStyleScale(domain: series, range: Self.colors(named.count, rest: hasRest))
             .chartXScale(domain: bars.map(\.id))
             .chartLegend(.hidden)
-            .chartYAxis { Self.euroAxis }
+            .chartYAxis { Self.axis(currency) }
             .chartXAxis {
                 AxisMarks(values: bars.map(\.id)) { v in
                     AxisValueLabel { yearLabel(v.as(String.self) ?? "", chosen: chosen) }
@@ -290,6 +353,9 @@ struct DistributionsView: View {
             }
             .frame(height: (wide ? 200 : 170) * textScale)
             .accessibilityLabel("Ausschüttungen je Jahr")
+            // bar heights are amounts too
+            .sensitive(.amounts)
+            otherCurrencyYears
             legend(series, named: named.count, rest: hasRest)
             DisclosureGroup(isExpanded: Binding(get: { tablePick ?? wide }, set: { tablePick = $0 })) {
                 yearTable.padding(.top, 6)
@@ -299,14 +365,14 @@ struct DistributionsView: View {
         }
     }
 
-    /// Euro scale on the right with dashed guide lines, shared by both charts.
+    /// Scale on the right with dashed guide lines, shared by both charts.
     @AxisContentBuilder
-    private static var euroAxis: some AxisContent {
+    private static func axis(_ currency: String) -> some AxisContent {
         AxisMarks(position: .trailing) { v in
             AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(Theme.tertiary.opacity(0.45))
             AxisValueLabel {
                 if let d = v.as(Double.self) {
-                    Text(d, format: .currency(code: "EUR").precision(.fractionLength(0)))
+                    Text(d, format: .currency(code: currency).precision(.fractionLength(0)))
                         .sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.tertiary).fixedSize()
                 }
             }
@@ -330,7 +396,7 @@ struct DistributionsView: View {
     @ViewBuilder
     private func yearSum(_ cents: Int64, strong: Bool) -> some View {
         if cents > 0 {
-            Text(Self.whole(cents)).sensitive(.amounts)
+            Text(whole(cents)).sensitive(.amounts)
                 .appFont(.caption, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(strong ? Theme.text : Theme.tertiary)
                 .fixedSize()
@@ -344,7 +410,7 @@ struct DistributionsView: View {
             Text(id).appFont(.caption, weight: isChosen ? .semibold : .regular)
                 .foregroundStyle(isChosen ? Theme.text : Theme.secondary)
             if id == String(currentYear) {
-                Text("bis heute").appFont(.caption2).foregroundStyle(Theme.tertiary)
+                Text(toDateLabel).appFont(.caption2).foregroundStyle(Theme.tertiary)
             }
         }
         .fixedSize()
@@ -353,6 +419,21 @@ struct DistributionsView: View {
     /// The period of the figures, the payments and the list by security, in the look of the depot chart's
     /// period chips: the newest years with payments (five at most) and "Alle"; a year picked in the chart joins them.
     private var yearChips: some View {
+        HStack(spacing: 8) {
+            if !olderYears.isEmpty {
+                Menu("Früher") {
+                    ForEach(olderYears.reversed(), id: \.self) { y in Button(String(y)) { year = y } }
+                }
+                .fixedSize()
+                .help("Frühere Jahre")
+            }
+            yearPicker
+        }
+    }
+
+    private var olderYears: [Int] { Array(data.years.dropLast(DistributionYears.maxShown)).filter { $0 != year } }
+
+    private var yearPicker: some View {
         Picker("Zeitraum", selection: $year) {
             ForEach(chipYears, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
             Text("Alle").tag(Int?.none).accessibilityLabel(Text("Alle Jahre"))
@@ -395,7 +476,7 @@ struct DistributionsView: View {
 
     /// Twelve groups, one bar per shown year in that year's colour; the year sums above switch years on and off.
     private var monthsChart: some View {
-        let span = DistributionYears.span(data, currentYear: currentYear)
+        let span = DistributionYears.span(data, currentYear: currentYear, chosen: year)
         let shown = shownYears(span)
         let visible = span.filter(shown.contains)
         let newest = span.last ?? currentYear
@@ -412,7 +493,7 @@ struct DistributionsView: View {
                     AxisValueLabel { monthLabel(v.as(String.self) ?? "", selected: selected) }
                 }
             }
-            .chartYAxis { Self.euroAxis }
+            .chartYAxis { Self.axis(currency) }
             .chartOverlay { proxy in Self.tapOverlay(proxy) { pickMonth($0, visible: visible) } }
         return VStack(alignment: .leading, spacing: 10) {
             yearLegend(span, shown: shown, newest: newest)
@@ -428,6 +509,8 @@ struct DistributionsView: View {
             }
             .frame(height: (wide ? 200 : 170) * textScale)
             .accessibilityLabel("Ausschüttungen je Monat, ein Balken je Jahr")
+            .sensitive(.amounts)
+            otherCurrencyYears
         }
     }
 
@@ -507,8 +590,8 @@ struct DistributionsView: View {
         return HStack(spacing: 5) {
             Circle().fill(dot).frame(width: 8, height: 8)
             Text(verbatim: String(y)).appFont(.caption, weight: chosen ? .semibold : .medium)
-            Text(Self.whole(data.net(year: y))).sensitive(.amounts).appFont(.caption, monospacedDigit: true)
-            if y == currentYear { Text("bis heute").appFont(.caption2) }
+            Text(whole(data.net(year: y))).sensitive(.amounts).appFont(.caption, monospacedDigit: true)
+            if y == currentYear { Text(toDateLabel).appFont(.caption2) }
         }
         .foregroundStyle(on ? Theme.text : Theme.tertiary)
         .padding(.horizontal, 9).padding(.vertical, 4)
@@ -527,16 +610,17 @@ struct DistributionsView: View {
     private func monthCard(_ month: String) -> some View {
         let payments = DistributionPayment.month(month, in: transactions)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Gewählter Monat: \(DateText.monthYear(month))").appFont(.headline)
-                    Text("Jede Zahlung mit Stück, Brutto und Steuern").appFont(.caption).foregroundStyle(Theme.secondary)
-                }
-                Spacer()
-                ForEach(Self.netByCurrency(payments.map(\.transaction)), id: \.currency) { c in
-                    Text(Money.format(c.cents, currency: c.currency)).sensitive(.amounts)
-                        .appFont(.headline, monospacedDigit: true).fixedSize()
-                }
+            let title = VStack(alignment: .leading, spacing: 2) {
+                Text("Gewählter Monat: \(DateText.monthYear(month))").appFont(.headline)
+                Text("Jede Zahlung mit Stück, Brutto, Steuern und Gebühren").appFont(.caption).foregroundStyle(Theme.secondary)
+            }
+            let sums = ForEach(Self.netByCurrency(payments.map(\.transaction)), id: \.currency) { c in
+                Text(Money.format(c.cents, currency: c.currency)).sensitive(.amounts)
+                    .appFont(.headline, monospacedDigit: true).fixedSize()
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) { title.fixedSize(); Spacer(); sums }
+                VStack(alignment: .leading, spacing: 4) { title; TagFlow(spacing: 8) { sums } }
             }
             Divider()
             if payments.isEmpty {
@@ -566,6 +650,7 @@ struct DistributionsView: View {
                 Text("Je Stück")
                 Text("Brutto")
                 Text("Steuern")
+                if payments.contains(where: { $0.transaction.feesCents != 0 }) { Text("Gebühren") }
                 Text("Netto")
                 Text("Je Stück zum Vorjahr")
             }
@@ -581,8 +666,12 @@ struct DistributionsView: View {
                     Text(t.quantity > 0 ? t.quantity.formatted(.number.precision(.fractionLength(0...4))) : "–").sensitive(.amounts).monospacedDigit()
                     Text(p.perShareCents.map { Money.format($0, currency: t.currency) } ?? "–").sensitive(.amounts).monospacedDigit()
                     Text(Money.format(t.valueCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
-                    Text(Money.format(t.taxesCents + t.feesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
+                    Text(Money.format(t.taxesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
                         .foregroundStyle(Theme.secondary)
+                    if payments.contains(where: { $0.transaction.feesCents != 0 }) {
+                        Text(Money.format(t.feesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
+                            .foregroundStyle(Theme.secondary)
+                    }
                     Text(Money.format(p.netCents, currency: t.currency)).sensitive(.amounts).monospacedDigit().fontWeight(.semibold)
                     changeText(p.changePercent)
                 }
@@ -600,12 +689,17 @@ struct DistributionsView: View {
                 Spacer()
                 Text(Money.format(p.netCents, currency: t.currency)).sensitive(.amounts).monospacedDigit().fixedSize()
             }
-            HStack(spacing: 6) {
+            TagFlow(spacing: 8) {
                 Text(DateText.medium(t.bookingDate))
+                if t.quantity > 0 {
+                    Text("Stück \(t.quantity.formatted(.number.precision(.fractionLength(0...4))))").sensitive(.amounts)
+                }
                 if let share = p.perShareCents {
                     Text("Je Stück \(Money.format(share, currency: t.currency))").sensitive(.amounts)
                 }
-                Text("Steuern \(Money.format(t.taxesCents + t.feesCents, currency: t.currency))").sensitive(.amounts)
+                Text("Brutto \(Money.format(t.valueCents, currency: t.currency))").sensitive(.amounts)
+                Text("Steuern \(Money.format(t.taxesCents, currency: t.currency))").sensitive(.amounts)
+                if t.feesCents != 0 { Text("Gebühren \(Money.format(t.feesCents, currency: t.currency))").sensitive(.amounts) }
                 changeText(p.changePercent)
             }
             .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
@@ -629,7 +723,7 @@ struct DistributionsView: View {
 
     private var yearTable: some View {
         let byMonth = data.netByMonth
-        let years = DistributionYears.span(data, currentYear: currentYear).reversed() as ReversedCollection<[Int]>
+        let years = Array(data.years.reversed())
         let maxCell = max(byMonth.values.max() ?? 1, 1)
         let grid = Grid(horizontalSpacing: 3, verticalSpacing: 3) {
             GridRow {
@@ -640,25 +734,26 @@ struct DistributionsView: View {
                 Text("Summe").gridColumnAlignment(.trailing)
             }
             .appFont(.caption2, weight: .medium).foregroundStyle(Theme.secondary)
-            ForEach(Array(years), id: \.self) { y in
+            ForEach(years, id: \.self) { y in
                 GridRow {
                     Text(String(y)).appFont(.caption, weight: .semibold).monospacedDigit()
                     ForEach(1...12, id: \.self) { m in
                         let key = DistributionData.monthKey(y, m)
                         gridCell(key, cents: byMonth[key], ratio: Double(byMonth[key] ?? 0) / Double(maxCell))
                     }
-                    Text(Self.whole(data.net(year: y)))
+                    Text(whole(data.net(year: y)))
                         .sensitive(.amounts).appFont(.caption, weight: .semibold, monospacedDigit: true).fixedSize()
                 }
             }
         }
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Netto in Euro. Je kräftiger die Farbe, desto höher der Betrag.")
+            Text("Netto in \(currencyName). Je kräftiger die Farbe, desto höher der Betrag.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
+            // the cell colours show the amounts too
             if wide {
-                grid
+                grid.sensitive(.amounts)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) { grid }
+                ScrollView(.horizontal, showsIndicators: false) { grid }.sensitive(.amounts)
             }
         }
     }
@@ -723,15 +818,20 @@ struct DistributionsView: View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return Button { pick(key) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(Calendar.current.standaloneMonthSymbols[m - 1])
-                        .appFont(.subheadline, weight: .semibold).foregroundStyle(paid ? Theme.text : Theme.tertiary)
-                    Spacer(minLength: 4)
-                    ForEach(Self.netByCurrency(payments), id: \.currency) { c in
-                        Text(Money.format(c.cents, currency: c.currency)).sensitive(.amounts)
-                            .appFont(.subheadline, weight: .semibold, monospacedDigit: true).fixedSize()
+                let name = Text(Calendar.current.standaloneMonthSymbols[m - 1])
+                    .appFont(.subheadline, weight: .semibold).foregroundStyle(paid ? Theme.text : Theme.tertiary)
+                let sums = ForEach(Self.netByCurrency(payments), id: \.currency) { c in
+                    Text(Money.format(c.cents, currency: c.currency)).sensitive(.amounts)
+                        .appFont(.subheadline, weight: .semibold, monospacedDigit: true).fixedSize()
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        name.fixedSize()
+                        Spacer(minLength: 4)
+                        sums
+                        if !paid { Text(verbatim: "–").appFont(.subheadline).foregroundStyle(Theme.tertiary) }
                     }
-                    if !paid { Text(verbatim: "–").appFont(.subheadline).foregroundStyle(Theme.tertiary) }
+                    VStack(alignment: .leading, spacing: 2) { name; sums }
                 }
                 ForEach(payments, id: \.id) { t in
                     HStack(spacing: 6) {
@@ -763,7 +863,7 @@ struct DistributionsView: View {
             if let y = Int(month.prefix(4)), year != nil, y != year { year = y }
             pick(month)
         } label: {
-            Text(cents.map(Self.whole) ?? "–")
+            Text(cents.map { whole($0) } ?? "–")
                 .sensitive(.amounts)
                 .appFont(.caption2, monospacedDigit: true).lineLimit(1).fixedSize()
                 .frame(minWidth: 44 * textScale, maxWidth: .infinity, minHeight: 26 * textScale)
@@ -778,16 +878,16 @@ struct DistributionsView: View {
         .accessibilityLabel(Text(DateText.monthYear(month)))
     }
 
-    /// "1.234 €": whole euros for the grid.
-    private static func whole(_ cents: Int64) -> String {
-        (Double(cents) / 100).formatted(.currency(code: "EUR").precision(.fractionLength(0)))
+    /// "1.234 €": whole units for the charts and the grid.
+    private func whole(_ cents: Int64) -> String {
+        (Double(cents) / 100).formatted(.currency(code: currency).precision(.fractionLength(0)))
     }
 
     // MARK: securities
 
     private var securitiesCard: some View {
-        let positions = DistributionYield.positions(assets)
-        let lastYear = Dictionary((data.euroLastYear?.securities ?? []).map { ($0.key, $0.amounts.grossCents) }, uniquingKeysWith: +)
+        let positions = yieldPositions
+        let lastYear = Dictionary((data.primaryLastYear?.securities ?? []).map { ($0.key, $0.amounts.grossCents) }, uniquingKeysWith: +)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Nach Wertpapier").appFont(.headline)
@@ -808,7 +908,7 @@ struct DistributionsView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(c.securities.enumerated()), id: \.element.key) { i, s in
                         let p = positions[s.key]
-                        let y = c.currency == "EUR"
+                        let y = c.currency == currency
                             ? DistributionYield.make(grossCents: lastYear[s.key] ?? 0, valueCents: p?.value ?? 0, costCents: p?.cost ?? 0)
                             : DistributionYield()
                         securityRow(s, currency: c.currency, yield: y)
@@ -821,7 +921,12 @@ struct DistributionsView: View {
     }
 
     private func securityRow(_ s: DistributionSecurity, currency: String, yield: DistributionYield) -> some View {
-        let last = String(localized: "Zuletzt \(DateText.medium(s.lastDate)): \(Money.format(s.lastNetCents, currency: currency))")
+        // from the shown activities: the core's last payment may lie after the Stichtag
+        let newest = transactions.filter { $0.direction == .dividend && $0.currency == currency && DistributionPayment.key($0) == s.key }
+            .max { $0.bookingDate < $1.bookingDate }
+        let last = newest.map {
+            String(localized: "Zuletzt \(DateText.medium($0.bookingDate)): \(Money.format($0.valueCents - $0.taxesCents - $0.feesCents, currency: currency))")
+        } ?? ""
         let yields = [yield.current.map { String(localized: "Rendite \(Self.percent($0))") },
                       yield.onCost.map { String(localized: "auf den Einstand \(Self.percent($0))") }].compactMap { $0 }
         // the key is the ISIN, else the WKN, else the name
@@ -844,8 +949,10 @@ struct DistributionsView: View {
             }
             if wide {
                 HStack(spacing: 6) {
-                    Text(s.rhythm.title)
-                    Text(verbatim: "·")
+                    if until == nil {
+                        Text(s.rhythm.title)
+                        Text(verbatim: "·")
+                    }
                     Text(Self.payments(Int(s.amounts.count)))
                     Text(verbatim: "·")
                     Text(last).sensitive(.amounts)
@@ -857,7 +964,7 @@ struct DistributionsView: View {
                 .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: "\(s.rhythm.title) · \(Self.payments(Int(s.amounts.count)))")
+                    Text(verbatim: (until == nil ? "\(s.rhythm.title) · " : "") + Self.payments(Int(s.amounts.count)))
                     Text(last).sensitive(.amounts)
                     if !yields.isEmpty { Text(yields.joined(separator: ", ")).sensitive(.amounts) }
                 }
@@ -870,10 +977,12 @@ struct DistributionsView: View {
 
     @ViewBuilder
     private var dataNote: some View {
-        if !silentDepots.isEmpty {
+        let paying = Set(transactions.filter { $0.direction == .dividend }.map(\.accountId))
+        let silent = listsSilent ? depots.filter { !paying.contains($0.id) }.map(\.name) : []
+        if !silent.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text("Keine Ausschüttungen gespeichert:")
-                Text(silentDepots.joined(separator: ", ")).sensitive()
+                Text(silent.joined(separator: ", ")).sensitive()
             }
             .appFont(.caption).foregroundStyle(Theme.secondary)
             Text("Nicht jede Bank liefert Ausschüttungen als Wertpapieraktivität.")

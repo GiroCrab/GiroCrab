@@ -13,11 +13,18 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
 - Beträge: Brutto ist `value_cents`; Steuern und Gebühren sind die, die die Bank auf der Ausschüttung selbst
   einbehalten hat. Netto = Brutto − Steuern − Gebühren. Eigene Steuerzeilen (`tax`) gehören zu keiner einzelnen
   Ausschüttung und zählen nicht mit.
-- Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in Euro. Andere Währungen stehen als „Zusätzlich
-  netto: …“ darunter und in „Nach Wertpapier“ in einer eigenen Gruppe; es wird nichts umgerechnet.
+- Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in einer Währung: Euro, oder die andere, wenn nie
+  in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen stehen als „Zusätzlich netto …“ und als
+  Zeile „‹Währung› je Jahr“ unter dem Diagramm und in „Nach Wertpapier“ in einer eigenen Gruppe; es wird nichts
+  umgerechnet. Die Vermögensseite nimmt dafür auch Depots in anderer Währung mit.
+- **Bezugstag:** heute, bei gewähltem Stichtag (#3009) der Stichtag. Nichts danach Gebuchtes zählt, auch nicht in
+  Listen; das laufende Jahr und „zwölf Monate“ enden dort (zwölf Kalendermonate, ab dem Tag nach demselben Tag im
+  Vorjahr). Am Stichtag steht dessen Banner über der Seite, die Depots und Positionen sind die jenes Tages, und der
+  Rhythmus entfällt (der Kern liest ihn aus allen Zahlungen).
 - Die Zahlen rechnet der Kern (`Vault.distribution_summary`, `girocrab-core/src/distributions.rs`): Summen nach
-  Monat und Wertpapier und der Rhythmus. Die Sicht ruft ihn dreimal (alles, gewähltes Jahr, letzte zwölf Monate)
-  in einem `vaultOffMain`.
+  Monat und Wertpapier und der Rhythmus. Die Sicht ruft ihn (alles, gewähltes Jahr, letzte zwölf Monate, die beiden
+  Vergleichszeiträume) und liest die Aktivitäten in einem `vaultOffMain`. Angezeigt wird nur, was für die aktuelle
+  Wahl geladen wurde (`loadKey`); sonst steht ein Ladezeichen, bei einem Fehler die Meldung mit „Erneut versuchen“.
 
 ## Ort
 
@@ -57,13 +64,16 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
      Wert einmal; die kurzen Werte ohne Umbruch in sich (geschützte Leerzeichen, „Ø 13,78 € pro Monat“ bleibt
      zusammen), nur die lange Rendite darf umbrechen: Brutto · Steuern · (Gebühren) · Zahlungen · Ø pro
      Monat (netto ÷ begonnene Monate des Zeitraums, `DistributionData.monthsCovered`) · Rendite 12 Monate (Brutto der
-     letzten zwölf Monate ÷ heutiger Wert aller Positionen, in Klammern auf den Einstand; nur Euro). Darunter, falls es
+     letzten zwölf Monate ÷ Wert aller Positionen, in Klammern auf den Einstand; nur wenn alle Depots die Währung der
+     Zahlungen haben, auf den Einstand nur, wenn jede Position einen kennt). Darunter, falls es
      sie gibt, die Beträge in anderen Währungen als „Zusätzlich netto …“.
-   - **Jahr**: ein Balken je Kalenderjahr, die neuesten fünf bis heute (ab der ersten Zahlung; `DistributionYears.span`),
-     netto in Euro, gestapelt nach Wertpapier (die fünf größten dieser Jahre mit eigener Farbe aus `WealthPalette`, der Rest als „Übrige“), die Summe über
+   - **Jahr**: ein Balken je Kalenderjahr, höchstens fünf ab der ersten Zahlung: bis heute, oder bis zur letzten Zahlung, wenn sie so
+     lange her ist, dass nur leere Jahre blieben; ein gewähltes älteres Jahr mit Zahlungen verschiebt das Fenster
+     (`DistributionYears.span`). Ältere Jahre wählt „Früher“ neben den Chips.
+     netto, gestapelt nach Wertpapier (die fünf größten dieser Jahre mit eigener Farbe aus `WealthPalette`, der Rest als „Übrige“), die Summe über
      jedem Balken, das laufende Jahr mit „bis heute“. Klick/Tippen auf ein Jahr wählt es und wechselt zu „Monat“.
      Ist ein Jahr gewählt, werden die anderen Balken blass. Rechts eine Euro-Skala mit gestrichelten Hilfslinien wie
-     bei „Monat“. Darunter die **Tabelle** Jahr × Monat (dieselben fünf Jahre, alle zwölf Monate, leere mit „–“) mit
+     bei „Monat“. Darunter die **Tabelle** Jahr × Monat (jedes Jahr mit Zahlungen, alle zwölf Monate, leere mit „–“) mit
      Jahressumme, unabhängig vom gewählten Jahr; ganze Euro, die Farbstärke folgt dem Betrag. Offen, wo die zwölf
      Spalten passen (breite Ansicht: Mac, iPad), sonst zugeklappt und dann waagerecht scrollbar; eine Wahl des Nutzers
      gilt (`distributions.table`). Eine Auswahl zeigt die Zahlungen des Monats und wählt bei gewähltem Jahr sein Jahr.
@@ -87,12 +97,13 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    gleich hoch sind.
 3. **Gewählter Monat: ‹Monat›**: erscheint erst, wenn ein Monat gewählt ist (Kachel, Balken oder Tabellenzelle; keine
    Vorauswahl), direkt unter den Kacheln; dieselbe Auswahl noch einmal hebt sie auf. Je Zahlung Logo und Wertpapier
-   (die Spalte nimmt die übrige Breite), Zahltag, Stück, je Stück, Brutto, Steuern, Netto und „Je Stück zum Vorjahr“
-   (Vergleich mit der Zahlung desselben Wertpapiers 11 bis 13 Monate davor; sonst „–“), Zahlen rechtsbündig. Schmal
-   (iPhone) je Zahlung zwei Zeilen. Alle Währungen, jeder Betrag in seiner eigenen.
+   (die Spalte nimmt die übrige Breite), Zahltag, Stück, je Stück, Brutto, Steuern, Gebühren (nur wenn es welche gab),
+   Netto und „Je Stück zum Vorjahr“ (Vergleich mit dem Zahltag desselben Wertpapiers, der dem Tag ein Jahr davor am
+   nächsten liegt, höchstens 30 Tage daneben; Buchungen eines Tages in einem Depot zählen zusammen; sonst „–“),
+   Zahlen rechtsbündig. Schmal (iPhone) dieselben Angaben umbrechend unter dem Namen. Alle Währungen, jeder Betrag in seiner eigenen.
 4. **Nach Wertpapier**: Logo (wie in der Positionsliste, 30 pt), Netto im gewählten Jahr bzw. allen Jahren, Rhythmus (monatlich, vierteljährlich, halbjährlich, jährlich,
    unregelmäßig, „Erst eine Zahlung“; aus allen bisherigen Zahlungen), Anzahl, letzte Zahlung und die beiden Renditen
-   je Wertpapier (nur Euro).
+   je Wertpapier (wie in der Kopfzeile).
 5. **Datenlage**: Depots ohne gespeicherte Ausschüttung werden genannt.
 
 ## Regeln
@@ -108,6 +119,8 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
 - Breite Fenster zeigen die Zahlungen als Tabelle, schmale (iPhone) als Zeilen mit zweiter Zeile; Zeilen sind
   mindestens 44 pt hoch.
 - „Problem melden“: Beträge, Prozentwerte und Achsen `.sensitive(.amounts)`, Wertpapiernamen `.sensitive(.labels)`,
-  Depotnamen `.sensitive()`.
+  Depotnamen `.sensitive()`. Auch Balken und
+  Zellfarben zeigen Beträge und sind deshalb verdeckt.
+- Logos: nur bereits auf dem Gerät gespeicherte; die Seite fragt keinen Anbieter (`localOnly`).
 - Logik ohne Ansicht steht in `DistributionMetrics.swift` (Tests: `DistributionMetricsTests`), die des Kerns in
   `distributions/tests.rs`.

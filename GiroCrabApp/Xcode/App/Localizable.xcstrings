@@ -273,6 +273,23 @@
         }
       }
     },
+    "%@ je Jahr, netto: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ je Jahr, netto: %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ per year, net: %2$@"
+          }
+        }
+      }
+    },
     "%@ kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7703,6 +7720,17 @@
         }
       }
     },
+    "Ausschüttungen konnten nicht geladen werden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Distributions could not be loaded"
+          }
+        }
+      }
+    },
     "Auswahl" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14978,24 +15006,24 @@
         }
       }
     },
-    "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in Euro. Ein Klick auf ein Jahr zeigt seine Monate." : {
+    "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in %@. Ein Klick auf ein Jahr zeigt seine Monate." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dividends and distributions of funds and ETFs, booked ones only, net in euros. Click a year to see its months."
+            "value" : "Dividends and distributions of funds and ETFs, booked ones only, net in %@. Click a year to see its months."
           }
         }
       }
     },
-    "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in Euro. Tippen auf ein Jahr zeigt seine Monate." : {
+    "Dividenden und Ausschüttungen von Fonds und ETFs, nur gebuchte, netto in %@. Tippen auf ein Jahr zeigt seine Monate." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dividends and distributions of funds and ETFs, booked ones only, net in euros. Tap a year to see its months."
+            "value" : "Dividends and distributions of funds and ETFs, booked ones only, net in %@. Tap a year to see its months."
           }
         }
       }
@@ -18719,6 +18747,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deadline within 30 days"
+          }
+        }
+      }
+    },
+    "Früher" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier"
+          }
+        }
+      }
+    },
+    "Frühere Jahre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier years"
           }
         }
       }
@@ -22908,13 +22958,13 @@
         }
       }
     },
-    "Jede Zahlung mit Stück, Brutto und Steuern" : {
+    "Jede Zahlung mit Stück, Brutto, Steuern und Gebühren" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Each payment with shares, gross and taxes"
+            "value" : "Each payment with shares, gross, taxes and fees"
           }
         }
       }
@@ -28991,35 +29041,35 @@
         }
       }
     },
-    "Netto in Euro. Je kräftiger die Farbe, desto höher der Betrag." : {
+    "Netto in %@. Je kräftiger die Farbe, desto höher der Betrag." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net in euros. The stronger the colour, the higher the amount."
+            "value" : "Net in %@. The stronger the colour, the higher the amount."
           }
         }
       }
     },
-    "Netto je Monat in Euro, ein Balken je Jahr. Ein Klick auf ein Jahr darüber blendet es ein oder aus, ein Klick auf einen Monat zeigt seine Zahlungen." : {
+    "Netto je Monat in %@, ein Balken je Jahr. Ein Klick auf ein Jahr darüber blendet es ein oder aus, ein Klick auf einen Monat zeigt seine Zahlungen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net per month in euros, one bar per year. Click a year above to show or hide it, click a month to see its payments."
+            "value" : "Net per month in %@, one bar per year. Click a year above to show or hide it, click a month to see its payments."
           }
         }
       }
     },
-    "Netto je Monat in Euro, ein Balken je Jahr. Tippen auf ein Jahr darüber blendet es ein oder aus, Tippen auf einen Monat zeigt seine Zahlungen." : {
+    "Netto je Monat in %@, ein Balken je Jahr. Tippen auf ein Jahr darüber blendet es ein oder aus, Tippen auf einen Monat zeigt seine Zahlungen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net per month in euros, one bar per year. Tap a year above to show or hide it, tap a month to see its payments."
+            "value" : "Net per month in %@, one bar per year. Tap a year above to show or hide it, tap a month to see its payments."
           }
         }
       }
@@ -29046,13 +29096,13 @@
         }
       }
     },
-    "Netto vom 1. Januar bis heute gegenüber denselben Tagen des Vorjahres" : {
+    "Netto vom 1. Januar bis zum Bezugstag gegenüber denselben Tagen des Vorjahres" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Net from 1 January to today against the same days of last year"
+            "value" : "Net from 1 January to the reference day against the same days of last year"
           }
         }
       }
@@ -36486,6 +36536,17 @@
         }
       }
     },
+    "Stück %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Units %@"
+          }
+        }
+      }
+    },
     "Stückelung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42801,13 +42862,19 @@
         }
       }
     },
-    "Zusätzlich netto %@: nicht in Euro umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
+    "Zusätzlich netto %@: nicht in %@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten." : {
       "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Zusätzlich netto %1$@: nicht in %2$@ umgerechnet, in Summe, Diagramm und Tabelle nicht enthalten."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Also net %@: not converted to euro, not included in the total, chart and table."
+            "value" : "Also net %1$@: not converted to %2$@, not included in the total, chart and table."
           }
         }
       }
@@ -43040,6 +43107,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "already present, will be reused"
+          }
+        }
+      }
+    },
+    "bis Stichtag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "to reference date"
           }
         }
       }
