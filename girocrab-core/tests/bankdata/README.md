@@ -1,7 +1,7 @@
 # Bank data fixtures
 
-Anonymised booking patterns of real banks as regression tests
-([ADR 0009](../../../docs/adr/0009-bank-data-fixtures.md), plan in #3042).
+Standard cases and anonymised booking patterns of real banks as regression tests
+(ADR 0009, proposed in #3043; plan in #3042).
 The runner (`src/connectors/tests/bankdata.rs`) replays every case through
 `store_fetch` into an empty vault and compares the vault after each fetch
 with `expected.json`.
