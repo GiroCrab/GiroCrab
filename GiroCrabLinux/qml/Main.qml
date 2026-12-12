@@ -118,6 +118,8 @@ ApplicationWindow {
                      onToggled: { ListBalances.setShown(checked); checked = Qt.binding(() => ListBalances.shown) } }
             // RootView.swift › Toggle("Kopfbereich minimieren") (#358)
             Action { text: qsTr("Kopfbereich minimieren"); checkable: true; checked: AppModel.compactHeader; enabled: AppModel.isUnlocked; onToggled: AppModel.compactHeader = checked }
+            // ToolbarCustomizeSheet.swift › „Kopfleiste anpassen …“ (#2876): a window of its own
+            Action { text: qsTr("Kopfleiste anpassen …"); enabled: AppModel.isUnlocked; onTriggered: BookingHeaderLayout.showCustomizer = true }
             // RootView.swift › Toggle("Letzten Abruf anzeigen") (#815)
             Action { text: qsTr("Letzten Abruf anzeigen"); checkable: true; checked: LastFetch.shown; enabled: AppModel.isUnlocked
                      onToggled: { LastFetch.setShown(checked); checked = Qt.binding(() => LastFetch.shown) } }
@@ -514,6 +516,8 @@ ApplicationWindow {
     Loader { active: AppModel.showHelp; sourceComponent: Component { HelpWindow {} }
              onLoaded: { item.requestActivate(); item.raise(); item.focusSearch() } }
     Loader { active: Announcements.showWindow; sourceComponent: Component { AnnouncementsWindow {} } }
+    Loader { active: BookingHeaderLayout.showCustomizer; sourceComponent: Component { BookingHeaderCustomizeWindow {} }
+             onLoaded: { item.requestActivate(); item.raise() } }
     // BugReportView: its own window, so the main window stays free to be captured.
     Loader { active: AppModel.showBugReport
              sourceComponent: Component { BugReportWindow { mainWindow: window; captureItem: rootLayout; settingsWindow: settingsLoader.item } }

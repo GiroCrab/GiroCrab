@@ -64,8 +64,8 @@ Card {
         spacing: 8   // ViewLayout.cardSpacing
         RowLayout {
             Layout.fillWidth: true
-            CardChevron { collapsed: card.collapsed; onToggled: card.layout.cashflowCollapsed = !card.collapsed }
-            Text { text: qsTr("Cashflow"); font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
+            CardChevron { onBand: true; collapsed: card.collapsed; onToggled: card.layout.cashflowCollapsed = !card.collapsed }
+            Text { text: qsTr("Cashflow"); font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: HeaderBand.text; Layout.fillWidth: true }
             // folded: the latest period's net
             Text {
                 readonly property var last: card.rows.length ? card.rows[card.rows.length - 1] : null
@@ -73,10 +73,10 @@ Card {
                 visible: card.collapsed && last !== null
                 text: last ? card.label(last.key) + ": " + Fmt.money(net) : ""
                 font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
-                color: net >= 0 ? Theme.inflow : Theme.outflow
+                color: net >= 0 ? HeaderBand.inflow : HeaderBand.outflow
                 Sensitive { amounts: true }
             }
-            IconButton { visible: !card.collapsed; symbol: "paintpalette"; symbolSize: 14;
+            IconButton { onBand: true; visible: !card.collapsed; symbol: "paintpalette"; symbolSize: 14;
                 ToolTip.text: qsTr("Farbschema"); ToolTip.visible: hovered
                 onClicked: paletteMenu.popup()
                 AppMenu {
@@ -88,7 +88,7 @@ Card {
                     }
                 }
             }
-            Segmented {
+            Segmented { onBand: true
                 visible: !card.collapsed
                 Layout.preferredWidth: 220
                 options: [{ id: "Month", title: qsTr("Monat") }, { id: "Quarter", title: qsTr("Quartal") }, { id: "Year", title: qsTr("Jahr") }]
@@ -112,12 +112,12 @@ Card {
                     required property int index
                     readonly property real v: card.maxValue * (3 - index) / 3
                     y: index * (140 / 3); width: parent.width; height: 1
-                    Text { text: Number(v / 100).toLocaleString(Qt.locale(), "f", 0); font.pixelSize: Theme.caption; color: Theme.secondary; anchors.verticalCenter: parent.verticalCenter
+                    Text { text: Number(v / 100).toLocaleString(Qt.locale(), "f", 0); font.pixelSize: Theme.caption; color: HeaderBand.secondary; anchors.verticalCenter: parent.verticalCenter
                            opacity: card.placeholder ? 0 : 1
                            Sensitive { amounts: true } }   // chart axis values
                     Row {
                         x: 44; width: parent.width - 44; spacing: 3; clip: true
-                        Repeater { model: Math.max(0, Math.ceil(parent.width / 6)); Rectangle { width: 3; height: 0.5; color: Theme.border } }
+                        Repeater { model: Math.max(0, Math.ceil(parent.width / 6)); Rectangle { width: 3; height: 0.5; color: HeaderBand.rule } }
                     }
                 }
             }
@@ -187,7 +187,7 @@ Card {
                                 }
                             }
                         }
-                        Text { anchors.horizontalCenter: parent.horizontalCenter; y: 144; text: card.label(modelData.key); font.pixelSize: Theme.caption; color: Theme.secondary }
+                        Text { anchors.horizontalCenter: parent.horizontalCenter; y: 144; text: card.label(modelData.key); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                     }
                 }
             }
@@ -225,7 +225,7 @@ Card {
                 model: [{ c: card.hexes.income[0], t: qsTr("Einnahmen") }, { c: card.hexes.expense[0], t: qsTr("Ausgaben") }]
                 RowLayout { required property var modelData; spacing: 5
                     Rectangle { width: 8; height: 8; radius: 4; color: modelData.c }
-                    Text { text: modelData.t; font.pixelSize: Theme.caption; color: Theme.secondary } }
+                    Text { text: modelData.t; font.pixelSize: Theme.caption; color: HeaderBand.secondary } }
             }
         }
     }
