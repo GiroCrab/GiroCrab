@@ -595,7 +595,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Text(positions.count == totalCount ? String(localized: "\(totalCount) Positionen") : String(localized: "\(positions.count) von \(totalCount) Positionen"))
                     .foregroundStyle(Theme.secondary)
                 Spacer()
-                if wide {
+                if wide && tableFits {
                     // the same column widths as the rows above, so every total sits under its column
                     Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
                         .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
