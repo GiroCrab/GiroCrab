@@ -4628,6 +4628,9 @@ QtObject {
     /// When set, the export sheet defaults to these booking ids (context menu).
     property var exportBookingIDs: null
     property bool exportPreferSelection: false
+    /// Account ids a sidebar context menu opened the export for (#2400): ExportSheet
+    /// pre-ticks exactly these and clears the property when it closes.
+    property var exportAccountScope: null
     /// A built export file waiting for the save dialog (Main.qml).
     property var exportSaveRequest: null
     /// Built export files (one per account) waiting for the folder dialog (Main.qml).
@@ -4645,6 +4648,7 @@ QtObject {
     /// Opens the export dialog; `selection`: use the current multi-/single selection (context menu).
     function openBookingExport(selection) {
         if (!exportAllowed) return
+        exportAccountScope = null
         if (selection) {
             exportBookingIDs = Object.keys(selectedBookingIDs).map(Number)
             if (!exportBookingIDs.length && selectedBookingID !== null) exportBookingIDs = [selectedBookingID]
@@ -4653,6 +4657,15 @@ QtObject {
             exportBookingIDs = null
             exportPreferSelection = false
         }
+        showExportSheet = true
+    }
+    /// Opens the export dialog for a fixed set of accounts (sidebar context menu, #2400):
+    /// the sheet pre-ticks exactly these and leaves the remembered choice alone.
+    function openBookingExportForAccounts(ids) {
+        if (!exportAllowed || !ids || !ids.length) return
+        exportBookingIDs = null
+        exportPreferSelection = false
+        exportAccountScope = ids.slice()
         showExportSheet = true
     }
 
