@@ -173,6 +173,7 @@ struct DepotActivitiesView: View {
             LazyVStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                     Group { if wide { wideRow(t) } else { narrowRow(t) } }
+                        .contextMenu { IsinCopyMenuItem(isin: t.isin) }
                         // alternating row tints of the colour style, like the booking list
                         .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                 }
@@ -370,7 +371,7 @@ struct DepotActivitiesView: View {
             if !isCostLine(t) { line("Bruttobetrag", valueText(t)) }
             if feeText(t) != "–" { line("Gebühren", feeText(t)) }
             if taxText(t) != "–" { line("Steuern", taxText(t)) }
-            if !idText(t).isEmpty { line("ISIN / WKN", idText(t)) }
+            IdentifierDetailLine(isin: t.isin, wkn: t.wkn)
             if case let note = DepotActivities.noteText(t), !note.isEmpty, note != kindText(t) { line("Bankhinweis", note) }
             #if os(iOS)
             if let id = t.cashTransactionId {

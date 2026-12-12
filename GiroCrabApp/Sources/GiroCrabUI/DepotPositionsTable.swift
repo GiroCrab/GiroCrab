@@ -183,6 +183,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 .appFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
             HStack(spacing: 3) {
                 if !p.identifier.isEmpty { Text(p.identifier).sensitive() }
+                if !p.holding.isin.isEmpty { IsinCopyButton(isin: p.holding.isin) }
                 if !p.identifier.isEmpty { Text("·") }
                 Text(p.asset.classification.compactTitle).sensitive(.labels)
                     .help(p.asset.classification.sourceDescription)
@@ -388,7 +389,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 line("GuV", [Money.signed(g.cents, currency: currency), g.percent.map { DepotFormat.percent($0, signed: true) }]
                         .compactMap { $0 }.joined(separator: " · "), tint: DepotFormat.tint(g.cents))
             }
-            if !p.identifier.isEmpty { line("ISIN / WKN", p.identifier) }
+            IdentifierDetailLine(isin: p.holding.isin, wkn: p.holding.wkn)
             #if os(iOS)
             if p.asset.classification.securityKey != nil {
                 Button {
@@ -500,6 +501,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Wertverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
         }
         rowMenu(p)
+        IsinCopyMenuItem(isin: p.holding.isin)
         // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
         Button("Position kopieren", systemImage: "doc.on.doc") { model.copyHoldings(p.clipboardLine) }
             .disabled(!model.exportAllowed)

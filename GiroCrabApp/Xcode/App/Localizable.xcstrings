@@ -21820,6 +21820,16 @@
         }
       }
     },
+    "ISIN kopieren" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy ISIN"
+          }
+        }
+      }
+    },
     "ISO 20022 · aktueller Standard" : {
       "extractionState" : "manual",
       "localizations" : {
