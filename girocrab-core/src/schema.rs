@@ -89,7 +89,8 @@
 //! - 50: repair (#1715, #2114): a booking a FinTS account stored twice, under its MT940 and
 //!   its camt id, becomes one row (`connectors::merge_switched_duplicates`). Both stay when
 //!   the MT940 row carries data the repair cannot move (split parts or a newer removal of
-//!   them, documents, refund links, offline-loan payments); loan and securities links move
+//!   them, documents, refund links, offline-loan payments), or when a camt document
+//!   delivered the `c…` row as a booking of its own (#2404); loan and securities links move
 //!   to the camt row.
 //! - 51: linked receipts (#590): table `document_links`, references to documents kept outside
 //!   the vault (URL, title, date); synced by `uuid`, unlike the files in `booking_documents`.
@@ -104,6 +105,34 @@
 //! - 55: crypto purchase prices unrounded (#1836): `crypto_positions.purchase_price_eur`
 //!   replaces the whole cents of `purchase_price_cents`.
 //! - 56: credit line of a card (#1143): `accounts.credit_limit_cents`, device-local.
+//! - 57: loan links on split parts (#2345): `loan_links.part_uuid` ('' = whole booking),
+//!   primary key `(transaction_id, part_uuid)`.
+//! - 58: repair (#2610): pairs of step 50 whose MT940 row carries the SEPA purpose code
+//!   in front of its purpose (`OTHR text`, camt: `text` with `purpose_code` `OTHR`,
+//!   #2278) become one row (`connectors::merge_coded_duplicates`), merged like
+//!   step 50. Only pairs whose purposes match once that code is removed.
+//! - 59: loan terms (#2247): table `loan_conditions` (rate, repayment rate or monthly
+//!   payment, end of the fixed-rate period), stamped by `updated_ms`.
+//! - 60: amount still available on a card as the bank reports it (#2626):
+//!   `accounts.available_credit_cents`, device-local.
+//! - 61: sync stamp for an IBAN the user entered (#2607): `accounts.iban_ms`; 0 = the IBAN
+//!   came from the bank or import (or there is none), so only a typed one travels.
+//!
+//! - 62: last bank-reported account balance and its retrieval time (#2602).
+//! - 63: income roles (#931): the topmost categories that nobody gave a role and that took in
+//!   more than they paid out, per currency, get `role = 'income'` with stamp 0
+//!   ([`income_roles`], `Vault::seed_income_roles`).
+//! - 64: explicit marker for a credit card balance derived from open bookings in `store_fetch`:
+//!   `accounts.card_balance_derived` (0 = bank/import/unknown, 1 = derived), device-local.
+//! - 65: repair of step 50 (#2404): replays step 50 as it is now on the rows the shipped step
+//!   compared (`connectors::restore_separate_bookings`): bookings a camt document delivered
+//!   more than once come back, and the MT940 copy left in their place goes. A row the user
+//!   merged away by hand (`merge_possible_duplicate`, #2576) stays deleted while the booking
+//!   kept has its text; once that text is edited, in doubt it comes back.
+//!   `transactions.restored_ms`: > 0 the deletion a booking came back from, -1 another `c…` row
+//!   deleted since step 50 shipped and before this step. In the iCloud merge a booking brought
+//!   back on any device outranks the deletions marked -1, never one made since.
+//! - 66: stable bank connection keys, login edit stamps and creation identities (#2864).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -176,6 +205,16 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_hold_stamp), // 54 (#2284)
     Step::Hook(crate::crypto::unrounded_purchase_price), // 55 (#1836)
     Step::Hook(account_credit_limit), // 56 (#1143)
+    Step::Hook(loan_link_parts), // 57 (#2345)
+    Step::Hook(crate::connectors::merge_coded_duplicates), // 58: repair (#2610)
+    Step::Sql(crate::loans::conditions::SCHEMA), // 59 (#2247)
+    Step::Hook(account_available_credit), // 60 (#2626)
+    Step::Hook(account_iban_stamp), // 61 (#2607)
+    Step::Sql(crate::bank_balance::SCHEMA), // 62 (#2602)
+    Step::Hook(income_roles), // 63 (#931)
+    Step::Hook(account_card_balance_derived), // 64
+    Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
+    Step::Hook(bank_connection_origins), // 66 (#2864)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -183,6 +222,14 @@ DROP INDEX IF EXISTS categories_unique_name;
 CREATE INDEX IF NOT EXISTS categories_sibling_name
     ON categories(parent_id, name COLLATE NOCASE) WHERE deleted_ms IS NULL;
 ";
+
+/// Step 63 (#931, ADR 0003): categories that took in more than they paid out start as income
+/// (`Vault::seed_income_roles`), so the role works from the start once it has an effect. Stamp 0:
+/// any choice on another device wins on sync.
+fn income_roles(conn: &Connection) -> CoreResult<()> {
+    crate::vault::Vault::seed_income_roles(conn, None)?;
+    Ok(())
+}
 
 /// Step 48 (#931): user-editable financial role on categories (`categories.role`, NULL = inherit
 /// from parent) and its sync stamp `role_ms`. Seeded from `builtin_role` with stamp 0 so any
@@ -1086,6 +1133,37 @@ CREATE TABLE loan_links (
 CREATE INDEX loan_links_loan ON loan_links(loan_account_id);
 "#;
 
+/// Step 57 (#2345): optional split-part identity (`part_uuid`, '' = whole booking),
+/// edit timestamp (`updated_ms`) for bidirectional sync-merge ordering, and composite
+/// primary key `(transaction_id, part_uuid)` on `loan_links`. Rebuilds `loan_links`
+/// identically for fresh and upgraded vaults. Idempotent.
+fn loan_link_parts(conn: &Connection) -> CoreResult<()> {
+    if has_column(conn, "main", "loan_links", "part_uuid")? {
+        if !has_column(conn, "main", "loan_links", "updated_ms")? {
+            conn.execute_batch(
+                "ALTER TABLE loan_links ADD COLUMN updated_ms INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE loan_links_v57 (
+             transaction_id  INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+             part_uuid       TEXT    NOT NULL DEFAULT '',
+             loan_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             source          TEXT    NOT NULL DEFAULT 'manual',
+             updated_ms      INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (transaction_id, part_uuid)
+         );
+         INSERT INTO loan_links_v57(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+             SELECT transaction_id, '', loan_account_id, source, 0 FROM loan_links;
+         DROP TABLE loan_links;
+         ALTER TABLE loan_links_v57 RENAME TO loan_links;
+         CREATE INDEX loan_links_loan ON loan_links(loan_account_id);",
+    )?;
+    Ok(())
+}
+
 /// Step 53: field stamp for corrected imported order/refund amounts.
 fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "transactions", "amount_ms")? {
@@ -1094,6 +1172,16 @@ fn booking_amount_stamp(conn: &Connection) -> CoreResult<()> {
         )?;
     }
     Ok(())
+}
+
+/// Step 65 (#2404): the stamp a repaired booking carries, then the repair.
+fn restored_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transactions", "restored_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE transactions ADD COLUMN restored_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    crate::connectors::restore_separate_bookings(conn)
 }
 
 /// Step 54: distinguish reversible snapshot withdrawals from durable deletions.
@@ -1146,6 +1234,86 @@ fn account_total_flag(conn: &Connection) -> CoreResult<()> {
 fn account_credit_limit(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "credit_limit_cents")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN credit_limit_cents INTEGER;")?;
+    }
+    Ok(())
+}
+
+/// Step 60 (#2626): what the bank still lets the card spend (cents, may be negative over the
+/// line), shown as „Verfügbar“. Device-local like the credit line; NULL = the bank gave none.
+fn account_available_credit(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "available_credit_cents")? {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN available_credit_cents INTEGER;")?;
+    }
+    Ok(())
+}
+
+/// Step 61 (#2607): edit stamp for an IBAN the user typed in (the bank delivers none, e.g.
+/// the Trade Republic cash account), so it reaches the other devices like the owner.
+fn account_iban_stamp(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "iban_ms")? {
+        conn.execute_batch("ALTER TABLE accounts ADD COLUMN iban_ms INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
+/// Step 64: marks a credit card's stored balance as derived from its open bookings
+/// (`store_fetch`), rather than reported by the bank, so a later sync without a balance
+/// refreshes only derived values and never overwrites a bank-reported balance. Device-local.
+fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "card_balance_derived")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN card_balance_derived INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Keep each row's pre-upgrade key, including tombstones. An existing login is
+/// the baseline, so a later user edit on either device outranks it.
+fn bank_connection_keys(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "bank_connections", "login_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE bank_connections ADD COLUMN login_ms INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    if !has_column(conn, "main", "bank_connections", "sync_key")? {
+        conn.execute_batch("ALTER TABLE bank_connections ADD COLUMN sync_key TEXT")?;
+    }
+    // includes soft-deleted rows
+    let mut read = conn.prepare(
+        "SELECT id, connector, login_name, bank_code FROM bank_connections WHERE sync_key IS NULL",
+    )?;
+    let mut write = conn.prepare("UPDATE bank_connections SET sync_key = ?2 WHERE id = ?1")?;
+    let rows = read
+        .query_map([], |r| {
+            let key = crate::sync_merge::key_of_connection(
+                &r.get::<_, String>(1)?,
+                &r.get::<_, String>(2)?,
+                &r.get::<_, String>(3)?,
+            );
+            Ok((r.get::<_, i64>(0)?, key))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, key) in rows {
+        write.execute(rusqlite::params![id, key])?;
+    }
+    Ok(())
+}
+
+/// Freeze each pre-v66 row's key and creation stamp at upgrade. Copies agree,
+/// while separate creations with different stamps remain distinguishable.
+/// Identical legacy keys and stamps contain no evidence of independent creation.
+fn bank_connection_origins(conn: &Connection) -> CoreResult<()> {
+    bank_connection_keys(conn)?;
+    if !has_column(conn, "main", "bank_connections", "sync_origins")? {
+        conn.execute_batch(
+            "ALTER TABLE bank_connections ADD COLUMN sync_origins TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        // includes soft-deleted rows: stale snapshots must still match tombstones
+        conn.execute_batch(
+            "UPDATE bank_connections SET sync_origins =
+            json_array('v65:' || created_ms || ':' || sync_key)",
+        )?;
     }
     Ok(())
 }
@@ -1243,10 +1411,10 @@ fn account_kind_groups(conn: &Connection) -> CoreResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn schema_at(version: usize) -> Connection {
+    pub(crate) fn schema_at(version: usize) -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
         for step in &STEPS[..version] {
@@ -1404,6 +1572,62 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_distinct_creation_origins_for_live_and_deleted_connections() {
+        let mut conn = schema_at(65);
+        let login = r#"team"one\login"#;
+        for (created, deleted) in [(12_i64, None), (34, Some(56_i64))] {
+            conn.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, created_ms, deleted_ms)
+                 VALUES ('fints:12345678', 'Bank', ?1, '12345678', ?2, ?3)",
+                rusqlite::params![login, created, deleted],
+            ).unwrap();
+        }
+        migrate(&mut conn).unwrap();
+        let mut query = conn.prepare(
+            "SELECT sync_key, sync_origins, deleted_ms FROM bank_connections ORDER BY created_ms"
+        ).unwrap();
+        let mut rows = query.query([]).unwrap();
+        let expected_key = format!("fints:12345678|{login}|12345678");
+        for (created, deleted) in [(12, None), (34, Some(56_i64))] {
+            let row = rows.next().unwrap().unwrap();
+            assert_eq!(row.get::<_, String>(0).unwrap(), expected_key);
+            let json: String = row.get(1).unwrap();
+            let origins: Vec<String> = serde_json::from_str(&json).unwrap();
+            assert_eq!(origins, [format!("v65:{created}:{expected_key}")]);
+            assert_eq!(row.get::<_, Option<i64>>(2).unwrap(), deleted);
+        }
+        assert!(rows.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn v62_connection_keys_preserve_normalized_logins_and_tombstones() {
+        let mut conn = schema_at(62);
+        conn.execute_batch(
+            "INSERT INTO bank_connections(id, connector, display_name, login_name, bank_code, deleted_ms) VALUES
+                (11, 'traderepublic', 'Depot', '0171 1234567', '', NULL),
+                (15, 'fints:20041155', 'Bank', ' old ', '20041155', 50);",
+        ).unwrap();
+        migrate(&mut conn).unwrap();
+        let rows = conn.prepare(
+            "SELECT sync_key, login_name, login_ms, deleted_ms FROM bank_connections ORDER BY id",
+        ).unwrap().query_map([], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?,
+        ))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "traderepublic|+491711234567|".into(),
+                    "0171 1234567".into(),
+                    0,
+                    None
+                ),
+                ("comdirect|old|".into(), " old ".into(), 0, Some(50)),
+            ]
+        );
+    }
+
+    #[test]
     fn schema_version_counts_the_steps() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
@@ -1411,7 +1635,77 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 56);
+        assert_eq!(SCHEMA_VERSION, 66);
+    }
+
+    /// A vault written by schema 55 with a pair from the switch to camt whose
+    /// MT940 purpose starts with the purpose code (#2278): opening it runs step
+    /// 58, which merges the pair; the category set on the MT940 row moves.
+    #[test]
+    fn opening_an_older_vault_merges_a_pair_split_by_the_purpose_code() {
+        let dir = crate::test_support::TempDir::new("switch-repair-coded");
+        let path = dir.join("v55.girocrab");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/vault-v55.girocrab"),
+            &path,
+        )
+        .unwrap();
+        let raw = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "key", format!("x'{}'", "47".repeat(32)))
+                .unwrap();
+            conn
+        };
+        let row = |conn: &Connection, external_id: &str, purpose: &str, code: &str| -> i64 {
+            conn.query_row(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                     amount_cents, counterparty, purpose, purpose_code)
+                 SELECT MIN(id), ?1, '2026-12-01', '2026-11-30', -84512, 'Fixture-Bank',
+                        ?2, ?3 FROM accounts
+                 RETURNING id",
+                rusqlite::params![external_id, purpose, code],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let (mt940, camt) = {
+            let conn = raw();
+            let mt940 = row(
+                &conn,
+                "c00000000000a2610",
+                "OTHR Baufinanzierung, Leistungen zum 30.11.2026",
+                "",
+            );
+            let camt = row(
+                &conn,
+                "camt:REF-2610",
+                "Baufinanzierung, Leistungen zum 30.11.2026",
+                "OTHR",
+            );
+            conn.execute(
+                "UPDATE transactions SET category_id = (SELECT MIN(id) FROM categories),
+                        category_ms = 1 WHERE id = ?1",
+                [mt940],
+            )
+            .unwrap();
+            (mt940, camt)
+        };
+        drop(crate::vault::Vault::open(path.to_string_lossy().into(), vec![0x47; 32]).unwrap());
+        let conn = raw();
+        let state = |id: i64| -> (bool, Option<i64>) {
+            conn.query_row(
+                "SELECT deleted_ms IS NOT NULL, category_id FROM transactions WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let category: i64 = conn
+            .query_row("SELECT MIN(id) FROM categories", [], |r| r.get(0))
+            .unwrap();
+        assert!(state(mt940).0, "the MT940 row goes");
+        assert_eq!(state(camt), (false, Some(category)));
     }
 
     /// #2164: step 49 adds the three account stamps at 0 and leaves the category roles of
@@ -1557,6 +1851,50 @@ mod tests {
         category_roles(&conn).unwrap();
         assert_eq!(read(4), (Some("consumption".into()), 500));
         assert_eq!(read(1), (None, 600));
+    }
+
+    /// #931 step 63: on the update, an earning category nobody gave a role starts as income
+    /// (stamp 0); a seeded role, a user's choice, a deleted category and the booking of a
+    /// deleted booking do not change.
+    #[test]
+    fn income_roles_seed_earning_categories() {
+        let mut conn = schema_at(62);
+        conn.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A', 'K');
+             INSERT INTO categories(id, parent_id, name, role, role_ms, deleted_ms) VALUES
+               (1, NULL, 'Nebenjob', NULL, 0, NULL),
+               (2, NULL, 'Gewählt', 'consumption', 9, NULL),
+               (3, NULL, 'Umbuchungen', 'neutral', 0, NULL),
+               (4, NULL, 'Gelöscht', NULL, 0, 5),
+               (5, NULL, 'Supermarkt', NULL, 0, NULL),
+               (6, NULL, 'Nur gelöscht', NULL, 0, NULL);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, category_id, deleted_ms) VALUES
+               (1, 'a', '2026-01-01', 1000, 1, NULL),
+               (1, 'b', '2026-01-01', 1000, 2, NULL),
+               (1, 'c', '2026-01-01', 1000, 3, NULL),
+               (1, 'd', '2026-01-01', 1000, 4, NULL),
+               (1, 'e', '2026-01-01', -1000, 5, NULL),
+               (1, 'f', '2026-01-01', 900, 5, NULL),
+               (1, 'g', '2026-01-01', -1000, 6, NULL),
+               (1, 'h', '2026-01-01', 2000, 6, 7);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let read = |id: i64| -> (Option<String>, i64) {
+            conn.query_row(
+                "SELECT role, role_ms FROM categories WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(read(1), (Some("income".into()), 0));
+        assert_eq!(read(2), (Some("consumption".into()), 9));
+        assert_eq!(read(3), (Some("neutral".into()), 0));
+        assert_eq!(read(4), (None, 0));
+        assert_eq!(read(5), (None, 0));
+        assert_eq!(read(6), (None, 0));
     }
 
     /// #998: what the MoneyMoney import archived from `cancel_tsp` is active again and noted for

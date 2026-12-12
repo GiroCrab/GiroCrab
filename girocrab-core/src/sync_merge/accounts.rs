@@ -141,8 +141,12 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
             None => {
                 conn.execute(
                     "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol,
-                         state_json, last_sync_unix, created_ms, deleted_ms)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                         state_json, last_sync_unix, created_ms, deleted_ms, sync_key, login_ms, sync_origins)
+                     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9, COALESCE(sync_key, ?10), login_ms,
+                         CASE WHEN sync_origins = '[]' THEN
+                             json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?10))
+                             ELSE sync_origins END
+                     FROM other.bank_connections WHERE id = ?11",
                     params![
                         connector,
                         name,
@@ -153,7 +157,9 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                         if deleted.is_some() { SecretJson::from_text("{}".into()) } else { state },
                         last,
                         created,
-                        deleted
+                        deleted,
+                        key,
+                        oid
                     ],
                 )?;
                 let id = conn.last_insert_rowid();
@@ -177,7 +183,8 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
 /// same login: that device fetches it another way (comdirect via FinTS
 /// there, via its API here, #537). Same IBAN and currency – else same
 /// account number – and kind. Each side keeps its own reference, which
-/// its next fetch looks for.
+/// its next fetch looks for. An IBAN the user typed in (#2607) does not count, on
+/// either side: the number decides, also against the bank's IBAN of the other device.
 fn same_account_on_login(
     conn: &Connection,
     connection_id: i64,
@@ -192,8 +199,8 @@ fn same_account_on_login(
         String,
         Option<i64>,
     ) = conn.query_row(
-        "SELECT upper(replace(IFNULL(iban, ''), ' ', '')), IFNULL(account_number, ''),
-                    upper(IFNULL(currency, '')), kind, external_ref, deleted_ms
+        "SELECT CASE WHEN iban_ms > 0 THEN '' ELSE upper(replace(IFNULL(iban, ''), ' ', '')) END,
+                    IFNULL(account_number, ''), upper(IFNULL(currency, '')), kind, external_ref, deleted_ms
                FROM other.accounts WHERE id = ?1",
         [other_id],
         |r| {
@@ -221,8 +228,8 @@ fn same_account_on_login(
               WHERE connection_id = ?1 AND deleted_ms IS NULL AND kind = ?4
                 AND external_ref NOT LIKE 'moneymoney-db:%'
                 AND upper(IFNULL(currency, '')) = ?5
-                AND CASE WHEN ?2 <> '' THEN upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
-                         ELSE trim(IFNULL(account_number, '')) = trim(?3) END
+                AND CASE WHEN ?2 <> '' AND iban_ms = 0 THEN upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
+                         ELSE trim(?3) <> '' AND trim(IFNULL(account_number, '')) = trim(?3) END
               ORDER BY id LIMIT 1",
             params![connection_id, iban, number, kind, currency],
             |r| r.get(0),
@@ -306,11 +313,11 @@ pub(crate) fn merge_accounts(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner,
                              iban, account_number, currency, kind, balance_cents, balance_date, sf_symbol,
                              sort_order, initial_balance_cents, balance_derived, include_in_total, total_ms,
-                             kind_ms, owner_ms, initial_balance_ms, created_ms, deleted_ms)
+                             kind_ms, owner_ms, initial_balance_ms, iban_ms, created_ms, deleted_ms)
                          SELECT ?2, ?3, external_ref, name, bank_name, owner, iban, account_number, currency,
                              kind, balance_cents, balance_date, sf_symbol, sort_order, initial_balance_cents,
                              balance_derived, include_in_total, total_ms, kind_ms, owner_ms, initial_balance_ms,
-                             created_ms, deleted_ms
+                             iban_ms, created_ms, deleted_ms
                            FROM other.accounts WHERE id = ?1",
                         params![oid, con, grp],
                     )?;
@@ -358,8 +365,8 @@ pub(crate) fn merge_accounts(
     Ok((acc_map, inserted))
 }
 
-/// Kind, owner and original loan amount of the accounts both vaults know
-/// (#2164). Only an edit travels (stamp > 0): the newer one wins, an equal
+/// Kind, owner, original loan amount (#2164) and typed-in IBAN (#2607) of the
+/// accounts both vaults know. Only an edit travels (stamp > 0): the newer one wins, an equal
 /// stamp the larger value, so both sides end up identical; values neither side
 /// edited stay as they are (they may differ from before the stamps). Inserted
 /// accounts brought values and stamps with them; deleted rows on either side
@@ -373,9 +380,11 @@ pub(crate) fn merge_kind_owner_amount(
 ) -> CoreResult<u32> {
     let rows: Vec<(i64, KindOwnerAmount)> = conn
         .prepare(
-            "SELECT id, kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms
+            "SELECT id, kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
+                    IFNULL(iban, ''), iban_ms
                FROM other.accounts
-              WHERE deleted_ms IS NULL AND (kind_ms > 0 OR owner_ms > 0 OR initial_balance_ms > 0)",
+              WHERE deleted_ms IS NULL
+                AND (kind_ms > 0 OR owner_ms > 0 OR initial_balance_ms > 0 OR iban_ms > 0)",
         )?
         .query_map([], |r| Ok((r.get(0)?, read_kind_owner_amount(r, 1)?)))?
         .collect::<Result<_, _>>()?;
@@ -392,11 +401,55 @@ pub(crate) fn merge_kind_owner_amount(
         };
         changed += u32::from(apply_kind_owner_amount(conn, target, theirs)?);
     }
-    Ok(changed)
+    Ok(changed + drop_doubled_typed_ibans(conn)?)
 }
 
-/// Kind, stamp, owner, stamp, original amount, stamp of an account row.
-type KindOwnerAmount = (String, i64, String, i64, Option<i64>, i64);
+/// Two devices typed one IBAN into two different accounts (#2607 review); on one
+/// device `set_account_iban` refuses that. The IBAN from a bank or the newer typed
+/// one stays, the other is cleared under a newer stamp, which clears it on the
+/// other device too. Under an equal stamp the one of the smaller reference stays;
+/// an account has no identity shared by every device, so equal references (other
+/// logins) clear both, and so may references that differ between devices (#537):
+/// the user types it again, never are two accounts left with it. IBANs compare
+/// normalised. Returns the number cleared.
+fn drop_doubled_typed_ibans(conn: &Connection) -> CoreResult<u32> {
+    // (id, IBAN, stamp, reference) of the live accounts with an IBAN
+    let held: Vec<(i64, String, i64, String)> = conn
+        .prepare(
+            "SELECT id, iban, iban_ms, external_ref FROM accounts
+              WHERE deleted_ms IS NULL AND IFNULL(iban, '') <> ''",
+        )?
+        .query_map([], |r| {
+            let iban: String = r.get(1)?;
+            Ok((
+                r.get(0)?,
+                crate::iban::normalize_iban(&iban),
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut cleared = 0u32;
+    for (id, iban, ms, reference) in &held {
+        let gives_way = *ms > 0
+            && held.iter().any(|(o, o_iban, o_ms, o_ref)| {
+                o != id
+                    && o_iban == iban
+                    && (*o_ms == 0 || o_ms > ms || (o_ms == ms && o_ref <= reference))
+            });
+        if gives_way {
+            conn.execute(
+                "UPDATE accounts SET iban = '', iban_ms = iban_ms + 1 WHERE id = ?1",
+                [id],
+            )?;
+            cleared += 1;
+        }
+    }
+    Ok(cleared)
+}
+
+/// Kind, stamp, owner, stamp, original amount, stamp, IBAN, stamp of an account row.
+type KindOwnerAmount = (String, i64, String, i64, Option<i64>, i64, String, i64);
 
 fn read_kind_owner_amount(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<KindOwnerAmount> {
     Ok((
@@ -406,15 +459,18 @@ fn read_kind_owner_amount(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<
         r.get(at + 3)?,
         r.get(at + 4)?,
         r.get(at + 5)?,
+        r.get(at + 6)?,
+        r.get(at + 7)?,
     ))
 }
 
-/// A MoneyMoney twin folded into `bank` passes its kind, owner and original
-/// amount on by the merge's rules, like its note and archive state (#2164).
+/// A MoneyMoney twin folded into `bank` passes its kind, owner, original
+/// amount and typed-in IBAN on by the merge's rules, like its note and archive state (#2164).
 pub(crate) fn pass_kind_owner_amount_on(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     let theirs = conn.query_row(
         // includes soft-deleted rows (a folded twin)
-        "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms
+        "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
+                IFNULL(iban, ''), iban_ms
            FROM accounts WHERE id = ?1",
         [twin],
         |r| read_kind_owner_amount(r, 0),
@@ -428,19 +484,28 @@ pub(crate) fn pass_kind_owner_amount_on(conn: &Connection, twin: i64, bank: i64)
 fn apply_kind_owner_amount(
     conn: &Connection,
     id: i64,
-    (kind, kind_ms, owner, owner_ms, amount, amount_ms): KindOwnerAmount,
+    (kind, kind_ms, owner, owner_ms, amount, amount_ms, iban, iban_ms): KindOwnerAmount,
 ) -> CoreResult<bool> {
     // a locally deleted account takes no edits either
     let mine: Option<KindOwnerAmount> = conn
         .query_row(
-            "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms
+            "SELECT kind, kind_ms, owner, owner_ms, initial_balance_cents, initial_balance_ms,
+                    IFNULL(iban, ''), iban_ms
                FROM accounts WHERE id = ?1 AND deleted_ms IS NULL",
             [id],
             |r| read_kind_owner_amount(r, 0),
         )
         .optional()?;
-    let Some((mine_kind, mine_kind_ms, mine_owner, mine_owner_ms, mine_amount, mine_amount_ms)) =
-        mine
+    let Some((
+        mine_kind,
+        mine_kind_ms,
+        mine_owner,
+        mine_owner_ms,
+        mine_amount,
+        mine_amount_ms,
+        mine_iban,
+        mine_iban_ms,
+    )) = mine
     else {
         return Ok(false);
     };
@@ -451,6 +516,15 @@ fn apply_kind_owner_amount(
             params![id, owner, owner_ms],
         )?;
         values_changed |= owner != mine_owner;
+    }
+    // a typed-in IBAN never replaces one this side has from its bank (#2607)
+    let mine_iban_editable = mine_iban.is_empty() || mine_iban_ms > 0;
+    if mine_iban_editable && wins(&iban, iban_ms, &mine_iban, mine_iban_ms) {
+        conn.execute(
+            "UPDATE accounts SET iban = ?2, iban_ms = ?3 WHERE id = ?1",
+            params![id, iban, iban_ms],
+        )?;
+        values_changed |= iban != mine_iban;
     }
     // display only: nothing is recomputed from it; no amount is the smaller value
     if wins(&amount, amount_ms, &mine_amount, mine_amount_ms) {

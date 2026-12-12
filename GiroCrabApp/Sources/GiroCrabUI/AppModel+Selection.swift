@@ -11,6 +11,81 @@ extension AppModel {
         Set(AppDefaults.store.array(forKey: expandedCategoriesKey(demo: demo)) as? [Int64] ?? [])
     }
 
+    /// Toggles a category's disclosure state; with `recursive` (Option-click), expands
+    /// or collapses every nested sub-category below it as well.
+    func toggleExpandedCategory(_ id: Int64, recursive: Bool = false) {
+        let shouldExpand = !expandedCategories.contains(id)
+        if recursive {
+            let ids = categoryTree.node(id)?.branchIDs ?? [id]
+            if shouldExpand { expandedCategories.formUnion(ids) }
+            else { expandedCategories.subtract(ids) }
+        } else if shouldExpand {
+            expandedCategories.insert(id)
+        } else {
+            expandedCategories.remove(id)
+        }
+    }
+
+    /// Toggles the „Kategorien“ section; with `recursive` (Option-click), expands or
+    /// collapses every category branch inside it as well.
+    func toggleCategoriesCollapsed(recursive: Bool = false) {
+        let shouldCollapse = !categoriesCollapsed
+        categoriesCollapsed = shouldCollapse
+        if recursive {
+            if shouldCollapse { expandedCategories.removeAll() }
+            else { expandedCategories.formUnion(categoryTree.allBranchIDs) }
+        }
+    }
+
+    /// Category tree currently rendered by the sidebar (respects active booking filter).
+    private var displayedCategoryTree: [CategoryNode] {
+        scope == .all ? categoryTree : (scopeCategoryIDs.map { categoryTree.limited(to: $0) } ?? [])
+    }
+
+    /// Leading indent (in points) before the chevron of the currently selected collapsible
+    /// sidebar row, or `nil` when the selected row has no disclosure chevron.
+    func selectedSidebarChevronIndent() -> CGFloat? {
+        switch sidebarSelection {
+        case .allAccounts:
+            return allAccounts.isEmpty ? nil : 0
+        case .userGroup(let uuid):
+            guard let g = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
+            return CGFloat(g.depth) * DisclosureChevron.indentStep
+        case .bank, .group:
+            return 0
+        case .category(let id):
+            let tree = displayedCategoryTree
+            guard let depth = tree.depth(of: id),
+                  tree.node(id)?.children != nil else { return nil }
+            return CGFloat(depth) * DisclosureChevron.indentStep
+        default:
+            return nil
+        }
+    }
+
+    /// Toggles disclosure of the currently selected sidebar row (double-click on macOS).
+    func toggleSelectedSidebarNode(recursive: Bool = false) {
+        switch sidebarSelection {
+        case .allAccounts where !allAccounts.isEmpty:
+            toggleAllAccountsCollapsed(recursive: recursive)
+        case .userGroup(let uuid):
+            if let g = userGroups.first(where: { $0.uuid == uuid }) {
+                toggleCollapsed(g, recursive: recursive)
+            }
+        case .bank(let key):
+            toggleCollapsedBank(key)
+        case .group(let id):
+            if collapsedGroups.contains(id) { collapsedGroups.remove(id) }
+            else { collapsedGroups.insert(id) }
+        case .category(let id):
+            if displayedCategoryTree.node(id)?.children != nil {
+                toggleExpandedCategory(id, recursive: recursive)
+            }
+        default:
+            break
+        }
+    }
+
     #if os(macOS)
     func selectFromSidebar(_ selection: SidebarItem?) {
         let previous = sidebarSelection
@@ -206,7 +281,7 @@ extension AppModel {
 
     private func reloadSelectionNow(periodChanged: Bool) {
         refreshSalaryCycle()
-        if periodChanged { reloadCategories() } else { refreshRecurring() }
+        if periodChanged { reloadCategories() } else { refreshRecurring(); refreshUncategorizedPill() }
         reloadBookings()
         reloadHistory()
         showSelection() // the data is in: header and title follow at once (#1413)
@@ -321,11 +396,13 @@ extension AppModel {
                 self.salaryCycle = cycle
                 cycleLoaded = true
                 let filter = self.listFilter
+                let held = self.heldReadRequest
                 let (from, to) = self.periodRange
                 let chart = self.historyRequest
                 let categoryChart = self.categoryHistoryRequest
                 let sums = self.categorySumsRequest
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
+                let pillQuery = self.uncategorizedPillFilter
                 // order evidence for a pure order selection (single account or
                 // a group of only order accounts, #337): per currency, and no
                 // money KPIs for such a view
@@ -347,8 +424,11 @@ extension AppModel {
                     let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
                     let categories = try vault.categorySums(sums)
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
+                    let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
-                    let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
+                    let history = chart.aggregate
+                        ? try vault.balanceHistoryAggregate(accountIds: chart.ids, days: chart.days)
+                        : try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []
@@ -356,7 +436,8 @@ extension AppModel {
                     let otherCurrencies = try categoryChart.map {
                         try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
                     } ?? []
-                    return (orders: orders, page: page, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
+                    let read = Self.readHeld(held, in: vault)
+                    return (orders: orders, page: page, held: read, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, pill: pill, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
                 }
                 // A newer selection or a synchronous reload cancelled this request.
                 guard !Task.isCancelled else { return }
@@ -368,7 +449,7 @@ extension AppModel {
                 // the summaries first: running and day balances read their
                 // currency while the page publishes (review #1471)
                 self.orderCurrencySummaries = loaded.orders
-                self.publish(loaded.page, filter: filter)
+                self.publish(loaded.page, filter: filter, held: loaded.held)
                 // a booking that stays selected keeps its id, so its observer does not ask again: the suggestion
                 // reads the published booking (its category may have changed, also when a search replaced a sync's reload)
                 self.loadCategorySuggestion(keepShown: true)
@@ -392,9 +473,10 @@ extension AppModel {
                 if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
                     self.uncategorizedFilteredCount = loaded.uncategorized
                 }
+                if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
-                self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
+                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
@@ -451,6 +533,8 @@ extension AppModel {
             uncategorizedPillReturn = nil
             interactiveSidebarSelection = back
         } else {
+            // the list keeps the accounts the pill counted (#2681); leaving it resets the shared category filters
+            if let accounts = uncategorizedPillAccounts { globalCategoryFilters.accounts = Set(accounts) }
             uncategorizedPillReturn = sidebarSelection ?? .allAccounts
             interactiveSidebarSelection = .uncategorized
         }
@@ -766,20 +850,12 @@ extension AppModel {
         guard let vault else { return }
         runCore { try vault.setBookingSalaryFlag(bookingId: booking.id, flag: flag) }
         // keep the edited booking selected even if it leaves the period
-        if selectedBookingID == booking.id { stickyBooking = freshBooking(booking) }
+        if selectedBookingID == booking.id { keepSticky(booking) }
         refreshSalaryCycle()
         if period == .sinceSalary { reloadCategories(); reloadHistory() }
         reloadBookings()
     }
 
-    /// Re-reads one booking from the vault (independent of the list filter).
-    func freshBooking(_ b: Booking) -> Booking? {
-        guard let vault else { return nil }
-        let f = BookingFilter(accountIds: [b.accountId], categoryId: nil, includeSubcategories: true, uncategorizedOnly: false,
-                              search: nil, dateFrom: b.bookingDate, dateTo: b.bookingDate, limit: 0, offset: 0,
-                              scope: .all, merchantKey: nil, direction: .all, checked: nil, wholeDays: false)
-        return (try? vault.listTransactions(filter: f))?.transactions.first { $0.id == b.id }
-    }
 
     // MARK: - Keyboard navigation
 

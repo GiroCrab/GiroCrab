@@ -74,24 +74,28 @@ extension AppModel {
                              replacingSplitsOf split: Set<Booking.ID> = []) {
         guard let vault, !bookingIDs.isEmpty else { return }
         do {
-            for id in bookingIDs {
-                if split.contains(id) {
-                    try vault.replaceSplitWithCategory(transactionId: id, categoryId: categoryID)
-                } else {
-                    try vault.setTransactionCategory(transactionId: id, categoryId: categoryID)
+            try rereadingHeld {
+                for id in bookingIDs {
+                    if split.contains(id) {
+                        try vault.replaceSplitWithCategory(transactionId: id, categoryId: categoryID)
+                    } else {
+                        try vault.setTransactionCategory(transactionId: id, categoryId: categoryID)
+                    }
                 }
             }
         } catch {
             // Partly written: show the database state as before (synchronous).
             errorMessage = describe(error)
             reloadAfterCategoryChange()
+            if !split.isEmpty { reloadLoans() }
             return
         }
         if split.isEmpty {
             showCategory(categoryID, on: Set(bookingIDs))
         } else {
-            // the parts are gone: the rows need the real data, not only the new category
+            // the parts are gone: the rows need the real data, and any part loan links went too (#2345)
             reloadAfterCategoryChange()
+            reloadLoans()
         }
         // Merchant histories count categories: keep the shown one until the new one is in.
         refreshSelectedBookingHistory()
@@ -102,8 +106,8 @@ extension AppModel {
         refreshAfterEdit()
     }
 
-    /// Optimistic update: the new category on the loaded rows (and a sticky
-    /// inspector booking) before the background refresh brings the real data.
+    /// Optimistic update: the new category on the loaded rows before the background refresh
+    /// brings the real data (the inspector's booking was read again after the write, #2710).
     private func showCategory(_ categoryID: Int64?, on ids: Set<Booking.ID>) {
         let c = categoryID.flatMap { id in categories.first { $0.id == id } }
         func patch(_ b: inout Booking) {
@@ -117,14 +121,25 @@ extension AppModel {
         patchLoadedRows(ids, patch)
     }
 
-    /// Shows an edit on the loaded rows (and a sticky inspector booking) before the background
-    /// refresh brings the real data; derived fields (merchant, flow) follow from the refresh.
-    private func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
+    /// Shows an edit on the loaded rows and on the inspector's held copies of them before the
+    /// background refresh brings the real data; derived fields (merchant, flow) follow from the
+    /// refresh. After a write in `rereadingHeld` the held copy was read again before this and the
+    /// patch repeats what the core wrote; a write off the main thread („Geprüft“ for a multiple
+    /// selection) reaches the inspector only through the patch (#2710).
+    func patchLoadedRows(_ ids: Set<Booking.ID>, _ change: (inout Booking) -> Void) {
         var rows = bookings
         var touched = false
         for i in rows.indices where ids.contains(rows[i].id) { change(&rows[i]); touched = true }
         if touched { bookings = rows }
-        if var sticky = stickyBooking, ids.contains(sticky.id) { change(&sticky); stickyBooking = sticky }
+        var held = heldBookings
+        var heldTouched = false
+        for id in ids {
+            guard var b = held[id] else { continue }
+            change(&b)
+            held[id] = b
+            heldTouched = true
+        }
+        if heldTouched { heldBookings = held }
     }
 
     /// The synchronous reloads a category change needs (fallback when the write
@@ -150,9 +165,11 @@ extension AppModel {
         guard let vault else { return }
         let generation = listGeneration
         let filter = listFilter
+        let held = heldReadRequest
         let (from, to) = periodRange
         let sums = categorySumsRequest
         let uncategorizedQuery = uncategorizedCountFilter(sums)
+        let pillQuery = uncategorizedPillFilter
         let listHasFlow = filter.listHasFlow || kpiFollowsList
         categoryRefreshTask = Task { [weak self] in
             do {
@@ -171,9 +188,11 @@ extension AppModel {
                     try Task.checkCancellation()
                     return CategoryRefresh(
                         page: page,
+                        held: Self.readHeld(held, in: vault),
                         flow: flow,
                         categories: try vault.categorySums(sums),
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
+                        pill: try Self.countUncategorizedPill(vault, pillQuery),
                         groups: try vault.listAccountGroups(),
                         userGroups: try vault.listUserGroups()
                     )
@@ -182,7 +201,7 @@ extension AppModel {
                 self.categoryRefreshTask = nil // done (a newer edit cancels this one first)
                 if generation == self.listGeneration {
                     self.dropPendingPage()
-                    self.publish(r.page, filter: filter)
+                    self.publish(r.page, filter: filter, held: r.held)
                 }
                 let (nowFrom, nowTo) = self.periodRange
                 let nowSums = self.categorySumsRequest
@@ -203,6 +222,7 @@ extension AppModel {
                        currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
                         self.uncategorizedFilteredCount = r.uncategorized
                     }
+                    if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
                     self.categoryTree = Self.buildTree(r.categories)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
@@ -218,9 +238,11 @@ extension AppModel {
 
     private struct CategoryRefresh: @unchecked Sendable {
         let page: BookingPage
+        let held: HeldRead
         let flow: SelectionFlow
         let categories: [GiroCrabCore.Category]
         let uncategorized: Int?
+        let pill: (filter: BookingFilter, count: Int)?
         let groups: [AccountGroup]
         let userGroups: [UserGroup]
     }
@@ -240,7 +262,7 @@ extension AppModel {
         runCore { try vault.setTransactionChecked(transactionId: booking.id, checked: checked) }
         // With "Neu" / "Geprüft" active the booking leaves the list: keep it in the inspector.
         if leavesListWhenChecked, selectedBookingID == booking.id {
-            stickyBooking = freshBooking(booking)
+            keepSticky(booking)
             lingeringBookingID = checked ? booking.id : nil
         }
         patchLoadedRows([booking.id]) { $0.checked = checked }
@@ -258,8 +280,7 @@ extension AppModel {
     /// The check circle of a Mac booking row: flips the state the list holds now (the row's copy
     /// may be older), like `setChecked` for a multiple selection that contains it. The selection stays.
     func toggleChecked(_ booking: Booking) {
-        let current = self.booking(withID: booking.id)
-            ?? (stickyBooking?.id == booking.id ? stickyBooking : nil) ?? booking
+        let current = self.booking(withID: booking.id) ?? heldBookings[booking.id] ?? booking
         setChecked(!current.checked, for: current)
     }
 
@@ -310,8 +331,10 @@ extension AppModel {
             um.setActionName(Self.markAllActionName)
         }
         toast = String(localized: "\(ids.count) Umsätze als gelesen markiert")
+        // written off the main thread: the inspector's booking is read again here (#2710)
+        refreshHeldBookings()
         // With "Neu" / "Geprüft" active the bookings leave the list: keep the selected one in the inspector (like setChecked)
-        if leavesListWhenChecked, let b = selectedBooking, ids.contains(b.id) { stickyBooking = freshBooking(b) }
+        if leavesListWhenChecked, let b = selectedBooking, ids.contains(b.id) { keepSticky(b) }
         patchLoadedRows(Set(ids)) { $0.checked = true }
         refreshAfterEdit()
     }
@@ -321,7 +344,7 @@ extension AppModel {
     /// Undo / redo of `markAllChecked` for exactly the bookings it changed.
     private func setChecked(_ ids: [Int64], to checked: Bool, actionName: String) {
         guard let vault else { return }
-        do { try vault.setCheckedForIds(ids: ids, checked: checked) } catch { errorMessage = describe(error); return }
+        do { try rereadingHeld { try vault.setCheckedForIds(ids: ids, checked: checked) } } catch { errorMessage = describe(error); return }
         if let um = windowUndoManager {
             um.registerUndo(withTarget: self) { m in m.setChecked(ids, to: !checked, actionName: actionName) }
             um.setActionName(actionName)
@@ -339,7 +362,7 @@ extension AppModel {
         guard !changed.isEmpty else { return }
         let actionName = checked ? String(localized: "Als geprüft markieren") : String(localized: "Als neu markieren")
         // With "Neu" / "Geprüft" active the bookings leave the list: keep the selected one in the inspector.
-        if leavesListWhenChecked, let b = selectedBooking, changed.contains(b.id) { stickyBooking = freshBooking(b) }
+        if leavesListWhenChecked, let b = selectedBooking, changed.contains(b.id) { keepSticky(b) }
         patchLoadedRows(Set(changed)) { $0.checked = checked }
         let previous = checkedWriteTask
         checkedWriteTask = Task { [weak self] in
@@ -347,6 +370,8 @@ extension AppModel {
             do {
                 try await Self.offMain { try vault.setCheckedForIds(ids: changed, checked: checked) }
                 guard let self, self.vault === vault else { return }
+                // written off the main thread: the inspector's booking is read again here (#2710)
+                self.refreshHeldBookings()
                 if let um = self.windowUndoManager {
                     um.registerUndo(withTarget: self) { m in m.setChecked(changed, to: !checked, actionName: actionName) }
                     um.setActionName(actionName)
@@ -383,7 +408,9 @@ extension AppModel {
         guard let vault else { return }
         runCore { try vault.updateTransactionNote(transactionId: booking.id, note: note) }
         // Search, flow and sums ignore the note: showing it on the rows is the whole refresh.
-        patchLoadedRows([booking.id]) { $0.note = note }
+        // Trimmed as the core stores it, so the held copy keeps what was read back.
+        let stored = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        patchLoadedRows([booking.id]) { $0.note = stored }
     }
 
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
@@ -554,6 +581,9 @@ extension AppModel {
     func categoryPath(_ id: Int64?) -> String? {
         id.flatMap { id in categories.first { $0.id == id }?.path }
     }
+
+    /// "Kategorien bearbeiten …": the category editor as a sheet of the main window (#2596).
+    func openCategoryManager() { showCategoryManager = true }
 
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }

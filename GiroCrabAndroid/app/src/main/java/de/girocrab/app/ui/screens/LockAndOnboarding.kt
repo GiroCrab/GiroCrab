@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.AlertDialog
@@ -48,8 +49,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,6 +83,7 @@ fun BiometricLockScreen(
     autoPrompt: Boolean = true,
     demoEscape: Boolean = false,
     onImportRequest: (() -> Unit)? = null,
+    onSetupRequest: (() -> Unit)? = null,
 ) {
     var previewHint by remember { mutableStateOf<String?>(null) }
 
@@ -125,7 +130,17 @@ fun BiometricLockScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("Entsperren")
             }
-            // The only way onto real data: Android never creates a vault, it imports one (#1428).
+            // Tresor anlegen wie im Apple-Client: erster Unlock mit leerer Datei erzeugt Schlüssel
+            // und Tresor. Nur angeboten, wenn der Entsperren-Versuch „nichts eingerichtet“ meldete —
+            // auf einem Gerät mit bestehendem Tresor darf der Punkt nicht stehen (#1428).
+            if (!previewMode && onSetupRequest != null) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onSetupRequest) {
+                    Icon(Icons.Default.Shield, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tresor anlegen")
+                }
+            }
             if (!previewMode && onImportRequest != null) {
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(onClick = onImportRequest) {
@@ -169,7 +184,7 @@ fun DemoBanner(
         modifier.fillMaxWidth().heightIn(min = 34.dp),
         color = accent.copy(alpha = GiroColors.SelectionAlpha).compositeOver(MaterialTheme.colorScheme.surface),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = GiroColors.DemoBorderAlpha)),
     ) {
         Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -214,7 +229,7 @@ fun EmptyVaultCard(
 ) {
     Card(
         modifier.fillMaxWidth().padding(16.dp),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -280,7 +295,7 @@ fun ImportPasswordDialog(
         text = {
             Column {
                 Text(
-                    "Passwort der Sicherung. Es wurde beim „Tresor sichern“ auf dem Desktop gesetzt.",
+                    "Passwort der Sicherung. Liegt es im Passwortmanager, kann er es hier einsetzen; ohne das richtige Passwort bleibt die Sicherung zu.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -294,6 +309,10 @@ fun ImportPasswordDialog(
                     // A password keyboard keeps the backup password out of the keyboard's learned
                     // words and its suggestions (#1429).
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    // ContentType.Password (#2682): the system autofill (Bitwarden, Passwörter) can
+                    // offer and save the backup password here. The vault key never leaves the
+                    // Keystore — a password manager only ever sees this password.
+                    modifier = Modifier.semantics { contentType = ContentType.Password },
                     label = { Text("Passwort") },
                     visualTransformation = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None
                     else PasswordVisualTransformation(),

@@ -113,23 +113,35 @@ struct PrintRow: Identifiable, Equatable {
     /// CSV only: counterparty IBAN and tag names.
     let counterpartyIban: String
     let tagNames: [String]
+    /// What the booking adds to the income / expense tiles, by the core's classification
+    /// (ADR 0003: the role of the category decides, never the sign of `amountCents`);
+    /// `expenseCents` is negative for spending and positive for a refund.
+    let incomeCents: Int64
+    let expenseCents: Int64
 
     init(id: Int64, accountId: Int64, accountName: String, date: String, amountCents: Int64,
          currency: String = "EUR", counterparty: String, purpose: String, category: String = "", note: String = "",
-         counterpartyIban: String = "", tagNames: [String] = []) {
+         counterpartyIban: String = "", tagNames: [String] = [],
+         incomeCents: Int64 = 0, expenseCents: Int64 = 0) {
         self.id = id; self.accountId = accountId; self.accountName = accountName; self.date = date
         self.amountCents = amountCents; self.currency = currency; self.counterparty = counterparty
         self.purpose = purpose; self.category = category; self.note = note
         self.counterpartyIban = counterpartyIban; self.tagNames = tagNames
+        self.incomeCents = incomeCents; self.expenseCents = expenseCents
     }
 
-    init(_ b: Booking) {
+    /// `kpi`: the booking's `BookingKpiShare` from the core (`Vault.bookingKpiShares`).
+    init(_ b: Booking, kpi: BookingKpiShare?) {
+        self.init(b, incomeCents: kpi?.incomeCents ?? 0, expenseCents: kpi?.expenseCents ?? 0)
+    }
+
+    private init(_ b: Booking, incomeCents: Int64, expenseCents: Int64) {
         let name = b.merchant.name.isEmpty ? b.counterparty : b.merchant.name
         self.init(id: b.id, accountId: b.accountId, accountName: b.accountName, date: b.bookingDate,
                   amountCents: b.amountCents, currency: b.currency, counterparty: name,
                   purpose: b.cleanPurpose.isEmpty ? b.purpose : b.cleanPurpose,
                   category: b.categoryPath, note: b.note, counterpartyIban: b.counterpartyIban,
-                  tagNames: b.tags.map(\.name))
+                  tagNames: b.tags.map(\.name), incomeCents: incomeCents, expenseCents: expenseCents)
     }
 }
 
@@ -177,15 +189,35 @@ enum PrintReportBuilder {
     struct Totals: Equatable {
         var incomeCents: Int64 = 0
         var expenseCents: Int64 = 0
-        var netCents: Int64 { incomeCents + expenseCents }
+        /// The movement of the account: the sum of the amounts, whatever their classification.
+        var netCents: Int64 = 0
     }
 
-    static func totals(_ rows: [PrintRow]) -> Totals {
+    /// ISO code of a row's currency; an empty one means EUR.
+    static func code(_ r: PrintRow) -> String { r.currency.isEmpty ? "EUR" : r.currency }
+
+    /// Income and expenses in `currency` only (#569), from the KPI share the core gives each row.
+    static func totals(_ rows: [PrintRow], currency: String) -> Totals {
         var t = Totals()
-        for r in rows {
-            if r.amountCents > 0 { t.incomeCents += r.amountCents } else { t.expenseCents += r.amountCents }
+        for r in rows where Self.code(r) == currency {
+            t.incomeCents += r.incomeCents
+            t.expenseCents += r.expenseCents
+            t.netCents += r.amountCents
         }
         return t
+    }
+
+    /// The currencies of `rows` other than `primary` (#569), by code, with the sum of their
+    /// amounts (like the „Summe“ line of the primary currency); a currency summing to zero is
+    /// left out.
+    static func extraCurrencies(_ rows: [PrintRow], primary: String) -> [(currency: String, netCents: Int64)] {
+        var nets: [String: Int64] = [:]
+        for r in rows where Self.code(r) != primary {
+            nets[Self.code(r), default: 0] += r.amountCents
+        }
+        return nets.filter { $0.value != 0 }
+            .map { (currency: $0.key, netCents: $0.value) }
+            .sorted { $0.currency < $1.currency }
     }
 
     /// "Letzter Monat · Nur Ausgaben · 25 Buchungen": a filtered printout says what it leaves out.
@@ -296,7 +328,7 @@ enum PrintReportBuilder {
             groups = [(nil, printed)]
         }
         let showAccountColumn = !options.groupByAccount && Set(printed.map(\.accountId)).count > 1
-        let currency = printed.first?.currency ?? "EUR"
+        let currency = printed.first.map(Self.code) ?? "EUR"
 
         let bodyClass = options.statementStyle ? "statement" : ""
         var h = """
@@ -344,7 +376,7 @@ enum PrintReportBuilder {
                         h += periodBalanceBlock(
                             rows: g.rows,
                             endOfDay: report.dailyBalances[g.account ?? account?.id ?? 0] ?? [:],
-                            currency: g.rows.first?.currency ?? currency
+                            currency: g.rows.first.map(Self.code) ?? currency
                         )
                     }
                 }
@@ -353,13 +385,15 @@ enum PrintReportBuilder {
             h += table(g.rows, options: options, showAccount: showAccountColumn, balances: balances,
                        combinedBalance: showAccountColumn)
             if options.showTotals && !options.statementStyle && options.groupByAccount && groups.count > 1 {
-                h += totalsBlock(totals(g.rows), currency: g.rows.first?.currency ?? currency,
-                                 label: String(localized: "Summe Konto"))
+                let groupCurrency = g.rows.first.map(Self.code) ?? currency
+                h += totalsBlock(totals(g.rows, currency: groupCurrency), currency: groupCurrency,
+                                 label: String(localized: "Summe Konto"), rows: g.rows)
             }
             h += "</section>"
         }
         if options.showTotals && !options.statementStyle && !printed.isEmpty {
-            h += totalsBlock(totals(printed), currency: currency, label: String(localized: "Summe"))
+            h += totalsBlock(totals(printed, currency: currency), currency: currency,
+                             label: String(localized: "Summe"), rows: printed)
         }
         h += "</div>"
         h += "<script>\(paginator(report: report, options: options, paper: paper))</script>"
@@ -390,7 +424,7 @@ enum PrintReportBuilder {
             h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: a.currency)
         } else if accounts.count > 1, !options.groupByAccount {
             let eod = report.dailyBalances[0] ?? [:]
-            h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: printed.first?.currency ?? "EUR")
+            h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: printed.first.map(Self.code) ?? "EUR")
         }
         return h
     }
@@ -549,12 +583,16 @@ enum PrintReportBuilder {
         return h
     }
 
-    private static func totalsBlock(_ t: Totals, currency: String, label: String) -> String {
-        """
+    private static func totalsBlock(_ t: Totals, currency: String, label: String, rows: [PrintRow]) -> String {
+        var extra = ""
+        for c in extraCurrencies(rows, primary: currency) {
+            extra += "<tr><td>\(esc(String(localized: "Zusätzlich: \(c.currency)")))</td><td class=\"amount\">\(esc(Money.format(c.netCents, currency: c.currency)))</td></tr>\n"
+        }
+        return """
         <table class="totals"><tbody>
         <tr><td>\(esc(String(localized: "Einnahmen")))</td><td class="amount">\(esc(Money.format(t.incomeCents, currency: currency)))</td></tr>
         <tr><td>\(esc(String(localized: "Ausgaben")))</td><td class="amount">\(esc(Money.format(t.expenseCents, currency: currency)))</td></tr>
-        <tr class="net"><td>\(esc(label))</td><td class="amount">\(esc(Money.format(t.netCents, currency: currency)))</td></tr>
+        \(extra)<tr class="net"><td>\(esc(label))</td><td class="amount">\(esc(Money.format(t.netCents, currency: currency)))</td></tr>
         </tbody></table>
         """
     }

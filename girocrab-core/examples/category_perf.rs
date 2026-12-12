@@ -714,9 +714,16 @@ fn small_results(vault: &Vault, all: &[girocrab_core::models::Booking]) {
         b.booking_date,
         girocrab_core::money::format_cents(b.amount_cents.abs(), "EUR".into())
     );
+    // A new file per run: the same bytes again are refused as already stored (#2714).
+    let mut run = 0u8;
     time("auto_match_document (amount + date)", || {
+        run += 1;
         vault
-            .auto_match_document("beleg.jpg".into(), vec![0xFF, 0xD8], Some(receipt.clone()))
+            .auto_match_document(
+                "beleg.jpg".into(),
+                vec![0xFF, 0xD8, run],
+                Some(receipt.clone()),
+            )
             .unwrap()
             .expect("matched")
     });

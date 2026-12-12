@@ -797,3 +797,118 @@ fn lookups_of_one_price_and_one_item() {
     .unwrap();
     assert_eq!(v.list_all_asset_items().unwrap().len(), 2);
 }
+
+#[test]
+fn archived_tangible_account_cuts_off_after_archive_date() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_tangible_account("Gold".into()).unwrap();
+    v.save_asset_item(
+        acc,
+        None,
+        manual("Münze", &days_ago(5), 10_000_00, AssetInterpolation::Step),
+    )
+    .unwrap();
+    let arch_day = today() - crate::dates::days(2);
+    let arch_ts = jiff::tz::TimeZone::system()
+        .to_ambiguous_timestamp(arch_day.at(12, 0, 0, 0))
+        .compatible()
+        .unwrap()
+        .as_second();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+            params![arch_ts, arch_ts * 1000, acc],
+        )
+        .unwrap();
+
+    let a = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id == acc)
+        .unwrap();
+    assert!(!a.in_total && a.in_history);
+
+    let hist = v.balance_history(vec![], 6).unwrap();
+    let vals: Vec<i64> = hist.into_iter().map(|p| p.balance_cents).collect();
+    // Aggregate: d(5)..=d(3) valued, d(2)..=d(0) cut off to 0 from archive day on
+    assert_eq!(vals, vec![10_000_00, 10_000_00, 10_000_00, 0, 0, 0]);
+
+    // M1: Single-account selection of an archived Sachwerte account keeps its full valuation history without a cliff.
+    let single = v.balance_history(vec![acc], 6).unwrap();
+    assert_eq!(
+        single.iter().map(|p| p.balance_cents).collect::<Vec<_>>(),
+        vec![10_000_00; 6]
+    );
+
+    // Switching include_in_total off excludes it from aggregate history too.
+    v.set_account_include_in_total(acc, false).unwrap();
+    let excluded = v.balance_history(vec![], 6).unwrap();
+    assert!(excluded.iter().all(|p| p.balance_cents == 0));
+}
+
+#[test]
+fn tangible_account_without_items_stays_zero_in_balance_and_history() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_tangible_account("Leer".into()).unwrap();
+
+    // Even if an older vault stored a stale balance from an earlier day without items,
+    // `refresh_balances_if_stale` (via `list_accounts`) reconciles it to 0 so balance
+    // and daily valuation series agree without needing a flat-balance fallback.
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET balance_cents = 5_000_00, balance_date = '2000-01-01' WHERE id = ?1",
+            [acc],
+        )
+        .unwrap();
+    assert_eq!(balance(&v, acc), 0);
+    assert_eq!(
+        v.balance_history(vec![acc], 5)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.balance_cents)
+            .collect::<Vec<_>>(),
+        vec![0; 5]
+    );
+    assert_eq!(
+        v.balance_history(vec![], 5)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.balance_cents)
+            .collect::<Vec<_>>(),
+        vec![0; 5]
+    );
+
+    // Archiving an itemless Sachwerte account keeps both aggregate and single history at 0.
+    let arch_day = today() - crate::dates::days(2);
+    let arch_ts = jiff::tz::TimeZone::system()
+        .to_ambiguous_timestamp(arch_day.at(12, 0, 0, 0))
+        .compatible()
+        .unwrap()
+        .as_second();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+            params![arch_ts, arch_ts * 1000, acc],
+        )
+        .unwrap();
+    assert_eq!(
+        v.balance_history_aggregate(vec![acc], 5)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.balance_cents)
+            .collect::<Vec<_>>(),
+        vec![0; 5]
+    );
+    assert_eq!(
+        v.balance_history(vec![acc], 5)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.balance_cents)
+            .collect::<Vec<_>>(),
+        vec![0; 5]
+    );
+}

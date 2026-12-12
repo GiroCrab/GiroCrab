@@ -10,12 +10,11 @@ final class CloudSyncTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUp() {
-        suiteName = "CloudSyncTests-\(UUID().uuidString)"
+        suiteName = testDefaultsSuite("CloudSyncTests")
         defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
     }
 
@@ -539,6 +538,37 @@ final class CloudSyncTests: XCTestCase {
 
             XCTAssertFalse(model.demoActive, "once Settings closes, deferred fallback adoption should proceed")
             XCTAssertTrue(model.vault === v)
+        }
+    }
+
+    @MainActor
+    func test_sync_adopts_populated_vault_when_booking_windows_close() async throws {
+        let folder = try tempDir()
+        let peer = try device(folder, seeded: true)
+        XCTAssertTrue(try peer.1.write(vault: peer.0).wrote)
+        let (vault, _) = try device(folder, seeded: false)
+        try await withCloudSyncTestEnv(folder: folder) {
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            defer { model.stopAutoSync() }
+            model.vaultState = .unlocking
+            await model.adoptOpenedOwnVault(vault, isEmpty: true)
+            let booking = try XCTUnwrap(model.bookings.first { !$0.isPending })
+            model.splitBooking = booking
+            model.customRecurringBooking = booking
+
+            let ran = await model.performSyncOrAutoAdopt(vault: vault)
+            XCTAssertTrue(ran)
+            XCTAssertGreaterThan(try vault.accountCount(), 0)
+            XCTAssertTrue(model.demoActive)
+
+            model.splitBooking = nil
+            model.bookingWindowDismissed()
+            XCTAssertTrue(model.demoActive, "Custom Dates still holds a booking")
+
+            model.customRecurringBooking = nil
+            model.bookingWindowDismissed()
+            XCTAssertFalse(model.demoActive)
+            XCTAssertTrue(model.vault === vault)
         }
     }
 

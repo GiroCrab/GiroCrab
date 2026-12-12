@@ -18,6 +18,37 @@ final class AppDefaultsTests: XCTestCase {
         AppDefaults.store.removeObject(forKey: "AppDefaultsTests.probe")
     }
 
+    func testDockAndMenuBarAfterClosingTheLastWindow() {
+        let store = AppDefaults.store
+        XCTAssertFalse(store === UserDefaults.standard)
+        let dockKey = DockKeepAlive.enabledKey
+        let menuBarKey = MenuBarSummary.enabledKey
+        let previousDock = store.object(forKey: dockKey)
+        let previousMenuBar = store.object(forKey: menuBarKey)
+        defer {
+            store.set(previousDock, forKey: dockKey)
+            store.set(previousMenuBar, forKey: menuBarKey)
+        }
+
+        let cases: [(dock: Bool, menuBar: Bool, quits: Bool, menuBarOnly: Bool)] = [
+            (false, false, true, false),
+            (false, true, false, true),
+            (true, false, false, false),
+            (true, true, false, false),
+        ]
+        for settings in cases {
+            store.set(settings.dock, forKey: dockKey)
+            store.set(settings.menuBar, forKey: menuBarKey)
+
+            let description = "Dock: \(settings.dock), Menüleiste: \(settings.menuBar)"
+            XCTAssertEqual(DockKeepAlive.isEnabled, settings.dock, description)
+            XCTAssertEqual(MenuBarKeepAlive.isEnabled, settings.menuBar, description)
+            XCTAssertEqual(DockKeepAlive.shouldTerminateAfterLastWindowClosed, settings.quits, description)
+            XCTAssertEqual(DockKeepAlive.usesMenuBarOnlyPresentation(hasWindow: false), settings.menuBarOnly, description)
+            XCTAssertFalse(DockKeepAlive.usesMenuBarOnlyPresentation(hasWindow: true), description)
+        }
+    }
+
     /// A read always sees the last write: the file-backed suite used before lost
     /// writes now and then on CI, or went back to an older value.
     func testEveryReadSeesTheLastWrite() {

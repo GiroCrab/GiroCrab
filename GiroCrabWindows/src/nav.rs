@@ -263,18 +263,28 @@ fn grouped<'a, 'g>(
     let mut out: Vec<Group<'a, 'g>> = Vec::new();
     match mode {
         GroupMode::Groups => {
-            for g in groups {
-                let members: Vec<_> = accounts
+            let direct: Vec<Vec<&'a Account>> = groups
+                .iter()
+                .map(|g| {
+                    accounts
+                        .iter()
+                        .copied()
+                        .filter(|a| match &a.user_group_uuid {
+                            Some(u) => *u == g.uuid && !g.is_ungrouped,
+                            None => g.is_ungrouped,
+                        })
+                        .collect()
+                })
+                .collect();
+            for (i, g) in groups.iter().enumerate() {
+                let has_descendant_members = groups[i + 1..]
                     .iter()
-                    .copied()
-                    .filter(|a| match &a.user_group_uuid {
-                        Some(u) => *u == g.uuid && !g.is_ungrouped,
-                        None => g.is_ungrouped,
-                    })
-                    .collect();
-                if !members.is_empty() {
+                    .enumerate()
+                    .take_while(|(_, sub)| sub.depth > g.depth)
+                    .any(|(off, _)| !direct[i + 1 + off].is_empty());
+                if !direct[i].is_empty() || has_descendant_members {
                     let pad = "  ".repeat(g.depth as usize);
-                    out.push((format!("{pad}{}", g.name), Some(g), members));
+                    out.push((format!("{pad}{}", g.name), Some(g), direct[i].clone()));
                 }
             }
             // Accounts of a group the list does not know still show up.
@@ -443,22 +453,33 @@ fn build_with(
             .iter()
             .filter(|a| account_matches(a, input.query))
             .collect();
-        for (label, group, members) in grouped(&visible, input.user_groups, input.mode) {
-            let gid = format!("g:{}", label.trim());
-            let mut head = SideRow::new(kind::GROUP, format!("toggle:{gid}"), label.trim());
-            head.depth = 1 + (label.len() - label.trim_start().len()) as i32 / 2;
-            // A search shows every match, folded or not.
-            head.fold = if input.query.trim().is_empty() && folded(&gid) {
-                2
-            } else {
-                1
+        let grouped_rows = grouped(&visible, input.user_groups, input.mode);
+        let searching = !input.query.trim().is_empty();
+        let mut skip_group_below: Option<i32> = None;
+        for (gi, (label, group, members)) in grouped_rows.iter().enumerate() {
+            let gid = match group {
+                Some(g) => format!("g:{}", g.uuid),
+                None => format!("g:{}", label.trim()),
             };
+            let depth = 1 + (label.len() - label.trim_start().len()) as i32 / 2;
+            if let Some(d) = skip_group_below {
+                if depth > d {
+                    continue;
+                }
+                skip_group_below = None;
+            }
+            let mut head = SideRow::new(kind::GROUP, format!("toggle:{gid}"), label.trim());
+            head.depth = depth;
+            // A search shows every match, folded or not.
+            head.fold = if !searching && folded(&gid) { 2 } else { 1 };
             let is_folded = head.fold == 2;
+            if is_folded {
+                skip_group_below = Some(depth);
+            }
             // group figures are overall money sums (#337): only effectively
             // included accounts count; every account row stays visible.
             // One sum per currency, other currencies alphabetically, EUR last,
             // like the core's group balances (#1844)
-            let searching = !input.query.trim().is_empty();
             // an excluded user group keeps its own sum: its accounts count by
             // their own switch, like the core's `sum_own` (#1100, #1844)
             let own_rule = group.is_some_and(|g| !g.in_total);
@@ -470,8 +491,9 @@ fn build_with(
                 }
             };
             // user groups without a search take the core's balances, which
-            // include the counted subgroups; a search sums only the matches,
-            // bank and account-type headers always sum their members
+            // include the counted subgroups; a search sums matching accounts
+            // across this group and its visible subgroups; bank and account-type
+            // headers always sum their members.
             let core = group.filter(|_| !searching);
             let mut totals: Vec<(String, i64)> = if let Some(g) = core {
                 g.balances
@@ -482,7 +504,17 @@ fn build_with(
                 let mut sums: std::collections::BTreeMap<String, i64> =
                     std::collections::BTreeMap::new();
                 // no currency counts as EUR, codes upper case, like the core (#2154)
-                for a in members.iter().filter(|a| counts(a)) {
+                let subtree_members = members.iter().copied().chain(
+                    grouped_rows[gi + 1..]
+                        .iter()
+                        .take_while(|(sub_label, _, _)| {
+                            let sub_depth =
+                                1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
+                            sub_depth > depth
+                        })
+                        .flat_map(|(_, _, sub_members)| sub_members.iter().copied()),
+                );
+                for a in subtree_members.filter(|a| counts(a)) {
                     let code = if a.currency.is_empty() {
                         "EUR".to_string()
                     } else {
@@ -641,6 +673,75 @@ pub fn category_fold_id(key: &str) -> Option<String> {
     }
 }
 
+/// Fold ids toggled by clicking `id`; with `recursive` (Alt-click), includes
+/// every collapsible descendant under that section, group or category.
+pub fn fold_targets(
+    id: &str,
+    accounts: &[Account],
+    user_groups: &[UserGroup],
+    categories: &[Category],
+    mode: GroupMode,
+    recursive: bool,
+) -> Vec<String> {
+    if !recursive {
+        return vec![id.to_string()];
+    }
+    let mut out = vec![id.to_string()];
+    if id == "accounts" {
+        let refs: Vec<&Account> = accounts.iter().collect();
+        for (label, group, _) in grouped(&refs, user_groups, mode) {
+            match group {
+                Some(g) => out.push(format!("g:{}", g.uuid)),
+                None => out.push(format!("g:{}", label.trim())),
+            }
+        }
+    } else if id == "categories" {
+        for (i, c) in categories.iter().enumerate() {
+            if categories.get(i + 1).is_some_and(|n| n.depth > c.depth) {
+                out.push(format!("c:{}", c.id));
+            }
+        }
+    } else if let Some(cid_str) = id.strip_prefix("c:")
+        && let Ok(cid) = cid_str.parse::<i64>()
+        && let Some(start) = categories.iter().position(|c| c.id == cid)
+    {
+        let base_depth = categories[start].depth;
+        for (offset, c) in categories[start + 1..].iter().enumerate() {
+            if c.depth <= base_depth {
+                break;
+            }
+            let idx = start + 1 + offset;
+            if categories.get(idx + 1).is_some_and(|n| n.depth > c.depth) {
+                out.push(format!("c:{}", c.id));
+            }
+        }
+    } else if let Some(guuid) = id.strip_prefix("g:")
+        && mode == GroupMode::Groups
+        && let Some(start) = user_groups.iter().position(|g| g.uuid == guuid)
+    {
+        let base_depth = user_groups[start].depth;
+        for g in &user_groups[start + 1..] {
+            if g.depth <= base_depth {
+                break;
+            }
+            out.push(format!("g:{}", g.uuid));
+        }
+    }
+    out
+}
+
+/// Applies a fold toggle driven by `id`'s current state to every id in `targets`.
+pub fn apply_fold(folded: &mut HashSet<String>, id: &str, targets: &[String]) {
+    let should_fold = !folded.contains(id);
+    for t in targets {
+        if should_fold {
+            folded.insert(t.clone());
+        } else {
+            folded.remove(t);
+        }
+    }
+}
+
 /// Moves category `id` by `delta` places (`-1` up, `+1` down) among its siblings, i.e. the
 /// categories with the same parent. `order` is the tree order as `(id, parent_id)`. Returns the
 /// parent and the complete new sibling order for `reorder_categories`; `None` for an unknown id,
@@ -718,6 +819,7 @@ pub(crate) mod testing {
             bank_name: bank.into(),
             owner: String::new(),
             iban: format!("DE00{id}"),
+            iban_editable: false,
             account_number: String::new(),
             currency: "EUR".into(),
             kind,
@@ -730,9 +832,11 @@ pub(crate) mod testing {
             new_count: 0,
             initial_balance_cents: None,
             credit_limit_cents: None,
+            available_credit_cents: None,
             user_group_uuid: None,
             include_in_total: true,
             in_total: true,
+            in_history: true,
             color_hex: String::new(),
             archived_unix: None,
             access_revoked: false,
@@ -1286,5 +1390,119 @@ mod tests {
             let id = toggle_id(&r.key).unwrap();
             assert!(is_sidebar_section_pinned(id), "{}", r.key);
         }
+    }
+
+    #[test]
+    fn recursive_fold_targets_cover_nested_groups_and_categories() {
+        let mut parent = UserGroup {
+            uuid: "u-parent".into(),
+            name: "Girokonto".into(),
+            sf_symbol: "folder".into(),
+            color_hex: String::new(),
+            sort_order: 0,
+            include_in_total: true,
+            in_total: true,
+            is_ungrouped: false,
+            balance_cents: 0,
+            balances: Vec::new(),
+            accounts: Vec::new(),
+            parent_uuid: None,
+            depth: 0,
+        };
+        let child = UserGroup {
+            uuid: "u-child".into(),
+            name: "Sparkasse".into(),
+            parent_uuid: Some("u-parent".into()),
+            depth: 1,
+            ..parent.clone()
+        };
+        let sibling = UserGroup {
+            uuid: "u-sib".into(),
+            name: "Depot".into(),
+            parent_uuid: None,
+            depth: 0,
+            ..parent.clone()
+        };
+        parent.name = "Girokonto".into();
+        let groups = [parent, child, sibling];
+
+        // Container-only parent (no direct accounts) + subgroup with account:
+        let mut a2 = testing::account(2, "Konto B", "Bank", AccountKind::Checking, 200);
+        a2.user_group_uuid = Some("u-child".into());
+        let mut a3 = testing::account(3, "Depot C", "Bank", AccountKind::Brokerage, 300);
+        a3.user_group_uuid = Some("u-sib".into());
+        let accounts = [a2, a3];
+
+        // Alt-click on Girokonto (keyed by UUID) folds Girokonto AND Sparkasse, leaving Depot untouched.
+        let targets = fold_targets(
+            "g:u-parent",
+            &accounts,
+            &groups,
+            &[],
+            GroupMode::Groups,
+            true,
+        );
+        assert_eq!(targets, vec!["g:u-parent", "g:u-child"]);
+        let mut folded = HashSet::new();
+        apply_fold(&mut folded, "g:u-parent", &targets);
+        assert!(folded.contains("g:u-parent"));
+        assert!(folded.contains("g:u-child"));
+        assert!(!folded.contains("g:u-sib"));
+
+        // build() shows container-only parent and hides its subgroup when folded.
+        let mut inp = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp.user_groups = &groups;
+        let built = build(&inp, &money);
+        assert!(built.iter().any(|r| r.key == "toggle:g:u-parent"));
+        assert!(!built.iter().any(|r| r.key == "toggle:g:u-child"));
+
+        // Normal reopen of Girokonto shows Sparkasse header, still collapsed!
+        let single = fold_targets(
+            "g:u-parent",
+            &accounts,
+            &groups,
+            &[],
+            GroupMode::Groups,
+            false,
+        );
+        apply_fold(&mut folded, "g:u-parent", &single);
+        assert!(!folded.contains("g:u-parent"));
+        assert!(folded.contains("g:u-child"));
+        let mut inp2 = input(&accounts, &[], &folded, GroupMode::Groups, "");
+        inp2.user_groups = &groups;
+        let built2 = build(&inp2, &money);
+        assert!(
+            built2
+                .iter()
+                .any(|r| r.key == "toggle:g:u-child" && r.fold == 2)
+        );
+        assert!(!built2.iter().any(|r| r.key == "acct:2"));
+
+        // Search retains container-only parent with summed matching descendant balance (200 ct).
+        let mut inp_search = input(&accounts, &[], &folded, GroupMode::Groups, "Konto B");
+        inp_search.user_groups = &groups;
+        let built_search = build(&inp_search, &money);
+        let parent_row = built_search
+            .iter()
+            .find(|r| r.key == "toggle:g:u-parent")
+            .expect("container parent shown during search");
+        assert_eq!(parent_row.amount, money(200, "EUR"));
+        assert_eq!(
+            built_search.iter().filter(|r| r.key == "acct:2").count(),
+            1,
+            "descendant account rendered only once under its direct group"
+        );
+
+        // Nested categories: Alt-click on root branch covers branch descendants only (not leaves).
+        let cats = [
+            category(1, None, "Ausgaben", 0, 0),
+            category(2, Some(1), "Wohnen", 1, 0),
+            category(3, Some(2), "Miete", 2, 0),
+            category(4, None, "Einnahmen", 0, 0),
+        ];
+        let cat_targets = fold_targets("c:1", &[], &[], &cats, GroupMode::Groups, true);
+        assert_eq!(cat_targets, vec!["c:1", "c:2"]);
+        let all_cat_targets = fold_targets("categories", &[], &[], &cats, GroupMode::Groups, true);
+        assert_eq!(all_cat_targets, vec!["categories", "c:1", "c:2"]);
     }
 }

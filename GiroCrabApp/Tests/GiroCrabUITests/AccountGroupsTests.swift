@@ -26,6 +26,8 @@ final class AccountGroupsTests: XCTestCase {
 
     private static func clearDefaults() {
         for k in defaultsKeys { AppDefaults.store.removeObject(forKey: k) }
+        AppDefaults.store.removeObject(forKey: "sidebar.categoriesCollapsed")
+        AppDefaults.store.removeObject(forKey: AppModel.expandedCategoriesKey(demo: true))
     }
 
     // MARK: helpers
@@ -467,6 +469,52 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertTrue(model.bookings.allSatisfy { $0.accountId == visa.id })
     }
 
+    /// #2781: a group whose only active account is in dollars plots that account, also next to an
+    /// archived euro account, and labels the chart in dollars; the list's sums stay in EUR.
+    func testGroupChartOfOneActiveDollarAccountIsLabelledInDollars() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar (2781)", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(usd)
+        model.reloadAccounts()
+        let eur = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.currency == "EUR" && $0.inTotal })
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Reise (2781)", moving: usd))
+        model.moveAccount(eur.id, to: uuid)
+        model.setAccountArchived(eur, true)
+        XCTAssertNil(model.errorMessage)
+
+        model.sidebarSelection = .userGroup(uuid)
+        XCTAssertEqual(model.historyRequest.ids, [usd])
+        XCTAssertEqual(model.historyCurrency, "USD", "the chart shows the dollar account's own series")
+        XCTAssertEqual(model.balanceCurrency, "EUR", "list and KPIs cover both accounts: the EUR sum")
+
+        model.sidebarSelection = .allAccounts
+        XCTAssertFalse(model.historyRequest.ids.contains(usd), "the EUR overview never plots dollars")
+        XCTAssertEqual(model.historyCurrency, "EUR")
+    }
+
+    /// The header of a group with several currencies shows the core's EUR sum, also with an order
+    /// account that is out of the total (its evidence value counts in a group's sum, #337).
+    func testMixedCurrencyGroupHeaderShowsTheCoresSums() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar (569)", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(usd)
+        model.reloadAccounts()
+        let eur = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.currency == "EUR" && $0.inTotal && $0.balanceCents != 0 })
+        let order = try account(.order)
+        XCTAssertFalse(order.inTotal)
+        XCTAssertNotEqual(order.balanceCents, 0)
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Gemischt (569)", moving: eur.id))
+        model.moveAccount(usd, to: uuid)
+        model.moveAccount(order.id, to: uuid)
+        XCTAssertNil(model.errorMessage)
+
+        model.sidebarSelection = .userGroup(uuid)
+        let g = try group(uuid)
+        XCTAssertEqual(g.balanceCents, eur.balanceCents + order.balanceCents)
+        XCTAssertEqual(model.headerTotalSplit?.others.map(\.currency), ["USD"])
+        XCTAssertEqual(model.headerBalance?.cents, g.balanceCents)
+    }
+
     // MARK: view switch & per-device state
 
     func testViewChoiceAndCollapseStatePersist() throws {
@@ -648,6 +696,93 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertFalse(model.isBankGroupOpen("Musterbank"))
         model.sidebarAccountSearch = "Girokonto"
         XCTAssertTrue(model.isBankGroupOpen("Musterbank"), "search expands bank sections")
+    }
+
+    func testRecursiveCollapseAndExpandForNestedUserGroups() throws {
+        let parentUUID = try XCTUnwrap(model.createUserGroup(name: "Girokonto (Rec)"))
+        let childUUID = try XCTUnwrap(model.createUserGroup(name: "Bank (Rec)", parent: parentUUID))
+        let grandUUID = try XCTUnwrap(model.createUserGroup(name: "Unterordner (Rec)", parent: childUUID))
+        let siblingUUID = try XCTUnwrap(model.createUserGroup(name: "Depot (Rec)"))
+
+        let parent = try XCTUnwrap(model.userGroups.first { $0.uuid == parentUUID })
+        let child = try XCTUnwrap(model.userGroups.first { $0.uuid == childUUID })
+        let grand = try XCTUnwrap(model.userGroups.first { $0.uuid == grandUUID })
+        let sibling = try XCTUnwrap(model.userGroups.first { $0.uuid == siblingUUID })
+
+        XCTAssertTrue(model.isUserGroupOpen(parent))
+        XCTAssertTrue(model.isUserGroupOpen(child))
+        XCTAssertTrue(model.isUserGroupOpen(grand))
+
+        // Option-click on open parent collapses parent AND every descendant, leaving siblings untouched.
+        model.toggleCollapsed(parent, recursive: true)
+        XCTAssertFalse(model.isUserGroupOpen(parent))
+        XCTAssertFalse(model.isUserGroupOpen(child))
+        XCTAssertFalse(model.isUserGroupOpen(grand))
+        XCTAssertTrue(model.isUserGroupOpen(sibling))
+
+        // Normal reopen of parent keeps descendants collapsed.
+        model.toggleCollapsed(parent, recursive: false)
+        XCTAssertTrue(model.isUserGroupOpen(parent))
+        XCTAssertFalse(model.isUserGroupOpen(child))
+        XCTAssertFalse(model.isUserGroupOpen(grand))
+
+        // Collapse parent normally, then Option-click to expand entire subtree at once.
+        model.toggleCollapsed(parent, recursive: false)
+        model.toggleCollapsed(parent, recursive: true)
+        XCTAssertTrue(model.isUserGroupOpen(parent))
+        XCTAssertTrue(model.isUserGroupOpen(child))
+        XCTAssertTrue(model.isUserGroupOpen(grand))
+    }
+
+    func testRecursiveAllAccountsAndCategoriesCollapseAndExpand() throws {
+        // All accounts recursive toggle collapses every group in active mode, then expands them.
+        model.accountView = .byBank
+        model.allAccountsCollapsed = false
+        model.collapsedBankGroups = []
+
+        model.toggleAllAccountsCollapsed(recursive: true)
+        XCTAssertTrue(model.allAccountsCollapsed)
+        for bg in model.bankGroups {
+            XCTAssertTrue(model.collapsedBankGroups.contains(bg.id))
+        }
+        model.toggleAllAccountsCollapsed(recursive: true)
+        XCTAssertFalse(model.allAccountsCollapsed)
+        for bg in model.bankGroups {
+            XCTAssertFalse(model.collapsedBankGroups.contains(bg.id))
+        }
+
+        // Categories recursive toggle covers parent + descendant branches (not leaves).
+        let rootBranch = try XCTUnwrap(model.categoryTree.first { !($0.children ?? []).isEmpty })
+        model.expandedCategories = []
+        model.toggleExpandedCategory(rootBranch.id, recursive: true)
+        for id in rootBranch.branchIDs {
+            XCTAssertTrue(model.expandedCategories.contains(id))
+        }
+        model.toggleExpandedCategory(rootBranch.id, recursive: true)
+        for id in rootBranch.branchIDs {
+            XCTAssertFalse(model.expandedCategories.contains(id))
+        }
+
+        // Categories section recursive toggle expands all branches / clears all branches.
+        model.categoriesCollapsed = true
+        model.expandedCategories = []
+        model.toggleCategoriesCollapsed(recursive: true)
+        XCTAssertFalse(model.categoriesCollapsed)
+        XCTAssertEqual(model.expandedCategories, Set(model.categoryTree.allBranchIDs))
+        model.toggleCategoriesCollapsed(recursive: true)
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertTrue(model.expandedCategories.isEmpty)
+
+        // Double-click helper toggles the selected collapsible row and ignores non-collapsible rows.
+        model.sidebarSelection = .category(rootBranch.id)
+        XCTAssertEqual(model.selectedSidebarChevronIndent(), 0)
+        model.toggleSelectedSidebarNode(recursive: false)
+        XCTAssertTrue(model.expandedCategories.contains(rootBranch.id))
+        model.toggleSelectedSidebarNode(recursive: false)
+        XCTAssertFalse(model.expandedCategories.contains(rootBranch.id))
+
+        model.sidebarSelection = .wealth
+        XCTAssertNil(model.selectedSidebarChevronIndent())
     }
 }
 

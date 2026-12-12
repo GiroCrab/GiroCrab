@@ -100,7 +100,7 @@ struct SubscriptionsView: View {
             if !items.isEmpty { totals(items) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ViewLayout.sectionInset)
     }
 
     @ViewBuilder private func emptyState(allIsEmpty: Bool) -> some View {
@@ -288,7 +288,7 @@ struct SubscriptionsView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ViewLayout.sectionInset)
         .padding(.bottom, 18)
     }
 

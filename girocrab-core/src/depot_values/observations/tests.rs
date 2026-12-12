@@ -736,3 +736,215 @@ fn an_unread_balance_records_the_positions_but_no_total() {
     assert_eq!(rows.len(), 3, "no second total: {rows:?}");
     assert_eq!(rows[2], ("position".into(), today, true, 120));
 }
+
+#[test]
+fn price_zero_stored_as_null_works_with_position_history_list_import_and_merge() {
+    let dir = crate::test_support::TempDir::new("dobs-price-null");
+    let v = open(&dir);
+    let c = connected(&v);
+
+    // Fetch a security position with current_price_cents = 0 (price not delivered, e.g. MT535).
+    let mut unpriced = holding("IE00B4L5Y983", "MSCI World", 2.0, 0);
+    unpriced.value_cents = 15_000;
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        c,
+        fetch(vec![unpriced], 15_000),
+    )
+    .unwrap();
+    let id = depot(&v);
+
+    // Must be stored as NULL rather than Some(0).
+    let stored_price: Option<i64> = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT price_cents FROM depot_observations
+             WHERE account_id = ?1 AND kind = 'position' AND position = 'IE00B4L5Y983'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored_price, None,
+        "price 0 on a securities holding means unknown and must be stored as NULL"
+    );
+
+    // Import matching on an earlier day and on the same day must work cleanly alongside NULL price.
+    {
+        let db = v.db().unwrap();
+        record_import(
+            &db,
+            id,
+            &[
+                imported("", "", "EUR", "2026-11-05", 14_000),
+                imported("IE00B4L5Y983", "MSCI World", "EUR", "2026-11-05", 14_000),
+                imported("", "", "EUR", "2026-11-10", 14_500),
+                imported("IE00B4L5Y983", "MSCI World", "EUR", "2026-11-10", 14_500),
+            ],
+        )
+        .unwrap();
+        crate::depot_values::rebuild(&db, id, None).unwrap();
+    }
+
+    // depot_value_positions handles NULL price rows cleanly.
+    let positions = v.depot_value_positions(id).unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].position, "IE00B4L5Y983");
+    assert_eq!(positions[0].first_date, "2026-11-05");
+    assert_eq!(positions[0].last_date, "2026-11-10");
+    assert_eq!(positions[0].last_value_cents, 15_000);
+    assert!(positions[0].held);
+
+    // position_value_history handles NULL price rows and prioritizes fetch over same-day import.
+    let hist = v.position_value_history(id, "IE00B4L5Y983".into()).unwrap();
+    assert_eq!(
+        hist.first().map(|p| (p.date.as_str(), p.value_cents)),
+        Some(("2026-11-05", 14_000))
+    );
+    assert!(
+        hist.iter()
+            .any(|p| p.date == "2026-11-10" && p.value_cents == 15_000)
+    );
+
+    // Derived depot totals keep both sources per day cleanly; `position_value_history` above
+    // resolved the same-day tie to `fetch` (15_000).
+    assert_eq!(
+        derived(&v, id),
+        vec![
+            ("2026-11-05".into(), "import".into(), 14_000),
+            ("2026-11-10".into(), "fetch".into(), 15_000),
+            ("2026-11-10".into(), "import".into(), 14_500),
+        ]
+    );
+
+    // Vault merge (`merge_attached`) handles NULL price_cents cleanly.
+    let dir2 = crate::test_support::TempDir::new("dobs-price-null-peer");
+    let peer = open(&dir2);
+    let peer_c = connected(&peer);
+    let mut peer_pos = holding("IE00B4L5Y983", "MSCI World", 2.0, 0);
+    peer_pos.value_cents = 15_000;
+    let mut peer_fetch = fetch(vec![peer_pos], 15_000);
+    peer_fetch.accounts[0].balance_date = "2026-11-08".into();
+    store_fetch(&peer, ConnectorKind::Comdirect, peer_c, peer_fetch).unwrap();
+    let peer_id = depot(&peer);
+    {
+        let db = peer.db().unwrap();
+        let src_path = dir.join("v.db");
+        db.execute(
+            "ATTACH DATABASE ?1 AS other KEY ?2",
+            rusqlite::params![
+                src_path.to_string_lossy().to_string(),
+                "x'0505050505050505050505050505050505050505050505050505050505050505'"
+            ],
+        )
+        .unwrap();
+        let map = HashMap::from([(id, peer_id)]);
+        let touched = merge_attached(&db, &map).unwrap();
+        assert!(touched.contains(&peer_id));
+        let merged_price: Option<i64> = db
+            .query_row(
+                "SELECT price_cents FROM depot_observations
+                 WHERE account_id = ?1 AND kind = 'position' AND value_date = '2026-11-10' AND source = 'fetch'",
+                [peer_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(merged_price, None);
+    }
+}
+
+#[test]
+fn backdated_empty_fetch_closes_prior_fetched_positions_and_zero_value_rights() {
+    let dir = crate::test_support::TempDir::new("dobs-backdated-close");
+    let v = open(&dir);
+    let c = connected(&v);
+
+    // Day 1: depot holds an ETF (worth 100) and subscription rights (qty 5, worth 0).
+    let rights = holding("DE0007164600", "Bezugsrecht", 5.0, 0);
+    let mut f1 = fetch(vec![holding("IE00B4L5Y983", "ETF", 1.0, 100), rights], 100);
+    f1.accounts[0].balance_date = "2026-11-01".into();
+    store_fetch(&v, ConnectorKind::Comdirect, c, f1).unwrap();
+    let id = depot(&v);
+
+    // Day 3: empty inventory closes both positions on day 3.
+    let mut f3 = fetch(vec![], 0);
+    f3.accounts[0].balance_date = "2026-11-03".into();
+    store_fetch(&v, ConnectorKind::Comdirect, c, f3).unwrap();
+
+    // Day 2 (backdated correction): empty inventory must also close both on day 2, even though
+    // `previous` is already empty after day 3!
+    let mut f2 = fetch(vec![], 0);
+    f2.accounts[0].balance_date = "2026-11-02".into();
+    store_fetch(&v, ConnectorKind::Comdirect, c, f2).unwrap();
+
+    let closed_on_day2: Vec<(String, i64, Option<f64>)> = v
+        .db()
+        .unwrap()
+        .prepare(
+            "SELECT position, value_cents, quantity FROM depot_observations
+             WHERE account_id = ?1 AND kind = 'position' AND value_date = '2026-11-02'
+             ORDER BY position",
+        )
+        .unwrap()
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        closed_on_day2,
+        vec![
+            ("DE0007164600".into(), 0, Some(0.0)),
+            ("IE00B4L5Y983".into(), 0, Some(0.0)),
+        ]
+    );
+}
+
+#[test]
+fn netting_lots_and_missing_quantity_rows_drop_synthetic_quantity_and_price() {
+    let dir = crate::test_support::TempDir::new("dobs-netting-lots");
+    let v = open(&dir);
+    let c = connected(&v);
+
+    // Lot pair 1: same ISIN, one row lacks quantity (qty 0, value 500), other has qty 2, value 500.
+    let mut missing_qty = holding("IE00B4L5Y983", "ETF", 0.0, 0);
+    missing_qty.value_cents = 500;
+    let known_qty = holding("IE00B4L5Y983", "ETF", 2.0, 250);
+
+    // Lot pair 2: long +1 and short -1 net to qty 0 with residual value 100.
+    let mut long_lot = holding("US0378331005", "Apple", 1.0, 300);
+    long_lot.value_cents = 300;
+    let mut short_lot = holding("US0378331005", "Apple", -1.0, 200);
+    short_lot.value_cents = -200;
+
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        c,
+        fetch(vec![missing_qty, known_qty, long_lot, short_lot], 1_100),
+    )
+    .unwrap();
+    let id = depot(&v);
+
+    let rows: Vec<(String, i64, Option<f64>, Option<i64>)> = v
+        .db()
+        .unwrap()
+        .prepare(
+            "SELECT position, value_cents, quantity, price_cents FROM depot_observations
+             WHERE account_id = ?1 AND kind = 'position'
+             ORDER BY position",
+        )
+        .unwrap()
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("IE00B4L5Y983".into(), 1_000, None, None),
+            ("US0378331005".into(), 100, None, None),
+        ]
+    );
+}

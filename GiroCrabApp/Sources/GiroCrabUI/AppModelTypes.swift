@@ -169,6 +169,8 @@ enum Period: Hashable, Identifiable {
     var title: String {
         switch self {
         case .all: return String(localized: "Gesamter Zeitraum")
+        // the chart chips' "3J" (`ChartPeriodChips`): whole years by name
+        case .days(let n) where n >= 730 && n % 365 == 0: return String(localized: "\(n / 365) Jahre")
         case .days(let n): return String(localized: "\(n) Tage")
         case .months12: return String(localized: "12 Monate")
         case .sinceSalary: return String(localized: "Seit letztem Gehalt")
@@ -208,6 +210,14 @@ enum Period: Hashable, Identifiable {
         case .year(let y): return span(y, 1, 12)
         }
     }
+}
+
+/// The held bookings a list load reads along with its page (#2710): their ids and the
+/// `heldReadGeneration` when the load started; `found` nil = not read.
+struct HeldRead: Sendable {
+    let ids: [Int64]
+    let generation: Int
+    var found: [Booking]?
 }
 
 /// One query of the sidebar sums: a period range and the filters.
@@ -728,14 +738,34 @@ struct CategoryNode: Identifiable, Hashable {
     let category: GiroCrabCore.Category
     var children: [CategoryNode]?
     var id: Int64 { category.id }
+
+    /// This node and every descendant that has sub-categories (ids that can expand).
+    var branchIDs: [Int64] {
+        guard let children, !children.isEmpty else { return [] }
+        return [id] + children.flatMap(\.branchIDs)
+    }
 }
 
 extension Array where Element == CategoryNode {
+    /// Every node in the tree that has sub-categories (ids that can expand).
+    var allBranchIDs: [Int64] {
+        flatMap(\.branchIDs)
+    }
+
     /// Depth-first lookup of a node anywhere in the tree.
     func node(_ id: Int64) -> CategoryNode? {
         for n in self {
             if n.id == id { return n }
             if let hit = n.children?.node(id) { return hit }
+        }
+        return nil
+    }
+
+    /// Tree depth (0 = top-level) of `id`, or `nil` if absent.
+    func depth(of id: Int64, current: Int = 0) -> Int? {
+        for n in self {
+            if n.id == id { return current }
+            if let hit = n.children?.depth(of: id, current: current + 1) { return hit }
         }
         return nil
     }
@@ -984,9 +1014,9 @@ enum KeyAdoptionState: Equatable {
     /// itself (`CloudSyncManager.folderName`, redacted like in Settings).
     static func notFoundMessage(location: CloudSyncManager.Location) -> String {
         if location == .container {
-            return String(localized: "Im iCloud-Speicher der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner aus. Sonst aktivieren Sie iCloud Sync auf dem anderen Gerät, warten auf den ersten Upload und versuchen es erneut.")
+            return String(localized: "Im iCloud-Container der App liegt noch kein Tresor. Synchronisiert Ihr anderes Gerät (etwa die Mac-App) über einen eigenen Ordner, wählen Sie diesen Ordner hier aus; nutzt es den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen. Sonst aktivieren Sie auf dem anderen Gerät den Abgleich, warten auf den ersten Upload und versuchen es erneut.")
         }
-        return String(localized: "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort iCloud Sync, warten auf den ersten Upload und versuchen es erneut.")
+        return String(localized: "Im gewählten Ordner liegt noch kein Tresor. Wählen Sie den Ordner, den Ihr anderes Gerät nutzt, oder aktivieren Sie dort den Abgleich, warten auf den ersten Upload und versuchen es erneut.")
     }
 
     /// The picked folder holds no vault (#1503); nothing is created there.
@@ -1061,6 +1091,7 @@ struct SplitCategoryRequest {
     /// never as a second alert next to the question.
     var skippedZero = 0
     var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
+    var hasPartLoanLinks: Bool { bookings.contains { $0.parts.contains { $0.loanAccountId != nil } } }
 }
 
 extension Vault {

@@ -373,30 +373,35 @@ impl Vault {
             key_length,
             date_from.as_deref(),
             date_to.as_deref(),
+            &crate::dates::today_iso(),
         ))
     }
 }
 
-/// Adds 0-sums for years/months without bookings between the range bounds (or, without a bound,
-/// the first/last period found), so the chart shows unused periods (#2320). Days stay sparse;
-/// an empty result stays empty.
+/// Adds 0-sums for years/months without bookings between the range bounds, so the chart shows
+/// unused periods (#2320). Without a start bound it starts at the first period found; without an end
+/// bound it runs to the current period (`today`, `yyyy-MM-dd`) or a later booking (#2434). Days stay
+/// sparse; an empty result stays empty, and a range over `MAX_PERIODS` periods stays unfilled.
 fn fill_empty_periods(
     rows: Vec<CategoryPeriodSum>,
     key_length: u32,
     date_from: Option<&str>,
     date_to: Option<&str>,
+    today: &str,
 ) -> Vec<CategoryPeriodSum> {
-    const MAX_PERIODS: usize = 5000;
+    const MAX_PERIODS: i64 = 5000;
     if key_length == 10 || rows.is_empty() {
         return rows;
     }
-    let bound = |d: Option<&str>, fallback: &str| {
-        d.and_then(|d| d.get(..key_length as usize))
-            .unwrap_or(fallback)
-            .to_owned()
+    let key = |d: &str| d.get(..key_length as usize).map(str::to_owned);
+    let start = date_from
+        .and_then(key)
+        .unwrap_or_else(|| rows[0].period.clone());
+    let last_row = rows[rows.len() - 1].period.clone();
+    let end = match date_to {
+        Some(d) => key(d).unwrap_or(last_row),
+        None => key(today).map_or(last_row.clone(), |t| t.max(last_row)),
     };
-    let start = bound(date_from, &rows[0].period);
-    let end = bound(date_to, &rows[rows.len() - 1].period);
     let parse = |p: &str| -> Option<(i32, u32)> {
         let year = p.get(..4)?.parse().ok()?;
         let month = if p.len() == 7 {
@@ -409,9 +414,17 @@ fn fill_empty_periods(
     let (Some((mut y, mut m)), Some(last)) = (parse(&start), parse(&end)) else {
         return rows;
     };
+    let count = if key_length == 4 {
+        i64::from(last.0 - y) + 1
+    } else {
+        i64::from(last.0 - y) * 12 + i64::from(last.1) - i64::from(m) + 1
+    };
+    if count > MAX_PERIODS {
+        return rows;
+    }
     let mut next = rows.into_iter().peekable();
     let mut out = Vec::new();
-    while (y, m) <= last && out.len() < MAX_PERIODS {
+    while (y, m) <= last {
         let label = if key_length == 4 {
             format!("{y:04}")
         } else {
@@ -769,6 +782,9 @@ impl Vault {
     }
 }
 
+mod income_seed;
+#[cfg(test)]
+mod income_seed_tests;
 #[cfg(test)]
 mod name_tests;
 #[cfg(test)]

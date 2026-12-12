@@ -7,9 +7,22 @@ extension AppModel {
     // MARK: - Logos (Tier 2)
 
     /// Positions in the depot view show their logo: a provider is set and
-    /// Einstellungen › Allgemein › Logos › „Logos in der Depotansicht“ is on (default).
+    /// Einstellungen › Darstellung › Logos › „Logos in der Depotansicht“ is on (default).
     var positionLogos: Bool {
         onlineLogos && settings.first { $0.key == "logos.positions" }?.value != "0"
+    }
+
+    /// Accounts in the sidebar show the logo of their bank instead of their symbol: a provider is set
+    /// and „Bank-Logos in der Seitenleiste“ is on (default).
+    var accountLogos: Bool {
+        onlineLogos && settings.first { $0.key == "logos.accounts" }?.value != "0"
+    }
+
+    /// The domain of the bank logo an account row shows in the sidebar, nil for the symbol: „Bank-Logos in
+    /// der Seitenleiste“ is on and the bank is known. Not under „Nach Bank“: there the group header already
+    /// carries the logo and every account would repeat it.
+    func sidebarLogoDomain(_ account: Account) -> String? {
+        accountLogos && accountView != .byBank ? account.logoDomain : nil
     }
 
     /// Cached PNG/ICO from the vault or the favicon of the selected provider

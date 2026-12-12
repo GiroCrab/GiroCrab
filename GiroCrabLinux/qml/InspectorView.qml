@@ -17,7 +17,7 @@ Rectangle {
     onBChanged: if (b !== null) cardBooking = b
     /// The single-booking cards are shown, so their layout can be edited.
     /// BookingDetailView.swift: „Geplant“ and „Lastschriften“ show their own inspector instead of the booking cards.
-    readonly property bool bookingPage: AppModel.sidebarSelection !== "planned" && AppModel.sidebarSelection !== "directDebits"
+    readonly property bool bookingPage: ["planned", "directDebits", "subscriptions"].indexOf(AppModel.sidebarSelection) < 0
     readonly property bool showsBookingCards: bookingPage
                                               && !AppModel.isMultiSelection && b !== null
     /// `--demo-inspector-edit` (LaunchOptions.swift) opens the edit mode, for screenshots.
@@ -55,6 +55,7 @@ Rectangle {
     property Component rawDataCard: Component { RawDataCard { booking: inspector.cardBooking } }
     property Component plannedInspector: Component { PlannedInspector {} }
     property Component mandateInspector: Component { MandateInspector {} }
+    property Component subscriptionInspector: Component { SubscriptionInspector {} }
     function cardComponent(section, placeholderWhenEmpty) {
         switch (section) {
         case "refunds": return refundCard
@@ -112,8 +113,11 @@ Rectangle {
                 id: multi
                 visible: inspector.bookingPage && AppModel.isMultiSelection
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                readonly property real income: AppModel.selectedBookings.filter(x => x.amount_cents > 0).reduce((s, x) => s + x.amount_cents, 0)
-                readonly property real expense: AppModel.selectedBookings.filter(x => x.amount_cents < 0).reduce((s, x) => s + x.amount_cents, 0)
+                // Sums by the core's classification (ADR 0003, `AppModel.selectionKpi`): the role of the category
+                // decides income or expense, not the sign of the amount; "Summe" stays the movement
+                readonly property real net: AppModel.selectedBookings.reduce((s, x) => s + x.amount_cents, 0)
+                readonly property real income: AppModel.selectedBookings.reduce((s, x) => s + ((AppModel.selectionKpi[x.id] || {}).income_cents || 0), 0)
+                readonly property real expense: AppModel.selectedBookings.reduce((s, x) => s + ((AppModel.selectionKpi[x.id] || {}).expense_cents || 0), 0)
                 ColumnLayout {
                     id: multiColumn
                     width: parent.width; spacing: 12
@@ -125,7 +129,7 @@ Rectangle {
                         visible: AppModel.selectionComplete
                         columns: 2; Layout.fillWidth: true; rowSpacing: 4
                         Text { text: qsTr("Summe"); color: Theme.text; font.pixelSize: Theme.callout + 1; Layout.fillWidth: true }
-                        Text { text: Fmt.money(multi.income + multi.expense); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
+                        Text { text: Fmt.money(multi.net); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
                         Text { visible: multi.income !== 0; text: qsTr("Einnahmen"); color: Theme.text; font.pixelSize: Theme.callout + 1 }
                         Text { visible: multi.income !== 0; text: Fmt.money(multi.income); color: Theme.secondary; font.pixelSize: Theme.callout + 1; Sensitive { amounts: true } }
                         Text { visible: multi.expense !== 0; text: qsTr("Ausgaben"); color: Theme.text; font.pixelSize: Theme.callout + 1 }
@@ -154,7 +158,8 @@ Rectangle {
                 active: !inspector.bookingPage
                 visible: active
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
-                sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector : mandateInspector
+                sourceComponent: AppModel.sidebarSelection === "planned" ? plannedInspector
+                               : AppModel.sidebarSelection === "subscriptions" ? subscriptionInspector : mandateInspector
             }
             Item { implicitHeight: 2 }
         }
@@ -568,7 +573,7 @@ Rectangle {
                         }
                         AppMenuItem { text: qsTr("Individuell …"); checkable: true
                                    checked: rec.series !== null && rec.series.interval === "Custom"
-                                   onTriggered: { checked = Qt.binding(() => rec.series !== null && rec.series.interval === "Custom"); AppModel.customRecurringBooking = rec.booking } }
+                                   onTriggered: { checked = Qt.binding(() => rec.series !== null && rec.series.interval === "Custom"); AppModel.openCustomRecurring(rec.booking) } }
                         AppMenuSeparator {}
                         AppMenuItem { text: qsTr("Automatisch erkennen"); enabled: rec.series !== null && rec.series.source === "Manual"; onTriggered: AppModel.resetRecurring(rec.series.series_key) }
                         AppMenuItem { text: qsTr("Nicht wiederkehrend"); enabled: rec.series !== null; onTriggered: AppModel.ignoreRecurring(rec.series) }

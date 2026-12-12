@@ -13,26 +13,25 @@ struct DepotMetricTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).appFont(.caption, weight: .medium).foregroundStyle(Theme.secondary).lineLimit(2)
+            Text(title).appFont(.caption, weight: .medium).foregroundStyle(BandText.secondary).lineLimit(2)
             if let value {
                 Text(value).sensitive(.amounts)
                     .appFont(.title3, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
                     .lineLimit(1).minimumScaleFactor(0.75)
                 if let detail {
                     Text(detail).sensitive(.amounts)
-                        .appFont(.caption, monospacedDigit: true).foregroundStyle(tint == Theme.text ? Theme.secondary : tint)
+                        .appFont(.caption, monospacedDigit: true).foregroundStyle(tint == Theme.text ? AnyShapeStyle(BandText.secondary) : AnyShapeStyle(tint))
                         .lineLimit(2)
                 }
-                Text(footnote).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3).padding(.top, 2)
+                Text(footnote).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3).padding(.top, 2)
             } else {
-                Text("Nicht verfügbar").appFont(.title3, weight: .semibold).foregroundStyle(Theme.tertiary).lineLimit(1)
-                Text(missing).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3).padding(.top, 2)
+                Text("Nicht verfügbar").appFont(.title3, weight: .semibold).foregroundStyle(BandText.tertiary).lineLimit(1)
+                Text(missing).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3).padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.card))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+        .bandCardSurface(cornerRadius: 9)
         .help(help)
         .accessibilityElement(children: .combine)
     }

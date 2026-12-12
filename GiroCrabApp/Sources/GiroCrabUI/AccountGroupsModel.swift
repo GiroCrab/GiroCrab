@@ -355,6 +355,12 @@ extension Account {
     /// The bank in the sidebar row (#1467): the user's label, else the bank name.
     var sidebarBankName: String { bankLabel ?? bankName }
 
+    /// Website domain of the account's institution for the logo in the sidebar (core: `institutions.rs`);
+    /// nil when the bank is not known.
+    var logoDomain: String? {
+        institutionDomain(connector: connector, kind: kind, iban: iban, bankName: bankName)
+    }
+
     /// The subtitle combines the chosen bank label with the distinction for namesakes.
     func sidebarSubtitle(distinction: String) -> String {
         [sidebarBankName, distinction].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -424,6 +430,29 @@ extension AppModel {
                 : g.accounts.filter(\.inTotal).map(\.id)
         }
         return ids
+    }
+
+    /// Accounts behind the group's balance history chart (#2781): like
+    /// `userGroupBalanceAccountIDs`, returning both active and history-eligible
+    /// accounts so mixed-currency single-account groups keep their currency.
+    func userGroupHistoryAccounts(_ uuid: String) -> (active: [Account], eligible: [Account]) {
+        var skipBelow: UInt32?
+        var active: [Account] = []
+        var eligible: [Account] = []
+        let ownSum = userGroups.first(where: { $0.uuid == uuid })?.inTotal == false
+        for (n, g) in userGroupSubtree(uuid).enumerated() {
+            if let d = skipBelow {
+                if g.depth > d { continue }
+                skipBelow = nil
+            }
+            if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
+            let members = ownSum
+                ? g.accounts.filter(\.includeInTotal)
+                : g.accounts.filter(\.inHistory)
+            eligible += members
+            active += members.filter { !$0.isArchived }
+        }
+        return (active, eligible)
     }
 
     /// Groups `g` can be moved into: all but itself and its own subgroups.
@@ -615,11 +644,19 @@ extension AppModel {
 
     /// „Sichern“ in Kontoeinstellungen: writes the fields that differ from `original`, the account
     /// when the sheet opened, so a value a sync brought in meanwhile is no edit (#980). One reload.
-    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?) {
-        guard let vault else { return }
+    /// `iban`: the IBAN typed in for an account the bank delivers without one (#2607), nil = not offered.
+    /// Whether every edit was saved. The typed IBAN (#2607) goes first: when the core refuses it
+    /// (taken by another account), nothing else is written and the sheet keeps the draft.
+    @discardableResult
+    func saveAccountEdits(_ original: Account, name: String, owner: String, kind: AccountKind, note: String, bankLabel: String?, iban: String? = nil) -> Bool {
+        guard let vault else { return false }
         let id = original.id
         let kindChanged = kind != original.kind && !isOffline(id)
+        var saved = true
         do {
+            if let iban, iban.uppercased() != original.iban.filter({ !$0.isWhitespace }).uppercased() {
+                try vault.setAccountIban(accountId: id, iban: iban)
+            }
             if name != original.name.trimmingCharacters(in: .whitespaces) { try vault.renameAccount(accountId: id, name: name) }
             if owner != original.owner.trimmingCharacters(in: .whitespaces) { try vault.setAccountOwner(accountId: id, owner: owner) }
             if kindChanged { try vault.setAccountKind(accountId: id, kind: kind) }
@@ -627,9 +664,11 @@ extension AppModel {
             if bankLabel != original.bankLabel { try vault.setAccountBankLabel(accountId: id, label: bankLabel) }
         } catch {
             errorMessage = describe(error)
+            saved = false
         }
         // a new kind can change "Verfügbar" and its history (see `setAccountKind`)
         if kindChanged { afterGroupChange() } else { reloadAccounts() }
+        return saved
     }
 
     func renameAccount(_ accountId: Int64, to name: String) {
@@ -767,8 +806,42 @@ extension AppModel {
         #endif
     }
 
-    func toggleCollapsed(_ g: UserGroup) {
-        if collapsedUserGroups.contains(g.uuid) { collapsedUserGroups.remove(g.uuid) } else { collapsedUserGroups.insert(g.uuid) }
+    func toggleCollapsed(_ g: UserGroup, recursive: Bool = false) {
+        let shouldCollapse = !collapsedUserGroups.contains(g.uuid)
+        if recursive {
+            let uuids = userGroupSubtree(g.uuid).map(\.uuid)
+            if shouldCollapse { collapsedUserGroups.formUnion(uuids) }
+            else { collapsedUserGroups.subtract(uuids) }
+        } else if shouldCollapse {
+            collapsedUserGroups.insert(g.uuid)
+        } else {
+            collapsedUserGroups.remove(g.uuid)
+        }
+    }
+
+    /// Collapses or expands every account group of the active sidebar grouping mode.
+    func setAllCurrentAccountGroupsCollapsed(_ collapse: Bool) {
+        switch accountView {
+        case .byGroup:
+            let uuids = userGroups.map(\.uuid)
+            if collapse { collapsedUserGroups.formUnion(uuids) } else { collapsedUserGroups.subtract(uuids) }
+        case .byBank:
+            let keys = bankGroups.map(\.id)
+            if collapse { collapsedBankGroups.formUnion(keys) } else { collapsedBankGroups.subtract(keys) }
+        case .byKind:
+            let ids = groups.map(\.id)
+            if collapse { collapsedGroups.formUnion(ids) } else { collapsedGroups.subtract(ids) }
+        }
+    }
+
+    /// Toggles the „Alle Konten“ root row; with `recursive` (Option-click), collapses
+    /// or expands every account group below it as well.
+    func toggleAllAccountsCollapsed(recursive: Bool = false) {
+        let shouldCollapse = !allAccountsCollapsed
+        allAccountsCollapsed = shouldCollapse
+        if recursive {
+            setAllCurrentAccountGroupsCollapsed(shouldCollapse)
+        }
     }
 
     private func run2(_ body: () throws -> Void) {

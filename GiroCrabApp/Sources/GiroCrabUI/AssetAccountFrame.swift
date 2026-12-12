@@ -32,6 +32,11 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
     let analysis: () -> Analysis
     let content: (Bool) -> Content
 
+    #if os(macOS)
+    /// Room between the last card on the header band and the band's lower edge, and again below it.
+    private static var bandBottom: CGFloat { 18 }
+    #endif
+
     /// Wide enough for the table layouts. Updated only when the layout switches, so a resize
     /// does not re-run the frame at every step.
     @State private var wide = false
@@ -64,16 +69,27 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
             AnnouncementBanner()
             ScrollView {
                 VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
-                    // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                    if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                        // same gap to the first card as above the booking list (#1538)
-                        DemoBanner()
-                            .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
+                    VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
+                        // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
+                        if model.demoActive && LaunchOptions.current.screenshotPath == nil {
+                            // same gap to the first card as above the booking list (#1538)
+                            DemoBanner()
+                                .modifier(OffBandCard())
+                                .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
+                        }
+                        top()
+                        header()
+                        metrics(wide)
+                        analysis()
                     }
-                    top()
-                    header()
-                    metrics(wide)
-                    analysis()
+                    #if os(macOS)
+                    // Header band of the colour style, as above the booking list (`HeaderBand`): header,
+                    // figures and analysis sit on it, the table below on the page.
+                    .padding(.bottom, Self.bandBottom)
+                    .headerBand(horizontalBleed: 20, topBleed: 18)
+                    .overlay(alignment: .bottom) { Divider().padding(.horizontal, -20) }
+                    .padding(.bottom, Self.bandBottom - ViewLayout.assetBlockSpacing)
+                    #endif
                     content(wide)
                 }
                 .frame(maxWidth: .infinity, minHeight: minContentHeight, alignment: .topLeading)
@@ -90,7 +106,12 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        #if os(macOS)
+        // the grey window ground of the booking list below its header band
+        .background(Theme.systemBackground)
+        #else
         .background(Theme.canvas)
+        #endif
         #if os(iOS)
         // in the navigation bar, never as a capsule floating over the scrolling cards
         .searchable(text: searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: searchPrompt)
@@ -116,6 +137,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
     @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
+    /// On the header band (macOS): the header lies flat on it like the booking list's, with the palette button.
+    @Environment(\.headerBandTone) private var bandTone
     @State private var showDocuments = false
     /// Too narrow for name and value side by side (iPhone, large text): one below the other.
     @State private var stacked = false
@@ -188,7 +211,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 footer
             }
         }
-        .card()
+        .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
         .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width > 0 && $0.size.width < 460 * textScale } action: { stacked = $0 }
         .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: account) }
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) { CustomPeriodForm() }
@@ -215,7 +238,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                             .layoutPriority(1)
                         Text(compactLine).sensitive()
                             .appFont(.caption)
-                            .foregroundStyle(Theme.secondary)
+                            .foregroundStyle(BandText.secondary)
                             .lineLimit(1)
                             .help(redaction.masking(compactLine))
                     }
@@ -228,7 +251,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                     // narrow (iPhone): the line goes below the name instead of beside it
                     Text(compactLine).sensitive()
                         .appFont(.caption)
-                        .foregroundStyle(Theme.secondary)
+                        .foregroundStyle(BandText.secondary)
                         .lineLimit(1)
                         .help(redaction.masking(compactLine))
                 }
@@ -240,7 +263,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
             #if os(iOS)
             // long-press is invisible on iPhone/iPad: show an explicit entry too
             Menu { AccountCopyMenu(account: account) } label: {
-                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(Theme.secondary)
+                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
             }
             .accessibilityLabel("In Zwischenablage kopieren")
             #endif
@@ -255,7 +278,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 .appFont(compactHeader ? .title3 : .largeTitle, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.6)
             if !compactHeader {
-                Text(valueLabel).appFont(.caption).foregroundStyle(Theme.secondary)
+                Text(valueLabel).appFont(.caption).foregroundStyle(BandText.secondary)
                 valueNote()
             }
         }
@@ -266,25 +289,33 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         }
     }
 
-    /// Period and documents stay at hand; the kind-specific actions follow, on a second line if the
-    /// card is too narrow for one.
+    /// The band colour picker, as at the end of the booking list's chart row (macOS, on the band only).
+    @ViewBuilder private var bandColorButton: some View {
+        #if os(macOS)
+        if bandTone != nil { HeaderBandColorButton() }
+        #endif
+    }
+
+    /// Documents (and, with the header minimised, the period) stay at hand; the kind-specific actions
+    /// follow, on a second line if the card is too narrow for one.
     private var footer: some View {
         let controls = HStack(spacing: 12) {
-            PeriodMenuButton(forDepot: periodForDepot)
+            // with the chart shown, the period chips above it choose the period (`AssetValueChart`)
+            if compactHeader { PeriodMenuButton(forDepot: periodForDepot) }
             Button { showDocuments = true } label: {
                 Label("Dokumente", systemImage: "doc.text").lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(.borderless)
         }
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions() }
+            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions(); bandColorButton }
             VStack(alignment: .leading, spacing: 6) {
                 controls
-                HStack(spacing: 12) { actions() }
+                HStack(spacing: 12) { actions(); Spacer(minLength: 0); bandColorButton }
             }
         }
         .appFont(.caption)
-        .foregroundStyle(Theme.secondary)
+        .foregroundStyle(BandText.secondary)
     }
 }
 
@@ -292,6 +323,8 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
 /// host decides which series it shows (account, selected item, a future depot valuation history) and
 /// in which state. Missing valuations are never filled in: a single value is a sentence, not a line.
 /// The chart reads only with real values; the big total in the header is not touched by hovering.
+/// Above the chart: the change since the start of the period (or the hovered day), the € / % switch
+/// and the period chips. Layout and rules: `docs/DEPOT_UND_VERMOEGEN_UI.md`.
 struct AssetValueChart: View {
     enum Content {
         case loading
@@ -304,54 +337,178 @@ struct AssetValueChart: View {
         case depot([DepotValuePoint], from: String?, to: String?)
     }
 
-    /// iPhone: the chart grows with Dynamic Type, so the two axis labels never touch.
+    /// Which period chips sit above the chart.
+    enum PeriodControl {
+        /// The host has its own period control.
+        case none
+        /// A depot or a sum of depots: no pay cycle.
+        case depot
+        /// Other assets (Sachwerte): the app's period as it is.
+        case general
+    }
+
+    /// iPhone: the chart grows with Dynamic Type, so the axis labels never touch.
     @ScaledMetric(relativeTo: .caption2) private var scaledHeight: CGFloat = 44
+    @Environment(\.textScale) private var textScale
     let content: Content
     var currency = "EUR"
-    /// Small print under the chart (e.g. that a change in value is no return).
+    /// Why a change in value is no return: behind the info button next to the change.
     var footnote: LocalizedStringKey?
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     var excludedNote: String?
+    var periodControl: PeriodControl = .none
+    /// Optional pinned reference date (ISO `YYYY-MM-DD`).
+    var selectedDate: String? = nil
+    /// Optional click/tap handler returning the selected ISO day.
+    var onSelect: ((String) -> Void)? = nil
+
+    @AppStorage(ValueChartUnit.defaultsKey) private var unit: ValueChartUnit = .amount
+    /// The ISO day under the pointer (the line above the chart names it).
+    @State private var hoveredDay: String?
+    @State private var showsFootnote = false
 
     var body: some View {
-        switch content {
-        case .loading:
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-        case .unavailable(let text):
-            note(text)
-        case .failed(let message, let retry):
-            VStack(alignment: .leading, spacing: 4) {
-                Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
-                    .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
-                Text(message).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(2)
-                if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
+        VStack(alignment: .leading, spacing: 8) {
+            controls
+            switch content {
+            case .loading:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+            case .unavailable(let text):
+                note(text)
+            case .failed(let message, let retry):
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
+                        .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
+                    Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(2)
+                    if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            case .depot(let points, let from, let to):
+                depotChart(points, from: from, to: to)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .depot(let points, let from, let to):
-            depotChart(points, from: from, to: to)
+        }
+    }
+
+    /// A line to draw: at least two valued days.
+    private var drawnPoints: [DepotValuePoint]? {
+        if case .depot(let points, _, _) = content, DepotValueHistory.valued(points).count > 1 { return points }
+        return nil
+    }
+
+    // MARK: the row above the chart
+
+    /// Wide: the change on the left, switch and chips on the right. Narrow (iPhone): the chips over the
+    /// full width first, the change and the switch below.
+    @ViewBuilder
+    private var controls: some View {
+        let points = drawnPoints
+        let percentOK = points.flatMap { DepotValueHistory.percentChange($0) } != nil
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 12) {
+                if let points { changeLine(points) }
+                Spacer(minLength: 8)
+                if points != nil, percentOK { ValueChartUnitPicker(unit: $unit, currency: currency) }
+                chips
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                chips
+                if let points {
+                    HStack(alignment: .center, spacing: 8) {
+                        // the last layout: the line may wrap instead of running past the edge (large text)
+                        changeLine(points, fixed: false)
+                        Spacer(minLength: 8)
+                        if percentOK { ValueChartUnitPicker(unit: $unit, currency: currency) }
+                    }
+                }
+            }
         }
     }
 
     @ViewBuilder
+    private var chips: some View {
+        switch periodControl {
+        case .none: EmptyView()
+        case .depot: ChartPeriodChips(forDepot: true)
+        case .general: ChartPeriodChips()
+        }
+    }
+
+    /// At rest "+1.140,00 € · +7,4 % seit 01.06.2026", while hovering the day, its value and its change.
+    /// The amount change only between days with the same coverage (a joining depot is no gain); the
+    /// percentage continues across a join (`DepotValueHistory.percentChange`).
+    private func changeLine(_ points: [DepotValuePoint], fixed: Bool = true) -> some View {
+        let valued = DepotValueHistory.valued(points)
+        let first = valued[0]
+        // a hovered day before the first value, past the last value or in a gap has no value
+        let hovered = hoveredDay.flatMap { DepotValueHistory.hoveredPoint(on: $0, in: points) }
+        let unknown = hoveredDay != nil && hovered == nil
+        let point = hovered ?? valued[valued.count - 1]
+        let index = points.lastIndex { $0.date == point.date } ?? points.count - 1
+        let change = unknown ? nil : DepotValueHistory.periodChange(points, upTo: index)
+        let percent = unknown ? nil : DepotValueHistory.percentChange(of: [point], in: points)?.first
+        let tint = DepotFormat.tint(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
+        let parts = [change.map { Money.signed($0.cents, currency: currency) },
+                     percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let hoveredDay {
+                Text(DateText.medium(hoveredDay)).appFont(.caption).foregroundStyle(BandText.secondary)
+                if unknown {
+                    Text("kein Wert bekannt").appFont(.callout).foregroundStyle(BandText.secondary)
+                } else {
+                    Text(Money.format(point.valueCents, currency: currency)).sensitive(.amounts)
+                        .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text)
+                }
+            }
+            if !parts.isEmpty {
+                Text(parts.joined(separator: " · ")).sensitive(.amounts)
+                    .appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(tint)
+            }
+            if !unknown {
+                Text(hoveredDay == nil ? "seit \(DateText.medium(first.date))" : "seit Beginn")
+                    .appFont(.caption).foregroundStyle(BandText.secondary)
+            }
+            if hoveredDay == nil, let footnote {
+                Button { showsFootnote.toggle() } label: {
+                    Image(systemName: showsFootnote ? "info.circle.fill" : "info.circle")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(BandText.secondary)
+                .appFont(.caption)
+                .help(footnote)
+                .accessibilityLabel(Text("Was die Veränderung bedeutet"))
+            }
+        }
+        .lineLimit(fixed ? 1 : 2)
+        .fixedSize(horizontal: fixed, vertical: true)
+    }
+
+    // MARK: chart
+
+    @ViewBuilder
     private func depotChart(_ points: [DepotValuePoint], from: String?, to: String?) -> some View {
-        if points.isEmpty {
+        let valued = DepotValueHistory.valued(points)
+        if valued.isEmpty {
             note(String(localized: "Keine Bewertungen im gewählten Zeitraum"))
-        } else if points.count == 1, let only = points.first {
+        } else if valued.count == 1, let only = valued.first {
             Text("Nur eine Bewertung: \(DateText.medium(only.date)) · \(Money.format(only.valueCents, currency: currency))")
                 .sensitive(.amounts)
-                .appFont(.caption).foregroundStyle(Theme.secondary)
+                .appFont(.caption).foregroundStyle(BandText.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             let period = from.flatMap { DateText.parseISODay($0) }.map { start in
                 start...(to.flatMap { DateText.parseISODay($0) } ?? Date())
             }
-            #if os(iOS)
-            DepotValueChart(points: points, currency: currency, period: period).frame(height: scaledHeight * 1.6).sensitive(.amounts)
-            #else
-            DepotValueChart(points: points, currency: currency, period: period).frame(height: 84).sensitive(.amounts)
-            #endif
+            let shownUnit = DepotValueHistory.percentChange(points) == nil ? ValueChartUnit.amount : unit
+            DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit,
+                            hover: $hoveredDay, selectedDate: selectedDate, onSelect: onSelect)
+                #if os(iOS)
+                .frame(height: scaledHeight * 4)
+                #else
+                .frame(height: 150 * textScale)
+                #endif
+                .sensitive(.amounts)
             if let start = DepotValueHistory.startNote(points, from: from) {
-                Text(start).appFont(.caption2).foregroundStyle(Theme.secondary)
+                Text(start).appFont(.caption2).foregroundStyle(BandText.secondary)
             }
             if let coverage = DepotValueHistory.coverageNote(points) {
                 Label(coverage, systemImage: "chart.line.uptrend.xyaxis")
@@ -361,14 +518,15 @@ struct AssetValueChart: View {
                 Label(excludedNote, systemImage: "dollarsign.circle")
                     .appFont(.caption2, weight: .semibold).foregroundStyle(Theme.warning)
             }
-            if let footnote {
-                Text(footnote).appFont(.caption2).foregroundStyle(Theme.tertiary)
+            if showsFootnote, let footnote {
+                Text(footnote).appFont(.caption2).foregroundStyle(BandText.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).appFont(.caption).foregroundStyle(Theme.secondary)
+        Text(text).appFont(.caption).foregroundStyle(BandText.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

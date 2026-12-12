@@ -81,22 +81,24 @@ jobs:
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
           ci='^\.github/workflows/ci\.yml$'
-          workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh)$'
+          # a new compiler can break any build, lint or test that compiles Rust
+          toolchain='^rust-toolchain\.toml$'
+          workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml)$'
           {
             # Rust core, MCP adapter, helper crates, workspace manifests, CI itself
             flag rust "core_touched || touched '^(girocrab-mcp/|uniffi-bindgen/|tools/)|$workspace|$ci'"
             # Swift app, the core behind it (bindings), CI itself
             flag swift "core_touched || touched '^GiroCrabApp/|$workspace|$ci'"
             # macOS-only branches of the core (peer credentials of the local socket in sys.rs, MCP socket path)
-            flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$ci'"
+            flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$toolchain|$ci'"
             # Core tests on Windows: only the core itself can break them
-            flag windows_core "core_touched || touched '^Cargo\.(toml|lock)$|$ci'"
+            flag windows_core "core_touched || touched '^Cargo\.(toml|lock)$|$toolchain|$ci'"
             # Windows front end (also builds the core)
-            flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$ci'"
+            flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$toolchain|$ci'"
             # Windows release build + installer (2-10 min): on main/manual runs or when packaging scripts change
-            flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && touched '^GiroCrabWindows/') || touched '^scripts/package-windows\.ps1$|$ci'"
+            flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && touched '^GiroCrabWindows/|$toolchain') || touched '^scripts/package-windows\.ps1$|$ci'"
             # Linux port (Qt, Debian): its sources, the core and the shared string catalog
-            flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$ci'"
+            flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'"
             # Flatpak: packaging and dependencies; core sources are built by the Debian job
             flag flatpak "touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci'"
           } >> "$GITHUB_OUTPUT"
@@ -167,9 +169,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: rustfmt, clippy
+      - name: External GitHub Actions are pinned to full commit SHAs
+        run: scripts/lint-workflow-pins.sh
+      - run: rustup toolchain install  # version: rust-toolchain.toml
       # Only main writes the cache; PRs restore it. Otherwise every PR branch saves its own
       # gigabyte-sized copy and evicts the cache of main.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -179,6 +181,8 @@ jobs:
         with:
           node-version: '24'
       - run: cargo fmt --all -- --check
+      - name: Test FinTS release guards and Debian package verification
+        run: python3 -m unittest scripts.test_fints_registrierung.GuardTests scripts.test_fints_registrierung.DebianTests
       - name: No FinTS product ID in the repo
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies
@@ -197,6 +201,8 @@ jobs:
         run: scripts/lint-brand-names.sh
       - name: Sheets and popovers captured by the bug report (redacted)
         run: scripts/lint-report-dialogs.sh
+      - name: Legacy crypto stays within its connector scope
+        run: scripts/lint-crypto-scope.sh
       - name: Portal web views keep https-only guards and origin-bound scripts
         run: scripts/lint-webview-security.sh
       - name: Swift tests with UserDefaults.standard marked serial, unique suite names
@@ -208,15 +214,39 @@ jobs:
       - name: Linux UI texts have English (Localizable.xcstrings or i18n/en-linux.json)
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
-        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_transfer_integrity.py
+        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts
         run: node --test scripts/test-fnz-portal.cjs scripts/test-quirion-portal.cjs scripts/test-sharinbox-portal.cjs scripts/test-axashareplan-portal.cjs scripts/test-unioninvestment-portal.cjs scripts/test-berghauscie-portal.cjs scripts/test-schwaebisch-hall-portal.cjs scripts/test-advanzia-portal.cjs scripts/test-equateplus-linux.cjs scripts/test-advanzia-linux.cjs scripts/test-portal-cards-linux.cjs
+      - name: Test the bank search of „Bank hinzufügen“ in the Linux app (#2855)
+        run: node --test GiroCrabLinux/scripts/test-add-bank-sheet.mjs
       - name: Test PayPal credentials per login in the Linux AppModel (#1846)
         run: node --test GiroCrabLinux/scripts/test-paypal-logins.mjs
       - name: Test the depot value history functions of the Linux app (#578)
         run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
+      - name: Test the bank-login filter of the Linux documents list (#2816)
+        run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
+      - name: Test the possible duplicates of the Linux app (#1497)
+        run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
+      - name: Test the credit line in the account header of the Linux app (#1143)
+        run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
+      - name: Test the depot logos of the Linux app (#2231)
+        run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
+      - name: Test the budget row drilldown of the Linux app (#2500)
+        run: node --test GiroCrabLinux/scripts/test-budget-bookings.mjs
+      - name: Test the loan links of split parts in the Linux app (#2345)
+        run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
+      - name: Test the sheets of the Linux app that hold the id of their booking (#2710)
+        run: node --test GiroCrabLinux/scripts/test-held-bookings.mjs
+      - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)
+        run: node --test GiroCrabLinux/scripts/test-qjs-builtins.mjs
+      - name: Test the subscription keys of the Linux app after a price change (#1787)
+        run: node --test GiroCrabLinux/scripts/test-subscription-keys.mjs
+      - name: Test creating subscriptions in the Linux app (#1787)
+        run: node --test GiroCrabLinux/scripts/test-subscription-add.mjs
+      - name: Test the print sheet totals of the Linux app (#931)
+        run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
@@ -287,7 +317,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -308,7 +338,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
@@ -347,9 +377,10 @@ jobs:
           path: |
             GiroCrabApp/GiroCrabCore.xcframework
             GiroCrabApp/Sources/GiroCrabCore
-          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          # rust-toolchain.toml: a new compiler builds the framework anew
+          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        run: rustup toolchain install  # version: rust-toolchain.toml
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -403,9 +434,7 @@ jobs:
           version: '6.6.3'
           modules: 'qtwebengine qtwebchannel qtpositioning qtpdf'
           cache: true
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: rustfmt, clippy
+      - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabLinux
@@ -458,7 +487,8 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -528,6 +558,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test FinTS Flatpak bundle verification
+        run: python3 -m unittest scripts.test_fints_registrierung.FlatpakTests
       # The image ships the KDE runtimes preinstalled; updating them renames directories of
       # the image's lower overlayfs layer, which fails with "Invalid cross-device link"
       # (seen on the x86_64 runners). A full copy lives in the writable layer.

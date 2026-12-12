@@ -3,6 +3,9 @@
 <!-- sync:connector-note:start -->
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Scalable Capital. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with Scalable Capital. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten ✓ · Überweisung – · Dauerauftrag – · PDF/Postfach –
+> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity ✓ · Transfers – · Standing orders – · PDF/post box –
 <!-- sync:connector-note:end -->
 
 Living document. Update the **Status** table and the **Change log** whenever work
@@ -372,10 +375,71 @@ Decisions that differ from the original plan:
     from cost/tax totals, because a refund can also cover interest tax.
   - `INTEREST`, `DEPOSIT`, `CASH_TRANSFER_IN`/`OUT` remain plain cash bookings (`None`).
   - `REINVESTMENT` trades (`quantity > 0`) map to `SecurityDirection::Buy`.
-  - **Known limitations**: distributions from `BrokerCashTransactionSummary` carry only
-    the net payout amount (no separate withholding-tax breakdown yet). Existing vaults
-    need a full re-fetch ("Vollabruf") to backfill historical rows because regular
-    incremental syncs only query back to roughly the newest booking minus 10 days.
+  - **Transaction detail enrichment (`BrokerTransactionDetails` / `transactionDetails(id:)`)**:
+    - Sequentially fetches `account.brokerPortfolio.transactionDetails(id:)` (no batching
+      or query aliasing) for new broker security transactions in the sync window, capped at
+      `DETAIL_BATCH = 50` calls per sync.
+    - **Trades (`Buy`/`Sell`)**: `averagePrice > 0` (or `nonTradeAveragePrice` /
+      `executionPrice`) becomes the execution price (`price_cents`); `marketValuation` →
+      `value_cents`, `tradeTransactionAmounts.transactionFee + venueFee + cryptoSpreadFee`
+      → `fees_cents`, and `tradeTransactionAmounts.taxAmount` (falling back to
+      `aggregatedTransactionTaxes.totalTax` / `financialTransactionTax`) → `taxes_cents`.
+      Reconciliation gates `value_cents`, `fees_cents`, and `taxes_cents` (plus the
+      derived fallback price when no positive execution price is reported) against the
+      summary cash amount via `expected_cash` (`Buy: value + fees + taxes`, `Sell: value
+      - fees - taxes`, 1-cent rounding tolerance only when no unique exact match exists,
+      requiring a unique match in both passes), preventing double-counting when
+      `TAX`/`FEE` rows are booked separately. A positive execution price (`price_cents`)
+      is adopted independently and can therefore change even when `value_cents`,
+      `fees_cents`, and `taxes_cents` remain unchanged. When `marketValuation` is missing,
+      `value_cents` stays the cash amount instead of estimating `averagePrice * quantity`.
+    - **Cash items (`DISTRIBUTION` / `Dividend`)**: `grossAmount` → `value_cents`,
+      `sddiDetails.fee` → `fees_cents`, and `taxDetails.taxAmount` → `taxes_cents` are
+      only adopted when reconciled against the cash payout using the Sell-equivalent
+      check (`gross - fees - taxes == cash`; nothing is adopted without `grossAmount`),
+      following `SecurityTransaction`'s gross convention. Note that
+      `security_transactions::expected_cash(Dividend)` computes `value - taxes` and
+      ignores `fees_cents`, so it matches the cash payout exactly only when
+      `fees_cents == 0`; the direct `cash_external_id` (`sc:{id}`) link carries the
+      consistency even when a fee is present. Un-enriched or un-reconciled rows keep the
+      net summary `amount` with zero fees and taxes.
+    - **`security` / `linkedTransactions`**: used only as an informative ISIN/name fallback
+      for ISIN-less rows (`TAX`/`FEE`/`TAX_RETURN`), preferring linked rows with an ISIN
+      over name-only links; `cash_external_id` remains `sc:{id}`.
+    - **Budget, state, and impoverishment protection**: bare summary rows are emitted
+      immediately only for IDs not previously enriched (so the first sync delivers all
+      depot rows right away, while later syncs — including full fetches — never overwrite
+      already-enriched rows with bare summaries via `upsert`). `enriched_detail_ids` is
+      capped at `MAX_ENRICHED_IDS` (20,000) without evicting existing IDs (once full,
+      further new rows are emitted bare without fetching details, while reloads of
+      previously enriched rows keep their reserved slot). Pending retry IDs are
+      stored compactly in `detail_retry` (`portfolio_id`, `id`, `attempts`, plus optional
+      `was_enriched` for full-fetch reloads; pruned when portfolios disappear, skipped on
+      an empty portfolio list, preserved across 7-day re-logins); each ID gives up after 3
+      failed attempts (new IDs stay bare, previously enriched IDs return to
+      `enriched_detail_ids` without emitting bare), and a pass stops after 5 consecutive
+      transport/server errors or on rate-limit (`HTTP 429` or GraphQL `extensions.code` /
+      `message`, mapped uniformly in `graphql()` for all operations). Rejected payloads
+      (empty, `isCancellation`, or non-settled status) also count as a failed attempt
+      (bounded by 3 and surfaced via `FetchResult.warnings`) without incrementing
+      `consecutive_errors`. Isolated detail failures, rate limits, and HTTP 401 after a
+      successful token refresh are surfaced via `FetchResult.warnings`: an HTTP 401 after
+      refresh stops the detail pass cleanly (preserving base data, the rotated refresh
+      token, and queued retries without consuming attempts), whereas
+      `CoreError::Authentication` (e.g. failed refresh) propagates out of `fetch()`.
+      Overnight, Fixed-Term, and base data of all broker portfolios are fetched before the
+      detail pass so a stop during `transactionDetails` does not affect other portfolios.
+    - **Full fetch & backfill**: on `first_sync` or a full fetch (`ctx.full_fetch`),
+      window IDs are removed from `enriched_detail_ids` so details are reloaded; IDs that
+      were already enriched carry `was_enriched = true` in `detail_retry` whenever they
+      are not re-enriched in the same pass (budget exhausted, rate limit, or error), so
+      they are retried on subsequent syncs without ever being emitted bare. While
+      `detail_retry` has entries for a portfolio, `BrokerTransactions` paging reaches past
+      `since` until all pending IDs are found, and `history_incomplete` enables continuing
+      in batches of 50. If paging reaches `MAX_PAGES` before all pending IDs are seen,
+      unseen `was_enriched` retries restore their `enriched_detail_ids` protection marker
+      (avoiding impoverishment or endless full scans), while unseen new (`!was_enriched`)
+      retries are dropped because their bare rows were already emitted.
 - **Overnight accounts** with a `state` other than `ACTIVE` are skipped; Fixed-Term
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
@@ -468,3 +532,4 @@ First live run on 2026-11-11 (macOS, GiroCrab debug build):
 - 2026-11-11 – Fix: deposits/withdrawals classified as transfers via language-independent booking text.
 - 2026-11-11 – Connector merged upstream (#54). README (DE/EN) and CONTRIBUTING updated: Scalable Capital moved from "Help wanted" to supported (⚠️ unofficial client of the official CLI API, read-only, Agentic Investing required).
 - 2026-12-03 – Fix: classify `BrokerCashTransactionSummary` distributions (`DISTRIBUTION` with `relatedIsin`), fees (`FEE`), taxes (`TAX`) and tax refunds (`TAX_RETURN`/`TAX_REFUND` → `SecurityDirection::TaxRefund`, excluded from cost totals) as `security_transactions` with positive `value_cents = abs(amount)`, optional ISIN for fees/taxes/refunds, and zero-amount filtering.
+- 2026-12-03 – Feat: enrich broker `security_transactions` sequentially via `BrokerTransactionDetails` (`transactionDetails(id:)`): real `averagePrice`, `marketValuation`, fees and taxes reconciled via `expected_cash` (preventing double-counting with separate `TAX`/`FEE` rows), `sddiDetails`/`taxDetails` on distributions (net `value_cents` kept), informative `linkedTransactions` ISIN/name fallback, per-sync budget (50), state tracking (`enriched_detail_ids` + `detail_retry`), HTTP 429 stop with warning, and `history_incomplete` retry without overwriting enriched rows.

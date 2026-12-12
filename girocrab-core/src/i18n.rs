@@ -257,8 +257,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kontostand und Kartenumsätze. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Eine Karte je Zugang; getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: balance and card transactions. Enter the SMS code in the bank window or approve in the Advanzia app. One card per connection; separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."
@@ -301,6 +301,21 @@ fn english(de: &str) -> Option<&'static str> {
         "Nur ein unverbundenes aktives EUR-Kreditkartenkonto darf zugeordnet werden." => {
             "Only an unconnected active EUR credit card account can be linked."
         }
+        "Ungültiges Portal." => "Invalid portal.",
+        "Das Portal lässt sich nicht mehr ändern, solange ein Konto zugeordnet ist." => {
+            "The portal cannot be changed while an account is linked."
+        }
+        "Nur ein unverbundenes aktives EUR-Tagesgeldkonto darf zugeordnet werden." => {
+            "Only an unconnected active EUR overnight savings account can be linked."
+        }
+        "Das Advanzia-Tagesgeldkonto ist einem anderen Bankkonto zugeordnet. Bitte die Kontozuordnung prüfen; es wurden keine Daten verändert." => {
+            "The Advanzia overnight savings account is linked to another bank account. Please check the account mapping; no data was changed."
+        }
+        "Ungültige IBAN." => "Invalid IBAN.",
+        "Ungültige Tagesgeld-Buchung." => "Invalid overnight savings transaction.",
+        "Ungültige Tagesgeld-Kontodaten." => "Invalid overnight savings account data.",
+        "Ungültiger Tagesgeld-Kontostand." => "Invalid overnight savings balance.",
+        "Ungültige Tagesgeld-Umsatzdaten." => "Invalid overnight savings transaction data.",
         "Dieser Zugang ist bereits einer anderen Karte zugeordnet." => {
             "This connection is already linked to another card."
         }
@@ -888,6 +903,13 @@ fn english(de: &str) -> Option<&'static str> {
             "Transfers are only possible for FinTS and bunq accounts."
         }
         "Das Konto hat keine IBAN." => "The account has no IBAN.",
+        "Die IBAN ist ungültig." => "The IBAN is invalid.",
+        "Diese IBAN gehört schon zu einem anderen Konto." => {
+            "This IBAN already belongs to another account."
+        }
+        "Die IBAN dieses Kontos kommt von der Bank und lässt sich nicht ändern." => {
+            "This account's IBAN comes from the bank and cannot be changed."
+        }
         "Bankverbindung {0}" => "bank connection {0}",
         "Konto {0}" => "account {0}",
         "Dokument {0}" => "document {0}",
@@ -1319,6 +1341,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable: {0} Buchung(en) mit unlesbarem Datum wurden nicht übernommen. Falls Umsätze fehlen, bitte melden." => {
             "Scalable: {0} booking(s) with an unreadable date were not imported. Please report if transactions are missing."
         }
+        "Scalable Capital: Ratenlimit beim Laden der Transaktionsdetails erreicht – offene Details werden in späteren Abrufen portionsweise nachgeladen." => {
+            "Scalable Capital: rate limit reached while loading transaction details – remaining details will be fetched in batches on later syncs."
+        }
+        "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
+            "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
+        }
+        "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
+            "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
+        }
         "Scalable Capital: Anmeldung konnte nicht gestartet werden ({0}: {1})." => {
             "Scalable Capital: could not start the login ({0}: {1})."
         }
@@ -1475,8 +1506,8 @@ fn english(de: &str) -> Option<&'static str> {
             "Online banking portal (direct login, photoTAN/pushTAN)"
         }
         "Passwort / PIN" => "Password / PIN",
-        "Volkswagen Bank: Konten, Salden und Umsätze; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich." => {
-            "Volkswagen Bank: accounts, balances and transactions; sign-in is approved with pushTAN in the Volkswagen Bank app. photoTAN is not supported yet. Internal portal API; subject to change."
+        "Volkswagen Bank: Konten, Salden, Umsätze und PDF-Kontoauszüge; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich." => {
+            "Volkswagen Bank: accounts, balances, transactions and PDF statements; sign-in is approved with pushTAN in the Volkswagen Bank app. photoTAN is not supported yet. Internal portal API; subject to change."
         }
         "Volkswagen Bank: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Volkswagen Bank: incomplete or invalid portal response. No data was imported."
@@ -1503,6 +1534,24 @@ fn english(de: &str) -> Option<&'static str> {
             "Please approve the request with pushTAN in the Volkswagen Bank app."
         }
         "Bitte die photoTAN eingeben." => "Please enter the photoTAN.",
+        "Volkswagen Bank: Nicht alle Kontoauszüge konnten geladen werden (fehlgeschlagen: {0}). Bitte später erneut abrufen." => {
+            "Volkswagen Bank: not all statements could be downloaded (failed: {0}). Please try again later."
+        }
+        "Volkswagen Bank: {0} Einträge der Kontoauszugsliste waren unlesbar und wurden übersprungen." => {
+            "Volkswagen Bank: {0} entries of the statement list were unreadable and were skipped."
+        }
+        "Volkswagen Bank: Das Archiv enthält Dokumente, aber keines ließ sich dem gewählten Konto zuordnen." => {
+            "Volkswagen Bank: the archive holds documents, but none could be matched to the chosen account."
+        }
+        "Volkswagen Bank: Das gewählte Konto fehlt in der Kontoliste der Bank." => {
+            "Volkswagen Bank: the chosen account is missing from the bank's account list."
+        }
+        "Volkswagen Bank: Das Online-Archiv der Bank hat für den angefragten Zeitraum keine Kontoauszüge gemeldet." => {
+            "Volkswagen Bank: the bank's online archive reported no statements for the requested period."
+        }
+        "Volkswagen Bank: Keine neuen Kontoauszüge; bereits früher geladen: {0}." => {
+            "Volkswagen Bank: no new statements; already downloaded earlier: {0}."
+        }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
@@ -1865,6 +1914,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Opel Direktbank: Tagesgeld- und Festgeldkonten mit Saldo und Umsätzen. Die Anmeldung wird in der TwoVerify-App bestätigt. Kontoauszüge und weitere Dokumente aus der Postbox lassen sich abrufen; ungelesene Dokumente gelten danach bei der Bank als gelesen. Inoffiziell: liest die Seiten des Online-Bankings, Änderungen sind möglich." => {
             "Opel Direktbank: instant-access and fixed-term savings accounts with balance and transactions. The login is approved in the TwoVerify app. Statements and other Postbox documents can be fetched; unread documents then count as read at the bank. Unofficial: reads the pages of the online banking, changes are possible."
         }
+        "Opel Direktbank: Postbox wird geladen" => "Opel Direktbank: loading the Postbox",
+        "Opel Direktbank: Die Umsätze von Konto {0} konnten nicht gelesen werden, übernommen wurde nur der Kontostand." => {
+            "Opel Direktbank: The transactions of account {0} could not be read, only the balance was imported."
+        }
         "Opel Direktbank: Seite nicht erkannt (Online-Banking geändert?)." => {
             "Opel Direktbank: page not recognised (online banking changed?)."
         }
@@ -1999,6 +2052,15 @@ fn english(de: &str) -> Option<&'static str> {
         "easybank: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "easybank: Incomplete or invalid portal response. No data was imported."
         }
+        "easybank: Ein Konto vom Typ „{0}“ wurde nicht übernommen, weil die Portalantwort unvollständig oder ungültig ist (Feld {1})." => {
+            "easybank: An account of type “{0}” was not imported because the portal response is incomplete or invalid (field {1})."
+        }
+        "easybank: Die Umsatzliste eines Kontos vom Typ „{0}“ endet nach 60 Seiten (3000 Umsätze) nicht; das Konto wurde nicht übernommen." => {
+            "easybank: The booking list of an account of type “{0}” does not end after 60 pages (3,000 bookings); the account was not imported."
+        }
+        "easybank: Ratenkredite ruft GiroCrab noch nicht ab, nur die Kreditkarten." => {
+            "easybank: GiroCrab does not fetch installment loans yet, only the credit cards."
+        }
         "Demo: Es wird keine echte Seite geöffnet. Beliebigen Text einfügen (z. B. https://localhost/cb?code=demo)." => {
             "Demo: no real page is opened. Paste any text (e.g. https://localhost/cb?code=demo)."
         }
@@ -2034,6 +2096,46 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt" => {
             "Data import: {0} new transactions, {1} accounts created, {2} merged"
+        }
+        "Eine Buchung weicht von den importierten Daten ab: {0}" => {
+            "One booking differs from the imported data: {0}"
+        }
+        "{0} Buchungen weichen von den importierten Daten ab: {1}" => {
+            "{0} bookings differ from the imported data: {1}"
+        }
+        "(und {0} weitere)" => "(and {0} more)",
+        "ohne Datum" => "no date",
+        "Ohne Namen" => "Unnamed",
+        "Ohne Datum oder Betrag, nicht übernommen" => "No date or amount, not imported",
+        "Teile ergeben nicht den Betrag, einzeln übernommen" => {
+            "Parts don't add up to the amount, imported separately"
+        }
+        "Ein Teil in anderer Währung, einzeln übernommen" => {
+            "A part in another currency, imported separately"
+        }
+        "Splitbuchung nicht gebucht, Teile einzeln übernommen" => {
+            "Split booking not posted, parts imported separately"
+        }
+        "Splitbuchung schon übernommen, Teile nicht zusätzlich importiert" => {
+            "Split booking already imported, parts not imported in addition"
+        }
+        "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln" => {
+            "Earlier part bookings ambiguous, kept separate"
+        }
+        "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln" => {
+            "An earlier part booking was deleted or split, parts kept separate"
+        }
+        "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln" => {
+            "An earlier part booking has a receipt or loan, parts kept separate"
+        }
+        "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln" => {
+            "The bank's booking was deleted or split, parts kept separate"
+        }
+        "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln" => {
+            "An earlier part booking belongs to another booking, parts kept separate"
+        }
+        "Frühere Teilbuchungen nur zum Teil da, bitte prüfen" => {
+            "Earlier part bookings only partly there, please check"
         }
         "Import abgebrochen – es wurde nichts übernommen." => {
             "Import cancelled – nothing was imported."
@@ -2079,6 +2181,7 @@ fn english(de: &str) -> Option<&'static str> {
             "The name is too long (at most {0} characters)."
         }
         "Ungültiges Stichtagsdatum." => "Invalid balance date.",
+        "Ungültiges Ende der Zinsbindung." => "Invalid end of the fixed interest rate.",
         "Der Stichtag darf nicht in der Zukunft liegen." => {
             "The balance date can't be in the future."
         }
@@ -2087,9 +2190,37 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz muss zwischen 0 und 30 % liegen." => {
             "The interest rate must be between 0 and 30 %."
         }
+        "Der Tilgungssatz muss zwischen 0 und 30 % liegen." => {
+            "The repayment rate must be between 0 and 30 %."
+        }
+        "Ungültiges Datum einer Sondertilgung." => "Invalid date of an extra repayment.",
+        "Eine Sondertilgung muss nach dem Start liegen." => {
+            "An extra repayment must fall after the start."
+        }
+        "Eine Sondertilgung muss größer als 0 sein." => {
+            "An extra repayment must be greater than 0."
+        }
+        "Die Zinsbindung darf nicht vor dem Start enden." => {
+            "The fixed rate can't end before the start."
+        }
         "Darlehen {0}" => "loan {0}",
+        "Teilbuchung {0}" => "split part {0}",
+        "Bitte eine Teilbuchung angeben." => "Please specify a split part.",
         "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen." => {
             "Transactions of a loan account can't be assigned to another loan."
+        }
+        "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The interest rate of a manual loan is kept in its settings."
+        }
+        "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
+            "The repayment rate can be at most 30 % and can't be negative."
+        }
+        "Die Monatsrate muss größer als 0 sein." => "The monthly payment must be greater than 0.",
+        "Bitte Monatsrate oder Tilgungssatz angeben, nicht beides." => {
+            "Please enter either a monthly payment or a repayment rate, not both."
+        }
+        "Das Ende der Zinsbindung muss ein Datum der Form JJJJ-MM-TT sein." => {
+            "The end of the fixed-rate period must be a date as YYYY-MM-DD."
         }
         // ------------------------------------------------------------ assets.rs (#87)
         "Sachwerte" => "Tangible assets",
@@ -2121,6 +2252,17 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Der Kurs muss größer als 0 sein." => "The price must be greater than 0.",
         "Kurs-API antwortet mit HTTP {0}" => "The price API answered with HTTP {0}",
+        "Fehlende Kurse lassen sich nur für Depots in Euro nachladen." => {
+            "Missing prices can only be reloaded for depots in euros."
+        }
+        "Nicht jede Position des Depots hat ein Kürzel mit Tageskurs; fehlende Kurse lassen sich nicht nachladen." => {
+            "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
+        }
+        "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
+            "Crypto history: prices for {0} days reloaded"
+        }
+        "Depot" => "Depot",
         "Unerwartete Antwort der Kurs-API: {0}" => "Unexpected answer from the price API: {0}",
         "Vor dem neuen Kaufdatum liegen noch Bestands- oder Wertänderungen. Bitte diese zuerst entfernen." => {
             "There are still quantity or value changes before the new purchase date. Please remove them first."
@@ -2134,6 +2276,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Buchung {0}" => "transaction {0}",
         "Beleg bereits vorhanden" => "Receipt already exists",
         "Dokument bereits vorhanden" => "Document already exists",
+        "Dokument bereits vorhanden: „{0}“ bei {1}" => "Document already exists: “{0}” in {1}",
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {
             "Statements cannot be fetched for this bank."
         }
@@ -2402,6 +2545,10 @@ fn english(de: &str) -> Option<&'static str> {
         "1 = Wertpapierpositionen zeigen ihr Logo, sofern ein Logo-Anbieter eingestellt ist. 0 = nur das Symbol der Anlageklasse. Standard: 1." => {
             "1 = securities positions show their logo if a logo provider is set. 0 = only the asset class symbol. Default: 1."
         }
+        "Bank-Logos in der Seitenleiste" => "Bank logos in the sidebar",
+        "1 = Konten zeigen in der Seitenleiste das Logo ihrer Bank statt des Symbols, sofern ein Logo-Anbieter eingestellt ist und die Bank bekannt ist; nicht in der Ansicht „Nach Bank“, dort trägt der Kopf das Logo. 0 = das Symbol des Kontos. Standard: 1." => {
+            "1 = accounts show the logo of their bank instead of their symbol in the sidebar if a logo provider is set and the bank is known; not when grouped by bank, where the group header carries the logo. 0 = the account's symbol. Default: 1."
+        }
         "Zeitraum beim ersten Abruf" => "Period of the first fetch",
         "max = so weit Bank und Anbindung es zulassen, sonst Anzahl Tage. Gilt für neue Zugänge und Konten ohne Umsätze." => {
             "max = as far back as the bank and the connection allow, otherwise a number of days. Applies to new logins and to accounts without transactions."
@@ -2571,7 +2718,6 @@ fn english(de: &str) -> Option<&'static str> {
         "Neutral" => "Neutral",
         "Wie übergeordnete Kategorie (aktuell: {0})" => "Same as parent category (currently: {0})",
         "Standard ({0})" => "Default ({0})",
-        "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
         _ => return None,
     })
 }

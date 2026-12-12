@@ -16,6 +16,31 @@ extension AppModel {
         reloadCategories()
     }
 
+    /// Shows the bookings a monthly budget counts (GitHub #2500): the category with its
+    /// subcategories in the month the budget is measured for. The budget sums the
+    /// subcategories too (the core walks down the tree), so the list has to show them
+    /// as well – otherwise the list and the budget figure cover different bookings.
+    ///
+    /// The month of the budget is the current one; the category view's own filters do
+    /// not apply (a budget belongs to no filter set).
+    func showBudgetBookings(categoryID: Int64, year: Int, month: Int) {
+        let budgetPeriod = Period.month(year, month)
+        // The category view's filters (its own period, the account filter) are not the
+        // budget's; the drilldown shows the budget month and every subcategory.
+        keepsPeriodOnCategorySelection = true
+        includeSubcategories = true
+        // The list loads in the background so the click answers at once (#2500).
+        loadsSelectionInBackground = true
+        interactiveSidebarSelection = .category(categoryID)
+        loadsSelectionInBackground = false
+        keepsPeriodOnCategorySelection = false
+        // `switchFilterSet` has run with the category's own period; the budget month
+        // is the one that counts, so it replaces it (the list reloads with it).
+        if period != budgetPeriod {
+            period = budgetPeriod
+        }
+    }
+
     /// `nil` = could not be read (error, locked, vault swapped) – not the same as "not split".
     func splits(for booking: Booking) async -> [TransactionSplit]? {
         let id = booking.id
@@ -164,14 +189,81 @@ struct BudgetBar: View {
     }
 }
 
+/// One budget row: the row itself selects the category (its bookings then fill the
+/// booking list, GitHub #2500); the pencil button on the right opens the editor.
+/// Splitting them keeps a nested SwiftUI button from swallowing the tap or the
+/// hover state of either.
+struct BudgetRow: View {
+    @Environment(AppModel.self) private var model
+    let s: CategoryBudgetStatus
+    /// The month the budget is measured for; the drilldown shows it (the budget
+    /// counts this month's bookings).
+    let year: Int
+    let month: Int
+    @Binding var hoveredID: Int64?
+    let showBookings: () -> Void
+    let editBudget: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: showBookings) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
+                        Spacer()
+                        Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
+                            .sensitive(.amounts)
+                            .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
+                    }
+                    BudgetBar(percent: s.percent)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // the button merges its children; keep the bar's value
+            .accessibilityValue(BudgetBar.spokenValue(s.percent))
+            .accessibilityHint(Text("Buchungen dieser Kategorie anzeigen"))
+            .accessibilityAction(named: Text("Budget bearbeiten …"), editBudget)
+            .onHover { inside in
+                if inside { hoveredID = s.categoryId } else if hoveredID == s.categoryId { hoveredID = nil }
+            }
+            .help("Buchungen der Kategorie anzeigen – Kontextmenü für Budget-Aktionen")
+            Button(action: editBudget) {
+                Image(systemName: "pencil")
+                    .appFont(.caption)
+                    .foregroundStyle(BandText.secondary)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Budget bearbeiten …")
+            .accessibilityLabel(Text("Budget bearbeiten …"))
+        }
+        .contextMenu {
+            Button("Budget bearbeiten …", systemImage: "pencil", action: editBudget)
+            Button("Budget entfernen", systemImage: "trash", role: .destructive) {
+                model.setBudget(nil, for: s.categoryId)
+            }
+        }
+    }
+}
+
 /// Monthly category budgets of the current month with progress bars.
 struct BudgetProgressCard: View {
     @Environment(AppModel.self) private var model
     @State private var items: [CategoryBudgetStatus] = []
     @State private var editing: IDBox?
+    /// The month the budgets are measured for; the drilldown shows it.
+    @State private var measured: (year: Int, month: Int) = Self.currentMonth()
     /// Budget row under the pointer: shows its pencil.
     @State private var hovered: Int64?
     @AppStorage(ViewLayout.budgetsCollapsedKey) private var collapsed = true
+
+    /// The current calendar month; the budgets are measured for it.
+    static func currentMonth(now: Date = Date()) -> (year: Int, month: Int) {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: now)
+        return (c.year ?? 2025, c.month ?? 1)
+    }
 
     private var totalSpent: Int64 { items.reduce(0) { $0 + $1.spentCents } }
     private var totalBudget: Int64 { items.reduce(0) { $0 + $1.budgetCents } }
@@ -209,44 +301,21 @@ struct BudgetProgressCard: View {
                     .appFont(.caption).foregroundStyle(BandText.secondary)
             }
             if !collapsed { ForEach(items, id: \.categoryId) { s in
-                Button { editing = IDBox(id: s.categoryId) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
-                            Spacer()
-                            Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
-                                .sensitive(.amounts)
-                                .appFont(.caption, monospacedDigit: true).foregroundStyle(BudgetTone.text(s.percent))
-                            // shows the row opens the editor (it looked read-only)
-                            Image(systemName: "pencil")
-                                .appFont(.caption)
-                                .foregroundStyle(BandText.secondary)
-                                .opacity(hovered == s.categoryId ? 1 : 0)
-                                .accessibilityHidden(true)
-                        }
-                        BudgetBar(percent: s.percent)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                // the button merges its children; keep the bar's value
-                .accessibilityValue(BudgetBar.spokenValue(s.percent))
-                .onHover { inside in
-                    if inside { hovered = s.categoryId } else if hovered == s.categoryId { hovered = nil }
-                }
-                .help("Budget bearbeiten …")
-                .contextMenu {
-                    Button("Budget bearbeiten …", systemImage: "pencil") { editing = IDBox(id: s.categoryId) }
-                    Button("Budget entfernen", systemImage: "trash", role: .destructive) {
-                        model.setBudget(nil, for: s.categoryId)
-                    }
-                }
+                // Tap on the row shows the bookings the budget counts (#2500); the
+                // pencil next to it opens the editor so both actions stay reachable.
+                BudgetRow(s: s, year: measured.year, month: measured.month, hoveredID: $hovered,
+                          showBookings: {
+                              model.showBudgetBookings(categoryID: s.categoryId,
+                                                       year: measured.year, month: measured.month)
+                          },
+                          editBudget: { editing = IDBox(id: s.categoryId) })
             } }
         }
         .flatSection(vertical: collapsed ? 4 : ViewLayout.sectionPadding)
         .task(id: token) {
-            let now = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
-            if let loaded = await model.budgetProgress(year: now.year ?? 2025, month: now.month ?? 1) { items = loaded }
+            let month = Self.currentMonth()
+            measured = month
+            if let loaded = await model.budgetProgress(year: month.year, month: month.month) { items = loaded }
         }
         .capturableSheet(item: $editing) { box in BudgetEditorSheet(categoryID: box.id).environment(model) }
     }
@@ -1015,55 +1084,105 @@ struct SplitSheet: View {
     @FocusState private var focusedPart: UUID?
     /// The part the share buttons fill: the one typed in last, else the last part.
     @State private var pickTarget: UUID?
+    /// Removing a split whose parts carry loan links asks first (#2345).
+    @State private var confirmRemoveSplit = false
+
+    private var hasPartLoanLinks: Bool {
+        booking.parts.contains { $0.loanAccountId != nil }
+    }
+
+    /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
+    private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
 
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
+
+    @ViewBuilder private func categoryPicker(_ p: Binding<Part>) -> some View {
+        Picker("Kategorie", selection: p.categoryID) {
+            Text(model.uncategorizedLabel).tag(Int64?.none)
+            ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
+        }
+        .labelsHidden().frame(maxWidth: stacked ? .infinity : 190, alignment: .leading)
+        .sensitive(.labels)
+    }
+
+    @ViewBuilder private func amountField(_ p: Binding<Part>, isRest: Bool, draft: SplitDraft) -> some View {
+        if isRest {
+            // what the parts below leave, never typed (#1663)
+            TextField(Money.plain(0), text: .constant(draft.restCents.map { SplitMath.amountText($0, bookingCents: booking.amountCents) } ?? "–"))
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
+                .foregroundStyle(draft.restIsNegative ? Theme.warning : Theme.secondary)
+                .disabled(true)
+                .help("Bekommt automatisch, was die anderen Teile übrig lassen")
+                .accessibilityLabel("Rest")
+                .sensitive(.amounts)
+        } else {
+            TextField(Money.plain(0), text: p.amount)
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
+                .focused($focusedPart, equals: p.wrappedValue.id)
+                .onSubmit { settle(p.wrappedValue.id) }
+                .help("Betrag oder Anteil, z. B. „50 %“")
+                .sensitive(.amounts)
+        }
+    }
+
+    private func noteField(_ p: Binding<Part>) -> some View {
+        TextField("Notiz", text: p.note).textFieldStyle(.roundedBorder).sensitive()
+    }
+
+    @ViewBuilder private func removeButton(_ p: Part, isRest: Bool) -> some View {
+        if !isRest, parts.count > 2 {
+            Button { parts.removeAll { $0.id == p.id } } label: { Label("Aufteilung entfernen", systemImage: "minus.circle") }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Aufteilung entfernen")
+        }
+    }
+
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// iPhone only: a narrow iPad window (Slide Over, Split View) is compact too but keeps the one-line rows.
+    private var stacked: Bool { sizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone }
+    #else
+    private var stacked: Bool { false }
+    #endif
 
     var body: some View {
         let draft = calculateSplitDraft(bookingCents: booking.amountCents, splitOffTexts: parts.dropFirst().map(\.amount))
         VStack(alignment: .leading, spacing: 14) {
             Text("Umsatz aufteilen").appFont(.title3, weight: .bold)
-            HStack(spacing: 8) {
-                Text("\(booking.merchantName) · \(Money.format(booking.amountCents))").foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
-                Spacer(minLength: 8)
-                quickPicks
+            let headline = Text("\(booking.merchantName) · \(Money.format(booking.amountCents))")
+                .foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
+            // One line while it fits; at large text sizes the share buttons move under the text (#2581).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    headline.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    quickPicks
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    headline
+                    quickPicks
+                }
             }
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
                 ForEach($parts) { $p in
                     let isRest = p.id == parts.first?.id
                     GridRow {
-                        Picker("Kategorie", selection: $p.categoryID) {
-                            Text(model.uncategorizedLabel).tag(Int64?.none)
-                            ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
+                        categoryPicker($p)
+                        amountField($p, isRest: isRest, draft: draft)
+                        if !stacked {
+                            noteField($p)
+                            removeButton(p, isRest: isRest)
                         }
-                        .labelsHidden().frame(maxWidth: 190)
-                        .sensitive(.labels)
-                        if isRest {
-                            // what the parts below leave, never typed (#1663)
-                            TextField(Money.plain(0), text: .constant(draft.restCents.map { SplitMath.amountText($0, bookingCents: booking.amountCents) } ?? "–"))
-                                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
-                                .foregroundStyle(draft.restIsNegative ? Theme.warning : Theme.secondary)
-                                .disabled(true)
-                                .help("Bekommt automatisch, was die anderen Teile übrig lassen")
-                                .accessibilityLabel("Rest")
-                                .sensitive(.amounts)
-                        } else {
-                            TextField(Money.plain(0), text: $p.amount)
-                                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                                .appFont(.body, monospacedDigit: true).frame(width: amountWidth)
-                                .focused($focusedPart, equals: p.id)
-                                .onSubmit { settle(p.id) }
-                                .help("Betrag oder Anteil, z. B. „50 %“")
-                                .sensitive(.amounts)
-                        }
-                        TextField("Notiz", text: $p.note).textFieldStyle(.roundedBorder)
-                            .sensitive()
-                        if !isRest, parts.count > 2 {
-                            Button { parts.removeAll { $0.id == p.id } } label: { Label("Aufteilung entfernen", systemImage: "minus.circle") }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
-                                .help("Aufteilung entfernen")
+                    }
+                    if stacked {
+                        // iPhone: category and amount share a line, the note and the remove button get their own
+                        GridRow {
+                            HStack(spacing: 8) { noteField($p); removeButton(p, isRest: isRest) }
+                                .gridCellColumns(2)
                         }
                     }
                 }
@@ -1076,7 +1195,7 @@ struct SplitSheet: View {
                 Label("Teil hinzufügen", systemImage: "plus")
             }
             .buttonStyle(.borderless)
-            .disabled(!loaded)
+            .disabled(!loaded || gone)
             if let ignoredShare {
                 Text("Die Buchung ist schon aufgeteilt, deshalb wurde „\(ignoredShare)“ nicht eingetragen.")
                     .appFont(.callout).foregroundStyle(BandText.secondary)
@@ -1099,30 +1218,49 @@ struct SplitSheet: View {
                     .appFont(.callout).foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let error { Text(error).appFont(.callout).foregroundStyle(Theme.negative) }
+            if gone {
+                Text("Die Buchung ist nicht mehr vorhanden.").appFont(.callout).foregroundStyle(Theme.negative)
+            } else if let error {
+                Text(error).appFont(.callout).foregroundStyle(Theme.negative)
+            }
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
-                        error = model.saveSplits([], for: booking)
-                        if error == nil { dismiss() }
+                        if hasPartLoanLinks {
+                            confirmRemoveSplit = true
+                        } else {
+                            error = model.saveSplits([], for: booking)
+                            if error == nil { dismiss() }
+                        }
                     }
+                    .disabled(gone)
                 }
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 let toSave = draft.amountsToSave
                 Button("Speichern") {
-                    guard loaded, let toSave else { return }
+                    guard loaded, !gone, let toSave else { return }
                     let inputs = zip(parts, toSave).map { part, cents in
                         TransactionSplitInput(uuid: part.uuid, categoryId: part.categoryID, amountCents: cents, note: part.note)
                     }
                     error = model.saveSplits(inputs, for: booking)
                     if error == nil { dismiss() }
                 }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil)
+                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || gone)
             }
         }
         .padding(22)
         .macFrame(width: 600)
+        .alert("Aufteilung entfernen?", isPresented: $confirmRemoveSplit) {
+            Button("Aufteilung aufheben", role: .destructive) {
+                guard !gone else { return }
+                error = model.saveSplits([], for: booking)
+                if error == nil { dismiss() }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+        }
         // "50 %" becomes the amount once the field is left (#1663)
         .onChange(of: focusedPart) { old, new in
             if let old { settle(old) }
@@ -1168,7 +1306,7 @@ struct SplitSheet: View {
         HStack(spacing: 4) {
             ForEach(SplitMath.shares, id: \.self) { percent in
                 let label = SplitMath.label(percent)
-                Button { pick(percent) } label: { Text(verbatim: label) }
+                Button { pick(percent) } label: { Text(verbatim: label).lineLimit(1).fixedSize() }
                     .help("\(label) abspalten").accessibilityLabel("\(label) abspalten")
             }
         }

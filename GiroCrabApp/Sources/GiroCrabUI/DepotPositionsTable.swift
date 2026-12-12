@@ -9,6 +9,7 @@ import GiroCrabCore
 /// selected or opened passes `onSelect` / `onOpen` and its own menu items; the pencil in each row
 /// edits the classification wherever the position has one.
 struct DepotPositionsTable<RowMenu: View>: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let positions: [DepotPosition]
     /// Positions of the whole inventory (the rows shown may be a search result).
@@ -92,21 +93,22 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if wide { columnHeader } else { narrowHeader }
+            // column and total rows in the day band's colour, like the booking list's day headers
+            Group { if wide { columnHeader } else { narrowHeader } }
+                .background(Theme.dayBand)
             Rectangle().fill(Theme.border).frame(height: 1)
             LazyVStack(spacing: 0) {
                 ForEach(Array(positions.enumerated()), id: \.element.id) { i, p in
                     Group { wide ? AnyView(wideRow(p)) : AnyView(narrowRow(p)) }
                         .background(selectedID == p.id ? Theme.selection : Color.clear)
+                        // alternating row tints of the colour style, like the booking list
+                        .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                         .modifier(RowTaps(position: p, onSelect: onSelect, onOpen: onOpen))
                         .contextMenu { menu(p) }
-                    if i < positions.count - 1 {
-                        Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 14)
-                    }
                 }
             }
             Rectangle().fill(Theme.border).frame(height: 1)
-            footer
+            footer.background(Theme.dayBand)
         }
         .frame(maxWidth: .infinity)
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(positions.prefix(2).map(\.id)) } }
@@ -225,6 +227,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
         return Money.format(p.holding.currentPriceCents, currency: currency)
     }
 
+    /// "–" where the shown day has no valuation: unknown, not 0.
+    private func valueText(_ p: DepotPosition) -> String {
+        p.hidesValue ? "–" : Money.format(p.holding.valueCents, currency: currency)
+    }
+
     private func shareText(_ p: DepotPosition) -> String { p.share.map { DepotFormat.percent($0 * 100, digits: 1) } ?? "–" }
 
     @ViewBuilder
@@ -249,14 +256,19 @@ struct DepotPositionsTable<RowMenu: View>: View {
             PositionLogoIcon(position: p)
             nameBlock(p).frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 1) {
-                Text(quantityText(p)).sensitive(.amounts)
-                Text(unitText(p)).appFont(.caption2).foregroundStyle(Theme.tertiary)
+                if p.hidesQuantity {
+                    Text("–").foregroundStyle(Theme.tertiary)
+                } else {
+                    Text(quantityText(p)).sensitive(.amounts)
+                    Text(unitText(p)).appFont(.caption2).foregroundStyle(Theme.tertiary)
+                }
             }
             .frame(width: qtyW, alignment: .trailing)
             Text(priceText(p)).sensitive(.amounts).frame(width: priceW, alignment: .trailing)
-            Text(Money.format(p.holding.valueCents, currency: currency)).sensitive(.amounts)
-                .appFont(.body, weight: .medium).foregroundStyle(Theme.text)
+            Text(valueText(p)).sensitive(.amounts)
+                .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
                 .frame(width: valueW, alignment: .trailing)
+                .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
             Text(shareText(p)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: shareW, alignment: .trailing)
             gainBlock(p, alignment: .trailing).frame(width: gainW, alignment: .trailing)
             rowButtons(p).frame(width: editW)
@@ -275,7 +287,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     /// "160 Stk. · 104,25 € · Aktien · ETF": quantity, price (where there is one) and classification.
     private func narrowSubline(_ p: DepotPosition) -> String {
-        [ "\(quantityText(p)) \(unitShort(p))", p.hidesPrice ? nil : priceText(p),
+        [ p.hidesQuantity ? nil : "\(quantityText(p)) \(unitShort(p))", p.hidesPrice ? nil : priceText(p),
           p.asset.classification.compactTitle.isEmpty ? nil : p.asset.classification.compactTitle ]
             .compactMap { $0 }.joined(separator: " · ")
     }
@@ -306,18 +318,22 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(Money.format(p.holding.valueCents, currency: currency)).sensitive(.amounts)
-                        .appFont(.body, weight: .medium, monospacedDigit: true).foregroundStyle(Theme.text)
-                    ViewThatFits(in: .horizontal) {
-                        Text([gain, share].compactMap { $0 }.joined(separator: " · ")).sensitive(.amounts)
-                            .foregroundStyle(p.gain.map { DepotFormat.tint($0.cents) } ?? Theme.secondary)
-                        VStack(alignment: .trailing, spacing: 1) {
-                            if let gain { Text(gain).foregroundStyle(DepotFormat.tint(p.gain?.cents ?? 0)) }
-                            Text(share).foregroundStyle(Theme.secondary)
+                    Text(valueText(p)).sensitive(.amounts)
+                        .appFont(.body, weight: .medium, monospacedDigit: true).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
+                    if p.hidesValue {
+                        Text("Keine historischen Daten").appFont(.caption).foregroundStyle(Theme.warning)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            Text([gain, share].compactMap { $0 }.joined(separator: " · ")).sensitive(.amounts)
+                                .foregroundStyle(p.gain.map { DepotFormat.tint($0.cents) } ?? Theme.secondary)
+                            VStack(alignment: .trailing, spacing: 1) {
+                                if let gain { Text(gain).foregroundStyle(DepotFormat.tint(p.gain?.cents ?? 0)) }
+                                Text(share).foregroundStyle(Theme.secondary)
+                            }
+                            .sensitive()
                         }
-                        .sensitive()
+                        .appFont(.caption, monospacedDigit: true)
                     }
-                    .appFont(.caption, monospacedDigit: true)
                 }
                 .lineLimit(1)
                 #if os(macOS)
@@ -374,9 +390,9 @@ struct DepotPositionsTable<RowMenu: View>: View {
             }
         }
         return VStack(alignment: .leading, spacing: 6) {
-            line("Menge / Einheit", "\(quantityText(p)) \(unitText(p))")
+            if !p.hidesQuantity { line("Menge / Einheit", "\(quantityText(p)) \(unitText(p))") }
             if !p.hidesPrice { line("Kurs", priceText(p)) }
-            line("Marktwert", Money.format(p.holding.valueCents, currency: currency))
+            line("Marktwert", p.hidesValue ? String(localized: "Keine historischen Daten") : valueText(p))
             if let native = p.holding.nativeCurrency(accountCurrency: currency), let cents = p.holding.nativeValueCents {
                 line("Marktwert (Handelswährung)", Money.format(cents, currency: native))
             }
@@ -497,15 +513,17 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Wertverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
         }
         rowMenu(p)
-        Button("Position kopieren", systemImage: "doc.on.doc") { copyToPasteboard(HoldingFigures.clipboardLine(p.holding)) }
-        Button("Alle Positionen kopieren", systemImage: "doc.on.doc.fill", action: copyAll)
+        // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
+        Button("Position kopieren", systemImage: "doc.on.doc") { model.copyHoldings(p.clipboardLine) }
+            .disabled(!model.exportAllowed)
+        Button("Alle Positionen kopieren", systemImage: "doc.on.doc.fill") { if model.exportAllowed { copyAll() } }
+            .disabled(!model.exportAllowed)
     }
 
     // MARK: footer
 
     private var footer: some View {
-        let value = positions.reduce(Int64(0)) { $0 + $1.holding.valueCents }
-        let share = positions.reduce(0.0) { $0 + ($1.share ?? 0) }
+        let totals = DepotPosition.footerTotals(positions)
         // from the rows' own gains: merged positions and Sachwerte carry theirs
         let gain = DepotMetrics.unrealized(positions.map(\.gain))
         return VStack(alignment: .leading, spacing: 4) {
@@ -515,9 +533,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Spacer()
                 if wide {
                     // the same column widths as the rows above, so every total sits under its column
-                    Text(Money.format(value, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.text)
+                    Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
+                        .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
                         .frame(width: valueW, alignment: .trailing)
-                    Text(DepotFormat.percent(share * 100, digits: 1)).sensitive(.amounts).foregroundStyle(Theme.secondary)
+                    Text(totals.share.map { DepotFormat.percent($0 * 100, digits: 1) } ?? "–").sensitive(.amounts)
+                        .foregroundStyle(totals.share == nil ? Theme.tertiary : Theme.secondary)
                         .frame(width: shareW, alignment: .trailing)
                     // amount and percentage like the rows above; the percentage is the sum over the sum of costs
                     VStack(alignment: .trailing, spacing: 1) {
@@ -528,7 +548,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     .frame(width: gainW, alignment: .trailing)
                     Color.clear.frame(width: editW, height: 1)
                 } else {
-                    Text(Money.format(value, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.text)
+                    Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
+                        .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
                 }
             }
             .appFont(.callout, weight: .semibold, monospacedDigit: true)

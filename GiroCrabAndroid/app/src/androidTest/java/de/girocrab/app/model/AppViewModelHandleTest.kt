@@ -1,9 +1,16 @@
 package de.girocrab.app.model
 
+import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,12 +36,42 @@ class AppViewModelHandleTest {
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
-        override fun restoreBackup(backupPath: String, password: String) = Unit
+
+        override fun restoreBackup(backupPath: String, password: String) {
+            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+        }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
 
+        override fun setTransactionSplits(
+            bookingId: Long,
+            splits: List<uniffi.girocrab_core.TransactionSplitInput>,
+        ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+
+        override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
+            throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
+        override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
+        // Einstellungen haben ihren eigenen Test (`AppViewModelWriteTest`); hier ist der Katalog
+        // leer, damit das Lesen beim Öffnen des Tresors keinen Fehler setzt.
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        override fun getSetting(key: String): String? = null
+        override fun setSetting(key: String, value: String) = Unit
+        override fun fintsProductIdMode(): String = ""
+        override fun setFintsProductIdMode(mode: String) = Unit
+        override fun fintsProductIdSource(): String = ""
+
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
+
+        override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
+            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
+
 
         override fun checkpoint() {
             checkpoints++
@@ -54,6 +91,9 @@ class AppViewModelHandleTest {
         override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = notWired("applyRule")
         override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
             notWired("previewRule")
+
+        // #2401: kein Empfänger in diesem Test - ein Wurf landete als Fehlermeldung im Zustand.
+        override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
         // #1430: this file is about the handle's lifetime, not about writing; the write calls are
         // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
@@ -131,6 +171,58 @@ class AppViewModelHandleTest {
 
         assertNotNull("a failed checkpoint has to reach the caller", problem)
         assertTrue("unexpected message: $problem", problem!!.contains("Sicherung nicht erstellt"))
+    }
+
+    /**
+     * #2690-Review (CodeRabbit, major): der Kern kopiert die Sicherung in die laufende Datenbank,
+     * bevor er migriert und die Metadaten schreibt. Bricht einer der letzten Schritte ab, steht die
+     * Datenbank schon verändert da — der Tresor muss dann trotzdem gesperrt werden, sonst läuft die
+     * Sitzung auf halb getauschten Daten weiter.
+     */
+    @Test
+    fun failedRestoreStillLocksTheVault() {
+        val vm = AppViewModel()
+        val vault = FakeVault(failOn = setOf("restoreBackup"))
+        val problem = restore(vm, vault)
+
+        assertNotNull("ein gescheitertes Einspielen muss gemeldet werden", problem)
+        assertTrue(
+            "der Grund des Kerns gehört in die Meldung: $problem",
+            problem!!.contains("kein Speicherplatz"),
+        )
+        assertTrue("nach einem Fehlschlag darf kein Handle offen bleiben", vault.closed)
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** Der Erfolgsfall sperrt weiterhin — der nächste Entsperren liest die neue Datei. */
+    @Test
+    fun successfulRestoreLocksTheVault() {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        val problem = restore(vm, vault)
+
+        assertNull("ein sauberes Einspielen meldet nichts: $problem", problem)
+        assertTrue("der neue Inhalt wird erst beim nächsten Entsperren gelesen", vault.closed)
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    private fun restore(vm: AppViewModel, vault: FakeVault): String? = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
+        try {
+            source.writeText("Test-Sicherung")
+            withContext(Dispatchers.Main) {
+                vm.adoptOwnVault(VaultSnapshot(), vault)
+                assertTrue(vm.prepareBackupRestore())
+                checkNotNull(vm.stageBackupRestore(Uri.fromFile(source), app))
+            }.join()
+            withContext(Dispatchers.Main) {
+                checkNotNull(vm.restoreBackup("geheim1234"))
+            }.join()
+            vm.backup.value.problem
+        } finally {
+            source.delete()
+        }
     }
 
     /** Without a handle there is nothing to flush, and no copy may be presented as a backup. */

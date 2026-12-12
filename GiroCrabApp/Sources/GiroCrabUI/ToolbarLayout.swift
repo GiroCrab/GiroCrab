@@ -12,6 +12,8 @@ struct ToolbarLayout: Codable, Equatable {
     }
 
     var showsScope: Bool
+    /// The direction filter („Alle Umsätze | Eingänge | Ausgänge“) next to the scope control (#2558).
+    var showsDirection = true
     var leading: [Item]
     var trailing: [Item]
     /// Ansicht › Symbolleiste ausblenden: AppKit kept this in its own configuration, which the takeover deletes.
@@ -24,8 +26,9 @@ struct ToolbarLayout: Codable, Equatable {
     /// AppKit's saved layout of the former customizable toolbar `girocrab.main`.
     static let legacyDefaultsKey = "NSToolbar Configuration girocrab.main"
 
-    init(showsScope: Bool, leading: [Item], trailing: [Item]) {
+    init(showsScope: Bool, showsDirection: Bool = true, leading: [Item], trailing: [Item]) {
         self.showsScope = showsScope
+        self.showsDirection = showsDirection
         self.leading = leading
         self.trailing = trailing
     }
@@ -38,6 +41,7 @@ struct ToolbarLayout: Codable, Equatable {
             try c.decode([String].self, forKey: key).compactMap(Item.init).filter { seen.insert($0).inserted }
         }
         showsScope = try c.decode(Bool.self, forKey: .showsScope)
+        showsDirection = try c.decodeIfPresent(Bool.self, forKey: .showsDirection) ?? true // absent before #2558
         leading = try items(.leading)
         trailing = try items(.trailing)
         toolbarShown = try c.decodeIfPresent(Bool.self, forKey: .toolbarShown) ?? true // absent in the first version
@@ -102,8 +106,8 @@ extension ToolbarLayout {
     }
 
     /// The layout the dialog's rows describe; `shown` are the checked buttons.
-    static func from(rows: [ToolbarListRow], shown: Set<Item>, showsScope: Bool) -> ToolbarLayout {
-        var layout = ToolbarLayout(showsScope: showsScope, leading: [], trailing: [])
+    static func from(rows: [ToolbarListRow], shown: Set<Item>, showsScope: Bool, showsDirection: Bool = true) -> ToolbarLayout {
+        var layout = ToolbarLayout(showsScope: showsScope, showsDirection: showsDirection, leading: [], trailing: [])
         var afterSpace = false
         for row in rows {
             switch row {

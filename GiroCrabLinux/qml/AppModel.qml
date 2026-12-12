@@ -125,9 +125,18 @@ QtObject {
         // `period/customFrom`, `period/customTo` (the keys of the former separate Settings).
     }
 
-    /// `run { … }` in the Swift model: errors end up in the alert.
+    /// `run { … }` in the Swift model: errors end up in the alert. When `fn` wrote to the vault
+    /// (also when it failed half-way), the bookings the inspector holds are read again, before
+    /// the reloads the caller starts next (#2710). `thread_write_count` counts only what this
+    /// (the GUI) thread wrote and never waits for the vault lock; a call that switched vaults
+    /// reads nothing (the held ids belong to the vault before).
     function run(fn) {
+        const before = core("thread_write_count")
         try { return fn() } catch (e) { errorMessage = e.message; console.warn(e.message, e.stack); return undefined }
+        finally {
+            const after = core("thread_write_count")
+            if (after.count !== before.count && after.vault === before.vault) refreshHeldBookings()
+        }
     }
 
     // MARK: vault state ("starting", "locked", "unlocking", "open", "failed")
@@ -179,6 +188,12 @@ QtObject {
     property var page: null
     property var selectionFlow: null
     property var history: []
+    /// AppModel.swift › historyCurrency: the currency of `history`, set with it. The chart's
+    /// accounts are not always the list's, and a selection still loading has not changed the points.
+    property string historyCurrency: "EUR"
+    /// The selection `history` was loaded for (publishHistory): until its load has published, a
+    /// newly selected account still sees the points of the selection before it.
+    property string historySelection: ""
     /// AppModel.swift › categoryHistory: monthly sums of the selected category incl.
     /// subcategories (chart above its bookings, #502).
     property var categoryHistory: []
@@ -199,9 +214,29 @@ QtObject {
         dropMultiSelection()
         // AppModel.swift › sidebarSelection: a category with its own default period switches
         // to it; that load covers the selection too (#425).
-        const saved = sidebarSelection.startsWith("category:") ? categoryPeriod(Number(sidebarSelection.slice(9))) : null
+        // the budget drilldown brings its own month instead (#2500)
+        const budget = periodOnCategorySelection
+        periodOnCategorySelection = ""
+        const saved = budget !== "" ? budget : sidebarSelection.startsWith("category:") ? categoryPeriod(Number(sidebarSelection.slice(9))) : null
         if (saved !== null && saved !== period) { selectionNeeds.recurring = true; period = saved; return }
         reloadSelection(false)
+    }
+    /// Period the next category selection shows instead of the category's own (`keepsPeriodOnCategorySelection`).
+    property string periodOnCategorySelection: ""
+    /// PlanningUI.swift › showBudgetBookings (#2500): the bookings a monthly budget counts, the category with its
+    /// subcategories in the month the budget is measured for (the core sums the subcategories too, so the list
+    /// has to show them, or list and budget figure cover different bookings). Not saved as the category's period.
+    function showBudgetBookings(categoryID) {
+        const now = new Date()
+        const month = "month:" + now.getFullYear() + ":" + (now.getMonth() + 1)
+        const sel = "category:" + categoryID
+        const wasExcluded = !ListFilters.includeSubcategories
+        ListFilters.suspendsReloads = true
+        ListFilters.includeSubcategories = true
+        ListFilters.suspendsReloads = false
+        if (sidebarSelection !== sel) { periodOnCategorySelection = month; sidebarSelection = sel }
+        else if (period !== month) period = month
+        else if (wasExcluded) reloadAfterFilterChange()
     }
     property string scope: "All"               // BookingScope
     // AppModel+Loading.swift › reloadListInBackground: the scope narrows the same view, a Strg+A
@@ -272,7 +307,8 @@ QtObject {
     }
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
-        if (stickyBooking !== null && stickyBooking.id !== selectedBookingID) stickyBooking = null
+        if (stickyBookingID !== null && stickyBookingID !== selectedBookingID) stickyBookingID = null
+        pruneHeldBookings()
         if (lingeringBookingID !== null && lingeringBookingID !== selectedBookingID) {
             const gone = lingeringBookingID
             lingeringBookingID = null
@@ -286,8 +322,69 @@ QtObject {
     }
     /// A booking that left the filtered list because the user just edited it
     /// (e.g. "Geprüft" under "Neu", "kein Gehalt" in the salary period). It stays
-    /// selected and visible in the inspector until the user selects something else.
-    property var stickyBooking: null
+    /// selected and visible in the inspector until the user selects something else;
+    /// `freshBookings` holds it at the current state.
+    property var stickyBookingID: null
+    /// #2710: the bookings the inspector and the open sheets hold (`heldBookingIDs`), read by id
+    /// at the vault's current state: after every write through `run()` and with every list load.
+    /// They come before the list rows in `bookingByID`, so an edit shows at once.
+    property var freshBookings: ({})
+    /// Held ids whose booking the last read did not find (deleted, merged on sync): a sheet
+    /// shows that and saves nothing.
+    property var goneBookingIDs: ({})
+    function heldBookingIDs() {
+        const ids = []
+        for (const id of [selectedBookingID, splitBookingID, customRecurringBookingID])
+            if (id !== null && ids.indexOf(id) < 0) ids.push(id)
+        return ids
+    }
+    function isBookingGone(id) { return id !== null && goneBookingIDs[id] === true }
+    /// Takes a read of `ids` (`list_bookings_by_ids`): only what is still held; a sticky booking
+    /// that was asked for and is gone is no longer kept.
+    function applyHeldBookings(ids, found) {
+        const held = heldBookingIDs(), fresh = {}, gone = {}
+        for (const b of found) if (held.indexOf(b.id) >= 0) fresh[b.id] = b
+        for (const id of held) {
+            if (ids.indexOf(id) >= 0) { if (!fresh[id]) gone[id] = true; continue }
+            // held after the read started (a sheet opened during a list load): keep what it has
+            if (freshBookings[id]) fresh[id] = freshBookings[id]
+            if (goneBookingIDs[id]) gone[id] = true
+        }
+        freshBookings = fresh
+        goneBookingIDs = gone
+        if (stickyBookingID !== null && gone[stickyBookingID]) stickyBookingID = null
+    }
+    /// After the selection moved or a sheet closed: drops what is no longer held.
+    function pruneHeldBookings() {
+        const held = heldBookingIDs(), fresh = {}, gone = {}
+        for (const id of held) {
+            if (freshBookings[id]) fresh[id] = freshBookings[id]
+            if (goneBookingIDs[id]) gone[id] = true
+        }
+        if (Object.keys(fresh).length !== Object.keys(freshBookings).length) freshBookings = fresh
+        if (Object.keys(gone).length !== Object.keys(goneBookingIDs).length) goneBookingIDs = gone
+    }
+    /// Holds `b` from now on (a sheet opens for it, it stays in the inspector), with the row
+    /// it was opened from until the next read.
+    function holdBooking(b) {
+        if (!freshBookings[b.id]) { const f = Object.assign({}, freshBookings); f[b.id] = b; freshBookings = f }
+    }
+    /// Counts the reads after a write: a list load started before one carries an older read
+    /// and leaves `freshBookings` alone (`publish`).
+    property int heldReadGeneration: 0
+    function refreshHeldBookings() {
+        const ids = heldBookingIDs()
+        if (!ids.length || !isUnlocked) return
+        const found = coreOrNull("list_bookings_by_ids", { ids: ids })
+        if (found === null) return
+        heldReadGeneration++
+        applyHeldBookings(ids, found)
+    }
+    /// Keeps `b` (selected) in the inspector after it leaves the list.
+    function keepSticky(b) {
+        stickyBookingID = b.id
+        holdBooking(b)
+    }
     /// The sticky booking was checked while selected in „Neue Umsätze“ or under "Neu": its row
     /// stays in place (shown as checked) until the user selects something else,
     /// instead of vanishing under the cursor (#470).
@@ -509,11 +606,16 @@ QtObject {
         // a report still waiting to be built holds the previous vault's rows: building it now
         // would add this vault's daily balances; it is dropped with its notice
         if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
+        // connection ids belong to one vault: the demo must not show the own vault's progress
+        historyIncomplete = ({})
         revealTimer.stop()
         revealTimer.request++
         cancelLoad("revealBooking")
-        refundBooking = null
+        refundBookingID = null
         refundEditing = false
+        // held ids belong to the previous vault (#2710): their sheets close, their reads go
+        splitBookingID = null; customRecurringBookingID = null
+        freshBookings = ({}); goneBookingIDs = ({})
         // their bookings are the previous vault's: a confirmation must not write them here
         newCategoryRequest = null
         splitCategoryRequest = null
@@ -573,7 +675,8 @@ QtObject {
         groups = []; userGroups = []; accountsByID = ({}); accountMarkers = ({}); bookings = []; categories = []; categoryTree = []; uncategorizedFilteredCount = null
         connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []
         rules = []; settings = []; dashboard = null; budgets = []; recurring = []; recurringMonth = null; recurringHidden = []
-        selectedBookingID = null; stickyBooking = null; salaryCycle = null
+        selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); goneBookingIDs = ({}); salaryCycle = null
+        splitBookingID = null; customRecurringBookingID = null
         ++loanGeneration; loans = []; loanLinks = ({}); loanEditor = null; openingBalanceRequest = null
         tangibleAccountIDs = ({}); assetItemsByAccount = ({}); selectedAssetItemID = null; selectedAssetHistory = []
         assetEditor = null; assetAction = null
@@ -766,9 +869,11 @@ QtObject {
             const calls = [["list_transactions", { filter: f }]]
             const flowInPage = listHasFlow(f) || kpiFollowsList
             if (!flowInPage) calls.push(selectionFlowCall(f))
-            return { calls: calls, ctx: { flowInPage: flowInPage, filter: f } }
+            const held = heldBookingIDs()
+            if (held.length) calls.push(["list_bookings_by_ids", { ids: held }])
+            return { calls: calls, ctx: { flowInPage: flowInPage, filter: f, held: held, heldGen: heldReadGeneration } }
         }, (r, ctx) => {
-            publish(r[0], ctx.filter)
+            publish(r[0], ctx.filter, ctx.held.length ? { ids: ctx.held, found: r[r.length - 1], gen: ctx.heldGen } : null)
             applySelectionFlow(r[0], ctx.flowInPage ? null : r[1])
             // Every edit, sync and import ends up here: cached merchant histories may be stale.
             merchantStatsCache = ({})
@@ -782,9 +887,6 @@ QtObject {
     /// Run after the next published booking list (e.g. scroll to a day it had to load).
     property var afterBookingsQueue: []
     function afterListPublished(keepMerchantStats) {
-        // the sticky booking is not in the list: re-read it so the inspector shows the edit
-        if (stickyBooking !== null && !bookings.some(b => b.id === stickyBooking.id))
-            stickyBooking = freshBooking(stickyBooking) || stickyBooking
         loadMerchantStats(keepMerchantStats)
         // after the caller's own selection (selectFirstBookingOnLoad), which would cancel it (#1696)
         resumeSelectAll()
@@ -819,8 +921,10 @@ QtObject {
     }
     /// Shows a freshly loaded list page. A selected booking the page no longer
     /// contains falls back to the first row, unless it is sticky. `filter`: the one it was
-    /// loaded with, further pages continue with it (#1696).
-    function publish(p, filter) {
+    /// loaded with, further pages continue with it (#1696). `held`: the held bookings read
+    /// with it (`{ ids, found, gen }`, #2710), unless a write read them again since it started.
+    function publish(p, filter, held) {
+        if (held && held.gen === heldReadGeneration) applyHeldBookings(held.ids, held.found)
         shownListFilter = filter || null
         // taken first: the fallback selection below and the caller's own one would otherwise
         // cancel it; `afterListPublished` resumes it (#1696)
@@ -832,7 +936,7 @@ QtObject {
         page = p
         ListBalances.reset(p)   // running balances (#577)
         bookings = keepingLingeringRow(p.transactions)
-        const sticky = stickyBooking !== null && stickyBooking.id === selectedBookingID
+        const sticky = stickyBookingID !== null && stickyBookingID === selectedBookingID
         if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID)
                 && !(listSource && listSource.keeps(selectedBookingID)))
             // „Neue Umsätze“: no booking selected unasked, auto review would check it
@@ -844,7 +948,7 @@ QtObject {
     /// new page that no longer contains it: before the row that followed it.
     function keepingLingeringRow(rows) {
         lingeringRowOutsideFilter = false
-        const id = lingeringBookingID, kept = stickyBooking
+        const id = lingeringBookingID, kept = id !== null && id === stickyBookingID ? (freshBookings[id] || null) : null
         if (id === null || kept === null || kept.id !== id || rows.some(b => b.id === id)) return rows
         const old = bookings.findIndex(b => b.id === id)
         if (old < 0) return rows
@@ -869,15 +973,12 @@ QtObject {
         for (const k of keys) if (visible[k] || Number(k) === selectedBookingID || (listSource && listSource.keeps(Number(k)))) { kept[k] = true; n++ }
         if (n !== keys.length) selectedBookingIDs = kept
     }
-    /// Re-reads one booking from the vault (independent of the list filter).
+    /// Re-reads one booking from the vault by its id (independent of the list filter and of
+    /// the date and account the held copy shows); null when it is gone.
     function freshBooking(b) {
         if (!b || !isUnlocked) return null
-        try {
-            const f = { account_ids: [b.account_id], category_id: null, include_subcategories: true, uncategorized_only: false,
-                        search: null, date_from: b.booking_date, date_to: b.booking_date, limit: 0, offset: 0,
-                        scope: "All", merchant_key: null, direction: "All", checked: null, whole_days: false }
-            return core("list_transactions", { filter: f }).transactions.find(x => x.id === b.id) || null
-        } catch (e) { return null }
+        const found = coreOrNull("list_bookings_by_ids", { ids: [b.id] })
+        return (found && found[0]) || null
     }
     /// dayGroups / streamItems from `bookings` (`StreamItem.flatten`).
     function rebuildStream() {
@@ -889,7 +990,7 @@ QtObject {
                 days.push(current)
             }
             current.bookings.push(b)
-            current.sum += b.amount_cents
+            current.sum += (b.shown_cents !== null && b.shown_cents !== undefined) ? b.shown_cents : b.amount_cents
         }
         dayGroups = days
         const items = []
@@ -900,9 +1001,11 @@ QtObject {
                 sec.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === sec.bookings.length - 1, key: "b" + b.id }))
             }
         } else {
+            // `row` counts the bookings over the whole list: odd ones get the alternate tint
+            let row = 0
             for (const d of days) {
                 items.push({ type: "header", day: d, key: "d" + d.date })
-                d.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === d.bookings.length - 1, key: "b" + b.id }))
+                d.bookings.forEach((b, i) => items.push({ type: "row", booking: b, isLast: i === d.bookings.length - 1, row: row++, key: "b" + b.id }))
             }
         }
         streamItems = items
@@ -1001,8 +1104,16 @@ QtObject {
         reloadCategoryHistory()
         loadOffMain("history", () => {
             const req = historyRequest()
-            return { calls: [["balance_history", { account_ids: req.ids, days: req.days }]], ctx: periodRange() }
-        }, (r, range) => { history = trimHistory(r[0], range) }, () => {})
+            return { calls: [[req.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: req.ids, days: req.days }]],
+                     ctx: { range: periodRange(), request: req } }
+        }, (r, ctx) => publishHistory(r[0], ctx.range, ctx.request), () => {})
+    }
+    /// AppModel+Loading.swift › publishHistory: the chart's points change together with their
+    /// currency and the selection they belong to, both taken from the request that loaded them.
+    function publishHistory(points, range, request) {
+        history = trimHistory(points, range)
+        historyCurrency = request.currency
+        historySelection = request.selection
     }
     /// AppModel+Loading.swift › categoryHistoryRequest: null unless a category is selected.
     function categoryHistoryCall() {
@@ -1032,24 +1143,69 @@ QtObject {
         }
         return pts
     }
+    /// AppModel+Loading.swift › historySelectionIDs (#2781): the active EUR accounts as in the group
+    /// sum plus the archived EUR accounts. The core plots another currency only for exactly one
+    /// account, so only a group with one active account, in another currency, keeps that account;
+    /// several of them would all be dropped and take the archived EUR history with them. The EUR
+    /// overview (`allowForeignFallback` false) takes EUR accounts only: no other currency is drawn
+    /// under its EUR label.
+    function historySelectionIDs(active, historyEligible, allowForeignFallback) {
+        if (allowForeignFallback === undefined) allowForeignFallback = true
+        if (allowForeignFallback && active.length === 1 && active[0].currency !== "EUR") return [active[0].id]
+        const activeIDs = active.filter(a => a.currency === "EUR").map(a => a.id)
+        const archivedEUR = historyEligible.filter(a => a.archived_unix !== null && a.currency === "EUR").map(a => a.id)
+        if (!activeIDs.length && !archivedEUR.length)
+            return allowForeignFallback && historyEligible.length === 1 ? [historyEligible[0].id] : []
+        return activeIDs.concat(archivedEUR)
+    }
     function historyRequest() {
         let ids = []
         const sel = sidebarSelection
+        const aggregate = !sel.startsWith("account:")
         if (sel.startsWith("account:")) ids = [Number(sel.slice(8))]
         else if (sel.startsWith("group:")) {
             const g = groups.find(g => "group:" + g.id === sel)
-            ids = g ? g.accounts.filter(a => a.archived_unix === null).map(a => a.id) : []
+            ids = g ? historySelectionIDs(g.accounts.filter(a => a.in_total), g.accounts.filter(a => a.in_history), true) : []
         } else if (sel.startsWith("bank:")) {
             const g = bankGroup(sel.slice(5))
-            ids = g ? g.accounts.filter(a => a.archived_unix === null).map(a => a.id) : []
-        } else if (sel.startsWith("userGroup:")) ids = userGroupBalanceAccountIDs(sel.slice(10))
-        else ids = liquidAccounts.map(a => a.id)
+            ids = g ? historySelectionIDs(g.accounts.filter(a => a.in_total), g.accounts.filter(a => a.in_history), true) : []
+        } else if (sel.startsWith("userGroup:")) {
+            const u = userGroupHistoryAccounts(sel.slice(10))
+            ids = historySelectionIDs(u.active, u.eligible, true)
+        } else {
+            ids = historySelectionIDs(
+                liquidAccounts,
+                allAccounts.filter(a => a.in_history && ["Checking", "Savings", "PaymentService", "CreditCard", "Cash"].indexOf(a.kind) >= 0),
+                false
+            )
+        }
         if (!ids.length) ids = [-1]
         const today = new Date(); today.setHours(0, 0, 0, 0)
         const from = periodRange()[0]
         const start = from ? Fmt.date(from) : new Date(today.getFullYear() - 15, today.getMonth(), today.getDate())
         const days = Math.max(2, Math.round((today - start) / 86400000) + 1)
-        return { ids: ids, days: days }
+        // sumCurrency(forAccounts:): the core returns one account's series in its own currency, a sum in EUR
+        const one = ids.length === 1 ? accountsByID[ids[0]] : null
+        return { ids: ids, days: days, aggregate: aggregate, currency: one ? (one.currency || "EUR") : "EUR", selection: sel }
+    }
+    /// Accounts counted in a bank or kind group's header total and expense pie: active accounts
+    /// included in totals, plus active Order accounts (whose `in_total` defaults to false).
+    function activeInHeader(a) { return a.in_total || (a.kind === "Order" && a.archived_unix === null) }
+    /// AppModel+Loading.swift › chartAccountIDs: accounts behind the header's expense pie (#634),
+    /// those of the sum in the header: no archived accounts, unlike the balance history.
+    function chartAccountIDs() {
+        let ids = []
+        const sel = sidebarSelection
+        if (sel.startsWith("account:")) ids = [Number(sel.slice(8))]
+        else if (sel.startsWith("group:")) {
+            const g = groups.find(g => "group:" + g.id === sel)
+            ids = g ? g.accounts.filter(activeInHeader).map(a => a.id) : []
+        } else if (sel.startsWith("bank:")) {
+            const g = bankGroup(sel.slice(5))
+            ids = g ? g.accounts.filter(activeInHeader).map(a => a.id) : []
+        } else if (sel.startsWith("userGroup:")) ids = userGroupHistoryAccounts(sel.slice(10)).active.map(a => a.id)
+        else ids = liquidAccounts.map(a => a.id)
+        return ids.length ? ids : [-1]
     }
     /// Series, hidden series and this month's overview from one `recurring_snapshot` call.
     function refreshRecurring() {
@@ -1199,11 +1355,14 @@ QtObject {
             if (parts.categories) calls.push(categoriesCall(r))
             const uncategorized = parts.categories ? uncategorizedCountCall() : null
             if (uncategorized) calls.push(uncategorized)
-            calls.push(["balance_history", { account_ids: h.ids, days: h.days }])
+            calls.push([h.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: h.ids, days: h.days }])
             const categoryChart = categoryHistoryCall()
             if (categoryChart) calls.push(categoryChart)
-            return { calls: calls, ctx: { withCycle: withCycle, flowInPage: flowInPage, parts: parts, range: r, filter: f,
-                                          uncategorized: uncategorized !== null, categoryChart: categoryChart !== null } }
+            const held = heldBookingIDs()
+            if (held.length) calls.push(["list_bookings_by_ids", { ids: held }])
+            return { calls: calls, ctx: { withCycle: withCycle, flowInPage: flowInPage, parts: parts, range: r, filter: f, historyRequest: h,
+                                          uncategorized: uncategorized !== null, categoryChart: categoryChart !== null,
+                                          held: held, heldGen: heldReadGeneration } }
         }, (res, ctx) => {
             let i = 0
             if (ctx.withCycle) salaryCycle = res[i++]
@@ -1214,12 +1373,13 @@ QtObject {
             const uncategorized = ctx.uncategorized ? res[i++] : null
             const pts = res[i++]
             const categorySums = ctx.categoryChart ? res[i++] : []
+            const held = ctx.held.length ? { ids: ctx.held, found: res[i++], gen: ctx.heldGen } : null
             endSelectionLoad()
-            publish(page, ctx.filter)
+            publish(page, ctx.filter, held)
             applySelectionFlow(page, flow)
             if (rec) { applyRecurring(rec); selectionNeeds.recurring = false }
             if (cats) { applyCategories(cats, uncategorized); selectionNeeds.categories = false }
-            history = trimHistory(pts, ctx.range)
+            publishHistory(pts, ctx.range, ctx.historyRequest)
             categoryHistory = categorySums
             if (selectFirstBookingOnLoad) {
                 selectFirstBookingOnLoad = false
@@ -1244,6 +1404,7 @@ QtObject {
         isLoadingSelection = true
         ListBalances.clear()
         history = []
+        historySelection = ""
         categoryHistory = []
     }
     function endSelectionLoad() {
@@ -1469,14 +1630,18 @@ QtObject {
         return out
     }
     function userGroupAccountIDs(uuid) { return [].concat(...userGroupSubtree(uuid).map(g => g.accounts.map(a => a.id))) }
-    function userGroupBalanceAccountIDs(uuid) {
-        let skipBelow = null, ids = []
-        userGroupSubtree(uuid).forEach((g, n) => {
+    function userGroupHistoryAccounts(uuid) {
+        let skipBelow = null, active = [], eligible = []
+        const tree = userGroupSubtree(uuid)
+        const ownSum = tree.length > 0 && !tree[0].in_total
+        tree.forEach((g, n) => {
             if (skipBelow !== null) { if (g.depth > skipBelow) return; skipBelow = null }
             if (n > 0 && !g.include_in_total) { skipBelow = g.depth; return }
-            ids = ids.concat(g.accounts.filter(a => a.archived_unix === null).map(a => a.id))
+            const members = g.accounts.filter(a => ownSum ? a.include_in_total : a.in_history)
+            eligible = eligible.concat(members)
+            active = active.concat(members.filter(a => a.archived_unix === null))
         })
-        return ids
+        return { active: active, eligible: eligible }
     }
     function isUserGroupVisible(g) {
         let parent = g.parent_uuid
@@ -1487,10 +1652,39 @@ QtObject {
         }
         return true
     }
-    function toggleCollapsedUserGroup(uuid) {
+    function toggleCollapsedUserGroup(uuid, recursive) {
         const c = Object.assign({}, collapsedUserGroups)
-        if (c[uuid]) delete c[uuid]; else c[uuid] = true
+        const shouldCollapse = !c[uuid]
+        if (recursive) {
+            for (const g of userGroupSubtree(uuid)) {
+                if (shouldCollapse) c[g.uuid] = true; else delete c[g.uuid]
+            }
+        } else if (shouldCollapse) {
+            c[uuid] = true
+        } else {
+            delete c[uuid]
+        }
         collapsedUserGroups = c
+    }
+    function setAllCurrentAccountGroupsCollapsed(collapse) {
+        if (accountView === "byGroup") {
+            const c = Object.assign({}, collapsedUserGroups)
+            for (const g of userGroups) { if (collapse) c[g.uuid] = true; else delete c[g.uuid] }
+            collapsedUserGroups = c
+        } else if (accountView === "byBank") {
+            const c = Object.assign({}, collapsedBankGroups)
+            for (const g of bankGroups) { if (collapse) c[g.id] = true; else delete c[g.id] }
+            collapsedBankGroups = c
+        } else {
+            const c = Object.assign({}, collapsedGroups)
+            for (const g of groups) { if (collapse) c[g.id] = true; else delete c[g.id] }
+            collapsedGroups = c
+        }
+    }
+    function toggleAllAccountsCollapsed(recursive) {
+        const shouldCollapse = !allAccountsCollapsed
+        allAccountsCollapsed = shouldCollapse
+        if (recursive) setAllCurrentAccountGroupsCollapsed(shouldCollapse)
     }
     // MARK: sidebar search and „Nach Bank“ (AccountGroupsModel.swift)
     readonly property bool isSidebarAccountSearching: sidebarAccountSearch.trim() !== ""
@@ -1576,7 +1770,7 @@ QtObject {
             const conn = accounts[0].connection_id !== null ? connections.find(c => c.id === accounts[0].connection_id) : null
             return { id: key, name: key === "" ? qsTr("Ohne Bank") : key,
                      sf_symbol: conn ? conn.sf_symbol : (accounts[0].sf_symbol || "building.columns"),
-                     balance_cents: accounts.filter(a => a.currency === "EUR" && a.archived_unix === null).reduce((s, a) => s + a.balance_cents, 0),
+                     balance_cents: accounts.filter(a => a.currency === "EUR" && activeInHeader(a)).reduce((s, a) => s + a.balance_cents, 0),
                      accounts: accounts }
         })
     }
@@ -1655,10 +1849,51 @@ QtObject {
         if (c[id]) delete c[id]; else c[id] = true
         collapsedGroups = c
     }
-    function toggleExpandedCategory(id) {
+    function _findCategoryNode(nodes, id) {
+        for (const n of nodes) {
+            if (n.category.id === id) return n
+            if (n.children) { const hit = _findCategoryNode(n.children, id); if (hit) return hit }
+        }
+        return null
+    }
+    function _collectCategoryBranchIDs(nodes, out) {
+        for (const n of nodes) {
+            if (n.children && n.children.length > 0) {
+                out.push(n.category.id)
+                _collectCategoryBranchIDs(n.children, out)
+            }
+        }
+    }
+    function toggleExpandedCategory(id, recursive) {
         const c = Object.assign({}, expandedCategories)
-        if (c[id]) delete c[id]; else c[id] = true
+        const shouldExpand = !c[id]
+        if (recursive) {
+            const node = _findCategoryNode(categoryTree, id)
+            const ids = []
+            if (node) _collectCategoryBranchIDs([node], ids)
+            else ids.push(id)
+            for (const cid of ids) { if (shouldExpand) c[cid] = true; else delete c[cid] }
+        } else if (shouldExpand) {
+            c[id] = true
+        } else {
+            delete c[id]
+        }
         expandedCategories = c
+    }
+    function toggleCategoriesCollapsed(recursive) {
+        const shouldCollapse = !categoriesCollapsed
+        categoriesCollapsed = shouldCollapse
+        if (recursive) {
+            if (shouldCollapse) {
+                expandedCategories = ({})
+            } else {
+                const c = Object.assign({}, expandedCategories)
+                const ids = []
+                _collectCategoryBranchIDs(categoryTree, ids)
+                for (const cid of ids) c[cid] = true
+                expandedCategories = c
+            }
+        }
     }
 
     // MARK: computed (AppModel.swift › MARK: derived values)
@@ -1683,10 +1918,11 @@ QtObject {
     /// the selection stays; `selectionStarted()`: a new selection action drops one still
     /// waiting for its row.
     property var listSource: null
-    /// The listed booking with this id, or the sticky one (see stickyBooking).
+    /// The booking with this id: as read for the inspector (`freshBookings`, also the sticky
+    /// one), else the listed row.
     function bookingByID(id) {
         if (id === null || id === undefined) return null
-        return bookings.find(b => b.id === id) || (stickyBooking !== null && stickyBooking.id === id ? stickyBooking : null)
+        return freshBookings[id] || bookings.find(b => b.id === id)
             || (listSource ? listSource.booking(id) : null)
     }
     readonly property var selectedAccount: sidebarSelection.startsWith("account:") ? (accountsByID[Number(sidebarSelection.slice(8))] || null) : null
@@ -1706,23 +1942,32 @@ QtObject {
         return ""
     }
     /// AppModel+Loading.swift › headerTotalAccounts: accounts behind the header total of the
-    /// current selection (null: single account / not a total).
+    /// current selection (null: single account, a user group – its sums come from the core, see
+    /// headerTotalSplit – or not a total).
     readonly property var headerTotalAccounts: {
         const sel = sidebarSelection
         if (sel === "all") return liquidAccounts
-        if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts : null }
-        if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts : null }
-        if (sel.startsWith("userGroup:")) { const ids = userGroupAccountIDs(sel.slice(10)); return allAccounts.filter(a => ids.indexOf(a.id) >= 0) }
+        if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts.filter(activeInHeader) : null }
+        if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts.filter(activeInHeader) : null }
         return null
     }
     /// headerTotalSplit (#569, AllAccountsRoot.swift › HeaderTotal.split): the header total in the
     /// base currency (EUR, or the single shared currency when no EUR account is there) plus every
     /// further currency (alphabetical) – never mixed into one number. null: one currency only.
+    /// A user group takes the core's sums per currency (`UserGroup.balances`): they follow the rules
+    /// of its EUR sum (order accounts, an excluded group's own sum), so the split shows no other total.
     readonly property var headerTotalSplit: {
-        const accounts = headerTotalAccounts
-        if (!accounts) return null
+        const sel = sidebarSelection
         const sums = {}
-        for (const a of accounts) { const c = a.currency ? a.currency.toUpperCase() : "EUR"; sums[c] = (sums[c] || 0) + a.balance_cents }
+        if (sel.startsWith("userGroup:")) {
+            const g = userGroups.find(g => "userGroup:" + g.uuid === sel)
+            if (!g) return null
+            for (const b of g.balances || []) sums[b.currency] = b.cents
+        } else {
+            const accounts = headerTotalAccounts
+            if (!accounts) return null
+            for (const a of accounts) { const c = a.currency ? a.currency.toUpperCase() : "EUR"; sums[c] = (sums[c] || 0) + a.balance_cents }
+        }
         const codes = Object.keys(sums)
         const primary = sums["EUR"] !== undefined || codes.length !== 1 ? "EUR" : codes[0]
         const others = codes.filter(c => c !== primary).sort().map(c => ({ currency: c, cents: sums[c] }))
@@ -1791,6 +2036,13 @@ QtObject {
 
     property TextEdit clipboardHelper: TextEdit { visible: false }
     function copyToClipboard(s) { clipboardHelper.text = s; clipboardHelper.selectAll(); clipboardHelper.copy() }
+    /// AppModel+Loading.swift › copyHoldings: holdings (depot positions, Sachwerte) may reach the
+    /// clipboard only while privacy mode is off and the vault is open (`exportAllowed`).
+    function copyHoldings(s) {
+        if (!exportAllowed) return false
+        copyToClipboard(s)
+        return true
+    }
     /// Booking.clipboardLine (Formatting.swift): tab-separated for spreadsheets.
     function clipboardLine(b) {
         return [Fmt.medium(b.booking_date), b.counterparty || b.merchant_name, b.purpose, b.category_name, b.note, Fmt.clipboard(b.amount_cents)]
@@ -1939,7 +2191,7 @@ QtObject {
             if (n !== null) { const ids = {}; ids[n] = true; selectedBookingIDs = ids; selectedBookingID = n }
             return
         }
-        const list = sidebarSelection === "newBookings" ? newBookingSections().flatMap(s => s.bookings) : bookings
+        const list = sidebarSelection === "newBookings" ? [].concat(...newBookingSections().map(s => s.bookings)) : bookings
         if (!list.length) return
         const i = list.findIndex(b => b.id === selectedBookingID)
         const j = Math.max(0, Math.min(list.length - 1, i + delta))
@@ -1985,7 +2237,7 @@ QtObject {
         // With "Neu" / "Geprüft" or in „Neue Umsätze“ the booking leaves the list: keep it in the
         // inspector, and a just checked row in place until the selection moves (#470).
         if ((statusFilter !== "all" || sidebarSelection === "newBookings") && selectedBookingID === b.id) {
-            stickyBooking = freshBooking(b)
+            keepSticky(b)
             lingeringBookingID = on ? b.id : null
         }
         // refreshAfterEdit: the sidebar sums and „Ohne Kategorie“ follow the status filter
@@ -2017,7 +2269,8 @@ QtObject {
             toast = qsTr("%1 Umsätze als gelesen markiert").arg(ids.length)
             // the selected booking leaves a "Neu" list: keep it in the inspector (like setChecked)
             const b = selectedBooking
-            if (statusFilter !== "all" && b && ids.indexOf(b.id) >= 0) stickyBooking = freshBooking(b)
+            // written off the GUI thread, outside `run()`: read it again here
+            if (statusFilter !== "all" && b && ids.indexOf(b.id) >= 0) { keepSticky(b); refreshHeldBookings() }
             reloadBookings(); reloadAccounts(); reloadCategories()
         })
     }
@@ -2039,7 +2292,7 @@ QtObject {
     function setSalaryFlag(b, flag) {
         run(() => core("set_booking_salary_flag", { booking_id: b.id, flag: flag }))
         // keep the edited booking selected even if it leaves the period
-        if (selectedBookingID === b.id) stickyBooking = freshBooking(b)
+        if (selectedBookingID === b.id) keepSticky(b)
         // „Seit Gehalt“ derives the period from the new cycle: everything that depends on it loads after it
         if (period === "sinceSalary") { reloadSelection(true, true); return }
         refreshSalaryCycle()
@@ -2068,7 +2321,7 @@ QtObject {
     readonly property var selectedBookings: {
         const byId = {}
         for (const b of bookings) if (selectedBookingIDs[b.id]) byId[b.id] = b
-        if (stickyBooking !== null && selectedBookingIDs[stickyBooking.id]) byId[stickyBooking.id] = stickyBooking
+        for (const k in freshBookings) if (selectedBookingIDs[k]) byId[k] = freshBookings[k]
         for (const k in selectionExtra) if (selectedBookingIDs[k] && !byId[k]) byId[k] = selectionExtra[k]
         return Object.keys(byId).map(k => byId[k])
     }
@@ -2086,6 +2339,23 @@ QtObject {
         for (const b of selectedBookings) have[b.id] = true
         const missing = Object.keys(selectedBookingIDs).filter(k => !have[k]).map(Number)
         if (missing.length) listSource.requestBookings(missing)
+    }
+    /// { booking id: BookingKpiShare } of the selected bookings: what each adds to the income and
+    /// expense tiles, by the core's classification (ADR 0003). Read off the GUI thread for the
+    /// selection card; empty until the answer is in and for a selection that no longer exists.
+    property var selectionKpi: ({})
+    property int selectionKpiRequest: 0
+    onSelectedBookingsChanged: Qt.callLater(requestSelectionKpi)
+    function requestSelectionKpi() {
+        const request = ++selectionKpiRequest, gen = vaultGeneration
+        selectionKpi = ({})
+        if (!isMultiSelection) return
+        coreAsync("booking_kpi_shares", { ids: selectedBookings.map(b => b.id) }, shares => {
+            if (request !== selectionKpiRequest || gen !== vaultGeneration) return
+            const k = {}
+            for (const s of shares) k[s.booking_id] = s
+            selectionKpi = k
+        }, () => {})
     }
     /// A read that failed is tried again a few times; the selection stays incomplete meanwhile
     /// (`selectionComplete`), so nothing acts on a part of it.
@@ -2546,7 +2816,10 @@ QtObject {
         } else if (step.Finished) {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
-            logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok", s.warnings.concat(s.hints).join(" / "), s.transactions_imported, syncLogSource(connection.id))
+            logSync(connection.id, s.warnings.length > 0 ? "Partial" : "Ok",
+                    connection.connector === "TradeRepublic" ? syncLogMessage(s) : s.warnings.concat(s.hints).join(" / "),
+                    s.transactions_imported, syncLogSource(connection.id))
+            setHistoryIncomplete(connection.id, s.history_incomplete ? { remaining: s.history_remaining, total: s.history_total } : null)
             activeChallenge = null
             syncingConnectionID = null
             activeSession = null
@@ -2567,7 +2840,7 @@ QtObject {
             } else {
                 // scheduled syncs only speak up when something changed
                 if (quietSyncConnectionID !== connection.id || s.transactions_imported > 0 || s.new_accounts.length || s.revoked_accounts.length) {
-                    toast = syncNotice(connection, s)
+                    toast = syncNotice(connection, s) + historyNote(s)
                     if (s.postbox_documents > 0) toast += " · " + postboxNote(s, connection)
                 }
                 if (s.postbox_documents > 0) documentsVersion++
@@ -2591,6 +2864,61 @@ QtObject {
             if (id === undefined || accountSelectionConnection !== null) return
             accountSelectionConnection = connections.find(c => c.id === id) || null
         }, () => {})
+    }
+    // MARK: Trade Republic history in stages
+    /// Connections whose last sync read only part of the history: id → { remaining, total }.
+    property var historyIncomplete: ({})
+    function setHistoryIncomplete(id, progress) {
+        const x = Object.assign({}, historyIncomplete)
+        if (progress) x[id] = progress
+        else delete x[id]
+        historyIncomplete = x
+    }
+    /// HistoryProgress.fraction: 0…1 of the timeline already read; 0 when the total is unknown.
+    function historyFraction(p) { return p.total > 0 ? Math.min(1, Math.max(0, (p.total - p.remaining) / p.total)) : 0 }
+    /// HistoryProgress.text: "noch ca. 600 von 2.900 Trades", empty when the total is unknown.
+    function historyProgressText(p) {
+        return p.total > 0 ? qsTr("noch ca. %1 von %2 Trades").arg(Fmt.count(p.remaining)).arg(Fmt.count(p.total)) : ""
+    }
+    /// Toast suffix after a sync that left history for the next one.
+    function historyNote(s) {
+        if (!s.history_incomplete) return ""
+        const progress = historyProgressText({ remaining: s.history_remaining, total: s.history_total })
+        return " · " + qsTr("Historie noch nicht vollständig – bitte noch einmal abrufen") + (progress ? " (" + progress + ")" : "")
+    }
+    /// SyncLog.syncLogMessage: the bookings, then what else the sync delivered; zero counts stay out.
+    function syncLogMessage(s) {
+        const parts = [s.transactions_imported === 0 ? qsTr("Keine neuen Buchungen") : qsTr("%1 neue Buchungen").arg(s.transactions_imported)]
+        if (s.documents_imported > 0) parts.push(qsTr("%1 neue Dokumente").arg(s.documents_imported))
+        if (s.security_transactions > 0) parts.push(qsTr("%1 Wertpapiergeschäfte").arg(s.security_transactions))
+        if (s.holdings > 0) parts.push(qsTr("%1 Positionen").arg(s.holdings))
+        // the log must show why no document came: the retrieval is switched off for this login
+        if (s.documents_off) parts.push(qsTr("Dokumentenabruf aus"))
+        if (s.history_incomplete) {
+            const progress = historyProgressText({ remaining: s.history_remaining, total: s.history_total })
+            parts.push(qsTr("Historie noch nicht vollständig") + (progress ? " (" + progress + ")" : ""))
+        }
+        return parts.concat(s.warnings, s.hints).join(" · ")
+    }
+    /// „Historie neu aufbauen“: the next syncs read bookings, activities and missing documents again.
+    function resetTradeRepublicHistory(id) {
+        if (syncingConnectionID !== null) return
+        const generation = vaultGeneration
+        // bound to the vault confirmed in: a switch before the worker runs refuses the reset
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        coreAsync("reset_trade_republic_history", { connection_id: id, vault_identity: identity }, () => {
+            if (generation !== vaultGeneration) return
+            const message = qsTr("Historie wird neu aufgebaut")
+            setHistoryIncomplete(id, { remaining: 0, total: 0 })
+            toast = message
+            logSync(id, "Ok", message, 0, "Manual")
+        }, err => {
+            if (generation !== vaultGeneration) return
+            const message = parseCoreError(err).message
+            toast = message
+            logSync(id, "Error", message, 0, "Manual")
+        })
     }
     function syncNotice(connection, s) {
         const parts = [qsTr("%1: %2 neue Buchungen, %3 kategorisiert").arg(connection.display_name).arg(s.transactions_imported).arg(s.transactions_categorized)]
@@ -3083,9 +3411,14 @@ QtObject {
         reloadAccounts()
         sidebarSelection = "account:" + id
     }
+    /// AssetStore.changeRevision: counts changes of items, their dated values and quantities, and
+    /// stored prices. An older valuation changed beneath a newer one leaves today's value as it is:
+    /// views that show a past day reload on it.
+    property int assetsRevision: 0
     /// Runs a Sachwerte change (throws on a core error) and refreshes everything that shows its value.
     function changeAssets(method, args) {
         core(method, args)
+        assetsRevision++
         reloadAccounts(); reloadHistory()
     }
     /// Price (EUR per troy ounce) of `symbol` on `date` or the last day before.
@@ -3103,7 +3436,7 @@ QtObject {
         assetRefreshing = true
         coreAsync("refresh_asset_prices", { force: !!userInitiated }, r => {
             assetRefreshing = false
-            if (r.requested) { reloadAccounts(); reloadHistory() }
+            if (r.requested) { assetsRevision++; reloadAccounts(); reloadHistory() }
             if (!userInitiated) return
             if (r.error !== null) toast = qsTr("Metallkurse konnten nicht geladen werden: %1").arg(r.error)
             else if (r.requested) toast = qsTr("Metallkurse aktualisiert")
@@ -3128,7 +3461,7 @@ QtObject {
     property int loanGeneration: 0
     function indexLoanLinks(links) {
         const m = {}
-        for (const l of links) if (m[l.transaction_id] === undefined) m[l.transaction_id] = l
+        for (const l of links) if (!l.part_uuid && m[l.transaction_id] === undefined) m[l.transaction_id] = l
         return m
     }
     /// Off the GUI thread (both calls walk every loan's bookings); the last call wins.
@@ -3159,6 +3492,16 @@ QtObject {
     function loanLink(b) { return b ? (loanLinks[b.id] || null) : null }
     /// "Darlehen zuordnen" applies: no loan booking, and an outflow or already linked (#429).
     function loanAssignable(b) { return !!b && b.account_kind !== "Loan" && !(b.split_count > 0) && (b.amount_cents < 0 || loanLink(b) !== null) }
+    /// "Darlehen zuordnen" on one part of a split booking (#2345): no loan booking, and an
+    /// outflow or already linked.
+    function partLoanAssignable(part, b) {
+        return !!b && !!part && b.account_kind !== "Loan" && !!part.uuid
+            && (part.amount_cents < 0 || (part.loan_account_id !== null && part.loan_account_id !== undefined))
+    }
+    /// Whether any part of `b` is currently linked to a manual loan (#2345).
+    function hasPartLoanLinks(b) {
+        return !!b && Array.isArray(b.parts) && b.parts.some(p => p.loan_account_id !== null && p.loan_account_id !== undefined)
+    }
     /// Why `b` can't be split, or "" (#1662): the core refuses the same.
     function splitBlockReason(b) {
         if (!b) return ""
@@ -3176,6 +3519,27 @@ QtObject {
         UndoManager.register(qsTr("Darlehenszuordnung"), () => assignLoan(previous, b))
         const name = b.merchant.name === "" ? b.counterparty : b.merchant.name
         const loan = loanId !== null ? manualLoan(loanId) : null
+        toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
+                     : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
+        reloadAccounts(); reloadLoansNow(); reloadBookings()
+    }
+    /// Links (or with `null` unlinks) one part of a split booking (#2345); undoable via Bearbeiten › Rückgängig.
+    function assignPartLoan(loanId, part, b) {
+        if (!b || !part || !part.uuid) return
+        const previous = (part.loan_account_id !== null && part.loan_account_id !== undefined) ? part.loan_account_id : null
+        if (previous === loanId) return
+        if (run(() => { core("set_split_part_loan", { transaction_id: b.id, part_uuid: part.uuid, loan_account_id: loanId }); return true }) === undefined) return
+        const updated = Object.assign({}, part, { loan_account_id: loanId })
+        UndoManager.register(qsTr("Darlehenszuordnung"), () => assignPartLoan(previous, updated, b))
+        const loan = loanId !== null ? manualLoan(loanId) : null
+        // update the loaded row right away, as on macOS (the inspector's booking was read again in `run()`)
+        const patched = x => x && x.id === b.id ? Object.assign({}, x, {
+            parts: x.parts.map(p => p.uuid !== part.uuid ? p
+                : Object.assign({}, p, { loan_account_id: loanId, loan_account_name: loan ? loan.setup.name : "" }))
+        }) : x
+        if (bookings.some(x => x.id === b.id)) { bookings = bookings.map(patched); rebuildStream() }
+        const fallback = b.merchant.name === "" ? b.counterparty : b.merchant.name
+        const name = part.category_name ? part.category_name : (part.note ? part.note : fallback)
         toast = loan ? qsTr("„%1“ dem Darlehen „%2“ zugeordnet").arg(name).arg(loan.setup.name)
                      : qsTr("Zuordnung von „%1“ aufgehoben").arg(name)
         reloadAccounts(); reloadLoansNow(); reloadBookings()
@@ -3286,11 +3650,19 @@ QtObject {
         for (const a of allAccounts) if (a.connection_id !== null) used[a.connection_id] = true
         return connections.filter(c => used[c.id])
     }
-    /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042).
+    /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042): its own
+    /// accounts and imported ones of the same bank, as the list counts them (#2714, #2816).
     readonly property var documentsAccountSections: {
         const cid = documentsConnectionFilter
         if (cid === null || cid === documentsWithoutAccount) return accountMenuSections
-        return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(a => a.connection_id === cid) }))
+        void documentsVersion
+        if (!isUnlocked) return []
+        const ofConnection = documentsConnectionAccountIDs(cid)
+        // an archived one only with documents or when selected (AppModel+Documents.swift, #2015)
+        const withDocuments = {}
+        for (const id of coreOrNull("document_account_ids", {}) || []) withDocuments[id] = true
+        const shown = a => ofConnection[a.id] && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
+        return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(shown) }))
                                   .filter(s => s.accounts.length > 0)
     }
     /// Picks the bank login of the document list. An account filter that does not belong to it
@@ -3299,8 +3671,16 @@ QtObject {
         documentsConnectionFilter = id
         const account = documentsAccountFilter
         if (id === null || account === null) return
-        if (id === documentsWithoutAccount || !accountsByID[account] || accountsByID[account].connection_id !== id)
+        if (id === documentsWithoutAccount || !documentsConnectionAccountIDs(id)[account])
             documentsAccountFilter = null
+    }
+    /// AppModel+Documents.swift › documentsConnectionAccountIDs: the accounts the list counts to
+    /// bank login `id`, as a set ({ id: true }).
+    function documentsConnectionAccountIDs(id) {
+        const ids = {}
+        if (!isUnlocked) return ids
+        for (const a of coreOrNull("document_connection_account_ids", { connection_id: id }) || []) ids[a] = true
+        return ids
     }
     function accountDocuments(accountID) { return allDocuments("", false, accountID) }
     function documentsChanged() { documentsVersion++; reloadBookings() }
@@ -3436,7 +3816,7 @@ QtObject {
         if (a.connection_id !== null && documentsOffConnectionIDs.indexOf(a.connection_id) >= 0) return false
         if (a.connector === "Advanzia")
             return !isDemo && a.kind === "CreditCard" && a.connection_id !== null && a.archived_unix === null
-        return ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Ffb", "Bhw"].indexOf(a.connector) >= 0
+        return ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Easybank", "FordMoney", "OpelDirektbank", "Ffb", "Bhw", "VolkswagenBank"].indexOf(a.connector) >= 0
     }
     function fetchStatements(a, months) {
         if (syncingConnectionID !== null) return
@@ -3685,6 +4065,11 @@ QtObject {
     function setAccountOwner(id, owner) {
         if (run(() => { core("set_account_owner", { account_id: id, owner: owner }); return true })) { reloadAccounts(); return true } else return false
     }
+    /// AccountGroupsModel.swift › saveAccountEdits › setAccountIban (#2607): the IBAN typed in for an
+    /// account the bank delivers without one (`iban_editable`); empty clears it.
+    function setAccountIban(id, iban) {
+        if (run(() => { core("set_account_iban", { account_id: id, iban: iban }); return true })) { reloadAccounts(); return true } else return false
+    }
     /// AppModel.swift › setAccountNote: empty clears it; synced like the name (#980).
     function setAccountNote(id, note) {
         if (run(() => { core("set_account_note", { account_id: id, note: note }); return true })) { reloadAccounts(); return true } else return false
@@ -3876,15 +4261,17 @@ QtObject {
     property var budgetCategoryID: null
     /// Category whose "Symbol & Farbe" popover is open.
     property var iconColorCategoryID: null
-    /// The booking whose SplitSheet is open; closing it drops the preset share.
-    property var splitBooking: null
-    onSplitBookingChanged: if (splitBooking === null) splitPresetPercent = null
+    /// The booking whose SplitSheet is open (#2710: its id, the sheet reads it with `bookingByID`);
+    /// closing it drops the preset share.
+    property var splitBookingID: null
+    onSplitBookingIDChanged: { if (splitBookingID === null) splitPresetPercent = null; pruneHeldBookings() }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `splitShares`).
     property var splitPresetPercent: null
     /// SplitMath.shares: the shares offered in one click (row menu under „Umsatz aufteilen“ and the
     /// buttons in the sheet), in percent of the booking's amount: plain shares, not the VAT in it.
     readonly property var splitShares: [7, 19, 50]
-    property var refundBooking: null
+    /// The booking whose RefundSheet is open; the sheet reads it from the core (`refund_sheet`).
+    property var refundBookingID: null
     property int refundLinksRevision: 0
     property bool refundEditing: false
 
@@ -4005,6 +4392,7 @@ QtObject {
                      { transaction_id: b.id, category_id: categoryID })
         })
         reloadAccounts(); reloadCategories(); reloadBookings(); reloadPlanning()
+        if (categoryID !== null && list.some(b => b.split_count > 0)) reloadLoans()
         // rule counts and the investment dashboard (Swift: rulesStale / dashboardStale)
         if (showRuleEditor) reloadRules()
         if (scope === "Investments") reloadDashboard()
@@ -4097,11 +4485,15 @@ QtObject {
     }
     /// `done(null)` = could not be read – not the same as "not split".
     function splitEditorData(booking, done) {
+        if (!booking) { done(null); return }   // not known (any more)
         coreAsync("split_editor_data", { transaction_id: booking.id }, done, () => done(null))
     }
-    /// Error text, or "" on success.
+    /// Error text, or "" on success. Through `run()`, so the held bookings show the new parts;
+    /// the error goes to the sheet, not the alert.
     function saveSplits(parts, booking) {
-        try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { return e.message }
+        let failed = ""
+        run(() => { try { core("set_transaction_splits", { transaction_id: booking.id, splits: parts }) } catch (e) { failed = e.message } })
+        if (failed !== "") return failed
         refundLinksRevision++
         reloadBookings(); reloadCategories(); reloadAccounts(); reloadPlanning()
         // splitting drops a loan link a rule made (#1662)
@@ -4111,8 +4503,10 @@ QtObject {
     /// openSplit(_:percent:) (#1663): opens „Umsatz aufteilen“; `percent` puts that share of the
     /// booking into the second part of a booking that is not split yet.
     function openSplit(b, percent) {
+        if (!b) return
         splitPresetPercent = percent === undefined ? null : percent
-        splitBooking = b
+        holdBooking(b)
+        splitBookingID = b.id
     }
     /// Amounts cross the QML bridge as strings to preserve exact cents.
     function splitDraft(bookingCents, texts) {
@@ -4276,7 +4670,14 @@ QtObject {
         const gen = vaultGeneration
         coreAsync("list_transactions", { filter: filter }, page => {
             if (gen !== vaultGeneration) { done(null); return }
-            done(printReportOf(page, filter))
+            // with the KPI share of every row: the printout takes income and expenses from the core
+            withKpi(page.transactions, gen, bookings => done(printReportOf({ transactions: bookings }, filter)), e => {
+                if (e) {
+                    errorTitle = qsTr("Drucken nicht möglich")
+                    errorMessage = parseCoreError(e).message
+                }
+                done(null)
+            })
         }, err => {
             // a failure from a vault that is no longer shown must not raise (or replace) an error
             if (gen === vaultGeneration) {
@@ -4286,6 +4687,18 @@ QtObject {
             done(null)
         })
     }
+    /// `done(bookings)`: the bookings with their `kpi` (`BookingKpiShare`, ADR 0003), read off the
+    /// GUI thread; `failed("")` for a vault that is no longer shown.
+    function withKpi(bookings, gen, done, failed) {
+        coreAsync("booking_kpi_shares", { ids: bookings.map(b => b.id) }, shares => {
+            if (gen !== vaultGeneration) { failed(""); return }
+            const byId = {}
+            for (const s of shares) byId[s.booking_id] = s
+            for (const b of bookings) b.kpi = byId[b.id] || null
+            done(bookings)
+        }, e => failed(gen !== vaultGeneration ? "" : e))
+    }
+
     function printReportOf(page, filter) {
         const rows = page.transactions.map(b => PrintReport.rowFromBooking(b))
         const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
@@ -4542,7 +4955,7 @@ QtObject {
             if (prefix[prefix.length - 1] !== " ") remaining--
             prefix = prefix.slice(0, -1)
         }
-        return { iban: grouped, ibanPrefix: prefix.trimEnd(), endCharacters: compact.slice(-4), amount: Fmt.money(cents) }
+        return { iban: grouped, ibanPrefix: prefix.replace(/\s+$/, ""), endCharacters: compact.slice(-4), amount: Fmt.money(cents) }
     }
     /// Name check (Verification of Payee) awaiting the user's decision: { connection, check, busy }.
     property var payeeCheck: null
@@ -5126,8 +5539,14 @@ QtObject {
     /// such as an empty state that repeats the search).
     function redactedSearch(text) { return (redaction & redactPersonal) !== 0 && text !== "" ? searchPlaceholder : text }
     property bool showRecurringSheet: false
-    /// Booking whose custom recurrence dates are being edited (CustomDatesSheet).
-    property var customRecurringBooking: null
+    /// Booking whose custom recurrence dates are being edited (CustomDatesSheet; #2710: its id).
+    property var customRecurringBookingID: null
+    onCustomRecurringBookingIDChanged: pruneHeldBookings()
+    function openCustomRecurring(b) {
+        if (!b) return
+        holdBooking(b)
+        customRecurringBookingID = b.id
+    }
     /// The start/end date dialog of the period filter.
     property bool showCustomPeriod: false
     /// Title of the separate window `--screenshot` grabs ("" = main window).
@@ -5335,7 +5754,7 @@ QtObject {
             ListFilters.clearAmount()
             MerchantFocus.sidebarChanged()
             searchTimer.stop()
-        } else if (["documents", "wealth", "planned", "directDebits"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
+        } else if (["documents", "wealth", "planned", "directDebits", "subscriptions"].includes(sidebarSelection) || DepotState.presentation !== "bookings") {
             sidebarSelection = "all"
         }
         revealTimer.bookingID = id
@@ -5420,6 +5839,7 @@ QtObject {
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break
+        case "abos": case "subscriptions": sidebarSelection = "subscriptions"; break
         }
         const q = launchValue("--select")
         const account = q ? allAccounts.find(a => a.name.toLowerCase().includes(q)) : null
@@ -5491,7 +5911,7 @@ QtObject {
                 reloadAll()
                 sidebarSelection = "account:" + r[0].account
                 reloadBookings()
-                if (name === "refund" || name === "refund-reverse") refundBooking = { id: name === "refund" ? r[0].refund : r[0].original }
+                if (name === "refund" || name === "refund-reverse") refundBookingID = name === "refund" ? r[0].refund : r[0].original
             }, undefined, true)
             break
         }
@@ -5561,6 +5981,7 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
+        case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break
         case "rule-edit": reloadRules(); ruleDraft = rules.length ? rules[0] : null; showRuleEditor = true; break
         // a rule that only adds tags (#580)

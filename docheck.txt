@@ -1,0 +1,12 @@
+### main: CategoryRole im Android-Client?
+### main: Kategorien-Editor-Dateien:
+### mein Dialog jetzt:
+502:fun CategoryManagerDialog(
+503-    state: AppUiState,
+504-    onAdd: (name: String, parentId: String?) -> Unit,
+505-    onDelete: (String) -> Unit,
+506-    onRoles: (Category) -> List<CategoryRoleChoice>?,
+507-    onSetRole: (String, CategoryRole?) -> Unit,
+508-    onDismiss: () -> Unit,
+509-) {
+510-    var name by remember { mutableStateOf("") }

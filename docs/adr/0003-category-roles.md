@@ -104,12 +104,29 @@ totals and budgets followed it. Refund links and their netting
 ([ADR 0004](0004-refund-links.md)) stay as they are. In a split booking the rules apply to
 each part, once #1662 classifies the parts.
 
+The totals in the apps come from the core alone. A view that sums bookings it holds itself (a
+selection, a printout, a breakdown of the loaded rows) takes from `Vault::booking_kpi_shares`
+what each booking adds to the income and expense tiles, with the rules of the list's sums
+(flow by role, each split part with its own, linked refunds netted), and adds these per
+currency. macOS/iOS, Linux and Windows take these figures for a selection, a printout, an
+export and a breakdown of loaded rows; the recurring month and the list over all accounts give
+the same figures for the same bookings. Android still splits by the sign of the amount for its
+selection and export sums; switching it over is left to the maintainers.
+
 On the update, every `Consumption` category that has so far taken in more money than it
 paid out, in each currency it has bookings in, gets the role `Income`, unless the user chose
 its role. A category that took in more in one currency and paid out more in another, or that
 came out even, keeps its role. Both imports, of a database and of exported files, do the same
 for the categories they create. Otherwise their income would count as refunds, so the rules
 and the update come in the same release.
+
+Sub-categories inherit the role, so a category gets `Income` only if every sub-category that
+inherits from it and has bookings also took in more than it paid out, in each currency. A
+sub-category with a role of its own (also a chosen `Consumption`), and everything that inherits
+from it, does not count and keeps its role. Only the topmost category that qualifies gets the
+role; its sub-categories keep inheriting. The parts of a split booking count toward the
+category of their part. Example: `Nebeneinkünfte` with `Vermietung` (takes in more) and
+`Material` (pays out more) keeps its role; `Vermietung` gets `Income` on its own.
 
 ### Who set a role, and which one wins
 
@@ -165,7 +182,6 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 - How a role ranks against merchant, account-kind and text signals (a later step of #931).
 - Transfer pairing between own accounts (`transfer_flag`, `transfer_group`; #931).
 - Split bookings: one category per part and its role per part (#1662).
-- The role editor in the Windows and Android apps.
 - The general rules for sync stamps (`*_ms`), such as whether an import counts as a user
   choice (#1840). This ADR only applies them to `role_ms`.
 
@@ -234,10 +250,16 @@ was not chosen in GiroCrab (`role_ms = 0`); a chosen role wins over it.
 - `chosen_role_beats_the_securities_category_name` in
   [`vault/bookings.rs`](../../girocrab-core/src/vault/bookings.rs): the name check for
   securities categories applies only without a chosen role.
-- Planned with the code for the rules on income, salary and refunds: classification tests;
-  a test of the schema step that gives `Income` to mostly-income categories, per currency, and
-  keeps chosen roles; the iCloud merge of two devices that set these roles from different
-  bookings, in both orders; repeated imports.
+- The rules on income, salary and refunds, in the `own_transfer_tests` of
+  [`vault/bookings.rs`](../../girocrab-core/src/vault/bookings.rs): a refund into a
+  `Consumption` category, money out of an `Income` or `Salary` category also against transfer
+  wording, salary from a `Salary` category and `salary_flag = false`, a securities sale in a
+  `Consumption` category, split parts.
+- The `Income` roles of the update and the imports: `income_roles_seed_earning_categories` in
+  [`schema.rs`](../../girocrab-core/src/schema.rs) and
+  [`income_seed_tests.rs`](../../girocrab-core/src/vault/categories/income_seed_tests.rs)
+  (per currency, sub-categories, chosen roles, split parts, the iCloud merge in both orders),
+  and `created_earning_categories_start_as_income` for both importers.
 - Importer tests: `showInDiagrams = 0` becomes `Neutral`; an explicit "inherit" survives a
   re-import and keeps the starter tree (`role_reset_on_the_starter_tree_keeps_it_on_first_import`).
 - [`scripts/lint-serde-feature.sh`](../../scripts/lint-serde-feature.sh) (CI) for the new fields.

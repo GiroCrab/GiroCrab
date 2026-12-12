@@ -25,7 +25,8 @@ import Foundation
 ///               tags|tags-accounts|tag-filter|rule-tags|position-history|split|sync-run|sync-run-done
 ///                         (demo) open that sheet pre-filled with fictional data,
 ///                         for README / PR screenshots
-///  --demo-settings general|banks|groups|documents|security|external[:edit|:add|:remove|:select]
+///  --demo-settings general|appearance|banks|merchants|groups|documents|security|external|updates
+///                         Bank-Dialoge: banks:edit, banks:add, banks:remove, banks:select
 ///                         (demo) open the Settings window on that tab (`groups` opens the
 ///                         group editor sheet instead), optionally with
 ///                         the first bank's edit sheet or the "add bank" sheet;
@@ -103,6 +104,9 @@ public struct LaunchOptions: Sendable {
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
     /// "transfer-clipboard": the empty form with the clipboard banner, "transfer-recipients":
     /// "Empfänger verwalten" over the form, "transfer-suggestions": the known recipients under the name)
+    /// `--demo-logos <duckduckgo|google>`: the demo vault loads logos from that provider (screenshots of logos;
+    /// off by default, as in every vault).
+    public var demoLogos: String?
     public var demoSheet: String?
     /// `demoSheet` without the `report:` prefix (#384): `--demo-sheet report:transfer`
     /// opens the same sheet as `--demo-sheet transfer`, with the bug report over it.
@@ -152,6 +156,12 @@ public struct LaunchOptions: Sendable {
         merchantList = arguments.contains("--merchant-list")
         evalSuggestions = arguments.firstIndex(of: "--eval-suggestions").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
         inspectorEdit = arguments.contains("--demo-inspector-edit")
+        if let i = arguments.firstIndex(of: "--demo-logos"), i + 1 < arguments.count,
+           ["duckduckgo", "google"].contains(arguments[i + 1].lowercased()) {
+            demoLogos = arguments[i + 1].lowercased()
+        } else {
+            demoLogos = nil
+        }
         if let i = arguments.firstIndex(of: "--demo-sheet"), i + 1 < arguments.count {
             demoSheet = arguments[i + 1].lowercased()
         } else {

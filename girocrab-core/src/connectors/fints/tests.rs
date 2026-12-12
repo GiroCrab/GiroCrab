@@ -842,6 +842,148 @@ fn chiptan_functions_prefer_qr_then_manual() {
     assert_eq!(codes, ["910", "911", "912"]);
 }
 
+/// Records the security function of each message (HNSHK), other segments by name.
+fn sec_func_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HNSHK" => format!("HNSHK {}", s.get(2, 0)),
+        id => id.to_string(),
+    }
+}
+
+/// A synchronised chipTAN login at a Sparkasse (#1641) with its last TAN method.
+fn chiptan_login(sec_func: &str, chosen: bool) -> serde_json::Value {
+    let mut state = state_with_functions(
+        sec_func,
+        &[
+            ("913", "chipTAN-QR"),
+            ("912", "chipTAN-USB"),
+            ("911", "chipTAN optisch"),
+            ("910", "chipTAN manuell"),
+        ],
+    );
+    state["tan_function_chosen"] = chosen.into();
+    state
+}
+
+/// `begin` with the TAN method chosen in the login's settings (`""` = automatic); returns the
+/// connector and the security function of each message sent.
+async fn begin_with_choice(
+    state: serde_json::Value,
+    choice: &str,
+    replies: Vec<&'static str>,
+) -> (FinTsConnector, Vec<String>) {
+    let (url, seen) = mock_bank_with(replies, sec_func_label);
+    let mut ctx = test_ctx();
+    ctx.state = state.into();
+    for (key, value) in [
+        ("fints.url.50010517", url.as_str()),
+        ("fints.product_id", "TESTPRODUCT"),
+        ("fints.tan_function.1", choice),
+    ] {
+        ctx.settings
+            .insert(key.into(), SecretString::new(value.into()));
+    }
+    let mut c = FinTsConnector::new("50010517");
+    assert!(matches!(c.begin(&ctx).await.unwrap(), Phase::Ready));
+    let sent = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|ids| ids.iter().find_map(|i| i.strip_prefix("HNSHK ")))
+        .map(String::from)
+        .collect();
+    (c, sent)
+}
+
+/// The TAN generator reads no QR code (#2047): the method chosen for the login goes before the
+/// automatic order, and "Automatisch" (or a method the bank no longer offers) gives it back.
+#[tokio::test]
+async fn chosen_tan_method_goes_first_until_automatic_is_chosen_again() {
+    let (c, sent) = begin_with_choice(chiptan_login("913", false), "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert_eq!(
+        (c.st.sec_func.as_str(), c.st.tan_method_name.as_str()),
+        ("910", "chipTAN manuell")
+    );
+    let chosen = serde_json::to_value(&c.st).unwrap();
+
+    let (c, sent) = begin_with_choice(chosen.clone(), "", vec![ACCEPT]).await;
+    assert_eq!(sent, ["913"]);
+    assert!(!c.st.tan_function_chosen);
+    let (_, sent) = begin_with_choice(chosen, "920", vec![ACCEPT]).await;
+    assert_eq!(sent, ["913"], "920 is not offered: automatic");
+
+    // without a choice, a method the 9110 retry settled on stays (#1692)
+    let (_, sent) = begin_with_choice(chiptan_login("910", false), "", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+}
+
+/// The 9110 retry stays (#1641): the chosen method is its first try, and again at the next login.
+#[tokio::test]
+async fn refused_chosen_tan_method_falls_back_and_is_tried_first_next_time() {
+    let (c, sent) = begin_with_choice(
+        chiptan_login("913", false),
+        "910",
+        vec![REJECT_9110, ACCEPT],
+    )
+    .await;
+    assert_eq!(sent, ["910", "913"]);
+    assert_eq!(c.st.sec_func, "913");
+
+    let persisted = serde_json::to_value(&c.st).unwrap();
+    let (c, sent) = begin_with_choice(persisted, "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert_eq!(c.st.sec_func, "910");
+}
+
+/// A one-step fallback the bank forced on the previous method (9010) does not swallow a new
+/// choice: it is tried in two steps; the same method again keeps the fallback (#2047).
+#[tokio::test]
+async fn chosen_tan_method_leaves_a_one_step_fallback_of_the_previous_one() {
+    let mut one_step = chiptan_login("913", false);
+    one_step["single_step"] = true.into();
+    let (c, sent) = begin_with_choice(one_step.clone(), "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["910"]);
+    assert!(!c.st.single_step);
+
+    one_step["sec_func"] = "910".into();
+    one_step["tan_function_chosen"] = true.into();
+    let (c, sent) = begin_with_choice(one_step, "910", vec![ACCEPT]).await;
+    assert_eq!(sent, ["999"]);
+    assert!(c.st.single_step);
+}
+
+/// The first sync of a login takes the chosen method from the bank's list (#2047).
+#[test]
+fn first_sync_takes_the_chosen_tan_method() {
+    let mut c = FinTsConnector::new("52090000");
+    c.tan_function_override = "910".into();
+    c.learn_bpd(&reply(
+        b"HIRMS:3:2:3+3920::Zugelassene Zwei-Schritt-Verfahren:913:912:911:910'",
+    ));
+    assert_eq!(c.st.sec_func, "910");
+    assert!(c.st.tan_function_chosen);
+}
+
+/// The choice lists the bank's methods in its order, without the optical and USB ones GiroCrab
+/// cannot show (#2047); a method without a name is named by its code.
+#[test]
+fn offered_tan_methods_leave_out_what_cannot_be_shown() {
+    let mut state = chiptan_login("913", false);
+    state["tan_functions"][0][1] = "".into();
+    assert_eq!(
+        offered_tan_functions(&state.into()),
+        [
+            (
+                "913".to_string(),
+                crate::i18n::trf("TAN-Verfahren {0}", &[&"913"])
+            ),
+            ("910".to_string(), "chipTAN manuell".to_string()),
+        ]
+    );
+    assert!(offered_tan_functions(&serde_json::json!({}).into()).is_empty());
+}
+
 /// Sparkasse Münsterland Ost's TAN parameters (#1641): the chipTAN functions only in HITANS v6,
 /// v7 describes nothing but pushTAN 2.0 (923), which this user is not allowed.
 const SPARKASSE_HITANS: &str = "HITANS:20:6:4+1+1+1+J:N:0:910:2:HHD1.3.0:::chipTAN manuell:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1:911:2:HHD1.3.2OPT:HHDOPT1:1.3.2:chipTAN optisch:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1:912:2:HHD1.3.2USB:HHDUSB1:1.3.2:chipTAN-USB:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1:913:2:Q1S:Secoder_UC:1.2.0:chipTAN-QR:6:1:TAN-Nummer:3:J:2:N:0:0:N:N:00:0:N:1'HITANS:21:7:4+1+1+1+N:N:0:923:2:pushTAN-cas:Decoupled::pushTAN 2.0:::Aufforderung:2048:J:2:N:0:0:N:N:00:2:N:5:180:1:1:J:J'HIRMS:22:2:4+3920::Zugelassene Zwei-Schritt-Verfahren:913:912:911:910'";
@@ -1094,6 +1236,19 @@ fn process_variant_one_method_is_not_chosen_while_another_exists() {
     assert_eq!(only.st.sec_func, "906");
 }
 
+/// Back to "Automatisch" after choosing the process-variant-1 method (#2047): the automatic pick
+/// passes it over as on the first sync, also from the saved state.
+#[test]
+fn automatic_after_a_chosen_process_variant_one_method_picks_another() {
+    let mut c = FinTsConnector::new("10130800");
+    c.tan_function_override = "906".into();
+    c.learn_bpd(&reply(format!("{BIW_HITANS}{BIW_3920}").as_bytes()));
+    assert_eq!(c.st.sec_func, "906");
+    let mut next = two_step_connector("", serde_json::to_value(&c.st).unwrap());
+    next.apply_tan_function_choice();
+    assert_eq!(next.st.sec_func, "907");
+}
+
 #[tokio::test]
 async fn dialog_init_9200_on_hktan_tries_the_other_function() {
     const REJECT_9200: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+9200::[HKTAN #5] Gewähltes Zwei-Schritt-Verfahren nicht unterstüzt.'";
@@ -1270,6 +1425,32 @@ fn dkb_statements_go_through_hkekp_when_hkeka_is_missing() {
     assert_eq!(c.version("HKEKP"), 2);
     // A bank offering both keeps the format-based HKEKA.
     c.learn_bpd(&reply(b"HIEKAS:32:5:3+1+1+0+J:J:N:3'"));
+    assert_eq!(c.statement_tx(), Some("HKEKA"));
+}
+
+/// Kreissparkasse BPD (#2575): HKEKA v2/v3 only as MT940 (format 1), PDF through HKEKP v1.
+const SPARKASSE_STATEMENT_BPD: &str =
+    "HIEKAS:30:2:4+1+1+0+J:J:N:1'HIEKAS:31:3:4+1+1+0+J:J:N:1'HIEKPS:32:1:4+1+1+0+J:J:N'";
+
+#[test]
+fn pdf_statements_skip_hkeka_when_it_offers_no_pdf() {
+    // #2575: the Sparkasse refuses HKEKA format 3 (9010 "Unerlaubter Wert für das
+    // Auszugsformat"): its PDF statements come through HKEKP
+    let mut c = FinTsConnector::new("40351060");
+    let bpa = |v: &str| format!("HIBPA:5:3:3+{v}+280:40351060+Sparkasse+1'");
+    c.learn_bpd(&reply(
+        format!("{}{SPARKASSE_STATEMENT_BPD}", bpa("6")).as_bytes(),
+    ));
+    assert_eq!(c.statement_tx(), Some("HKEKP"));
+    // a new BPD version without HIEKAS parameters drops the old formats: HKEKA as before
+    c.learn_bpd(&reply(bpa("7").as_bytes()));
+    assert_eq!(c.statement_tx(), Some("HKEKA"));
+    // without HKEKP the bank offers no PDF statements at all
+    let mut c = FinTsConnector::new("40351060");
+    c.learn_bpd(&reply(b"HIEKAS:30:3:4+1+1+0+J:J:N:1'"));
+    assert_eq!(c.statement_tx(), None);
+    // PDF among several formats keeps HKEKA
+    c.learn_bpd(&reply(b"HIEKAS:30:3:4+1+1+0+J:J:N:1:3'"));
     assert_eq!(c.statement_tx(), Some("HKEKA"));
 }
 
@@ -3073,6 +3254,40 @@ async fn a_skipped_automatic_statement_does_not_report_a_skipped_approval() {
     );
 }
 
+/// `mock_bank` label: a statement request with the first field of its account (IBAN or number).
+fn statement_account(s: &syntax::Segment) -> String {
+    match s.id() {
+        id @ ("HKEKA" | "HKEKP") => format!("{id}:{} {}", s.version(), s.get(1, 0)),
+        id => id.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn statement_requests_address_the_account_by_iban_from_hkeka_v4_and_hkekp_v1() {
+    // #2604: a bank offering HKEKA only up to v4 (or HKEKP only as v1) expects
+    // IBAN:BIC:…, the national Konto:Unterkonto:280:BLZ would be read as the IBAN
+    for (tx, version, first) in [
+        ("HKEKA", 3, "0532013000"),
+        ("HKEKA", 4, IBAN_A),
+        ("HKEKA", 5, IBAN_A),
+        ("HKEKP", 1, IBAN_A),
+        ("HKEKP", 2, IBAN_A),
+    ] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], statement_account);
+        let mut c = two_step_connector(&url, synced());
+        c.st.versions.insert(tx.into(), vec![version]);
+        c.statements_pdf(&test_ctx(), &sepa_acc(IBAN_A, "0532013000"), "Giro")
+            .await
+            .unwrap();
+        let sent = format!("{tx}:{version} {first}");
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().flatten().any(|i| *i == sent),
+            "{sent}: {seen:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn statements_fetch_says_when_the_bank_offers_none() {
     // #2280: norisbank lists neither HKEKA nor HKEKP in its BPD: "Kontoauszüge abrufen"
@@ -3099,6 +3314,82 @@ async fn statements_fetch_says_when_the_bank_offers_none() {
     );
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     assert!(seen.lock().unwrap().is_empty(), "nothing asked of the bank");
+}
+
+#[tokio::test]
+async fn sparkasse_statements_are_asked_for_as_hkekp() {
+    // #2575: "Kontoauszüge abrufen" at a Sparkasse whose HKEKA offers only MT940 asks
+    // for the PDF with HKEKP, and says there are none when the account lacks HKEKP
+    for (allowed, hkekp) in [
+        (&["HKSAL", "HKEKA", "HKEKP"][..], true),
+        (&["HKSAL", "HKEKA"][..], false),
+    ] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], statement_account);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKTAN": [6]}, "tan_required": {}});
+        let mut c = two_step_connector(&url, state);
+        c.learn_bpd(&reply(SPARKASSE_STATEMENT_BPD.as_bytes()));
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", allowed)];
+        let ctx = ConnectContext {
+            documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+            ..test_ctx()
+        };
+        let r = c.fetch(&ctx).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            !seen.iter().flatten().any(|i| i.starts_with("HKEKA")),
+            "{seen:?}"
+        );
+        if hkekp {
+            assert!(
+                seen.iter()
+                    .flatten()
+                    .any(|i| *i == format!("HKEKP:1 {IBAN_A}")),
+                "{seen:?}"
+            );
+            assert!(r.hints.is_empty(), "{:?}", r.hints);
+        } else {
+            assert!(seen.is_empty(), "nothing asked of the bank: {seen:?}");
+            assert_eq!(
+                r.hints,
+                [
+                    "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an."
+                ]
+            );
+        }
+    }
+}
+
+/// The bank lists HKEKA but refuses the request: 9130 names a missing or invalid field.
+const EKA_9130: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3+9130::Pflichtfeld nicht gefunden.'";
+
+#[tokio::test]
+async fn a_refused_statements_request_is_reported() {
+    // #2413: a refusal of "Kontoauszüge abrufen" must not look like "no new statements",
+    // nor be called "the bank offers none": it says the request was refused
+    let (url, seen) = mock_bank(vec![EKA_9130]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKEKA": [5], "HKTAN": [6]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKSAL", "HKEKA"],
+    )];
+    let ctx = ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    };
+    let err = c.fetch(&ctx).await.unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Bank { code, message } if code == "9130" && message.contains("HKEKA")),
+        "{err:?}"
+    );
+    assert!(
+        seen.lock().unwrap().iter().flatten().any(|i| i == "HKEKA"),
+        "{:?}",
+        seen.lock().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -3436,6 +3727,53 @@ async fn the_closing_balance_of_the_bookings_is_the_balance_with_its_date() {
     assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
 }
 
+#[tokio::test]
+async fn mt940_fallback_does_not_store_a_booking_the_camt_fetch_stored_again() {
+    // #2549: camt first, MT940 later (fallback): the camt row stays the only one
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
+        :61:2501020102DR23,45NDDTNONREF\r\n:86:105?00FOLGELASTSCHRIFT?20OTHR Rechnung 42?32REWE Markt GmbH\r\n\
+        :62F:C250103EUR976,55\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKKAZ": [7]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKKAZ"])];
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    assert_eq!(r.transactions.len(), 1);
+    // the same booking as camt delivered it before
+    let mut camt = r.clone();
+    let t = &mut camt.transactions[0];
+    t.external_id = "camt:REF1".into();
+    t.purpose = "EREF+Beleg 7 SVWZ+Rechnung 42".into();
+    t.purpose_code = "OTHR".into();
+    let dir = crate::test_support::TempDir::new("girocrab-2549");
+    let v = crate::vault::Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![5u8; 32],
+    )
+    .unwrap();
+    let conn = v
+        .add_bank_connection(
+            crate::models::ConnectorKind::FinTsGeneric,
+            String::new(),
+            "login".into(),
+        )
+        .unwrap();
+    let kind = crate::models::ConnectorKind::FinTsGeneric;
+    crate::connectors::store_fetch(&v, kind, conn, camt).unwrap();
+    let s = crate::connectors::store_fetch(&v, kind, conn, r).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    let ids: Vec<String> = v
+        .db()
+        .unwrap()
+        .prepare("SELECT external_id FROM transactions")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(ids, ["camt:REF1"]);
+}
+
 /// An HKWPD answer that carries no holdings statement and no error (#1743).
 const WPD_WITHOUT_DATA: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+3050::UPD nicht mehr aktuell.'";
 const WPD_WITH_DATA: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'HIWPD:4:6:3+@10@:16R:GENL-'";
@@ -3631,6 +3969,101 @@ async fn a_depotkonto_without_hkwpd_in_its_upd_stays_a_cash_account() {
     assert!(r.holdings.is_empty());
     let sent = seen.lock().unwrap();
     assert!(!sent.iter().flatten().any(|id| id == "HKWPD"), "{sent:?}");
+}
+
+/// A Sparkasse's answer to HKWPD for a depot whose HIUPD leaves it out (#2778).
+const WPD_ACCOUNT_NOT_ASSIGNED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9010::Der Auftrag wurde nicht ausgeführt.+9010::Konto nicht zugeordnet. (MOB90000000071)'";
+
+#[tokio::test]
+async fn a_deka_depot_whose_upd_leaves_out_hkwpd_is_not_asked_for_its_holdings() {
+    // #2778: the Sparkasse offers HKWPD (HIWPDS v5) but lists a Deka depot (Kontoart 60)
+    // with HKSAL and its own DK jobs only. HKWPD came back as 9010 "Konto nicht zugeordnet"
+    // on every sync; the depot is one the bank does not serve, not a failed fetch.
+    let (url, seen) = mock_bank(vec![SAL_A, WPD_ACCOUNT_NOT_ASSIGNED]);
+    let mut c = depot_connector(&url, true);
+    c.st.versions.insert("HKWPD".into(), vec![5]);
+    c.st.versions.insert("HKSAL".into(), vec![8]);
+    let mut deka = upd_acc(
+        "1234567890",
+        "",
+        "",
+        "Deka-Depot",
+        &["DKFDA", "DKPSA", "HKPAE", "HKSAL", "HKTAN"],
+    );
+    deka.kind_code = 60;
+    c.upd = vec![deka];
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    let sent = seen.lock().unwrap();
+    assert!(!sent.iter().flatten().any(|id| id == "HKWPD"), "{sent:?}");
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(
+        r.hints
+            .iter()
+            .any(|h| h.contains("von der Bank nicht angeboten")),
+        "{:?}",
+        r.hints
+    );
+    assert_eq!(r.accounts[0].kind, AccountKind::Brokerage);
+}
+
+/// A Sparkasse's Deka depot: Kontoart 60, no IBAN, HKSAL but no HKWPD in its HIUPD (#2778).
+fn deka_depot(url: &str, allowed: &[&str]) -> FinTsConnector {
+    let mut c = depot_connector(url, true);
+    c.st.versions.insert("HKSAL".into(), vec![8]);
+    let mut deka = upd_acc("1234567890", "", "", "Deka-Depot", allowed);
+    deka.kind_code = 60;
+    c.upd = vec![deka];
+    c
+}
+
+#[tokio::test]
+async fn a_fonds_depot_without_hkwpd_takes_its_balance_as_its_value() {
+    // #2832: the Sparkasse's online banking shows a Deka depot's balance as its value
+    let (url, _) = mock_bank(vec![SAL_A]);
+    let r = deka_depot(&url, &["DKFDA", "HKSAL", "HKTAN"])
+        .fetch(&test_ctx())
+        .await
+        .unwrap();
+    assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+    // no positions: the hint stays
+    assert!(
+        r.hints
+            .iter()
+            .any(|h| h.contains("von der Bank nicht angeboten")),
+        "{:?}",
+        r.hints
+    );
+}
+
+#[tokio::test]
+async fn a_fonds_depot_takes_its_balance_also_when_asked_after_the_bookings() {
+    // #1828: the bank wanted a TAN for HKSAL before, so it is asked last (#2832)
+    let (url, seen) = mock_bank(vec![SAL_TAN_DEMANDED, SAL_A]);
+    let mut c = deka_depot(&url, &["HKSAL"]);
+    c.st.sca_seen.insert("HKSAL".into());
+    let (ctx, asked) = tan_prompt(crate::connectors::PromptAnswer::Code(SecretString::new(
+        "123456".into(),
+    )));
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert_eq!(asked.await.unwrap().len(), 1);
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKSAL"]);
+    assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+}
+
+#[tokio::test]
+async fn a_fonds_depot_without_hkwpd_does_not_take_the_closing_balance_of_its_bookings() {
+    // only its own HKSAL balance is a Fonds-Depot's value (#2832), not the bookings' (#1743)
+    let mt940 = ":20:STARTUMSE\r\n:25:52090000/0012345678\r\n:28C:00000/001\r\n:60F:C250101EUR1000,00\r\n\
+        :61:2501020102DR23,45NDDTNONREF\r\n:86:105?00FOLGELASTSCHRIFT?20Einkauf REWE?32REWE Markt GmbH\r\n\
+        :62F:C250103EUR3476,55\r\n";
+    let (url, _) = mock_bank(vec![reply_with_binary("HIKAZ:3:7:3+", mt940)]);
+    let mut c = deka_depot(&url, &["HKKAZ"]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    assert_eq!(r.balances_unknown.len(), 1, "{:?}", r.balances_unknown);
 }
 
 #[tokio::test]

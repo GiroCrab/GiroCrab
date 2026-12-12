@@ -14,6 +14,14 @@ gleich anfühlen:
    Gesamtwert – der Wertverlauf (`DepotValueChart`, #578/#761): die Depotwerte, die die Bank bei jedem Abruf gemeldet
    hat, und die Historie eines Datenbank-Imports (`depot_values`, siehe `docs/DEPOT_DATENMODELL.md`). Vor dem ersten
    Wert ist nichts gezeichnet, bekannte Werte gelten bis zum nächsten weiter; es wird nichts aus Buchungen geschätzt.
+   Über dem Verlauf (`AssetValueChart`): links die Veränderung seit Beginn des Zeitraums (€ und %, beim Überfahren
+   Tag, Wert und Veränderung bis dahin; das i-Symbol erklärt, dass das keine Rendite ist), rechts der Umschalter € / %
+   und die Zeitraum-Chips 1M · 3M · YTD · 1J · 3J · Max mit Kalender für Monat, Quartal, Jahr und eigenen Zeitraum
+   (`ChartPeriodChips`; sie setzen den App-Zeitraum, das Menü im Fuß erscheint nur bei minimiertem Kopf). Der
+   %-Verlauf läuft über einen hinzukommenden Depot weiter, ohne Sprung (`DepotValueHistory.percentChange`); der
+   €-Betrag der Veränderung steht nur, solange die Abdeckung seit dem Start gleich bleibt. Ohne positiven Startwert
+   (eines Abschnitts) gibt es keinen %-Verlauf: Der Umschalter fehlt dann, das Diagramm zeigt Beträge. Achse ohne Cent, Endwert als Kapsel an der Achse,
+   gepunktete Linie auf Höhe des Startwerts, „ab hier n von m“ markiert, wo ein Depot hinzukommt.
 2. **Vier Kennzahlen** (`DepotKPITiles.swift`, `DepotKPIs.securities` / `.tangibles`):
    - Wertpapiere: Unrealisierte GuV · Tagesveränderung · Ausschüttungen · Gebühren & Steuern
    - Sachwerte: Einstandswert · Unrealisierte GuV · Tagesveränderung · Größte Position (der Gesamtwert steht schon im Kopf)
@@ -25,12 +33,23 @@ gleich anfühlen:
    Sparplan-Käufen der Aktivitäten erkannt (Text „Sparplan“ oder der englische Ereigniscode `savings_plan`), im Raster
    von „Sparpläne & Perks“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
-   „Monatlich investiert“ ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu 50 € sind 100 €);
-   ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Es ist die Rate des letzten
-   Monats, kein Durchschnitt; „Investiert im Zeitraum“ daneben summiert die Ausführungen der gezeigten Monate. Läuft ein
-   Plan mehrmals im Monat, nennt die Zeile die Tage („am 16., 26.“, ab vier Ausführungen „4× im Monat“). Das Raster zeigt immer eine Seite von
-   Monaten (6, auf dem iPhone 4); die Pfeile darüber blättern zurück (`end_offset_months`). Eine frühere Seite wird zu
-   ihrem letzten Monat gerechnet: nur was bis dahin lief, zählt für Rate und „aktiv“. Eine Position mit Wertverlauf hat einen
+   Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
+   Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
+   Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
+   Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
+   Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
+   gestapelt je Plan. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
+   höchstens 120 Monate). Ein vergangener Zeitraum wird zu seinem letzten Monat gerechnet: nur was bis dahin lief, zählt
+   für Rate und „aktiv“. Die monatliche Sparrate ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu
+   50 € sind 100 €); ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Läuft ein
+   Plan mehrmals im Monat, nennt die Zeile die Tage („am 16., 26.“, ab vier Ausführungen „4× im Monat“). Das Raster
+   zeigt so viele Monate des Zeitraums, wie neben der Karte „Anteil an der Sparrate“ (`DepotPlanShareCard`: Balken und
+   Liste mit Rate und Anteil je aktivem Plan, gleiche Farben wie im Kopf) passen (12, 9 oder 6; schmal steht die Karte
+   darunter, auf dem iPhone 4 Monate), zuerst die neuesten. Hat der Zeitraum mehr Monate, blättern Pfeile darin
+   (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
+   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Perks“
+   (kontoübergreifend aus den Buchungen der Geldkonten, mit Perks) zeigt der Reiter nur dieses Depot, aus seinen
+   Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
    Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
    Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Klassifizierung bearbeiten“ und „Einstandskurs
@@ -51,6 +70,16 @@ gleich anfühlen:
 
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
+
+**Farbgebung (macOS, wie die Buchungsliste, `docs/BUCHUNGSLISTE_UI.md` › Kopfbereich):** Kopf, Kennzahlen und
+Zusammensetzung von Depot und Sachwerte-Konto liegen auf dem farbigen Kopfband (`.headerBand()`, Farbstil bzw. die
+Farbe aus dem Paletten-Symbol rechts in der Fußzeile des Kopfs; dieselbe Einstellung wie in der Buchungsliste). Der
+Kopf liegt flach auf dem Band; Kennzahlen und Zusammensetzung sind ein leichter Schleier im Ton des Bands
+(`bandCardSurface`), keine deckenden Karten. Texte auf dem Band nehmen die kontrastreichen Band-Farben (`BandText`),
+der Wertverlauf ist auf dunklem Band weiß. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der
+Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
+wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
+(`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
 ## Rechenlogik (rein, getestet)
 
@@ -113,7 +142,7 @@ Regeln:
 
 Spalten (breit): Position | Menge / Einheit | Kurs | Marktwert ▾ | Anteil | GuV € / % und ✎ (Klassifizierung ändern),
 darunter eine Summenzeile. Überschriften sortieren; die Sortierung gilt je Ansicht.
-Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Allgemein › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
+Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Darstellung › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
 Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. In `Vermögen › Wertpapiere` steht unter jeder Position, in welchem Depot sie liegt (`depotLabel`); die Depotliste darüber springt per Klick (Chevron) ins Depot.
 
 ## Mobile Ansicht (iPhone, kompakte Breite)
@@ -134,6 +163,19 @@ Die kompakte Variante ist eine **eigene Darstellung**, keine verkleinerte Deskto
 Regel für plattformübergreifende Änderungen: iOS-Anpassungen dürfen auf macOS weder Spalten verdrängen noch
 Funktionen verstecken noch Touch-Abstände einführen. Entscheidungen laufen über die **verfügbare Breite**
 (`wide`-Schwellen mal `textScale`), nur Interaktionen (Hover vs. Tippen, Menü vs. Segment) über `#if os(...)`.
+
+## Datenlage (`DepotHistoryCoverageSheet`)
+
+Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
+Titelbereich von Vermögen › Wertpapiere (`WealthView`, alle Depots). Es zeigt je Depot (aufklappbar, bei einem Depot
+offen): den Depotwert je Quelle (Abruf, Import, zusammen) als Mini-Zeitstrahl, Lücken als Liste, die Positionen im
+Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
+teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
+Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
+die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über
+`model.vaultOffMain` (`DepotHistoryCoverageModel`). Bei einem Krypto-Depot mit Lücken bietet der Depotabschnitt „Fehlende Kurse nachladen“ (lädt die echten Tageskurse der Lücken nach; der Depotwert dieser Tage ist
+Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
+`--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
 
 ## Regeln für Änderungen
 

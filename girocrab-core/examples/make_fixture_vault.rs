@@ -52,6 +52,16 @@ fn main() {
                 50_000,
             )
             .unwrap();
+        v.set_loan_conditions(
+            offline,
+            girocrab_core::loans::LoanConditions {
+                interest_rate_ppm: Some(25_000),
+                payment_cents: Some(1_500),
+                fixed_until: Some("2030-01-31".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let cash = v
             .create_offline_account(
                 "Fixture-Zahlungen".into(),

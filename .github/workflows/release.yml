@@ -74,7 +74,10 @@ jobs:
           # workflow_dispatch with a tag: build exactly that tag's source, not the dispatching branch.
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Rust toolchain
+        shell: bash
+        # version: rust-toolchain.toml; a rebuilt tag from before it has none: stable, as those releases were built
+        run: if [ -f rust-toolchain.toml ]; then rustup toolchain install; else rustup default stable; fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
@@ -124,9 +127,11 @@ jobs:
           java-version: '17'
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Rust toolchain
+        # version: rust-toolchain.toml; a rebuilt tag from before it has none: stable, as those releases were built
+        run: |
+          if [ -f rust-toolchain.toml ]; then rustup toolchain install; else rustup default stable; fi
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -177,10 +182,35 @@ jobs:
           TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
           gh release upload "$TARGET_TAG" dist/GiroCrab-Android-alpha.apk --clobber --repo "$REPO"
 
+  linux-release-preflight:
+    if: github.repository == 'GiroCrab/GiroCrab' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Check that the selected source supports registered Linux packages
+        shell: ruby {0}
+        run: |
+          require "yaml"
+          manifest = YAML.load_file("GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml")
+          app = manifest.fetch("modules").find { |m| m.is_a?(Hash) && m["name"] == "girocrab" }
+          unless Array(app&.dig("build-options", "secret-env")).include?("GIROCRAB_FINTS_PRODUCT_ID")
+            abort "Selected tag predates FinTS registration in Linux packages. Select a newer tag."
+          end
+      - name: Verify FinTS product registration secret
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+        run: scripts/fints-registrierung.sh require
+
   linux-debian-package:
     name: Linux .deb (Debian 13 ${{ matrix.arch }})
-    needs: draft-release
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
+    needs: [draft-release, linux-release-preflight]
+    if: >-
+      !cancelled() &&
+      (github.repository != 'GiroCrab/GiroCrab' || needs.linux-release-preflight.result == 'success') &&
+      (needs.draft-release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -197,7 +227,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
-            dpkg-dev perl libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
+            dpkg-dev perl python3 libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
             qml6-module-qtcore qml6-module-org-kde-kirigami
@@ -207,20 +237,33 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          # a rebuilt tag from before rust-toolchain.toml has none: stable, as those releases were built
+          if [ -f rust-toolchain.toml ]; then "$HOME/.cargo/bin/rustup" toolchain install
+          else "$HOME/.cargo/bin/rustup" default stable; fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabLinux
+          # Cargo fingerprints contain the value of rerun-if-env-changed inputs.
+          cache-targets: false
           key: debian-${{ matrix.arch }}
       - name: Build .deb
         working-directory: GiroCrabLinux
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         run: |
           TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
           DEB_VERSION="${TARGET_TAG#v}" ./packaging/build-deb.sh
+      - name: Verify FinTS product registration in .deb
+        if: github.repository == 'GiroCrab/GiroCrab'
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+        run: |
+          deb="$(ls GiroCrabLinux/target/debian/*.deb | head -n 1)"
+          scripts/fints-registrierung.sh check-deb "$deb"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-deb-${{ matrix.arch }}
@@ -229,8 +272,11 @@ jobs:
 
   linux-flatpak-package:
     name: Linux Flatpak (${{ matrix.arch }})
-    needs: draft-release
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !cancelled())
+    needs: [draft-release, linux-release-preflight]
+    if: >-
+      !cancelled() &&
+      (github.repository != 'GiroCrab/GiroCrab' || needs.linux-release-preflight.result == 'success') &&
+      (needs.draft-release.result == 'success' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -254,14 +300,28 @@ jobs:
           cp -a /var/lib/flatpak /var/lib/flatpak.rw
           rm -rf /var/lib/flatpak
           mv /var/lib/flatpak.rw /var/lib/flatpak
+      # The builder action falls back to ordinary CI keys on a cache miss.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .flatpak-builder
+          key: flatpak-builder-release-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         with:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab-linux-${{ matrix.arch }}.flatpak
           arch: ${{ matrix.arch }}
           cache: true
-          cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          restore-cache: false
+          save-cache: false
           upload-artifact: false
+      - name: Verify FinTS product registration in Flatpak
+        if: github.repository == 'GiroCrab/GiroCrab'
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+        run: |
+          scripts/fints-registrierung.sh check-flatpak "girocrab-linux-${{ matrix.arch }}.flatpak"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-linux-flatpak-${{ matrix.arch }}

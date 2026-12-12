@@ -170,6 +170,7 @@ ApplicationWindow {
             // TagManagerView.swift (#228): while the sheet is up it takes Strg+N („Neuer Tag …“)
             Action { text: qsTr("Tags verwalten …"); shortcut: "Ctrl+Shift+T"; enabled: AppModel.isUnlocked; onTriggered: TagManager.open() }
             Action { text: qsTr("Wiederkehrende Buchungen …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.showRecurringSheet = true }
+            Action { text: qsTr("Mögliche Doppel …"); enabled: AppModel.isUnlocked; onTriggered: Duplicates.open() }
         }
         AppMenu {
             title: qsTr("B&uchung")
@@ -213,7 +214,7 @@ ApplicationWindow {
                 Action { text: AppModel.intervalLabels.Yearly; checkable: true; checked: recurringMenu.series !== null && recurringMenu.series.interval === "Yearly"
                          onTriggered: AppModel.markRecurring(AppModel.selectedBooking, "Yearly") }
                 Action { text: qsTr("Individuell …"); checkable: true; checked: recurringMenu.series !== null && recurringMenu.series.interval === "Custom"
-                         onTriggered: { checked = Qt.binding(() => recurringMenu.series !== null && recurringMenu.series.interval === "Custom"); AppModel.customRecurringBooking = AppModel.selectedBooking } }
+                         onTriggered: { checked = Qt.binding(() => recurringMenu.series !== null && recurringMenu.series.interval === "Custom"); AppModel.openCustomRecurring(AppModel.selectedBooking) } }
                 AppMenuSeparator {}
                 Action { text: qsTr("Automatisch erkennen"); enabled: recurringMenu.series !== null && recurringMenu.series.source === "Manual"
                          onTriggered: AppModel.resetRecurring(recurringMenu.series.series_key) }
@@ -319,7 +320,7 @@ ApplicationWindow {
                 SplitView.minimumWidth: Math.max(360, Math.min(560, window.width - sidebarPane.width - (inspectorPane.visible ? 280 : 0) - 2))
                 SplitView.fillWidth: true
                 currentIndex: DepotState.presentation === "securities" ? 5 : DepotState.presentation === "tangible" ? 6
-                              : ({ documents: 1, wealth: 2, planned: 3, directDebits: 4 })[AppModel.sidebarSelection] ?? 0
+                              : ({ documents: 1, wealth: 2, planned: 3, directDebits: 4, subscriptions: 7 })[AppModel.sidebarSelection] ?? 0
                 BookingStreamView {}
                 DocumentsView {}
                 // built only while shown (it loads the depot positions and the cash history)
@@ -340,6 +341,8 @@ ApplicationWindow {
                         TangibleAccountDetailView { required property var modelData; anchors.fill: parent; account: AppModel.account(modelData) }
                     }
                 }
+                // „Abos & Verträge“ (#1787)
+                Loader { active: AppModel.sidebarSelection === "subscriptions"; sourceComponent: Component { SubscriptionsView {} } }
             }
             InspectorView {
                 id: inspectorPane
@@ -468,7 +471,8 @@ ApplicationWindow {
         z: 100
         RowLayout { id: toastRow; anchors.centerIn: parent; spacing: 6
             SFIcon { symbol: "checkmark.circle.fill"; size: 16; color: Theme.inflow }
-            Text { text: AppModel.toast; color: Theme.text; font.pixelSize: Theme.body } }
+            // names of accounts, merchants, loans and notes: covered like on macOS (ToastText.shown)
+            Text { text: AppModel.toast; color: Theme.text; font.pixelSize: Theme.body; Sensitive {} } }
         // a changed notice gets its full time again
         Timer { id: toastTimer; interval: 3500; onTriggered: AppModel.toast = "" }
         Connections { target: AppModel; function onToastChanged() { if (AppModel.toast !== "") toastTimer.restart() } }
@@ -498,6 +502,7 @@ ApplicationWindow {
     PinSheet {}
     // Settings & recurring: sheets of the main window, separate windows.
     RecurringSheet {}
+    DuplicatesSheet {}
     CustomDatesSheet {}
     CustomPeriodForm {}
     // Separate windows, created when opened (built eagerly they cost start-up time
@@ -590,8 +595,8 @@ ApplicationWindow {
     // categorizing, rules, categories
     Loader { active: AppModel.showRuleEditor; sourceComponent: Component { RuleEditorView {} } }
     Loader { active: AppModel.showCategorizer; sourceComponent: Component { CategorizerSheet {} } }
-    Loader { active: AppModel.splitBooking !== null; sourceComponent: Component { SplitSheet {} } }
-    Loader { active: AppModel.isUnlocked && AppModel.refundBooking !== null; sourceComponent: Component { RefundSheet {} } }
+    Loader { active: AppModel.splitBookingID !== null; sourceComponent: Component { SplitSheet {} } }
+    Loader { active: AppModel.isUnlocked && AppModel.refundBookingID !== null; sourceComponent: Component { RefundSheet {} } }
     Loader { active: AppModel.newCategoryRequest !== null; sourceComponent: Component { NewCategoryDialog {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
     CategoryDialogs {}

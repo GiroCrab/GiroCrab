@@ -51,7 +51,7 @@ use super::moneymoney_import::{
     with_known_parts,
 };
 use crate::asset_classification::{AssetClass, ClassificationValues, InstrumentKind};
-use crate::connectors::bank_directory::{Psd2Bank, match_psd2_bank, psd2_catalog};
+use crate::connectors::bank_directory::{self, Psd2Bank, match_psd2_bank, psd2_catalog};
 use crate::connectors::fints_directory::{MILES_AND_MORE_BLZ, digits};
 use crate::connectors::group_for;
 use crate::dates::now_ms;
@@ -60,6 +60,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
 use crate::models::{AccountKind, ConnectorKind, Holding};
+use crate::money::format_cents;
 use crate::secret::SecretString;
 use crate::sync_log::SyncLogOutcome;
 use crate::vault::Vault;
@@ -459,6 +460,58 @@ pub struct MoneyMoneyDbAccountCheck {
     pub ok: bool,
 }
 
+/// Why a booking of the database did not come over as MoneyMoney has it.
+///
+/// The parts of a split booking come as bookings of their own, unless the booking is
+/// in the account already, taken whole by an earlier import: then they stay out. The
+/// kind names the cause in both cases; that the parts stayed out says only the
+/// Abrufprotokoll (`issues_note`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MoneyMoneyDbIssueKind {
+    /// No readable date or amount: not imported.
+    MissingDateOrAmount,
+    /// The parts of a split booking do not add up to it: the parts are imported as
+    /// bookings of their own (#877).
+    SplitSumDiffers,
+    /// A part of a split booking is in another currency: parts as bookings of their own.
+    SplitCurrencyDiffers,
+    /// The split booking itself is not imported (pending, no date or amount): its parts
+    /// as bookings of their own.
+    SplitWithoutBooking,
+    /// The parts an import before #877 left as bookings stay so: one cannot be told
+    /// apart from another booking with its date and amount.
+    OldPartsAmbiguous,
+    /// … the user deleted or split one of them.
+    OldPartsChanged,
+    /// … one has a stored document or a loan link.
+    OldPartsLinked,
+    /// … the booking already here (e.g. from the bank) is deleted or split.
+    BookingChanged,
+    /// … another booking of the database takes one of them for its own.
+    OldPartsTaken,
+    /// … only some of the parts are here as bookings (one deleted for good, or changed
+    /// in MoneyMoney since): the missing ones are not imported, or the split booking
+    /// comes in next to the old parts that are here. The user has to check.
+    OldPartsIncomplete,
+}
+
+/// A booking of the database the import could not bring over as MoneyMoney has it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MoneyMoneyDbBookingIssue {
+    /// MoneyMoney's name of the account.
+    pub account: String,
+    /// "" when the booking has no readable date.
+    pub booking_date: String,
+    /// `None` when the booking has no readable amount.
+    pub amount_cents: Option<i64>,
+    pub currency: String,
+    /// Counterparty, else purpose ("" when neither).
+    pub name: String,
+    pub kind: MoneyMoneyDbIssueKind,
+}
+
 #[derive(Debug, Clone, Default, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MoneyMoneyDbImportResult {
@@ -513,6 +566,11 @@ pub struct MoneyMoneyDbImportResult {
     pub account_checks: Vec<MoneyMoneyDbAccountCheck>,
     /// Enable Banking connections set up for banks without own connector.
     pub psd2_connections: Vec<MoneyMoneyDbPsd2Connection>,
+    /// Bookings not brought over as MoneyMoney has them, by account: first those of the
+    /// database's rows (without date or amount, split bookings whose parts do not fit,
+    /// split bookings not imported), then those about old parts (#877).
+    #[uniffi(default = [])]
+    pub booking_issues: Vec<MoneyMoneyDbBookingIssue>,
 }
 
 /// Where a running import is, for a progress bar.
@@ -1020,8 +1078,9 @@ fn connector_key_for(bankcode: &str, name: &str) -> Option<(ConnectorKind, Strin
 /// preference:
 ///  1. FinTS – the bank code is in GiroCrab's FinTS directory (incl. the
 ///     dedicated FinTS connectors Volksbank Kassel Göttingen, 1822direkt);
-///  2. the bank's own API, where GiroCrab has a connector (comdirect – not in
-///     the FinTS directory on purpose –, bunq, PayPal, Trade Republic, …);
+///  2. the bank's own API or login, where GiroCrab has one (comdirect – not in
+///     the FinTS directory on purpose –, bunq, PayPal, Trade Republic, …): by
+///     bank code or brand name, as the bank search finds it (#2695);
 ///  3. otherwise `None`: the preview then suggests Enable Banking (PSD2)
 ///     from the catalogue (`MoneyMoneyDbBank::psd2_bank`).
 fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
@@ -1034,37 +1093,30 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         }
         // bunq's German branch code; GiroCrab talks to the bunq Public API.
         BUNQ_DE_BLZ => return Some(ConnectorKind::Bunq),
-        // no FinTS access: GiroCrab's own logins, as the bank search routes them
-        QUIRION_BLZ => return Some(ConnectorKind::Quirion),
-        FNZ_BLZ => return Some(ConnectorKind::Fnz),
-        EASYBANK_DE_BLZ => return Some(ConnectorKind::Easybank),
-        c if c.len() == 8 && crate::connectors::fints_presets::known_fints_blz(c) => {
-            return Some(ConnectorKind::FinTsGeneric);
-        }
         _ => {}
     }
-    // Brands MoneyMoney files under a pseudo bank code (Trade Republic: 10012345).
+    // no FinTS access: GiroCrab's own logins, as the bank search routes them
+    if let Some(kind) = bank_directory::own_login_for_blz(&code) {
+        return Some(kind);
+    }
+    if code.len() == 8 && crate::connectors::fints_presets::known_fints_blz(&code) {
+        return Some(ConnectorKind::FinTsGeneric);
+    }
+    // Brands MoneyMoney files under a pseudo bank code (Trade Republic:
+    // 10012345) or none: the brand names of the bank search
+    if let Some(kind) = bank_directory::own_login_for_name(name) {
+        return Some(kind);
+    }
+    // cards GiroCrab connects through PSD2 (not in the bank search's list)
     let n = name.to_lowercase();
-    if n.contains("paypal") {
-        Some(ConnectorKind::PayPal)
-    } else if n.contains("trade republic") {
-        Some(ConnectorKind::TradeRepublic)
-    } else if n.contains("american express") || n.contains("amex") {
+    if n.contains("american express") || n.contains("amex") {
         Some(ConnectorKind::AmericanExpress)
     } else if n.contains("amazon") {
         Some(ConnectorKind::AmazonVisa)
-    } else if n.contains("comdirect") {
-        Some(ConnectorKind::Comdirect)
-    } else if n.contains("bunq") || is_bunq_bic(bankcode) {
+    } else if is_bunq_bic(bankcode) {
         Some(ConnectorKind::Bunq)
-    } else if n.contains("monefit") {
-        Some(ConnectorKind::Monefit)
-    } else if n.contains("go and grow") || n.contains("go & grow") || n.contains("bondora") {
-        Some(ConnectorKind::GoAndGrow)
-    } else if n.contains("quirion") {
-        Some(ConnectorKind::Quirion)
-    } else if n.contains("fnz") || n.contains("ebase") {
-        Some(ConnectorKind::Fnz)
+    } else if is_ayvens_bic(bankcode) {
+        Some(ConnectorKind::AyvensBank)
     } else {
         None // incl. any other German bank with an 8-digit code
     }
@@ -1083,10 +1135,6 @@ fn is_easybank_de_account(bic: &str, iban: &str, bankcode: &str) -> bool {
 
 /// bunq's German bank code (BUNQDE82).
 const BUNQ_DE_BLZ: &str = "37019000";
-/// Quirin Privatbank, quirion's bank (QUBKDEBB).
-const QUIRION_BLZ: &str = "10110600";
-/// FNZ Bank, formerly ebase.
-const FNZ_BLZ: &str = "70013000";
 /// The German easybank cards (formerly Barclays), filed as "BAWAG
 /// Niederlassung Deutschland". The Austrian BAWAG does not serve them (#2256).
 const EASYBANK_DE_BLZ: &str = "20130600";
@@ -1124,6 +1172,19 @@ fn is_bunq_account(bic: &str, iban: &str, bankcode: &str) -> bool {
         Some("DE") => iban.get(4..12) == Some(BUNQ_DE_BLZ),
         _ => false,
     }
+}
+
+/// Ayvens Bank N.V. (formerly LeasePlan Bank): BIC `LPLNNL2F` (#2665).
+fn is_ayvens_bic(s: &str) -> bool {
+    let s = s.trim();
+    (s.len() == 8 || s.len() == 11) && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("LPLN"))
+}
+
+/// Whether a MoneyMoney account is held at Ayvens Bank: by its BIC or its
+/// Dutch IBAN, which carries the BIC prefix (`NLkk LPLN …`).
+fn is_ayvens_account(bic: &str, iban: &str) -> bool {
+    let iban = normalize_iban(iban);
+    is_ayvens_bic(bic) || (iban.starts_with("NL") && iban.get(4..8) == Some("LPLN"))
 }
 
 fn wrong_password() -> CoreError {
@@ -2138,6 +2199,8 @@ struct AccountRows {
     rows: Vec<MmRow>,
     pending: u32,
     split_parts: u32,
+    /// Bookings not brought over as MoneyMoney has them (`account` left empty).
+    issues: Vec<MoneyMoneyDbBookingIssue>,
     balance_cents: i64,
     /// `balance_cents` is MoneyMoney's displayed balance (not computed).
     balance_shown: bool,
@@ -2228,6 +2291,9 @@ impl Source {
                 .any(|a| is_bunq_account(&a.bic, &a.iban, &a.bankcode))
             {
                 return Some(keyed(ConnectorKind::Bunq));
+            }
+            if accounts.clone().any(|a| is_ayvens_account(&a.bic, &a.iban)) {
+                return Some(keyed(ConnectorKind::AyvensBank));
             }
             if is_easybank_de_account("", "", &b.bankcode)
                 || accounts
@@ -2327,6 +2393,7 @@ impl Source {
             rows: Vec::new(),
             pending: 0,
             split_parts: 0,
+            issues: Vec::new(),
             balance_cents: 0,
             balance_shown: false,
             balance_source: String::new(),
@@ -2339,15 +2406,52 @@ impl Source {
         // rows in order, each with its id if it is a split booking; the parts by parent
         let mut staged: Vec<(MmRow, Option<i64>)> = Vec::new();
         let mut parts_of: BTreeMap<i64, Vec<MmRow>> = BTreeMap::new();
+        let issue_of = |t: &SrcTx, date: Option<String>, cents, kind| MoneyMoneyDbBookingIssue {
+            account: String::new(),
+            booking_date: date.unwrap_or_default(),
+            amount_cents: cents,
+            currency: if t.currency.is_empty() {
+                &a.currency
+            } else {
+                &t.currency
+            }
+            .clone(),
+            name: [&t.name, &t.purpose]
+                .into_iter()
+                .map(|s| crate::text::clean_bank_text(s.trim()))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default(),
+            kind,
+        };
+        // split bookings that are not imported (pending, no date or amount), by id:
+        // reported once with their parts, which come one by one
+        let mut unsplit: HashMap<i64, MoneyMoneyDbBookingIssue> = HashMap::new();
+        // the same bookings as rows: those pending, with date and amount
+        let mut pending_whole: HashMap<i64, MmRow> = HashMap::new();
         for t in &txs {
-            let (Some(ts), Some(amount)) = (t.ts, t.amount) else {
-                continue;
-            };
-            let (Some(date), Some(cents)) = (unix_to_date(ts), real_to_cents(amount)) else {
+            let date = t.ts.and_then(unix_to_date);
+            let cents = t.amount.and_then(real_to_cents);
+            let (Some(date), Some(cents)) = (date.clone(), cents) else {
+                let kind = if t.booked {
+                    MoneyMoneyDbIssueKind::MissingDateOrAmount
+                } else {
+                    MoneyMoneyDbIssueKind::SplitWithoutBooking
+                };
+                if parents.contains(&t.id) {
+                    unsplit.insert(t.id, issue_of(t, date, cents, kind));
+                } else if t.booked {
+                    out.issues.push(issue_of(t, date, cents, kind));
+                }
                 continue;
             };
             if !t.booked {
                 out.pending += 1;
+                if parents.contains(&t.id) {
+                    let kind = MoneyMoneyDbIssueKind::SplitWithoutBooking;
+                    let row = self.mm_row(a, t, date, cents);
+                    pending_whole.insert(t.id, row.clone());
+                    unsplit.insert(t.id, row_issue(&row, Some(cents), kind));
+                }
                 continue;
             }
             let parent = t.split_key.filter(|_| is_part(t));
@@ -2367,17 +2471,56 @@ impl Source {
             };
             match into_split(&mut row, parts_of.remove(&id).unwrap_or_default()) {
                 Ok(()) => out.rows.push(row),
-                Err(parts) => {
+                // no part to import (pending ones only): the booking as it is
+                Err(parts) if parts.is_empty() => out.rows.push(row),
+                Err(mut parts) => {
+                    let sum = parts
+                        .iter()
+                        .try_fold(0i64, |acc, p| acc.checked_add(p.amount_cents));
+                    let kind = if parts.iter().any(|p| p.currency != row.currency) {
+                        Some(MoneyMoneyDbIssueKind::SplitCurrencyDiffers)
+                    } else if sum != Some(row.amount_cents) {
+                        Some(MoneyMoneyDbIssueKind::SplitSumDiffers)
+                    } else {
+                        None // every part 0.00, as is the booking: nothing is lost
+                    };
+                    out.issues
+                        .extend(kind.map(|k| row_issue(&row, Some(row.amount_cents), k)));
                     out.split_parts += parts.len() as u32;
+                    let whole = Arc::new(row);
+                    for p in &mut parts {
+                        p.whole = Some(whole.clone());
+                    }
                     out.rows.extend(parts);
                 }
             }
         }
         // parts of a parent that is not imported (pending, no date or amount)
-        for parts in parts_of.into_values() {
+        for (id, mut parts) in parts_of {
+            // `is_part` keeps only parts whose parent is in this account
+            if let Some(issue) = unsplit.remove(&id) {
+                // a pending booking whose parts are all 0.00 adds nothing
+                let lost = issue.kind == MoneyMoneyDbIssueKind::MissingDateOrAmount;
+                if lost || parts.iter().any(|p| p.amount_cents != 0) {
+                    out.issues.push(issue);
+                }
+            }
+            if let Some(whole) = pending_whole.remove(&id) {
+                let whole = Arc::new(whole);
+                for p in &mut parts {
+                    p.whole = Some(whole.clone());
+                }
+            }
             out.split_parts += parts.len() as u32;
             out.rows.extend(parts);
         }
+        // a booked one without date or amount and no part to import is lost too
+        let mut lost: Vec<_> = unsplit
+            .into_iter()
+            .filter(|(_, i)| i.kind == MoneyMoneyDbIssueKind::MissingDateOrAmount)
+            .collect();
+        lost.sort_by_key(|(id, _)| *id);
+        out.issues.extend(lost.into_iter().map(|(_, i)| i));
         let last = out
             .rows
             .iter()
@@ -2490,6 +2633,42 @@ impl Source {
             end_to_end: t.eref.clone(),
             ..Default::default()
         }
+    }
+}
+
+/// The counterparty of `row`, else its purpose ("" when neither).
+fn issue_name(row: &MmRow) -> &str {
+    if row.name.trim().is_empty() {
+        row.purpose.trim()
+    } else {
+        row.name.trim()
+    }
+}
+
+/// An issue about the booking `row` (its date, currency and name) with `amount_cents`.
+pub(crate) fn row_issue(
+    row: &MmRow,
+    amount_cents: Option<i64>,
+    kind: MoneyMoneyDbIssueKind,
+) -> MoneyMoneyDbBookingIssue {
+    MoneyMoneyDbBookingIssue {
+        account: String::new(),
+        booking_date: row.booking_date.clone(),
+        amount_cents,
+        currency: row.currency.clone(),
+        name: issue_name(row).to_string(),
+        kind,
+    }
+}
+
+impl MoneyMoneyDbBookingIssue {
+    /// Whether it is about the booking `row` (as [`row_issue`] names one), whatever
+    /// its reason.
+    fn is_about(&self, row: &MmRow) -> bool {
+        self.booking_date == row.booking_date
+            && self.amount_cents == Some(row.amount_cents)
+            && self.currency == row.currency
+            && self.name == issue_name(row)
     }
 }
 
@@ -2741,13 +2920,14 @@ fn find_existing_accounts(
         let mut logins = import_logins(conn, src, b, None)?;
         logins.sort_unstable();
         logins.dedup();
-        // the cards `card_taken_over_from` accepts too: no IBAN, and below in `a`'s currency
-        // (a card in another currency is not `a`, not even for a tie, #1976)
+        // the cards `card_taken_over_from` accepts too: no IBAN (a typed one, #2607, does not
+        // count), and below in `a`'s currency (a card in another currency is not `a`, not even
+        // for a tie, #1976)
         let mut st = conn.prepare(
             "SELECT id, name, IFNULL(account_number, ''), upper(IFNULL(currency, '')) FROM accounts
              WHERE connection_id = ?1 AND kind = ?2 AND deleted_ms IS NULL
                AND external_ref NOT LIKE 'moneymoney-db:%'
-               AND replace(IFNULL(iban, ''), ' ', '') = ''",
+               AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)",
         )?;
         let mut synced: Vec<(i64, String, String, String)> = Vec::new();
         for login in logins {
@@ -2866,10 +3046,11 @@ fn match_by_iban(
 }
 
 /// Whether the vault account `id` is the MoneyMoney card `a` that a fetch took over by its
-/// number (#1691): neither has an IBAN, the account is a card under the bank's reference on
-/// a login the import links `a`'s bank to (`import_logins`), in `a`'s currency, and the
-/// number the import stored (a fetch never replaces it) names `a` and no other MoneyMoney
-/// account. `chosen`: the way this import connects `a`'s bank, if it sets one up.
+/// number (#1691): neither has an IBAN (one the user typed in, #2607, does not count), the
+/// account is a card under the bank's reference on a login the import links `a`'s bank to
+/// (`import_logins`), in `a`'s currency, and the number the import stored (a fetch never
+/// replaces it) names `a` and no other MoneyMoney account. `chosen`: the way this import
+/// connects `a`'s bank, if it sets one up.
 fn card_taken_over_from(
     conn: &Connection,
     src: &Source,
@@ -2884,7 +3065,7 @@ fn card_taken_over_from(
         .query_row(
             "SELECT connection_id, IFNULL(account_number, '') FROM accounts
              WHERE id = ?1 AND kind = ?2 AND external_ref NOT LIKE 'moneymoney-db:%'
-               AND replace(IFNULL(iban, ''), ' ', '') = ''
+               AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                AND upper(IFNULL(currency, '')) IN ('', ?3)",
             params![
                 id,
@@ -3026,10 +3207,11 @@ pub(crate) fn adopt_account_checked(
         // archived (closed in MoneyMoney) accounts are never guessed, or an old
         // card next to the active one would block the takeover (#816); nor are
         // those the #998 repair reactivated while another one fits (they may
-        // be closed cards, too)
+        // be closed cards, too). An IBAN the user typed in (#2607) is no
+        // IBAN of the bank: the account counts as one without.
         let unknown = archive_unknown(conn)?;
         let mut st = conn.prepare(
-            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+            "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                     upper(IFNULL(currency, ''))
              FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
                AND kind = ?2 AND archived_unix IS NULL",
@@ -3051,7 +3233,7 @@ pub(crate) fn adopt_account_checked(
         }
         if scalable {
             let mut unlinked = conn.prepare(
-                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '',
+                "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                         upper(IFNULL(currency, ''))
                  FROM accounts WHERE connection_id IS NULL
                    AND external_ref LIKE 'moneymoney-db:%'
@@ -3108,7 +3290,7 @@ pub(crate) fn adopt_account_checked(
                 "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
                    AND external_ref LIKE ?4 || '%' AND deleted_ms IS NULL
                    AND archived_unix IS NULL
-                   AND replace(IFNULL(iban, ''), ' ', '') = ''
+                   AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                    AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) LIMIT 2",
             )?;
             let ids: Vec<i64> = st
@@ -3221,7 +3403,8 @@ pub(crate) fn adopt_account_checked(
         // The import puts each bank on a connection of its own; as long as that
         // one never synced, another connection of the same bank (a new FinTS
         // login, a direct connector instead of PSD2) takes its accounts over
-        // instead of adding a second set (#2283).
+        // instead of adding a second set (#2283). An IBAN the user typed in (#2607)
+        // binds only an account of the fetched kind: it may be another account's.
         let currency = currency.trim().to_uppercase();
         let mut st = conn.prepare(
             // includes soft-deleted rows
@@ -3232,10 +3415,11 @@ pub(crate) fn adopt_account_checked(
                          WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
+               AND (iban_ms = 0 OR kind = ?4)
              ORDER BY 2, 3, id",
         )?;
         let hits: Vec<(i64, i64, bool)> = st
-            .query_map(params![connection_id, iban, currency], |r| {
+            .query_map(params![connection_id, iban, currency, kind.as_str()], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
@@ -3877,14 +4061,6 @@ fn preview(
     })
 }
 
-/// "Is this document already in the archive?" – `source_url != ''` repeats
-/// the condition of the partial index `booking_documents_source`; without
-/// it SQLite can't use that index for a bound value and scans the whole
-/// table, reading through every stored PDF (`source_url` comes after the
-/// blob), once per imported document.
-const DOCUMENT_EXISTS_SQL: &str =
-    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
-
 /// Copies one listed statement / bank document into the archive of
 /// `account_id`. Idempotent per MoneyMoney account and file content.
 fn import_document(
@@ -3897,7 +4073,11 @@ fn import_document(
 ) -> CoreResult<()> {
     let key = |digest: &str| format!("moneymoney:{mm_account}:{digest}");
     let exists = |digest: &str| -> CoreResult<bool> {
-        Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [key(digest)], |r| r.get(0))?)
+        Ok(
+            conn.query_row(crate::documents::DOCUMENT_EXISTS_SQL, [key(digest)], |r| {
+                r.get(0)
+            })?,
+        )
     };
     // already there: don't read the file again
     if !d.digest.is_empty() && exists(&d.digest)? {
@@ -4072,23 +4252,32 @@ fn import_category_rules(
 
 /// Reads an imported account back from the vault and compares it with
 /// MoneyMoney: every booking matched by its fingerprint (as a multiset, like
-/// the import itself), and the balance.
+/// the import itself), and the balance. `held`: the split bookings whose parts the
+/// import kept out (`Stats::held`) – they are no bookings of their own here, and the
+/// bookings they took (`Stats::held_ids`) stay theirs.
 fn check_account(
     conn: &Connection,
     a: &SrcAccount,
     name: &str,
     account_id: i64,
     r: &AccountRows,
+    held: &[Arc<MmRow>],
+    held_ids: &[i64],
     balance_from_bank: bool,
 ) -> CoreResult<MoneyMoneyDbAccountCheck> {
     // every MoneyMoney row matched once (multiset): exact fingerprint, plus a
     // bank booking without counterparty the import took as the same booking
     use super::moneymoney_import::{
-        load_existing, match_bank_without_counterparty, match_by_fingerprint, match_folded_name,
+        held_back, load_existing, match_bank_without_counterparty, match_by_fingerprint,
+        match_folded_name,
     };
     let existing = load_existing(conn, account_id)?;
-    let rows = with_known_parts(&r.rows, || KnownKeys::from_existing(&existing));
-    let (mut matched, mut used) = match_by_fingerprint(&rows, &existing);
+    let rows = &*held_back(&r.rows, held);
+    let (rows, _) = with_known_parts(rows, || KnownKeys::from_existing(&existing, rows));
+    // the bookings the whole of a held split booking took are not another row's: a row
+    // with a unique candidate behind one would otherwise have two
+    let held_here = existing.iter().map(|e| held_ids.contains(&e.id)).collect();
+    let (mut matched, mut used) = match_by_fingerprint(&rows, &existing, held_here);
     match_folded_name(&rows, &existing, &mut matched, &mut used);
     match_bank_without_counterparty(&rows, &existing, &mut matched, &mut used);
     let live_total = existing.iter().filter(|e| !e.deleted).count() as u32;
@@ -4125,13 +4314,18 @@ fn check_account(
     })
 }
 
+/// The import in the transaction `conn`. Returns what it brought over and, for the
+/// Abrufprotokoll, the indexes in its `booking_issues` of the split bookings whose
+/// parts stayed out ([`ImportCtx::held`]).
 fn import(
     conn: &Connection,
     src: &Source,
     options: &MoneyMoneyDbImportOptions,
     files: Option<StatementFiles>,
     observer: Option<&dyn MoneyMoneyImportObserver>,
-) -> CoreResult<MoneyMoneyDbImportResult> {
+) -> CoreResult<(MoneyMoneyDbImportResult, Vec<usize>)> {
+    // categories created from here on may start as income (#931)
+    let last_category = Vault::last_category_id(conn)?;
     // what there is to do, for the progress bar
     let mut plan = Vec::new();
     for choice in options.accounts.iter().filter(|c| c.import) {
@@ -4188,6 +4382,7 @@ fn import(
         files,
         cat_cache: HashMap::new(),
         res: MoneyMoneyDbImportResult::default(),
+        held: Vec::new(),
         to_link: Vec::new(),
         created_groups: Vec::new(),
     };
@@ -4219,7 +4414,8 @@ fn import(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the database next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Ok(cx.res)
+    Vault::seed_income_roles(conn, Some(last_category))?;
+    Ok((cx.res, cx.held))
 }
 
 struct ImportCtx<'a> {
@@ -4230,6 +4426,10 @@ struct ImportCtx<'a> {
     files: Option<StatementFiles>,
     cat_cache: HashMap<String, i64>,
     res: MoneyMoneyDbImportResult,
+    /// Indexes in `res.booking_issues` of the split bookings that are in the account
+    /// already, so their parts stayed out: the Abrufprotokoll does not say of them
+    /// that the parts came as bookings of their own.
+    held: Vec<usize>,
     /// (account id, MoneyMoney bank rowid, closed there, may move it to that login,
     /// the reference the import gives the account) of the importer's own accounts,
     /// linked to the bank's login once the connections exist
@@ -4338,6 +4538,32 @@ impl ImportCtx<'_> {
         self.res.notes_imported += st.notes;
         self.res.categories_created += st.categories_created;
         self.res.pending_skipped += r.pending;
+        let account = src.account_name(a);
+        // The parts of the bookings in `st.held` stayed out, so the Abrufprotokoll
+        // does not say of their issues that they came as bookings of their own
+        // (`held`, by index). One issue per booking, so that of a twin keeps its reason.
+        let mut held = Vec::new();
+        for w in &st.held {
+            if let Some(i) =
+                (0..r.issues.len()).find(|&i| !held.contains(&i) && r.issues[i].is_about(w))
+            {
+                held.push(i);
+            }
+        }
+        let at = self.res.booking_issues.len();
+        self.res
+            .booking_issues
+            .extend(
+                r.issues
+                    .iter()
+                    .cloned()
+                    .chain(st.issues)
+                    .map(|i| MoneyMoneyDbBookingIssue {
+                        account: account.clone(),
+                        ..i
+                    }),
+            );
+        self.held.extend(held.iter().map(|i| at + i));
         if options.import_statements {
             for d in src.docs.iter().filter(|d| d.account_key == a.id) {
                 import_document(
@@ -4358,6 +4584,8 @@ impl ImportCtx<'_> {
             &src.account_name(a),
             account_id,
             r,
+            &st.held,
+            &st.held_ids,
             !owned,
         )?);
         if let (true, Some(bank)) = (owned, a.bank_key) {
@@ -5005,6 +5233,117 @@ impl Vault {
     }
 }
 
+/// Bookings of the import's issues the Abrufprotokoll names; the rest are counted.
+const LOGGED_ISSUES: usize = 10;
+/// Characters the named issues take at most, so the count after them survives the
+/// log's cut at 2000 (`sync_log::scrub`).
+const LOGGED_CHARS: usize = 1500;
+/// Characters of an account or booking name in the log.
+const LOGGED_NAME: usize = 40;
+
+/// `issues` for the Abrufprotokoll, each with what finds it in the booking list:
+/// account, date, amount, name (counterparty or purpose) and reason. Account and name
+/// stand in «…», which a bug report masks from the note's lead-in on (the wording of
+/// both lead-ins: `ISSUE_NOTE_LEAD` in `report_sanitizer`): neither need be
+/// among the vault's known names (a purpose, a booking never imported, an account
+/// merged into one named otherwise). Of the issues in `held` (by index) the parts
+/// stayed out because the booking is in the account already. `None` without issues.
+fn issues_note(issues: &[MoneyMoneyDbBookingIssue], held: &[usize]) -> Option<String> {
+    if issues.is_empty() {
+        return None;
+    }
+    // in «…», on one line (a purpose may have several), at most LOGGED_NAME characters,
+    // without guillemets or quotes of its own: one would end the mask early, the log's
+    // `scrub` may take a quoted stretch together with the opening «
+    let marked = |s: &str| {
+        let s = s.replace(['«', '»', '"', '\''], "");
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        match s.char_indices().nth(LOGGED_NAME) {
+            Some((at, _)) => format!("«{}…»", &s[..at]),
+            None if s.is_empty() => s,
+            None => format!("«{s}»"),
+        }
+    };
+    let mut listed = Vec::new();
+    let mut chars = 0;
+    for (n, i) in issues.iter().enumerate().take(LOGGED_ISSUES) {
+        let date = if i.booking_date.is_empty() {
+            tr("ohne Datum").to_string()
+        } else {
+            i.booking_date.clone()
+        };
+        let name = Some(marked(&i.name))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| tr("Ohne Namen").to_string());
+        let place = [
+            Some(marked(&i.account)).filter(|a| !a.is_empty()),
+            Some(date),
+            i.amount_cents.map(|c| format_cents(c, i.currency.clone())),
+            Some(name),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        // not "imported separately" when the parts stayed out
+        let reason = if held.contains(&n) {
+            tr("Splitbuchung schon übernommen, Teile nicht zusätzlich importiert")
+        } else {
+            i.kind.reason()
+        };
+        let entry = format!("{place}: {reason}");
+        chars += entry.chars().count() + 2;
+        if !listed.is_empty() && chars > LOGGED_CHARS {
+            break;
+        }
+        listed.push(entry);
+    }
+    let rest = issues.len() - listed.len();
+    let listed = listed.join("; ");
+    let mut note = if issues.len() == 1 {
+        trf(
+            "Eine Buchung weicht von den importierten Daten ab: {0}",
+            &[&listed],
+        )
+    } else {
+        trf(
+            "{0} Buchungen weichen von den importierten Daten ab: {1}",
+            &[&issues.len(), &listed],
+        )
+    };
+    if rest > 0 {
+        note.push(' ');
+        note.push_str(&trf("(und {0} weitere)", &[&rest]));
+    }
+    Some(note)
+}
+
+impl MoneyMoneyDbIssueKind {
+    /// Why the booking came over otherwise, as the import summary says it.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::MissingDateOrAmount => tr("Ohne Datum oder Betrag, nicht übernommen"),
+            Self::SplitSumDiffers => tr("Teile ergeben nicht den Betrag, einzeln übernommen"),
+            Self::SplitCurrencyDiffers => tr("Ein Teil in anderer Währung, einzeln übernommen"),
+            Self::SplitWithoutBooking => tr("Splitbuchung nicht gebucht, Teile einzeln übernommen"),
+            Self::OldPartsAmbiguous => tr("Frühere Teilbuchungen nicht eindeutig, bleiben einzeln"),
+            Self::OldPartsChanged => {
+                tr("Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+            }
+            Self::OldPartsLinked => {
+                tr("Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+            }
+            Self::BookingChanged => {
+                tr("Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+            }
+            Self::OldPartsTaken => {
+                tr("Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+            }
+            Self::OldPartsIncomplete => tr("Frühere Teilbuchungen nur zum Teil da, bitte prüfen"),
+        }
+    }
+}
+
 impl Vault {
     /// Runs the import and notes it in the Abrufprotokoll, success or not (the entry is
     /// written after the import's transaction, so a failed import keeps it).
@@ -5017,14 +5356,21 @@ impl Vault {
     ) -> CoreResult<MoneyMoneyDbImportResult> {
         let res = self.run_import_moneymoney(path, password, options, observer);
         let (outcome, message, imported) = match &res {
-            Ok(r) => (
-                SyncLogOutcome::Ok,
-                trf(
+            Ok((r, held)) => {
+                let done = trf(
                     "Datenimport: {0} neue Buchungen, {1} Konten neu, {2} zusammengeführt",
                     &[&r.bookings_new, &r.accounts_created, &r.accounts_merged],
-                ),
-                r.bookings_new,
-            ),
+                );
+                // the bookings the summary lists, so they stay findable after it closes
+                match issues_note(&r.booking_issues, held) {
+                    Some(note) => (
+                        SyncLogOutcome::Partial,
+                        format!("{done}. {note}"),
+                        r.bookings_new,
+                    ),
+                    None => (SyncLogOutcome::Ok, done, r.bookings_new),
+                }
+            }
             Err(e) if e.to_string() == cancelled().to_string() => {
                 (SyncLogOutcome::Cancelled, e.to_string(), 0)
             }
@@ -5032,7 +5378,7 @@ impl Vault {
         };
         // best effort: the log must not turn a finished import into an error
         let _ = self.log_import(tr("Datenimport"), outcome, &message, imported);
-        res
+        res.map(|(r, _)| r)
     }
 
     fn run_import_moneymoney(
@@ -5041,7 +5387,7 @@ impl Vault {
         password: String,
         options: MoneyMoneyDbImportOptions,
         observer: Option<&dyn MoneyMoneyImportObserver>,
-    ) -> CoreResult<MoneyMoneyDbImportResult> {
+    ) -> CoreResult<(MoneyMoneyDbImportResult, Vec<usize>)> {
         let password = SecretString::new(password);
         let (db_path, found) = locate(&path)?;
         // "reading the database" until the accounts start

@@ -73,6 +73,9 @@ QtObject {
     readonly property int gap: 5
     /// Leading offset of a child row: its icon sits on the headers' icon axis.
     readonly property int iconInset: slot + gap
+    /// Indent per depth level; an account sits one step in from its folder's icon
+    /// (SidebarView.swift › DisclosureChevron.indentStep / accountInset).
+    readonly property int indentStep: 12
     /// Row insets inside the selection pill (EdgeInsets(leading: 2, trailing: 6) plus the list's own).
     readonly property int rowLeading: 4
     readonly property int rowTrailing: 6

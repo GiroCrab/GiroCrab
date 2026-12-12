@@ -72,6 +72,15 @@ fn cached_tls_config(
 }
 
 /// Attaches the shared PQC `ClientConfig` to a `reqwest::ClientBuilder`.
+///
+/// With `tls_backend_preconfigured`, reqwest uses the supplied rustls
+/// configuration directly. It ignores TLS builder options such as
+/// `tls_certs_merge` and `tls_version_min` regardless of call order.
+/// For HTTPS over TCP, ALPN also comes from the supplied configuration. Define
+/// any connector-specific TLS policy when building the rustls configuration.
+///
+/// On Android or after a shared TLS initialization error, this returns the
+/// supplied builder with its existing TLS settings.
 pub(crate) fn configure_reqwest(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     ensure_pqc_provider();
     #[cfg(not(target_os = "android"))]

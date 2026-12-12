@@ -11,6 +11,7 @@ use crate::iban::normalize_iban;
 use crate::models::*;
 use crate::vault::Vault;
 
+pub(crate) mod entry_sql;
 mod split_ids;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
@@ -49,6 +50,24 @@ pub(crate) fn sums_condition(account_count: usize) -> &'static str {
     } else {
         " AND t.currency COLLATE NOCASE IN ('', 'EUR')"
     }
+}
+
+/// Whether the booking has parts.
+pub(crate) fn is_split(conn: &rusqlite::Connection, id: i64) -> Result<bool, CoreError> {
+    is_split_in(conn, "main", id)
+}
+
+/// [`is_split`] for an attached schema (`main`, `other`).
+pub(crate) fn is_split_in(
+    conn: &rusqlite::Connection,
+    schema: &str,
+    id: i64,
+) -> Result<bool, CoreError> {
+    // the schema name is only ever one of the fixed attachment names
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM {schema}.transaction_splits WHERE transaction_id=?1)"
+    ))?;
+    Ok(stmt.query_row([id], |r| r.get(0))?)
 }
 
 /// Whether any live booking is in a currency other than EUR: the cheap check that lets the
@@ -92,24 +111,20 @@ pub(crate) fn stored_effective_sql(extra: &str, condition: &str) -> String {
 
 /// `scope`: the `refund_offset` scope literal when refunds are netted, `None` for plain amounts.
 fn effective_rows(extra: &str, condition: &str, scope: Option<&str>) -> String {
-    let (whole, part) = match scope {
-        Some(scope) => (
-            format!(" - refund_offset(t.id, '', {scope})"),
-            format!(" - refund_offset(t.id, s.uuid, {scope})"),
-        ),
-        None => (String::new(), String::new()),
-    };
+    use entry_sql::{is_split, part_amount, whole_amount};
+    let (whole, part) = (whole_amount(scope), part_amount("s", scope));
     format!(
         "(
-    SELECT t.category_id AS category_id, t.amount_cents{whole} AS amount_cents, t.booking_date AS booking_date{extra}
+    SELECT t.category_id AS category_id, {whole} AS amount_cents, t.booking_date AS booking_date{extra}
       FROM transactions t
      WHERE t.deleted_ms IS NULL{condition}
-       AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+       AND NOT {}
     UNION ALL
-    SELECT s.category_id, s.amount_cents{part}, t.booking_date{extra}
+    SELECT s.category_id, {part}, t.booking_date{extra}
       FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id
      WHERE t.deleted_ms IS NULL{condition}
-)"
+)",
+        is_split("t")
     )
 }
 
@@ -825,14 +840,37 @@ pub(crate) fn store_splits(
     }
     let referenced = conn
         .prepare_cached(
-            "SELECT s.uuid,s.amount_cents,EXISTS(SELECT 1 FROM refund_links l WHERE (l.deleted_ms IS NULL OR (NOT l.moved AND l.unlink_id != '')) AND ((l.refund_id=s.transaction_id AND l.refund_part=s.uuid) OR (l.original_id=s.transaction_id AND l.original_part=s.uuid))) FROM transaction_splits s WHERE s.transaction_id=?1",
+            "SELECT s.uuid, s.amount_cents,
+                    EXISTS(SELECT 1 FROM refund_links l
+                            WHERE (l.deleted_ms IS NULL OR (NOT l.moved AND l.unlink_id != ''))
+                              AND ((l.refund_id=s.transaction_id AND l.refund_part=s.uuid)
+                                OR (l.original_id=s.transaction_id AND l.original_part=s.uuid)))
+                    OR EXISTS(SELECT 1 FROM loan_links l
+                               WHERE l.transaction_id = s.transaction_id AND l.part_uuid = s.uuid
+                                 AND l.source != 'excluded'),
+                    EXISTS(SELECT 1 FROM loan_links l
+                            WHERE l.transaction_id = s.transaction_id AND l.part_uuid = s.uuid
+                              AND l.source != 'excluded')
+               FROM transaction_splits s WHERE s.transaction_id=?1",
         )?
-        .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))?
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
+    let old_loan_amounts: std::collections::HashMap<String, i64> = referenced
+        .iter()
+        .filter(|(_, _, _, has_loan)| *has_loan)
+        .map(|(uuid, amount, _, _)| (uuid.clone(), *amount))
+        .collect();
     // all removed parts compete for an inheritance, referenced or not (ADR 0004): another removed
     // part of the same amount makes it ambiguous
     let mut removed = std::collections::HashMap::<i64, Vec<(String, bool)>>::new();
-    for (uuid, amount, referenced) in referenced {
+    for (uuid, amount, referenced, _) in referenced {
         if !kept.contains(&uuid) {
             removed.entry(amount).or_default().push((uuid, referenced));
         }
@@ -849,14 +887,28 @@ pub(crate) fn store_splits(
             kept.insert(uuid.clone());
         }
     }
+    let mut loans_changed = false;
     for uuid in existing.difference(&kept) {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
+        if old_loan_amounts.contains_key(uuid) {
+            loans_changed = true;
+        }
+        conn.execute(
+            "DELETE FROM loan_links WHERE transaction_id = ?1 AND part_uuid = ?2",
+            params![id, uuid],
+        )?;
     }
     let mut insert = conn.prepare_cached(
         "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, note, uuid, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(uuid) DO UPDATE SET category_id=excluded.category_id, amount_cents=excluded.amount_cents, note=excluded.note, position=excluded.position",
     )?;
     for (position, (line, uuid)) in lines.iter().zip(uuids).enumerate() {
+        if old_loan_amounts
+            .get(&uuid)
+            .is_some_and(|&old| old != line.amount_cents)
+        {
+            loans_changed = true;
+        }
         insert.execute(params![
             id,
             line.category_id,
@@ -870,6 +922,9 @@ pub(crate) fn store_splits(
         "UPDATE transactions SET splits_ms = MAX(splits_ms + 1, ?2) WHERE id = ?1",
     )?
     .execute(params![id, crate::dates::now_ms()])?;
+    if loans_changed {
+        crate::loans::refresh_all(conn)?;
+    }
     Ok(())
 }
 
@@ -877,7 +932,7 @@ pub(crate) fn store_splits(
 /// content (category, amount, note, occurrence) with the recipe of the schema 39 backfill: an
 /// import that creates the same parts on two devices, or before and after the upgrade on
 /// another device, gives them the same identities. A UUID already taken
-/// elsewhere keeps the random one; a UUID a refund link names (live or undoable) is kept, so the
+/// elsewhere keeps the random one; a UUID a refund or loan link names is kept, so the
 /// link still finds its part after a reimport.
 pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
     let identity = split_ids::booking_identity(conn, id)?;
@@ -900,7 +955,9 @@ pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result
             "UPDATE OR IGNORE transaction_splits SET uuid = ?2 WHERE transaction_id = ?1 AND uuid = ?3
                AND NOT EXISTS (SELECT 1 FROM refund_links l
                                 WHERE (l.refund_id = ?1 AND l.refund_part = ?3)
-                                   OR (l.original_id = ?1 AND l.original_part = ?3))",
+                                   OR (l.original_id = ?1 AND l.original_part = ?3))
+               AND NOT EXISTS (SELECT 1 FROM loan_links l
+                                WHERE l.transaction_id = ?1 AND l.part_uuid = ?3)",
             params![id, stable, uuid],
         )?;
     }
@@ -909,14 +966,15 @@ pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result
 
 /// Why `transaction_id` can't be split, if it can't (#1662): a booking the bank has not booked
 /// yet changes or disappears with the booked one, and a payment linked to a loan by hand counts
-/// as one whole loan payment.
+/// as one whole loan payment (part-level loan links on an already-split booking stay editable,
+/// #2345).
 pub(crate) fn check_splittable(
     conn: &rusqlite::Connection,
     transaction_id: i64,
 ) -> Result<(), CoreError> {
     let (pending, loan): (bool, bool) = conn.query_row(
         &format!(
-            "SELECT COALESCE({}, 0), EXISTS(SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id AND l.source = 'manual')
+            "SELECT COALESCE({}, 0), EXISTS(SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id AND l.part_uuid = '' AND l.source = 'manual')
                FROM transactions t WHERE t.id = ?1",
             crate::vault::PENDING_SQL
         ),
@@ -936,18 +994,20 @@ pub(crate) fn check_splittable(
     Ok(())
 }
 
-/// A booking has either its own category or a split, and a split booking no loan link
-/// (#1662). Repairs what device merges, imports and older versions left (called after those,
-/// not after every rules run: a fetch creates neither parts nor categories on split bookings,
-/// and the sweep reads every split booking, ~90 ms on 3,800 of them): a split booking
-/// loses its own category, a link a rule made is dropped (rules skip split bookings, and link
-/// it again once the split is gone), one made by hand becomes an exclusion. The parts decide.
+/// A booking has either its own category or a split, and a split booking no whole-booking loan
+/// link (#1662; individual parts may link to loans, #2345). Repairs what device merges, imports
+/// and older versions left (called after those, not after every rules run: a fetch creates
+/// neither parts nor categories on split bookings, and the sweep reads every split booking,
+/// ~90 ms on 3,800 of them): a split booking loses its own category, a whole-booking link a rule
+/// made is dropped (rules skip split bookings, and link it again once the split is gone), one
+/// made by hand becomes an exclusion, and orphaned part-level links are dropped. The parts decide.
 /// No clock: every device derives the same after a merge. The cleared category is stamped
 /// past both its old stamp and the split's (a tie would let "has a category" win the merge),
 /// so an older copy of it from another device can't come back once the split is removed. The
 /// WHERE clause makes that happen once per booking.
 pub(crate) fn enforce_split_rules(conn: &rusqlite::Connection) -> Result<(), CoreError> {
-    enforce_split_rules_on(conn, "(SELECT transaction_id FROM transaction_splits)")
+    enforce_split_rules_on(conn, "(SELECT transaction_id FROM transaction_splits)")?;
+    sweep_orphan_part_loan_links(conn, None)
 }
 
 /// `enforce_split_rules` for one booking, after a write that could break the rules for it only.
@@ -960,7 +1020,62 @@ pub(crate) fn enforce_split_rules_for(
         &format!(
             "(SELECT transaction_id FROM transaction_splits WHERE transaction_id = {transaction_id})"
         ),
-    )
+    )?;
+    sweep_orphan_part_loan_links(conn, Some(transaction_id))
+}
+
+/// Drops part-level loan links whose split part no longer exists (#2345).
+fn sweep_orphan_part_loan_links(
+    conn: &rusqlite::Connection,
+    transaction_id: Option<i64>,
+) -> Result<(), CoreError> {
+    if !crate::schema::has_table(conn, "main", "loan_links")? {
+        return Ok(());
+    }
+    let live_dropped = match transaction_id {
+        Some(id) => {
+            let live = conn.execute(
+                "DELETE FROM loan_links
+                  WHERE transaction_id = ?1 AND part_uuid != '' AND source != 'excluded'
+                    AND NOT EXISTS (SELECT 1 FROM transaction_splits sp
+                                     WHERE sp.transaction_id = loan_links.transaction_id
+                                       AND sp.uuid = loan_links.part_uuid)",
+                [id],
+            )?;
+            conn.execute(
+                "DELETE FROM loan_links
+                  WHERE transaction_id = ?1 AND part_uuid != '' AND source = 'excluded'
+                    AND NOT EXISTS (SELECT 1 FROM transaction_splits sp
+                                     WHERE sp.transaction_id = loan_links.transaction_id
+                                       AND sp.uuid = loan_links.part_uuid)",
+                [id],
+            )?;
+            live
+        }
+        None => {
+            let live = conn.execute(
+                "DELETE FROM loan_links
+                  WHERE part_uuid != '' AND source != 'excluded'
+                    AND NOT EXISTS (SELECT 1 FROM transaction_splits sp
+                                     WHERE sp.transaction_id = loan_links.transaction_id
+                                       AND sp.uuid = loan_links.part_uuid)",
+                [],
+            )?;
+            conn.execute(
+                "DELETE FROM loan_links
+                  WHERE part_uuid != '' AND source = 'excluded'
+                    AND NOT EXISTS (SELECT 1 FROM transaction_splits sp
+                                     WHERE sp.transaction_id = loan_links.transaction_id
+                                       AND sp.uuid = loan_links.part_uuid)",
+                [],
+            )?;
+            live
+        }
+    };
+    if live_dropped > 0 {
+        crate::loans::refresh_all(conn)?;
+    }
+    Ok(())
 }
 
 /// `enforce_split_rules` for the bookings `split` selects (SQL that yields booking ids).
@@ -981,12 +1096,17 @@ pub(crate) fn enforce_split_rules_on(
         return Ok(());
     }
     let dropped = conn.execute(
-        &format!("DELETE FROM loan_links WHERE source = 'rule' AND transaction_id IN {split}"),
+        &format!(
+            "DELETE FROM loan_links WHERE part_uuid = '' AND source = 'rule' AND transaction_id IN {split}"
+        ),
         [],
     )?;
     let excluded = conn.execute(
         &format!(
-            "UPDATE loan_links SET source = 'excluded' WHERE source = 'manual' AND transaction_id IN {split}"
+            "UPDATE loan_links
+                SET source = 'excluded',
+                    updated_ms = MAX(updated_ms + 1, (SELECT splits_ms FROM transactions WHERE id = loan_links.transaction_id))
+              WHERE part_uuid = '' AND source = 'manual' AND transaction_id IN {split}"
         ),
         [],
     )?;
@@ -1407,7 +1527,9 @@ mod tests {
         tx(&v, "2", "2025-01-20", -500, Some(sub));
         tx(&v, "3", "2025-03-01", -2_000, Some(sub));
         tx(&v, "4", "2025-03-02", -9_999, Some(other));
-        let h = v.category_history(ins, vec![], None, None).unwrap();
+        let h = v
+            .category_history(ins, vec![], None, Some("2025-03-31".into()))
+            .unwrap();
         let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
         // months without bookings between the first and last one count as 0 (#2320)
         assert_eq!(
@@ -1415,7 +1537,12 @@ mod tests {
             vec![("2025-01", -1_500), ("2025-02", 0), ("2025-03", -2_000)]
         );
         let h = v
-            .category_history(ins, vec![], Some("2025-02-01".into()), None)
+            .category_history(
+                ins,
+                vec![],
+                Some("2025-02-01".into()),
+                Some("2025-03-31".into()),
+            )
             .unwrap();
         let got: Vec<(&str, i64)> = h.iter().map(|p| (p.period.as_str(), p.cents)).collect();
         assert_eq!(got, vec![("2025-02", 0), ("2025-03", -2_000)]);
@@ -1423,6 +1550,37 @@ mod tests {
             v.category_history(ins, vec![-1], None, None)
                 .unwrap()
                 .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn category_history_without_an_end_fills_empty_periods_up_to_today() {
+        let (v, dir) = vault();
+        let ins = cat(&v, "Test-Versicherung", None);
+        tx(&v, "1", "2022-04-05", -1_000, Some(ins));
+        let today = crate::dates::today_iso();
+        // "Alle" has no `date_to`: trailing years and months without bookings still count as 0 (#2434)
+        let years = v
+            .category_history_by_unit(ins, vec![], None, None, 4)
+            .unwrap();
+        let this_year: i32 = today[..4].parse().unwrap();
+        assert_eq!(years.len(), (this_year - 2022 + 1) as usize);
+        assert_eq!((years[0].period.as_str(), years[0].cents), ("2022", -1_000));
+        assert_eq!(years.last().unwrap().period, today[..4]);
+        assert!(years[1..].iter().all(|p| p.cents == 0));
+        let months = v.category_history(ins, vec![], None, None).unwrap();
+        assert_eq!(months[0].period, "2022-04");
+        assert_eq!(months.last().unwrap().period, today[..7]);
+        assert!(months[1..].iter().all(|p| p.cents == 0));
+        // a booking after today extends the range to its period
+        tx(&v, "2", "2099-02-01", 500, Some(ins));
+        let years = v
+            .category_history_by_unit(ins, vec![], None, None, 4)
+            .unwrap();
+        assert_eq!(
+            years.last().map(|p| (p.period.as_str(), p.cents)),
+            Some(("2099", 500))
         );
         let _ = std::fs::remove_dir_all(dir);
     }

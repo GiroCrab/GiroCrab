@@ -14,9 +14,13 @@ struct SettingsView: View {
         @Bindable var model = model
         TabView(selection: $model.settingsTab) {
             GeneralSettings()
-                .settingsPane(height: 600)   // "Sprache" … "Dock und Menüleiste" + "Demo": scrolls
+                .settingsPane(height: 560)
                 .tabItem { Label("Allgemein", systemImage: "gearshape") }
                 .tag(SettingsTab.general)
+            AppearanceSettings()
+                .settingsPane(height: 620)
+                .tabItem { Label("Darstellung", systemImage: "paintbrush") }
+                .tag(SettingsTab.appearance)
             BankConnectionsSettings()
                 .settingsPane(height: 600)
                 .disabled(!model.isUnlocked)
@@ -44,14 +48,10 @@ struct SettingsView: View {
                 .disabled(!model.isUnlocked)
                 .tabItem { Label("Analyse", systemImage: "chart.bar.doc.horizontal") }
                 .tag(SettingsTab.externalAccess)
-            // Own pane like macOS "Softwareupdate"; works without an open vault.
-            // Only in the Developer-ID build (Sparkle registered).
-            if AppUpdates.shared.isAvailable {
-                UpdateSettings()
-                    .settingsPane(height: 360)
-                    .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
-                    .tag(SettingsTab.updates)
-            }
+            UpdateSettings()
+                .settingsPane(height: 420)
+                .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
+                .tag(SettingsTab.updates)
             #endif
         }
         #if os(iOS)
@@ -61,33 +61,11 @@ struct SettingsView: View {
     }
 }
 
-/// Allgemein: app language (#93). Usable without an open vault.
+/// App behavior and per-device preferences.
 struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
-    @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
-    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
-    @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
-    @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
-    @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
-    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
-    @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
-    @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
-
-    /// Core setting `sync.days_back`: how far the first fetch of a new login reaches back,
-    /// `max` (as far as the bank delivers, #1043) or days.
-    private var firstFetchPeriod: Binding<String> {
-        Binding(
-            get: { model.settingEntry("sync.days_back")?.value ?? "max" },
-            set: { model.saveSetting("sync.days_back", $0) }
-        )
-    }
 
     var body: some View {
         @Bindable var model = model
@@ -102,100 +80,32 @@ struct GeneralSettings: View {
             }
             #endif
             LanguageSettingsSection()
+            #if os(iOS)
             AnnouncementsSettingsSection()
+            #endif
             Section {
-                Picker("Erscheinungsbild", selection: $appearance) {
-                    ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
-                }
-                Text("Hell oder Dunkel gilt nur für GiroCrab; „System“ folgt der Einstellung des Systems.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Picker("Farbstil", selection: $surfaceStyle) {
-                    ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
-                }
-                Text("Flächen der Buchungsliste, Seitenleiste und Informationen in Hell und Dunkel. Eine eigene Farbe des Kopfbereichs bleibt erhalten.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
-                    .appFont(.body)
-                Text("Deckende Flächen statt durchscheinender Hintergründe. Gilt auch, wenn die Option in den Bedienungshilfen des Systems eingeschaltet ist.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Picker("Buchungsdichte", selection: $bookingDensity) {
-                    ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                }
-                Text("Kompakt öffnet die aktive Buchung mit allen Details. Standard zeigt einen kurzen Verwendungszweck. Großzügig zeigt alle Buchungen ausführlich.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Picker("Seitenleiste", selection: $sidebarDensity) {
-                    ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                }
-                Text("Der Saldo steht in beiden Ansichten neben dem Kontonamen. Großzügig zeigt die Bank unter dem Namen und bei mehreren Kontoinhabern deren Initialen. Kompakt verwendet kleinere Kontosymbole und zeigt Konten einzeilig, außer bei gleichnamigen Konten und Suchtreffern.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                #if os(macOS)
-                // iOS: the system's Dynamic Type setting (Einstellungen › Anzeige & Helligkeit).
-                Picker("Schriftgröße", selection: $textSize) {
-                    ForEach(AppTextSize.allCases) { Text($0.title).tag($0) }
-                }
-                Text("Vergrößert die Schrift in der ganzen App. Auch im Menü Ansicht mit ⌘+ / ⌘− / ⌘0.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                #endif
-                Toggle("Privatmodus", isOn: $privacyMode)
-                Picker("Im Privatmodus ausblenden", selection: $privacyScope) {
-                    ForEach(PrivacyMode.Scope.allCases) { Text($0.title).tag($0) }
-                }
-                Text("Blendet Beträge, Namen, Kontonummern und Verwendungszwecke aus, wenn du die App jemandem zeigst. Auf Wunsch nur die Beträge.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                if NaturalSearch.isAvailable {
-                    Toggle("Suche in natürlicher Sprache", isOn: $naturalSearch)
-                        .help("Versteht Angaben wie „Lebensmittel letzten Monat über 50 €“. Läuft vollständig auf diesem Gerät; an das Modell gehen nur Suchtext, heutiges Datum und Kategorienamen.")
-                }
-                Toggle("Auswertungen in der Übersicht anzeigen", isOn: $showStatistics)
-                Text("Blendet die Kennzahlen (Konsumausgaben, Investiert, Einnahmen, Fixkosten offen) und die Cashflow-Karte über der Buchungsliste aus. Das Diagramm hat mit „Diagramm anzeigen“ einen eigenen Schalter. Budgets bleiben unabhängig und haben ebenfalls einen eigenen Schalter. Auch im Menü Ansicht umschaltbar.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Toggle("Budgets anzeigen", isOn: $showBudgets)
-                Text("Wer keine Monatsbudgets nutzt, blendet die Budget-Karte und „Monatsbudget festlegen …“ ganz aus. Auch im Menü Ansicht umschaltbar.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
-                Text("Zeigt den Kontostand nach jeder Buchung und am Ende jedes Tages, zum Abgleich mit dem Kontoauszug. Bei mehreren Konten die Summe der Euro-Konten ohne Depots und Darlehen. Innerhalb eines Tages kann die Reihenfolge von der Bank abweichen, der Tagessaldo stimmt immer. Auch im Menü Ansicht umschaltbar.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                Text("Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Picker("Negative Beträge", selection: $negativeAmountStyle) {
-                    ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
-                }
-                Text("Farbe von Abbuchungen in der Buchungsliste: neutral wie der übrige Text, rot wie negative Salden in der Seitenleiste oder kontraststark (orange und blau, auch bei Rot-Grün-Schwäche gut unterscheidbar). Das Vorzeichen bleibt immer sichtbar.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-            } header: { Text("Ansicht").appSectionHeader() }
-            LogoSettingsSection()
-            Section {
-                Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
-                    ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
-                }
-                Text(model.autoReviewDelay.helpText)
-                    .appFont(.caption).foregroundStyle(.secondary)
-                Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
-                    Text("90 Tage").tag("90")
-                    Text("1 Jahr").tag("365")
-                    Text("2 Jahre").tag("730")
-                    Text("Maximum").tag("max")
-                    // a value set elsewhere (e.g. synced from another device) stays selectable
-                    if !["90", "365", "730", "max"].contains(firstFetchPeriod.wrappedValue) {
-                        Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
+                SettingsInfoRow("Als geprüft markieren", help: Text(model.autoReviewDelay.helpText)) {
+                    Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
+                        ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                Text("Wie weit GiroCrab beim ersten Abruf eines neuen Zugangs zurückgeht. „Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Bestehende Zugänge rufen weiter ab ihrem neuesten Umsatz ab.")
-                    .appFont(.caption).foregroundStyle(.secondary)
+                if NaturalSearch.isAvailable {
+                    SettingsInfoRow("Suche in natürlicher Sprache", help: Text("Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen.")) {
+                        Toggle("Suche in natürlicher Sprache", isOn: $naturalSearch)
+                    }
+                }
             } header: { Text("Buchungen").appSectionHeader() }
             Section {
                 // core setting of the vault (#714): every statistic reloads
-                Toggle("Erstattungen mit der Ursprungsbuchung verrechnen", isOn: Binding(
-                    get: { model.netRefundsInStats },
-                    set: { on in Task { await model.setNetRefundsInStats(on) } }
-                ))
-                .disabled(!model.isUnlocked)
-                Text("Eine verknüpfte Erstattung zählt in Summen, Budgets und Diagrammen nicht als Einnahme, sondern verringert den Betrag ihrer Ursprungsbuchung, auch rückwirkend in deren Monat. Das gilt, wenn Erstattung und Ursprungsbuchung in den betrachteten Konten liegen. Buchungen, Liste und Kontostände bleiben unverändert.")
-                    .appFont(.caption).foregroundStyle(.secondary)
+                SettingsInfoRow("Erstattungen mit der Ursprungsbuchung verrechnen", help: Text("Verknüpfte Erstattungen senken die Ausgabe im Monat der ursprünglichen Buchung, wenn beide Konten in der Auswertung enthalten sind. Kontostände bleiben gleich.")) {
+                    Toggle("Erstattungen mit der Ursprungsbuchung verrechnen", isOn: Binding(
+                        get: { model.netRefundsInStats },
+                        set: { on in Task { await model.setNetRefundsInStats(on) } }
+                    ))
+                    .disabled(!model.isUnlocked)
+                }
             } header: { Text("Auswertungen").appSectionHeader() }
             TransferSettingsSection()
-            BalanceChartSettingsSection()
             #if os(macOS)
             DockAndMenuBarSettingsSection()
             #endif
@@ -219,15 +129,96 @@ struct GeneralSettings: View {
     }
 }
 
+struct AppearanceSettings: View {
+    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
+    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
+    @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
+    @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+    @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
+    @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
+    @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
+    @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
+    @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Erscheinungsbild", selection: $appearance) {
+                    ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
+                }
+                SettingsInfoRow("Farbstil", help: Text("Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten.")) {
+                    Picker("Farbstil", selection: $surfaceStyle) {
+                        ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Transparenz reduzieren", help: Text("Schaltet durchscheinende Hintergründe aus. Die Bedienungshilfe des Systems hat Vorrang.")) {
+                    Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
+                        .appFont(.body)
+                }
+                #if os(macOS)
+                // iOS: the system's Dynamic Type setting (Einstellungen › Anzeige & Helligkeit).
+                SettingsInfoRow("Schriftgröße", help: Text("Ändert die Schriftgröße in GiroCrab. Tastenkürzel: ⌘+, ⌘− und ⌘0.")) {
+                    Picker("Schriftgröße", selection: $textSize) {
+                        ForEach(AppTextSize.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                #endif
+            } header: { Text("Erscheinungsbild").appSectionHeader() }
+            Section {
+                SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
+                    Picker("Buchungsdichte", selection: $bookingDensity) {
+                        ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
+                    Picker("Seitenleiste", selection: $sidebarDensity) {
+                        ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
+                    Picker("Negative Beträge", selection: $negativeAmountStyle) {
+                        ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+            } header: { Text("Buchungen").appSectionHeader() }
+            Section {
+                SettingsInfoRow("Auswertungen in der Übersicht anzeigen", help: Text("Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter.")) {
+                    Toggle("Auswertungen in der Übersicht anzeigen", isOn: $showStatistics)
+                }
+                Toggle("Budgets anzeigen", isOn: $showBudgets)
+                SettingsInfoRow("Saldo in der Buchungsliste anzeigen", help: Text("Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen.")) {
+                    Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
+                }
+                Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
+            } header: { Text("Übersicht").appSectionHeader() }
+            BalanceChartSettingsSection()
+            LogoSettingsSection()
+            Section {
+                Toggle("Privatmodus", isOn: $privacyMode)
+                SettingsInfoRow("Im Privatmodus ausblenden", help: Text("Wähle, ob nur Beträge oder auch Namen, Kontonummern und Verwendungszwecke verdeckt werden.")) {
+                    Picker("Im Privatmodus ausblenden", selection: $privacyScope) {
+                        ForEach(PrivacyMode.Scope.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+            } header: { Text("Privatmodus").appSectionHeader() }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 /// Überweisungen: opt-in clipboard check when the form opens (#663), per device.
 struct TransferSettingsSection: View {
     @AppStorage(ClipboardPaymentCheck.enabledKey) private var clipboardCheck = ClipboardPaymentCheck.enabledDefault
 
     var body: some View {
         Section {
-            Toggle("Zwischenablage beim Öffnen einer Überweisung prüfen", isOn: $clipboardCheck)
-            Text("Nur bei leerem Formular. Der Inhalt wird nur auf diesem Gerät gelesen, nie gespeichert oder protokolliert. Felder werden erst nach Bestätigung im Hinweis ausgefüllt.")
-                .appFont(.caption).foregroundStyle(.secondary)
+            SettingsInfoRow("Zwischenablage beim Öffnen einer Überweisung prüfen", help: Text("GiroCrab prüft nur ein leeres Formular. Daten aus der Zwischenablage bleiben auf dem Gerät. GiroCrab füllt Felder erst nach deiner Bestätigung aus.")) {
+                Toggle("Zwischenablage beim Öffnen einer Überweisung prüfen", isOn: $clipboardCheck)
+            }
         } header: { Text("Überweisungen").appSectionHeader() }
     }
 }
@@ -239,18 +230,134 @@ struct BalanceChartSettingsSection: View {
 
     var body: some View {
         Section {
-            Picker("Balken je", selection: $barUnit) {
-                ForEach(BalanceBarUnit.balanceCases) { Text($0.title).tag($0) }
+            SettingsInfoRow("Balken je", help: Text("Jeder Balken zeigt einen Durchschnittssaldo. Bei „Automatisch“ richtet sich die Balkenbreite nach dem Zeitraum. Gestrichelte Linien markieren Jahreswechsel.")) {
+                Picker("Balken je", selection: $barUnit) {
+                    ForEach(BalanceBarUnit.balanceCases) { Text($0.title).tag($0) }
+                }
             }
-            Text("Diagrammart (Linie, Balken, Kreis) und Balkenbreite wählen Sie auch direkt unter dem Diagramm. Balken zeigen den durchschnittlichen Saldo je Monat (bei kurzen Zeiträumen je Tag, ab sechs Jahren je Jahr) und machen Trends und Jahre vergleichbar. Gestrichelte Linien markieren den Jahreswechsel.")
-                .appFont(.caption).foregroundStyle(.secondary)
         } header: { Text("Saldoverlauf").appSectionHeader() }
+    }
+}
+
+/// A native settings control with its own independently focusable help button.
+struct SettingsInfoRow<Control: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let title: LocalizedStringKey
+    private let help: Text
+    private let control: Control
+
+    init(_ title: LocalizedStringKey, help: Text, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.help = help
+        self.control = control()
+    }
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            stackedRow
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    infoLabel
+                    Spacer(minLength: 0)
+                    settingControl
+                }
+                stackedRow
+            }
+        }
+    }
+
+    private var stackedRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            infoLabel
+            settingControl
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var infoLabel: some View {
+        SettingsInfoLabel(title, help: help) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var settingControl: some View {
+        control
+            .labelsHidden()
+            .accessibilityLabel(Text(title))
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+}
+
+/// Keeps help next to the text and independent of the setting's control.
+struct SettingsInfoLabel<Content: View>: View {
+    private let title: LocalizedStringKey
+    private let help: Text
+    private let content: Content
+
+    init(_ title: LocalizedStringKey, help: Text, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.help = help
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            content
+            SettingsInfoButton(title, help: help)
+        }
+    }
+}
+
+/// Native tooltip for pointer use, with a popover for keyboard activation and touch.
+struct SettingsInfoButton: View {
+    private let title: LocalizedStringKey
+    private let help: Text
+    @State private var showsHelp = false
+
+    init(_ title: LocalizedStringKey, help: Text) {
+        self.title = title
+        self.help = help
+    }
+
+    var body: some View {
+        Button {
+            showsHelp.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .foregroundStyle(.secondary)
+                #if os(iOS)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                #endif
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text("Informationen zu \(Text(title))"))
+        #if os(macOS)
+        .help(help)
+        #endif
+        .capturablePopover(isPresented: $showsHelp, arrowEdge: .trailing) {
+            ViewThatFits(in: .vertical) {
+                help.fixedSize(horizontal: false, vertical: true)
+                ScrollView { help.frame(maxWidth: .infinity, alignment: .leading) }
+            }
+            .appFont(.body)
+            .padding()
+            .frame(width: 290)
+            .frame(maxHeight: 340)
+            #if os(iOS)
+            .presentationCompactAdaptation(.popover)
+            #endif
+        }
     }
 }
 
 /// Tabs of the settings window (macOS) / sheet (iOS).
 enum SettingsTab: Hashable {
-    case general, banks, merchants, documents, security, externalAccess, updates
+    case general, appearance, banks, merchants, documents, security, externalAccess, updates
 
     /// `--demo-settings <name>` (screenshots).
     init?(demoName: String) {
@@ -259,7 +366,7 @@ enum SettingsTab: Hashable {
         case "banks": self = .banks
         case "credentials": self = .banks   // FinTS registration now lives under "Banken"
         case "merchants": self = .merchants
-        case "logos": self = .general   // the logo provider is a section of "Allgemein" (docs/LOGOS_UI.md)
+        case "appearance", "logos": self = .appearance
         case "documents": self = .documents
         case "security": self = .security
         case "external": self = .externalAccess
@@ -276,6 +383,15 @@ struct BankConnectionsSettings: View {
     @State private var showAddBank = false
     @State private var editing: BankConnection?
     @State private var confirmRemove: BankConnection?
+
+    /// Core setting `sync.days_back`: how far the first fetch of a new login reaches back,
+    /// `max` (as far as the bank delivers, #1043) or days.
+    private var firstFetchPeriod: Binding<String> {
+        Binding(
+            get: { model.settingEntry("sync.days_back")?.value ?? "max" },
+            set: { model.saveSetting("sync.days_back", $0) }
+        )
+    }
 
     var body: some View {
         Form {
@@ -311,12 +427,21 @@ struct BankConnectionsSettings: View {
                             Text(c.displayName).fontWeight(.medium).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
+                            #if os(iOS)
+                            // the name gets the width: three buttons sit at the trailing edge, so on a phone the time goes below it
+                            if let t = c.lastSyncUnix {
+                                Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative)
+                                    .appFont(.caption).foregroundStyle(.secondary)
+                            }
+                            #endif
                         }
                         Spacer()
+                        #if os(macOS)
                         if let t = c.lastSyncUnix {
                             Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative)
                                 .appFont(.caption).foregroundStyle(.secondary)
                         }
+                        #endif
                         Button { editing = c } label: { Image(systemName: "slider.horizontal.3") }
                             .buttonStyle(.borderless)
                             .help("Bearbeiten / Details")
@@ -337,12 +462,29 @@ struct BankConnectionsSettings: View {
                 }
             } header: { Text("Verbundene Banken").appSectionHeader() }
             Section {
-                Button { showAddBank = true } label: {
-                    Label("Bank suchen und hinzufügen …", systemImage: "magnifyingglass")
+                SettingsInfoLabel("Bank suchen und hinzufügen …", help: Text("Suche nach Bankname, BLZ oder IBAN: FinTS-Banken, Banken mit eigener API (bunq, comdirect, Trade Republic, PayPal) und PSD2-Banken (N26, Revolut, C24 …).")) {
+                    Button { showAddBank = true } label: {
+                        Label("Bank suchen und hinzufügen …", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.borderless)
                 }
-                Text("Suche nach Bankname, BLZ oder IBAN: FinTS-Banken, Banken mit eigener API (bunq, comdirect, Trade Republic, PayPal) und PSD2-Banken (N26, Revolut, C24 …).")
-                    .appFont(.caption).foregroundStyle(.secondary)
             } header: { Text("Bank hinzufügen").appSectionHeader() }
+            Section {
+                SettingsInfoRow("Zeitraum beim ersten Abruf", help: Text("„Maximum“ lädt so weit zurück, wie die Bank es erlaubt. Die Auswahl gilt für neue Bankzugänge.")) {
+                    Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
+                        Text("90 Tage").tag("90")
+                        Text("1 Jahr").tag("365")
+                        Text("2 Jahre").tag("730")
+                        Text("Maximum").tag("max")
+                        // a value set elsewhere (e.g. synced from another device) stays selectable
+                        if !["90", "365", "730", "max"].contains(firstFetchPeriod.wrappedValue) {
+                            Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
+                        }
+                    }
+                }
+                Text("Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                    .appFont(.caption).foregroundStyle(.secondary)
+            } header: { Text("Erster Abruf").appSectionHeader() }
             fintsRegistrationSection
         }
         .formStyle(.grouped)
@@ -378,23 +520,18 @@ struct BankConnectionsSettings: View {
                     .appFont(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                if AppUpdateChannel.current != .stable {
-                    Label("Dieser Beta-Build enthält die FinTS-Registrierung von GiroCrab nicht. Bitte melden Sie das den Entwicklern.", systemImage: "exclamationmark.triangle")
-                        .appFont(.callout)
-                        .foregroundStyle(Theme.warning)
-                }
+                Label("Diese App-Version enthält keine FinTS-Registrierung. Für echte FinTS-Abrufe brauchen Sie eine eigene Registrierungsnummer.",
+                      systemImage: "exclamationmark.triangle")
+                    .appFont(.callout)
+                    .foregroundStyle(Theme.warning)
                 // Own product ID is only needed in self-built / developer binaries without embedded ID (#1092).
                 OwnProductIDField()
             }
         } header: {
-            Text("FinTS-Registrierung").appSectionHeader()
-        } footer: {
-            Text(model.fintsBuiltinAvailable
-                 ? "Das FinTS-Produkt von GiroCrab ist eingebaut. Eigene API-Anwendungen (zum Beispiel für comdirect oder PayPal) registrieren Sie selbst; die Werte liegen nur in Ihrem verschlüsselten Tresor."
-                 : "Nichts davon wird mit dieser Version ausgeliefert. Registrieren Sie Ihr eigenes FinTS-Produkt und Ihre eigenen API-Anwendungen; die Werte liegen nur in Ihrem verschlüsselten Tresor.")
-                .appFont(.footnote)
-                .foregroundStyle(.secondary)
-                .leadingFooter()
+            SettingsInfoLabel("FinTS-Registrierung",
+                            help: Text("Eigene API-Zugänge, etwa für comdirect oder PayPal, richten Sie beim jeweiligen Bankzugang ein. Zugangsdaten liegen verschlüsselt im Tresor.")) {
+                Text("FinTS-Registrierung").appSectionHeader()
+            }
         }
     }
 
@@ -403,7 +540,7 @@ struct BankConnectionsSettings: View {
     }
 }
 
-/// Logos from the internet (GitHub #33), a section of Einstellungen › Allgemein: one provider for the
+/// Logos from the internet (GitHub #33), a section of Einstellungen › Darstellung: one provider for the
 /// logos of merchants (bookings), banks and brokers (sidebar, bank connections). Layout and rules:
 /// `docs/LOGOS_UI.md`. Needs an open vault.
 struct LogoSettingsSection: View {
@@ -411,16 +548,23 @@ struct LogoSettingsSection: View {
 
     var body: some View {
         Section {
-            Picker("Logos aus dem Internet laden", selection: Binding(
-                get: { model.logoProvider },
-                // `logoProvider` follows once the core has stored it: the core gates
-                // cached logos on the same setting, so an earlier switch would load nothing (#422).
-                set: { model.saveSettingInBackground("merchants.online_logos", $0) }
-            )) {
-                Text("Aus").tag("off")
-                Text("DuckDuckGo").tag("duckduckgo")
-                Text("Google").tag("google")
+            SettingsInfoRow("Logos aus dem Internet laden", help: Text("Der Anbieter liefert Logos für Händler, Banken und Wertpapiere. Er erhält nur die Website-Domain. Ohne Anbieter nutzt GiroCrab eingebaute Logos, Initialen oder Symbole.")) {
+                Picker("Logos aus dem Internet laden", selection: Binding(
+                    get: { model.logoProvider },
+                    // `logoProvider` follows once the core has stored it: the core gates
+                    // cached logos on the same setting, so an earlier switch would load nothing (#422).
+                    set: { model.saveSettingInBackground("merchants.online_logos", $0) }
+                )) {
+                    Text("Aus").tag("off")
+                    Text("DuckDuckGo").tag("duckduckgo")
+                    Text("Google").tag("google")
+                }
             }
+            Toggle("Bank-Logos in der Seitenleiste", isOn: Binding(
+                get: { model.settings.first { $0.key == "logos.accounts" }?.value != "0" },
+                set: { model.saveSettingInBackground("logos.accounts", $0 ? "1" : "0") }
+            ))
+            .disabled(!model.onlineLogos)
             Toggle("Logos in der Depotansicht", isOn: Binding(
                 get: { model.settings.first { $0.key == "logos.positions" }?.value != "0" },
                 set: { model.saveSettingInBackground("logos.positions", $0 ? "1" : "0") }
@@ -429,11 +573,6 @@ struct LogoSettingsSection: View {
             Button("Logo-Cache leeren") { model.clearLogoCache() }
         } header: {
             Text("Logos").appSectionHeader()
-        } footer: {
-            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen, für Banken und Broker in der Seitenleiste und bei den Bankzugängen sowie für Wertpapierpositionen in der Depotansicht (abschaltbar) geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
-                .appFont(.footnote)
-                .foregroundStyle(.secondary)
-                .leadingFooter()
         }
         .disabled(!model.isUnlocked)
     }
@@ -449,14 +588,17 @@ struct DocumentFolderSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Dokumente automatisch in einen Ordner sichern", isOn: Binding(
-                    get: { model.documentMirrorPath != nil },
-                    set: { on in
-                        if !on { model.setDocumentMirror(nil) }
-                        else if let url = AppModel.suggestedMirrorURL { model.setDocumentMirror(url) }
-                        else { choosing = true }
-                    }
-                ))
+                SettingsInfoRow("Dokumente automatisch in einen Ordner sichern",
+                                help: Text("Nach einem Abruf kopiert GiroCrab Belege, Kontoauszüge und Postbox-Dokumente nach Konto und Jahr sortiert. Vorhandene Dateien bleiben erhalten.")) {
+                    Toggle("Dokumente automatisch in einen Ordner sichern", isOn: Binding(
+                        get: { model.documentMirrorPath != nil },
+                        set: { on in
+                            if !on { model.setDocumentMirror(nil) }
+                            else if let url = AppModel.suggestedMirrorURL { model.setDocumentMirror(url) }
+                            else { choosing = true }
+                        }
+                    ))
+                }
                 if let path = model.documentMirrorPath {
                     LabeledContent("Ordner") {
                         HStack {
@@ -478,15 +620,10 @@ struct DocumentFolderSettings: View {
                         }
                     }
                 }
-                Text("Kontoauszüge, Belege und Postbox-Dokumente werden nach jedem Sync als Kopie abgelegt: <Ordner>/<Konto>/<Jahr>/. Vorhandene Dateien werden nie überschrieben. Achtung: Im Ordner liegen die PDFs unverschlüsselt – in iCloud Drive also auch in Ihrer iCloud.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Label("PDF-Kopien sind unverschlüsselt, auch in iCloud Drive.", systemImage: "exclamationmark.triangle")
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.warning)
             } header: { Text("Dokumentenordner").appSectionHeader() }
-            Section {
-                Text("Ob GiroCrab die PDF-Kontoauszüge eines FinTS-Kontos bei jedem Sync mit abruft, stellen Sie pro Konto unter „Dokumente / Kontoauszüge“ ein.")
-                    .appFont(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: { Text("Automatischer Abruf").appSectionHeader() }
         }
         .formStyle(.grouped)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
@@ -544,10 +681,10 @@ struct SecuritySettings: View {
                     .textSelection(.enabled)
             } header: { Text("Tresor").appSectionHeader() }
             if model.hasOwnVault { VaultBackupSection() }
-            ICloudSyncSection(showKeySheet: $showKeySheet)
+            SyncFolderSection(showKeySheet: $showKeySheet)
             BankingPolicySection()
             Section {
-                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den iCloud-Sync oben einschalten, liegt der verschlüsselte Tresor in Ihrem iCloud Drive. PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
+                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
@@ -643,51 +780,15 @@ struct UpdateSettings: View {
 
     var body: some View {
         Form {
-            Section {
-                Toggle("Automatisch nach Updates suchen", isOn: $updates.automaticallyChecksForUpdates)
-                Toggle("Updates automatisch laden und installieren", isOn: $updates.automaticallyDownloadsUpdates)
-                    .disabled(!updates.automaticallyChecksForUpdates || !updates.allowsAutomaticUpdates)
-            }
-            Section {
-                if showsChannelPicker {
-                    Picker(selection: Binding(
-                        get: { updates.channel },
-                        set: { new in
-                            if new.risk > updates.channel.risk { pendingChannel = new } else { updates.setChannel(new) }
-                        }
-                    )) {
-                        Text("Stabil").tag(AppUpdateChannel.stable)
-                        Text("Beta").tag(AppUpdateChannel.beta)
-                        Text("Nightly").tag(AppUpdateChannel.nightly)
-                    } label: {
-                        if updates.channel == .stable {
-                            Text("Update-Kanal")
-                        } else {
-                            Label("Update-Kanal", systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Theme.warning)
-                        }
-                    }
+            if updates.isAvailable {
+                softwareUpdateSections
+            } else {
+                Section {
+                    Text("In diesem Build ist die Update-Suche nicht verfügbar.")
+                        .foregroundStyle(.secondary)
                 }
-                LabeledContent("Zuletzt gesucht") {
-                    if let date = updates.lastUpdateCheckDate {
-                        Text(date, format: .relative(presentation: .named))
-                    } else {
-                        Text("Noch nie")
-                    }
-                }
-                Button("Nach Updates suchen …") { updates.checkForUpdates() }
-                    .disabled(!updates.canCheckForUpdates)
-            } footer: {
-                Group { switch updates.channel {
-                case .stable:
-                    Text("Updates werden nur installiert, wenn sie mit dem GiroCrab-Schlüssel signiert und von Apple notarisiert sind.")
-                case .beta:
-                    Text("Beta-Versionen sind Vorabversionen zum Testen. Neuere stabile Versionen erhalten Sie weiterhin. Ein Wechsel zurück installiert keine ältere Version.")
-                case .nightly:
-                    Text("Nightly-Builds sind ungetestete Entwicklungsstände. Neuere Beta- und stabile Versionen erhalten Sie weiterhin. Ein Wechsel zurück installiert keine ältere Version.")
-                } }
-                .leadingFooter()
             }
+            AnnouncementsSettingsSection()
         }
         .formStyle(.grouped)
         .alert(
@@ -719,11 +820,60 @@ struct UpdateSettings: View {
             channelRevealed = false
         }
     }
+
+    @ViewBuilder private var softwareUpdateSections: some View {
+        Section {
+            Toggle("Automatisch nach Updates suchen", isOn: $updates.automaticallyChecksForUpdates)
+            Toggle("Updates automatisch laden und installieren", isOn: $updates.automaticallyDownloadsUpdates)
+                .disabled(!updates.automaticallyChecksForUpdates || !updates.allowsAutomaticUpdates)
+        }
+        Section {
+            if showsChannelPicker {
+                Picker(selection: Binding(
+                    get: { updates.channel },
+                    set: { new in
+                        if new.risk > updates.channel.risk { pendingChannel = new } else { updates.setChannel(new) }
+                    }
+                )) {
+                    Text("Stabil").tag(AppUpdateChannel.stable)
+                    Text("Beta").tag(AppUpdateChannel.beta)
+                    Text("Nightly").tag(AppUpdateChannel.nightly)
+                } label: {
+                    if updates.channel == .stable {
+                        Text("Update-Kanal")
+                    } else {
+                        Label("Update-Kanal", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.warning)
+                    }
+                }
+            }
+            LabeledContent("Zuletzt gesucht") {
+                if let date = updates.lastUpdateCheckDate {
+                    Text(date, format: .relative(presentation: .named))
+                } else {
+                    Text("Noch nie")
+                }
+            }
+            Button("Nach Updates suchen …") { updates.checkForUpdates() }
+                .disabled(!updates.canCheckForUpdates)
+        } footer: {
+            Group { switch updates.channel {
+            case .stable:
+                Text("Updates werden nur installiert, wenn sie mit dem GiroCrab-Schlüssel signiert und von Apple notarisiert sind.")
+            case .beta:
+                Text("Beta-Versionen sind Vorabversionen zum Testen. Neuere stabile Versionen erhalten Sie weiterhin. Ein Wechsel zurück installiert keine ältere Version.")
+            case .nightly:
+                Text("Nightly-Builds sind ungetestete Entwicklungsstände. Neuere Beta- und stabile Versionen erhalten Sie weiterhin. Ein Wechsel zurück installiert keine ältere Version.")
+            } }
+            .leadingFooter()
+        }
+    }
 }
 #endif
 
-/// Kompakter iCloud-Drive-Sync (nur die verschlüsselte Tresordatei).
-struct ICloudSyncSection: View {
+/// Kompakter Sync über einen Ordner (nur die verschlüsselte Tresordatei): iCloud Drive oder
+/// ein Ordner eigener Wahl, den ein anderes Programm verteilt (Syncthing, Nextcloud, WebDAV, #2024).
+struct SyncFolderSection: View {
     @Environment(AppModel.self) private var model
     @State private var sync = CloudSyncManager.shared
     @State private var picking = false
@@ -748,7 +898,7 @@ struct ICloudSyncSection: View {
 
     var body: some View {
         Section {
-            Toggle("Tresor über iCloud synchronisieren", isOn: Bindable(sync).isEnabled)
+            Toggle("Tresor zwischen Geräten abgleichen", isOn: Bindable(sync).isEnabled)
                 .onChange(of: sync.isEnabled) { _, on in
                     guard on else { return }
                     Task {
@@ -759,10 +909,18 @@ struct ICloudSyncSection: View {
                         model.syncNow()
                     }
                 }
+            Text("Der verschlüsselte Tresor liegt in einem Ordner: in Ihrer iCloud Drive oder in einem Ordner Ihrer Wahl.")
+                .appFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             // before the switch is turned: it shares the key as well (#1798)
             if !sync.isEnabled { keychainTradeOff }
             if sync.isEnabled {
                 LabeledContent("Ordner") { Text(sync.folderName ?? "iCloud Drive / GiroCrab").sensitive() }
+                if sync.folderChosen {
+                    Text("Den Dateitransport übernimmt das Programm, das diesen Ordner abgleicht – zum Beispiel Syncthing, der Nextcloud-Desktop oder ein WebDAV-Mount.")
+                        .appFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if sync.folderNotice {
                     Text("Der Ordner „GiroCrab“ in iCloud Drive enthält bereits andere Dateien. Ihre bisherigen Daten bleiben unverändert im bisherigen Ordner und werden dort weiter synchronisiert.")
                         .appFont(.caption).foregroundStyle(Theme.warning)
@@ -827,6 +985,11 @@ struct ICloudSyncSection: View {
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
+                if sync.folderChosen {
+                    Text("Der iCloud-Schlüsselbund teilt den Schlüssel unabhängig vom Ordner, solange der Schalter oben an ist. Ist er aus – oder nutzt das andere Gerät einen anderen Apple Account –, übertragen Sie den Schlüssel einmalig mit „Tresor-Schlüssel kopieren“ und „Schlüssel einfügen …“; das läuft über die geteilte Zwischenablage und braucht denselben Apple Account.")
+                        .appFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 keychainTradeOff
                 HStack {
                     Button {
@@ -871,15 +1034,13 @@ struct ICloudSyncSection: View {
                         .appFont(.caption).foregroundStyle(Theme.negative)
                 }
                 if sync.keyMismatch {
-                    Label("Der iCloud-Tresor nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
+                    Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
                         .appFont(.caption).foregroundStyle(Theme.warning)
                 }
             }
-            Text(sync.location == .container
-                 ? LocalizedStringKey("Synchronisiert Ihren verschlüsselten Tresor über iCloud. Der Schlüssel liegt nie in iCloud Drive: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
-                 : LocalizedStringKey("Synchronisiert Ihren verschlüsselten Tresor über iCloud Drive (Ordner „GiroCrab“). Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt."))
+            Text("Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
                 .appFont(.caption).foregroundStyle(.secondary)
-        } header: { Text("iCloud Sync").appSectionHeader() }
+        } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
@@ -965,7 +1126,7 @@ struct KeyPasteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Tresor-Schlüssel einfügen").appFont(.headline)
-            Text("Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › iCloud Sync › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie in iCloud Drive.")
+            Text("Kopieren Sie den Schlüssel auf Ihrem anderen Gerät (Einstellungen › Sicherheit › Abgleich zwischen Geräten › „Tresor-Schlüssel kopieren“) und fügen Sie ihn hier ein. Er wird im Schlüsselbund gespeichert, nie im Ordner.")
                 .appFont(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("Schlüssel (Base64 oder Hex)", text: $text)
@@ -1061,9 +1222,9 @@ struct AnnouncementsSettingsSection: View {
 
     var body: some View {
         Section {
-            Toggle("Mitteilungen des GiroCrab-Projekts anzeigen", isOn: $center.isEnabled)
-            Text("Gelegentliche Neuigkeiten, unabhängig von Updates. GiroCrab lädt dazu eine signierte Textdatei von GitHub, ohne Kennung und ohne Tracking. Mitteilungen erscheinen nie als Fenster und lassen sich jederzeit ausblenden. Sicherheitswarnungen sind davon unabhängig.")
-                .appFont(.callout).foregroundStyle(.secondary)
+            SettingsInfoRow("Mitteilungen des GiroCrab-Projekts anzeigen", help: Text("GiroCrab lädt Projektneuigkeiten ohne Tracking von GitHub. Sicherheitswarnungen bleiben auch bei ausgeschalteten Mitteilungen sichtbar.")) {
+                Toggle("Mitteilungen des GiroCrab-Projekts anzeigen", isOn: $center.isEnabled)
+            }
         } header: { Text("Mitteilungen").appSectionHeader() }
     }
 }

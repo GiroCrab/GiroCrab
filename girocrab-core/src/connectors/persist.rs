@@ -119,6 +119,22 @@ fn legacy_candidates(
     Ok(rows)
 }
 
+/// `source_url != ''` repeats the condition of the partial index
+/// `booking_documents_source`, so the row is found through that index and not
+/// by scanning the table (`documents::DOCUMENT_EXISTS_SQL`).
+pub(crate) const LINK_RECEIPT_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
+                      WHERE source_url = ?2 AND source_url != '' AND booking_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM settings
+                              WHERE key = 'doc.unlinked.' || booking_documents.id)
+                        AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                        AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
+                              AND deleted_ms IS NULL AND archived_unix IS NULL)";
+
+/// Same index term as `LINK_RECEIPT_BOOKING_SQL`.
+pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
+                              WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
+                              RETURNING id";
+
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
 const CAMT_ID_PREFIX: &str = "camt:";
 
@@ -134,13 +150,23 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// row of a merged pair deleted, its booking lives on under its camt id, and a
 /// new identical camt booking must not take that row (it would stay hidden).
 /// The MT940 id keeps its deleted row, so an MT940 fetch still skips it.
+/// `deleted_since` (the repair of that step, #2404) lists rows deleted at or
+/// after that time too.
+/// A stored row with another end-to-end id than the fetched booking is another
+/// booking (#2404): a camt document gives content ids to bookings whose bank
+/// reference it already used, and MT940 rows carry no end-to-end id.
 /// Users cannot delete bank bookings, and the other deleted MT940 rows
 /// (pending, pre-booked or no-movement entries an older version stored) have
 /// no matching camt booking, so excluding them suppresses nothing that a fetch
 /// would bring back.
-/// The other way round is never a switch: a stored `camt:<AcctSvcrRef>` is the
+/// The other way round is no switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
-/// fetched MT940 booking must not rename that row.
+/// fetched MT940 booking must not rename that row. A camt row matching a fetched
+/// MT940 booking (camt first, MT940 as fallback later, #2549) is listed all the
+/// same when `mt940_fetch` says the account's bookings came via MT940
+/// (`FetchResult::mt940_accounts`; a camt entry without a bank reference, or
+/// with one reused (`reused_refs`), also gets a content id and is never paired
+/// so): `store_fetch` then leaves the booking out and the row as it is.
 /// `store_fetch` pairs the lists one-to-one ([`assign_one_to_one`]) and checks
 /// that no row holds the new id yet.
 fn switched_source_candidates(
@@ -148,25 +174,39 @@ fn switched_source_candidates(
     account_id: i64,
     t: &RemoteTransaction,
     fetched: &HashSet<(i64, &str)>,
+    mt940_fetch: bool,
+    deleted_since: Option<i64>,
 ) -> CoreResult<Vec<(i64, String)>> {
-    let other = if t.external_id.starts_with(CAMT_ID_PREFIX) {
+    // The stored row comes from the other source: MT940 when the fetched booking is camt.
+    let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
+    let other = if stored_is_mt940 {
         format!("{CONTENT_ID_PREFIX}{}", "[0-9a-f]".repeat(16))
+    } else if mt940_fetch && is_content_id(&t.external_id, CONTENT_ID_PREFIX) {
+        format!("{CAMT_ID_PREFIX}*")
     } else {
-        // MT940 (`is_content_id`) or any other id: no stored camt row is ever
-        // renamed, its id carries the bank reference.
         return Ok(Vec::new());
     };
     // Purpose and name differ in form between the two formats, so they are
     // compared normalised here instead of in SQL (`switch_purpose`, `same_party`).
     // `+external_id`: the GLOB's prefix (`c`) would otherwise range-scan the
-    // `(account_id, external_id)` key, which also holds every `camt:` row.
-    let mut candidates = tx.prepare_cached(
-        "SELECT id, external_id, counterparty, purpose, counterparty_iban FROM transactions
-          WHERE account_id = ?1 AND +external_id GLOB ?2 AND deleted_ms IS NULL
+    // `(account_id, external_id)` key, which also holds every `camt:` row. In
+    // the ORDER BY too: sorting along that key reads every row of the account
+    // (1.5 s instead of 18 ms for 200 camt bookings among 30k, #2404).
+    // only a stored camt row names the purpose code (#2278)
+    let code = if stored_is_mt940 {
+        "''"
+    } else {
+        "purpose_code"
+    };
+    let mut candidates = tx.prepare_cached(&format!(
+        "SELECT id, external_id, counterparty, purpose, counterparty_iban,
+                COALESCE(text_ms, 0), end_to_end_id, {code} FROM transactions
+          WHERE account_id = ?1 AND +external_id GLOB ?2
+            AND (deleted_ms IS NULL OR deleted_ms >= ?7)
             AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5
             AND (?6 = '' OR upper(currency) = upper(?6))
-          ORDER BY external_id",
-    )?;
+          ORDER BY +external_id"
+    ))?;
     let rows = candidates.query_map(
         params![
             account_id,
@@ -174,7 +214,8 @@ fn switched_source_candidates(
             t.booking_date,
             t.value_date,
             t.amount_cents,
-            t.currency
+            t.currency,
+            deleted_since.unwrap_or(i64::MAX)
         ],
         |r| {
             Ok((
@@ -183,20 +224,54 @@ fn switched_source_candidates(
                 r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
             ))
         },
     )?;
     let purpose = switch_purpose(&t.purpose);
-    // The stored row comes from the other source: MT940 when the fetched booking is camt.
-    let stored_is_mt940 = t.external_id.starts_with(CAMT_ID_PREFIX);
     let mut found = Vec::new();
     for row in rows {
-        let (id, external_id, counterparty, stored_purpose, stored_iban) = row?;
+        let (
+            id,
+            external_id,
+            counterparty,
+            stored_purpose,
+            stored_iban,
+            text_ms,
+            end_to_end,
+            stored_code,
+        ) = row?;
         if fetched.contains(&(account_id, external_id.as_str()))
-            || (switch_purpose(&stored_purpose) != purpose
-                && switch_purpose(without_purpose_code(&stored_purpose, &t.purpose_code))
-                    != purpose)
             || iban_conflict(&stored_iban, &t.counterparty_iban)
+            || ref_conflict(&end_to_end, &t.end_to_end_id)
+        {
+            continue;
+        }
+        // A row whose text the user edited (`text_ms`, #2429, #2622) no longer
+        // carries the bank's text: purpose and name do not decide, and the rank
+        // does not depend on them. Day, amount and currency were matched in SQL.
+        if text_ms > 0 {
+            found.push(((true, true), id, external_id));
+            continue;
+        }
+        // MT940 may put the code camt names as `Purp/Cd` in front of its purpose (#2278).
+        let (mt940, camt, code) = if stored_is_mt940 {
+            (
+                stored_purpose.as_str(),
+                purpose.clone(),
+                t.purpose_code.as_str(),
+            )
+        } else {
+            (
+                t.purpose.as_str(),
+                switch_purpose(&stored_purpose),
+                stored_code.as_str(),
+            )
+        };
+        if switch_purpose(mt940) != camt
+            && switch_purpose(without_purpose_code(mt940, code)) != camt
         {
             continue;
         }
@@ -256,6 +331,12 @@ fn iban_conflict(stored: &str, fetched: &str) -> bool {
     !a.is_empty() && !b.is_empty() && a != b
 }
 
+/// Both sides name an end-to-end id and they differ (#2404): different payments.
+fn ref_conflict(stored: &str, fetched: &str) -> bool {
+    let (a, b) = (stored.trim(), fetched.trim());
+    !a.is_empty() && !b.is_empty() && a != b
+}
+
 /// Same counterparty across camt and MT940 (#1715): equal without whitespace,
 /// or the stored MT940 name, which MT940 cuts (`?32`+`?33`), is a prefix of at
 /// least 20 characters of the fetched camt one. Never the other way round: a
@@ -282,8 +363,16 @@ fn party_rank(
     purpose: &str,
     stored_is_mt940: bool,
 ) -> Option<(bool, bool)> {
-    let by_original = same_party(stored, original);
-    let by_name = same_party(stored, name);
+    // `same_party` takes the MT940 name first
+    let same = |fetched: &str| {
+        if stored_is_mt940 {
+            same_party(stored, fetched)
+        } else {
+            same_party(fetched, stored)
+        }
+    };
+    let by_original = same(original);
+    let by_name = same(name);
     let nameless = if stored_is_mt940 {
         squash(stored).is_empty()
     } else {
@@ -320,10 +409,13 @@ fn take_switched_row(
 /// an `h…` row gets it even when another booking could also take that row.
 /// A repeated `(account, id)` is planned once: only its first entry could take
 /// a row. Returns, per fetch index, the row and its id at planning time.
+/// `mt940_accounts`: accounts whose bookings came via MT940, which may also
+/// pair with a stored camt row (#2549).
 fn plan_switched_rows<'a>(
     tx: &rusqlite::Connection,
     fetch: impl IntoIterator<Item = (usize, i64, &'a RemoteTransaction)>,
     fetched: &HashSet<(i64, &str)>,
+    mt940_accounts: &HashSet<i64>,
 ) -> CoreResult<std::collections::HashMap<usize, (i64, String)>> {
     let mut known =
         tx.prepare_cached("SELECT 1 FROM transactions WHERE account_id = ?1 AND external_id = ?2")?;
@@ -335,7 +427,15 @@ fn plan_switched_rows<'a>(
             continue;
         }
         let mut rows = legacy_candidates(tx, acc_id, t)?;
-        rows.extend(switched_source_candidates(tx, acc_id, t, fetched)?);
+        let mt940_fetch = mt940_accounts.contains(&acc_id);
+        rows.extend(switched_source_candidates(
+            tx,
+            acc_id,
+            t,
+            fetched,
+            mt940_fetch,
+            None,
+        )?);
         if rows.is_empty() || !planned.insert((acc_id, t.external_id.as_str())) {
             continue;
         }
@@ -371,6 +471,8 @@ mod switch_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
+               end_to_end_id TEXT NOT NULL DEFAULT '',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -410,6 +512,7 @@ mod switch_planning_tests {
             db,
             fetch.iter().enumerate().map(|(i, t)| (i, 1, t)),
             &fetched,
+            &HashSet::new(),
         )
         .unwrap()
     }
@@ -492,7 +595,7 @@ fn adopt_switched_source_id(
     fetched: &HashSet<&str>,
 ) -> CoreResult<bool> {
     let fetched: HashSet<(i64, &str)> = fetched.iter().map(|id| (account_id, *id)).collect();
-    let rows = switched_source_candidates(tx, account_id, t, &fetched)?;
+    let rows = switched_source_candidates(tx, account_id, t, &fetched, false, None)?;
     take_switched_row(tx, rows.first(), &t.external_id)
 }
 
@@ -614,6 +717,8 @@ mod joint_planning_tests {
                external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+               text_ms INTEGER NOT NULL DEFAULT 0,
+               end_to_end_id TEXT NOT NULL DEFAULT '',
                UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -644,6 +749,7 @@ mod joint_planning_tests {
             db,
             fetch.iter().enumerate().map(|(i, t)| (i, 1, *t)),
             &fetched,
+            &HashSet::new(),
         )
         .unwrap();
         for (i, t) in fetch.iter().enumerate() {
@@ -676,6 +782,7 @@ mod joint_planning_tests {
                 &db,
                 fetch.iter().enumerate().map(|(i, t)| (i, 1, *t)),
                 &fetched,
+                &HashSet::new(),
             )
             .unwrap();
             assert_eq!(plan.len(), 1);
@@ -713,7 +820,7 @@ mod joint_planning_tests {
         let db = with_rows(&camt, &[(mt940.as_str(), "Max Muster")]);
         let fetched = HashSet::from([(1, "camt:ref-1")]);
         assert!(
-            plan_switched_rows(&db, [(0, 1, &camt)], &fetched)
+            plan_switched_rows(&db, [(0, 1, &camt)], &fetched, &HashSet::new())
                 .unwrap()
                 .is_empty()
         );
@@ -734,6 +841,7 @@ mod joint_planning_tests {
                 &db,
                 order.iter().enumerate().map(|(i, t)| (i, 1, *t)),
                 &fetched,
+                &HashSet::new(),
             )
             .unwrap();
             assert!(plan.iter().all(|(_, (_, old))| old.as_str() != "camt:old"));
@@ -748,7 +856,7 @@ mod joint_planning_tests {
         let db = with_rows(&mt940, &[("camt:ref-1", "Max Muster")]);
         let fetched = HashSet::from([(1, mt940.external_id.as_str())]);
         assert!(
-            plan_switched_rows(&db, [(0, 1, &mt940)], &fetched)
+            plan_switched_rows(&db, [(0, 1, &mt940)], &fetched, &HashSet::new())
                 .unwrap()
                 .is_empty()
         );
@@ -823,6 +931,8 @@ mod source_switch_tests {
                 external_id TEXT NOT NULL, booking_date TEXT, value_date TEXT,
                 amount_cents INTEGER, counterparty TEXT, purpose TEXT, counterparty_iban TEXT,
                 deleted_ms INTEGER, currency TEXT NOT NULL DEFAULT 'EUR',
+                text_ms INTEGER NOT NULL DEFAULT 0,
+                end_to_end_id TEXT NOT NULL DEFAULT '',
                 UNIQUE(account_id, external_id))",
         )
         .unwrap();
@@ -996,7 +1106,9 @@ fn adopt_legacy_content_id(
 mod legacy_adoption_tests;
 
 mod switch_repair;
-pub(crate) use switch_repair::merge_switched_duplicates;
+pub(crate) use switch_repair::{
+    merge_coded_duplicates, merge_switched_duplicates, restore_separate_bookings,
+};
 mod reused_refs;
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
@@ -1014,6 +1126,7 @@ struct Stored {
     creditor_id: String,
     item_refs: String,
     booking_text: String,
+    text_ms: i64,
 }
 
 impl Stored {
@@ -1025,7 +1138,7 @@ impl Stored {
         Ok(tx
             .prepare_cached(
                 "SELECT id, deleted_ms IS NOT NULL, counterparty, purpose, purpose_code, gvc,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text
+                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms
                    FROM transactions WHERE account_id = ?1 AND external_id = ?2",
             )?
             .query_row(params![account_id, external_id], |r| {
@@ -1041,6 +1154,7 @@ impl Stored {
                     creditor_id: r.get(8)?,
                     item_refs: r.get(9)?,
                     booking_text: r.get(10)?,
+                    text_ms: r.get(11)?,
                 })
             })
             .optional()?)
@@ -1055,6 +1169,7 @@ fn refresh_existing(
     tx: &rusqlite::Connection,
     s: &Stored,
     t: &RemoteTransaction,
+    tr_transfer_reference: bool,
 ) -> CoreResult<()> {
     // A group is filled only while all of it is empty, so a row never mixes
     // codes or references of two deliveries.
@@ -1077,12 +1192,32 @@ fn refresh_existing(
     let [named] = fill([&s.counterparty], [&t.counterparty]);
     // likewise a booking text, e.g. the booking key of a Hanseatic interest booking
     let [text] = fill([&s.booking_text], [&t.booking_text]);
-    let set = [
+    // Trade Republic used the same status in both fields before it read the
+    // reference. Correct only that legacy value and respect manual text edits.
+    let purpose = if tr_transfer_reference && s.text_ms != 0 {
+        None
+    } else if tr_transfer_reference
+        && s.purpose == s.booking_text
+        && super::trade_republic::is_transfer_status(&s.purpose)
+    {
+        Some(t.purpose.as_str())
+    } else {
+        heal(&s.purpose, &t.purpose)
+    };
+    // A name the user edited or cleared (`text_ms`, #2622) stays as it is:
+    // neither the bank's name nor an ultimate party refills it, also not after
+    // a source switch adopted the row or a reference match reused it.
+    let counterparty_update = if s.text_ms != 0 {
+        None
+    } else {
         // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
         heal(&s.counterparty, &t.counterparty)
             .or(named)
-            .or_else(|| ultimate_rename(&s.counterparty, t)),
-        heal(&s.purpose, &t.purpose),
+            .or_else(|| ultimate_rename(&s.counterparty, t))
+    };
+    let set = [
+        counterparty_update,
+        purpose,
         code,
         gvc,
         e2e,
@@ -1386,7 +1521,8 @@ pub(crate) fn store_fetch(
                             )?;
                         } else {
                             tx.execute(
-                                "UPDATE accounts SET balance_cents = ?1, balance_date = ?2, currency = ?3 WHERE id = ?4",
+                                "UPDATE accounts SET balance_cents = ?1, balance_date = ?2, currency = ?3,
+                                        card_balance_derived = 0 WHERE id = ?4",
                                 params![acc.balance_cents, acc.balance_date, acc.currency, id],
                             )?;
                         }
@@ -1475,6 +1611,22 @@ pub(crate) fn store_fetch(
                     id
                 }
             };
+            // An unconfirmed card zero can mean “no balance” (see kept_kind and
+            // card_open_balance below). Depot totals of zero can likewise be placeholders.
+            // Their position-based history already has its own sync path.
+            if !data.simulated
+                && !data.adjust_balances
+                && !data.balances_unknown.contains(&acc.external_ref)
+                && (acc.balance_cents != 0
+                    || data.balances_reported.contains(&acc.external_ref)
+                    || (!matches!(
+                        kept_kind(&tx, id, acc.kind)?,
+                        AccountKind::CreditCard | AccountKind::Brokerage
+                    ) && !is_amex_name(&acc.name)
+                        && !is_amex_name(&bank_name)))
+            {
+                crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
+            }
             if let Some((_, cents)) = data
                 .credit_limits
                 .iter()
@@ -1485,6 +1637,18 @@ pub(crate) fn store_fetch(
                     params![cents, id],
                 )?;
             }
+            // The bank's own figure goes with this fetch's balance: a fetch without it clears
+            // the old one, which would no longer match the new balance (#2626).
+            tx.execute(
+                "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
+                params![
+                    data.available_credits
+                        .iter()
+                        .find(|(r, _)| *r == acc.external_ref)
+                        .map(|(_, cents)| cents),
+                    id
+                ],
+            )?;
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
@@ -1548,9 +1712,11 @@ pub(crate) fn store_fetch(
                 }
             }
         }
-        // Credit cards without a connector balance: derive the open amount.
-        // Remembered so the hold cleanup below can follow up on rows it removes.
-        let mut derived_cards: HashSet<i64> = HashSet::new();
+        // Credit cards without a connector balance get their open amount, derived below once
+        // this sync's bookings are stored and holds reconciled. Chosen here via the explicit
+        // `card_balance_derived` flag: a card stored with 0 or with a previously derived balance,
+        // never a balance the bank reported (even if its value happens to match the open sum).
+        let mut open_cards: Vec<(i64, bool)> = Vec::new();
         if !data.adjust_balances {
             for acc in data.accounts.iter().filter(|a| {
                 a.balance_cents == 0
@@ -1560,26 +1726,19 @@ pub(crate) fn store_fetch(
                 let Some(&id) = account_ids.get(&acc.external_ref) else {
                     continue;
                 };
-                let stored: i64 = tx.query_row(
-                    "SELECT balance_cents FROM accounts WHERE id = ?1",
+                let (stored, derived): (i64, bool) = tx.query_row(
+                    "SELECT balance_cents, card_balance_derived FROM accounts WHERE id = ?1",
                     [id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                if stored != 0 {
+                if stored != 0 && !derived {
                     continue;
                 }
                 let is_card = kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
                     || is_amex_name(&acc.name)
                     || is_amex_name(bank_name.as_str());
-                if !is_card {
-                    continue;
-                }
-                if let Some(open) = card_open_balance(&tx, id)? {
-                    tx.execute(
-                        "UPDATE accounts SET balance_cents = ?1 WHERE id = ?2",
-                        params![open, id],
-                    )?;
-                    derived_cards.insert(id);
+                if is_card {
+                    open_cards.push((id, derived));
                 }
             }
         }
@@ -1703,6 +1862,11 @@ pub(crate) fn store_fetch(
                 .iter()
                 .filter_map(|t| Some((*account_ids.get(&t.account_ref)?, t.external_id.as_str())))
                 .collect();
+            let mt940_accounts: HashSet<i64> = data
+                .mt940_accounts
+                .iter()
+                .filter_map(|r| account_ids.get(r).copied())
+                .collect();
             // Rows under legacy content ids and of the other source (MT940 <->
             // camt, #1715), paired one-to-one before any booking is applied.
             let switched = plan_switched_rows(
@@ -1712,6 +1876,7 @@ pub(crate) fn store_fetch(
                     .enumerate()
                     .filter_map(|(i, t)| Some((i, *account_ids.get(&t.account_ref)?, t))),
                 &fetched,
+                &mt940_accounts,
             )?;
             let observed_ms = crate::dates::now_ms();
             for (i, t) in data.transactions.iter().enumerate() {
@@ -1724,6 +1889,14 @@ pub(crate) fn store_fetch(
                     }
                     continue;
                 };
+                // An MT940 booking whose camt row is stored (#2549): that row stays
+                // as it is, the booking is not stored a second time.
+                if switched
+                    .get(&i)
+                    .is_some_and(|(_, old)| old.starts_with(CAMT_ID_PREFIX))
+                {
+                    continue;
+                }
                 // Legacy and switched rows take the new id as planned (`plan_switched_rows`).
                 let stored = match Stored::read(&tx, *acc_id, &t.external_id)? {
                     None if take_switched_row(&tx, switched.get(&i), &t.external_id)? => {
@@ -1749,7 +1922,14 @@ pub(crate) fn store_fetch(
                         } else if stored.deleted {
                             continue;
                         }
+                        let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
+                            && t.account_ref == "tr:cash"
+                            && super::trade_republic::is_transfer_status(&t.booking_text)
+                            && !t.purpose.is_empty()
+                            && t.purpose != t.booking_text
+                            && crate::text::is_clean(&t.purpose);
                         if hold
+                            || (tr_transfer_reference && stored.text_ms != 0)
                             || !crate::importers::moneymoney_import::merge_synced_twin_or_original(
                                 &tx,
                                 stored.id,
@@ -1761,7 +1941,7 @@ pub(crate) fn store_fetch(
                                 &t.purpose,
                             )?
                         {
-                            refresh_existing(&tx, &stored, t)?;
+                            refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
                         }
@@ -1971,7 +2151,6 @@ pub(crate) fn store_fetch(
                     })?;
                     rows.collect::<Result<_, _>>()?
                 };
-                let mut removed = false;
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
                         if kind == ConnectorKind::Advanzia {
@@ -1979,7 +2158,6 @@ pub(crate) fn store_fetch(
                         } else {
                             crate::sync_merge::soft_delete_booking(&tx, row_id)?;
                         }
-                        removed = true;
                     }
                 }
                 // FinTS card holds stored as bookings by older versions (#2113): the
@@ -2023,17 +2201,34 @@ pub(crate) fn store_fetch(
                         .map(|(id, _)| id);
                     for row_id in legacy {
                         crate::sync_merge::soft_delete_booking(&tx, row_id)?;
-                        removed = true;
                     }
                 }
-                // a card balance derived above still counted the removed rows (#2155)
-                if removed && derived_cards.contains(acc_id) {
-                    let open = card_open_balance(&tx, *acc_id)?.unwrap_or(0);
+            }
+        }
+        // The open amount of the cards chosen above, now that this sync's bookings are stored
+        // and its holds reconciled (#2155): as of today and dated today. A purchase of today
+        // that came with this sync is in it, one the bank dates later is not, and the bookings
+        // after today move it like a bank's balance (none is counted twice, whatever date the
+        // bank gave).
+        let today_iso = crate::dates::iso(crate::dates::today());
+        for (id, was_derived) in open_cards {
+            match card_open_balance_until(&tx, id, Some(&today_iso))? {
+                Some(open) => {
                     tx.execute(
-                        "UPDATE accounts SET balance_cents = ?1 WHERE id = ?2",
-                        params![open, acc_id],
+                        "UPDATE accounts SET balance_cents = ?1, balance_date = ?2,
+                                card_balance_derived = 1 WHERE id = ?3",
+                        params![open, today_iso, id],
                     )?;
                 }
+                None if was_derived => {
+                    // All open holds/bookings disappeared since the last derived sync (#2155).
+                    tx.execute(
+                        "UPDATE accounts SET balance_cents = 0, balance_date = ?1,
+                                card_balance_derived = 1 WHERE id = ?2",
+                        params![today_iso, id],
+                    )?;
+                }
+                None => {}
             }
         }
         let mut postbox_added = 0u32;
@@ -2106,13 +2301,7 @@ pub(crate) fn store_fetch(
                 && let Some(booking_id) = booking_id
             {
                 tx.execute(
-                    "UPDATE booking_documents SET booking_id = ?1
-                      WHERE source_url = ?2 AND booking_id IS NULL
-                        AND NOT EXISTS (SELECT 1 FROM settings
-                              WHERE key = 'doc.unlinked.' || booking_documents.id)
-                        AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
-                        AND account_id IN (SELECT id FROM accounts WHERE connection_id = ?3
-                              AND deleted_ms IS NULL AND archived_unix IS NULL)",
+                    LINK_RECEIPT_BOOKING_SQL,
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
@@ -2151,9 +2340,7 @@ pub(crate) fn store_fetch(
                 (Ok(None), Some(acc_id)) if !d.source_url.is_empty() => {
                     let assigned: Option<i64> = tx
                         .query_row(
-                            "UPDATE booking_documents SET account_id = ?1
-                              WHERE source_url = ?2 AND account_id IS NULL AND booking_id IS NULL
-                              RETURNING id",
+                            ASSIGN_DOCUMENT_ACCOUNT_SQL,
                             params![acc_id, d.source_url],
                             |row| row.get(0),
                         )
@@ -2711,6 +2898,7 @@ impl Vault {
                     | ConnectorKind::Bhw
                     | ConnectorKind::HanseaticBank
                     | ConnectorKind::Ffb
+                    | ConnectorKind::VolkswagenBank
             )
         });
         if !supports_statements {
@@ -2917,11 +3105,16 @@ impl Vault {
                     SecretString::new(first.to_string()),
                 );
             }
-            let tm_key = format!("fints.tan_medium.{connection_id}");
-            if let Some(v) = Vault::setting_inner(&db, &tm_key)?
-                && !v.trim().is_empty()
-            {
-                settings.insert(tm_key, SecretString::new(v));
+            // this login's TAN medium and chosen TAN method (#2047)
+            for key in [
+                format!("fints.tan_medium.{connection_id}"),
+                fints::tan_function_key(connection_id),
+            ] {
+                if let Some(v) = Vault::setting_inner(&db, &key)?
+                    && !v.trim().is_empty()
+                {
+                    settings.insert(key, SecretString::new(v));
+                }
             }
             // this login's own Enable Banking application, if it has one (#824)
             crate::vault::enable_banking_apps::overlay(&db, connection_id, &mut settings)?;
@@ -3035,6 +3228,12 @@ impl Vault {
         if !demo && kind == ConnectorKind::Ffb && ctx.documents.enabled() {
             connector = Box::new(super::ffb::FfbConnector::with_stored(
                 self.ffb_stored_documents()?,
+                self.newest_document_dates(connection_id)?,
+            ));
+        }
+        // Opel Direktbank: loads only Postbox documents newer than those in the vault
+        if !demo && kind == ConnectorKind::OpelDirektbank && ctx.documents.enabled() {
+            connector = Box::new(super::opel::OpelDirektbankConnector::with_stored_newest(
                 self.newest_document_dates(connection_id)?,
             ));
         }
@@ -4155,15 +4354,27 @@ pub(crate) fn card_open_balance(
     conn: &rusqlite::Connection,
     account_id: i64,
 ) -> CoreResult<Option<i64>> {
+    card_open_balance_until(conn, account_id, None)
+}
+
+/// As [`card_open_balance`], from the bookings up to `until` (inclusive) only: the open amount
+/// at the end of that day. The histories end today, a purchase dated later is no part of it.
+pub(crate) fn card_open_balance_until(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    until: Option<&str>,
+) -> CoreResult<Option<i64>> {
     let mut st = conn.prepare_cached(
         "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
          FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE t.account_id = ?1 AND t.deleted_ms IS NULL
+         WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND (?2 IS NULL OR t.booking_date <= ?2)
            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
          ORDER BY t.booking_date, t.id",
     )?;
     let rows: Vec<(String, i64, String)> = st
-        .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map(rusqlite::params![account_id, until], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     Ok(open_card_balance(&rows))
 }

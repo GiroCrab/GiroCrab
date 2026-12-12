@@ -189,7 +189,7 @@ fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
 /// Order evidence mirrors the existing Amazon card payments. Only the card
 /// settlement enters totals; the separate order account starts excluded.
 fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
-    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox')", [])?;
+    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol,sync_key,sync_origins) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox',?1,json_array(lower(hex(randomblob(16)))))", [crate::sync_merge::key_of_connection("amazon-orders", "demo-amazon-orders", "")])?;
     let cid = conn.last_insert_rowid();
     let (name, symbol, order) = group_for(AccountKind::Order);
     let group = Vault::ensure_group(conn, name, symbol, order)?;
@@ -1806,9 +1806,9 @@ impl Vault {
         for (kind, login) in logins {
             let d = descriptor(kind);
             tx.execute(
-                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600)",
-                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol],
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key, sync_origins)
+                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600, ?6, json_array(lower(hex(randomblob(16)))))",
+                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol, crate::sync_merge::key_of_connection(kind.as_str(), login, &d.bank_code)],
             )?;
             conn_ids.insert(kind, tx.last_insert_rowid());
         }
@@ -1938,14 +1938,14 @@ impl Vault {
             (
                 12,
                 "Stadtwerke München",
-                "DE89370400440532013000",
+                "DE98701500001002233445",
                 8_500,
                 "Abschlag Strom Kd-Nr 482910",
             ),
             (
                 23,
                 "Finanzamt Musterstadt",
-                "DE75512108001245126199",
+                "DE21520503530001234567",
                 62_000,
                 "Einkommensteuer Vorauszahlung Q4",
             ),
@@ -1977,7 +1977,7 @@ impl Vault {
         }
         // A submitted direct debit collection (#143): two member fees due soon.
         for (n, (name, iban, purpose)) in [
-            ("Mia Beispiel", "DE89370400440532013000", "Mitgliedsbeitrag"),
+            ("Mia Beispiel", "DE50430609671001234500", "Mitgliedsbeitrag"),
             ("Jan Muster", "DE02120300000000202051", "Mitgliedsbeitrag"),
         ]
         .into_iter()
@@ -2013,7 +2013,7 @@ impl Vault {
             ),
             (
                 "Sparverein Nord",
-                "DE89370400440532013000",
+                "DE34200505501234567890",
                 30_000,
                 "Quartalssparen",
                 "M",
@@ -2061,7 +2061,7 @@ impl Vault {
         for (name, iban, reference, signed, scheme, cents, purpose, active, last) in [
             (
                 "Mia Beispiel",
-                "DE89370400440532013000",
+                "DE50430609671001234500",
                 "M-2024-001",
                 "2024-03-01",
                 "CORE",
@@ -2094,7 +2094,7 @@ impl Vault {
             ),
             (
                 "Eva Probe",
-                "DE89370400440532013000",
+                "DE38600501010007654321",
                 "M-2023-007",
                 "2023-09-10",
                 "CORE",
@@ -2812,7 +2812,7 @@ impl Vault {
         //   of one position sold 60 days ago.
         // - Einzeltitel-Depot: connected only 120 days ago, so the sum of the depots is partial
         //   before that ("2 von 3 Depots") and the line breaks where it joins.
-        // - Krypto-Depot: gaps of one to three days (the last value carries on), and an older
+        // - Krypto-Depot: a few gaps of one to seven days (the last value carries on), and an older
         //   stretch from an import; the fetched values win where both exist.
         {
             use crate::depot_values::observations::{
@@ -2861,11 +2861,13 @@ impl Vault {
                 for ago in (0..=365_i64).rev() {
                     match key {
                         "demo-einzeltitel" if ago > 120 => continue,
-                        // gaps: 2 days out of every 9, plus a single day now and then
+                        // a few gaps: prices are only recorded when the user refreshes them
+                        // (three days, one day, two days, a week in the imported stretch)
                         "demo-krypto"
-                            if ago > 0
-                                && ago < 365
-                                && (ago % 9 == 4 || ago % 9 == 5 || ago % 31 == 7) =>
+                            if (41..=43).contains(&ago)
+                                || ago == 96
+                                || (150..=151).contains(&ago)
+                                || (261..=267).contains(&ago) =>
                         {
                             continue;
                         }
@@ -2876,30 +2878,58 @@ impl Vault {
                         imported.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
                         continue;
                     }
-                    fetched.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
-                    if key != "demo-krypto" {
-                        // the positions move with the depot, each a little on its own
+                    if key == "demo-krypto" {
+                        fetched.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
+                    } else {
+                        // the positions move with the depot, each a little on its own;
+                        // the depot total on each historical day is their exact sum (including
+                        // the sold ETF while held), keeping `ago == 0` equal to `end`.
+                        let mut day_sum = 0_i64;
                         for (k, (isin, name, cents)) in positions.iter().enumerate() {
+                            // coverage view: one position of the Welt-Depot is not reported for
+                            // three weeks, the last holding of the Einzeltitel-Depot never
+                            if (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
+                                || (key == "demo-einzeltitel" && k + 1 == positions.len())
+                            {
+                                continue;
+                            }
                             let wobble = 1.0
                                 + 0.015 * ((ago as f64 * 0.4 + k as f64).sin() - (k as f64).sin());
                             let v = (*cents as f64 * levels[ago as usize] * wobble).round() as i64;
+                            day_sum += v;
                             fetched.push(value(KIND_POSITION, isin, name, day(ago), v));
                         }
+                        if key == "demo-depot" && ago >= 60 {
+                            // a position sold 60 days ago: its history ends with a 0
+                            let v = if ago == 60 {
+                                0
+                            } else {
+                                (180_000.0 * levels[ago as usize]).round() as i64
+                            };
+                            day_sum += v;
+                            fetched.push(value(
+                                KIND_POSITION,
+                                "IE00BKM4GZ66",
+                                "iShares Core MSCI EM IMI UCITS ETF",
+                                day(ago),
+                                v,
+                            ));
+                        }
+                        let total = if ago == 0 { end } else { day_sum };
+                        fetched.push(value(KIND_TOTAL, "", "", day(ago), total));
                     }
-                    if key == "demo-depot" && ago >= 60 {
-                        // a position sold 60 days ago: its history ends with a 0
-                        let v = if ago == 60 {
-                            0
-                        } else {
-                            (180_000.0 * levels[ago as usize]).round() as i64
+                }
+                if key == "demo-depot" {
+                    // a position in USD, imported and no longer held, and the USD total of the
+                    // same import (kept apart from the EUR depot total)
+                    for ago in (300..=330_i64).rev() {
+                        let usd = |kind, position: &str, name: &str, cents: i64| ObservedValue {
+                            currency: "USD".into(),
+                            ..value(kind, position, name, day(ago), cents)
                         };
-                        fetched.push(value(
-                            KIND_POSITION,
-                            "IE00BKM4GZ66",
-                            "iShares Core MSCI EM IMI UCITS ETF",
-                            day(ago),
-                            v,
-                        ));
+                        let n = (120_000.0 * levels[ago as usize]).round() as i64;
+                        imported.push(usd(KIND_POSITION, "US0378331005", "Apple Inc.", n));
+                        imported.push(usd(KIND_TOTAL, "", "", n));
                     }
                 }
                 if key == "demo-krypto" {
@@ -3075,6 +3105,13 @@ impl Vault {
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;
         demo_tags(&tx)?;
+        // Demo credit card with a line; the bank's "available" amount is lower than line + balance
+        // because of unbooked items (#2626).
+        tx.execute(
+            "UPDATE accounts SET credit_limit_cents = 500000, available_credit_cents = 240000 \
+             WHERE external_ref = 'demo-visa'",
+            [],
+        )?;
         tx.commit()?;
         Ok(n)
     }
@@ -3194,6 +3231,33 @@ mod tests {
                 .len(),
             12
         );
+    }
+
+    #[test]
+    fn demo_payments_never_go_to_a_demo_account() {
+        // #2566: the planned transfer to "Stadtwerke München" used the Girokonto's own IBAN,
+        // so screenshots showed a transfer from an account to itself.
+        let dir = crate::test_support::TempDir::new("demo-own-iban");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let db = v.db().unwrap();
+        for (table, name, iban) in [
+            ("planned_transfers", "recipient_name", "recipient_iban"),
+            ("standing_orders", "recipient_name", "recipient_iban"),
+            ("mandates", "debtor_name", "debtor_iban"),
+        ] {
+            let own: Vec<String> = db
+                .prepare(&format!(
+                    "SELECT {name} FROM {table}
+                     WHERE {iban} IN (SELECT iban FROM accounts WHERE iban <> '')"
+                ))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(own.is_empty(), "{table}: {own:?}");
+        }
     }
 
     #[test]
@@ -3588,6 +3652,33 @@ mod tests {
             "gaps in the fetched stretch: {fetched}"
         );
         assert!(imported > 100, "an imported stretch exists: {imported}");
+    }
+
+    #[test]
+    fn demo_depots_show_every_case_of_the_coverage_view() {
+        let dir = crate::test_support::TempDir::new("demo-coverage");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        v.seed_demo_data().unwrap();
+        let all = v.depot_history_coverage(vec![]).unwrap();
+        let by = |n: &str| all.iter().find(|c| c.name == n).unwrap();
+        let (welt, einzel, krypto) = (
+            by("Welt-Depot ETF"),
+            by("Einzeltitel-Depot"),
+            by("Krypto-Depot"),
+        );
+        assert!(welt.gaps.is_empty() && !welt.stale);
+        assert_eq!(welt.foreign_currencies, vec!["USD".to_string()]);
+        assert!(welt.positions.iter().any(|p| p.foreign_currency && !p.held));
+        assert!(welt.positions.iter().any(|p| p.sold));
+        assert!(welt.positions.iter().any(|p| p.held && !p.gaps.is_empty()));
+        assert_eq!(einzel.held_without_history.len(), 1);
+        assert!(krypto.crypto && !krypto.gaps.is_empty());
+        let (f, i) = (&krypto.sources[0], &krypto.sources[1]);
+        assert!(f.overlap_days > 0 && f.overlap_days == i.overlap_days);
     }
 
     #[test]

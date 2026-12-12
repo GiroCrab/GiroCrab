@@ -222,7 +222,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             login_label: tr("Benutzername").into(),
             secret_label: tr("Passwort / PIN").into(),
             required_settings: vec![],
-            note: tr("Volkswagen Bank: Konten, Salden und Umsätze; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich.").into(),
+            note: tr("Volkswagen Bank: Konten, Salden, Umsätze und PDF-Kontoauszüge; die Anmeldung wird per pushTAN in der Volkswagen-Bank-App freigegeben. photoTAN wird noch nicht unterstützt. Interne Portal-API; Änderungen sind möglich.").into(),
         },
         ConnectorKind::Uberspace => BankDescriptor {
             kind,
@@ -553,7 +553,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Documents,
         ],
         status: Status::TestingWanted,
-        issues: &[177, 1975],
+        issues: &[177, 960, 1975],
     },
     MatrixEntry {
         name: "Volksbank Kassel Göttingen",
@@ -843,7 +843,11 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         kind: Some(ConnectorKind::VolkswagenBank),
         interface: Interface::WebPortal,
         official: Some(false),
-        capabilities: &[Capability::Transactions, Capability::Balances],
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Documents,
+        ],
         status: Status::Limited,
         issues: &[],
     },

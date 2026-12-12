@@ -57,6 +57,7 @@ pub(crate) mod rah10;
 pub mod sepa;
 mod standing;
 mod standing_order;
+pub(crate) use bpd::offered_tan_functions;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
 mod statements;
 pub mod syntax;
@@ -85,6 +86,11 @@ use crate::secret::SecretJson;
 
 const COUNTRY: &str = "280";
 
+/// Setting with the TAN method code the user chose for a login (#2047); empty = automatic.
+pub(crate) fn tan_function_key(connection_id: i64) -> String {
+    format!("fints.tan_function.{connection_id}")
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {
@@ -97,6 +103,10 @@ struct FinTsState {
     /// order: what the login falls back to when it refuses our HKTAN (9110, #1641).
     #[serde(default)]
     tan_functions: Vec<(String, String)>,
+    /// `sec_func` is the TAN method the user chose for this login (#2047): without that
+    /// choice the automatic order picks again.
+    #[serde(default)]
+    tan_function_chosen: bool,
     /// The bank refuses HKTAN in the dialog init (9110) but takes the init without it under
     /// the two-step signature; orders still carry HKTAN (#1641).
     #[serde(default)]
@@ -120,6 +130,10 @@ struct FinTsState {
     /// camt descriptors from HICAZS, best first.
     #[serde(default)]
     camt_formats: Vec<String>,
+    /// Statement formats HIEKAS offers per HKEKA version ("1" MT940, "2" ISO 8583, "3" PDF).
+    /// Sparkassen offer only MT940 there and PDF through HKEKP (#2575). Replaced by a new BPD version.
+    #[serde(default)]
+    hkeka_formats: HashMap<u32, Vec<String>>,
     /// Receipt codes (hex) of statements stored with this state; acknowledged
     /// with HKQTG at the next statements fetch, so the bank stops re-sending
     /// them. Saved in the same transaction as the PDFs (`store_fetch`).
@@ -302,6 +316,9 @@ pub struct FinTsConnector {
     /// TAN medium name entered by the user (e.g. Postbank BestSign `SO:Gerät`);
     /// wins over the HKTAB lookup.
     tan_medium_override: String,
+    /// TAN method code the user chose for this login (`fints.tan_function.<id>`, #2047);
+    /// empty = automatic.
+    tan_function_override: String,
     /// The bank answered a statement request with 3997 ("nur teilweise
     /// ausgeführt"): it delivered less than the requested period.
     partial_statements: bool,
@@ -414,6 +431,7 @@ impl FinTsConnector {
             upd: Vec::new(),
             transferring: false,
             tan_medium_override: String::new(),
+            tan_function_override: String::new(),
             partial_statements: false,
             truncated_statements: false,
             sca_in_dialog: false,
@@ -531,6 +549,13 @@ impl BankConnector for FinTsConnector {
                     self.tan_medium_override.clone()
                 };
         }
+        self.tan_function_override = ctx
+            .setting_or(&tan_function_key(ctx.connection_id), "")
+            .trim()
+            .to_string();
+        if self.rah.is_none() {
+            self.apply_tan_function_choice();
+        }
         self.login(ctx).await
     }
 
@@ -609,28 +634,24 @@ impl BankConnector for FinTsConnector {
                     what: trf("Konto {0}", &[wanted]),
                 });
             };
-            // HKEKA, or HKEKP when the bank offers only that (DKB, #449)
+            // HKEKA when it offers PDF, else HKEKP (DKB #449, Sparkassen #2575)
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
             self.log_statement_support(upd_allows);
             // Not an error (#449), but said as it is (#2280): "no new statements" would
             // suggest that later fetches might bring some.
-            let Some(tx) = tx.filter(|_| upd_allows.unwrap_or(true)) else {
+            if tx.is_none() || upd_allows == Some(false) {
                 crate::depot_debug::log("statements: no PDF statements offered for this account");
                 result.hints.push(
                     tr("Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an.")
                         .into(),
                 );
                 return Ok(result);
-            };
-            result.documents = match self.statements_pdf(ctx, acc, wanted).await {
-                Ok(d) => d,
-                Err(CoreError::Bank { code, .. }) if matches!(code.as_str(), "9130" | "9140") => {
-                    crate::depot_debug::log(&format!("statements: {tx} unsupported ({code})"));
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
-            };
+            }
+            // A refusal is shown like any other (#2413): 9130/9140 say that a field of the
+            // request is missing or invalid, not that the bank offers no statements, and
+            // swallowing them looked like "no new statements".
+            result.documents = self.statements_pdf(ctx, acc, wanted).await?;
             result.state = Some(SecretJson::encode(&self.st)?);
             return Ok(result);
         }
@@ -684,6 +705,9 @@ impl BankConnector for FinTsConnector {
             // Holdings asked for and not read, or none offered: no other figure (HKSAL, the
             // closing balance of the bookings) stands in for the value of a depot (#1743).
             let mut depot_value_unknown = false;
+            // ... except the HKSAL balance of a Fonds-Depot the bank serves without HKWPD (#2832)
+            let mut balance_is_value = false;
+            let mut hksal_balance = None;
             // the 0 set here for a debit card (#967) is not the bank's figure
             let mut debit_card = false;
 
@@ -701,12 +725,13 @@ impl BankConnector for FinTsConnector {
                     &mut ok_any,
                     &mut errors,
                 );
+                hksal_balance = balance;
             }
 
-            // --- Depot value (HKWPD / MT535), only for depots that allow it
-            // Some banks omit HKWPD from HIUPD although HIWPDS is in the BPD: try it
-            // anyway for depots; a 9xxx rejection just lands in the error list.
-            if kind == AccountKind::Brokerage && self.bank_supports("HKWPD") {
+            // --- Depot value (HKWPD / MT535), only for depots that allow it. A Sparkasse
+            // lists HKWPD in its BPD but leaves it out of the HIUPD of a Deka depot, and
+            // answers it there with 9010 "Konto nicht zugeordnet" (#2778).
+            if kind == AccountKind::Brokerage && self.bank_supports("HKWPD") && allowed("HKWPD") {
                 match self.holdings(ctx, acc).await {
                     Ok(st) => {
                         crate::depot_debug::log(&format!(
@@ -762,6 +787,11 @@ impl BankConnector for FinTsConnector {
                 // A hint, not a warning: there is nothing to fix, and a login with only this
                 // depot must not fail at every sync.
                 depot_value_unknown = true;
+                // A Sparkasse's Deka depot (Kontoart 60) allows HKSAL, not HKWPD, and its
+                // online banking shows that balance as the depot's value (#2832).
+                balance_is_value = upd
+                    .as_ref()
+                    .is_some_and(|u| (60..=69).contains(&u.kind_code));
                 not_offered.push(trf(
                     "{0}: Depotbestand (HKWPD) – von der Bank nicht angeboten",
                     &[&label],
@@ -871,6 +901,7 @@ impl BankConnector for FinTsConnector {
                         Ok((t, closing)) => {
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
+                                result.mt940_accounts.push(label.clone());
                             }
                             if balance.is_none()
                                 && let Some(c) = closing
@@ -915,6 +946,7 @@ impl BankConnector for FinTsConnector {
                     &mut ok_any,
                     &mut errors,
                 );
+                hksal_balance = balance;
             }
 
             // --- Standing orders (HKCDB), read-only. Sent right after the statements,
@@ -968,7 +1000,7 @@ impl BankConnector for FinTsConnector {
                 }
             }
             if depot_value_unknown {
-                balance = None;
+                balance = hksal_balance.filter(|_| balance_is_value);
             }
             // Not read this time (#1083): the stored balance stays instead of
             // becoming 0. Cards without one get theirs derived when storing.

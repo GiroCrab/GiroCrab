@@ -134,9 +134,10 @@ extension AppModel {
         // switched off per connection (bank connection dialog): the core would refuse it
         if let cid = account.connectionId, documentsOffConnectionIDs.contains(cid) { return false }
         if c == .advanzia {
-            return !isDemo && account.connectionId != nil && account.kind == .creditCard && !account.isArchived
+            return !isDemo && account.connectionId != nil
+                && (account.kind == .creditCard || account.kind == .savings) && !account.isArchived
         }
-        return [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .easybank, .fordMoney, .opelDirektbank, .bhw, .hanseaticBank, .ffb].contains(c)
+        return [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .easybank, .fordMoney, .opelDirektbank, .bhw, .hanseaticBank, .ffb, .volkswagenBank].contains(c)
     }
 
     /// BHW mailbox PDFs whose mailbox entry names no listed contract are stored without
@@ -247,12 +248,16 @@ extension AppModel {
     }
 
     /// The account menu of "Belege & Postbox", narrowed to the chosen bank connection (#1042).
-    /// Archived (hidden) accounts are left out (#2015), except the one currently selected.
+    /// Archived (hidden) accounts are left out when they have no documents (#2015): those with
+    /// documents stay, or their statements could only be found under "Alle Konten" (#2714).
     var documentsAccountSections: [AccountMenuSection] {
         let cid = documentsConnectionFilter.flatMap { $0 == Self.documentsWithoutAccount ? nil : $0 }
+        // its own accounts and imported ones of the same bank (#2714), as the list counts them
+        let ofConnection = cid.map(documentsConnectionAccountIDs)
         return accountMenuSections.compactMap { section in
             let accounts = section.accounts.filter {
-                ($0.id == documentsAccountFilter || !$0.isArchived) && (cid == nil || $0.connectionId == cid)
+                ($0.id == documentsAccountFilter || !$0.isArchived || documentAccountIDs.contains($0.id))
+                    && (ofConnection?.contains($0.id) ?? true)
             }
             return accounts.isEmpty ? nil : AccountMenuSection(id: section.id, title: section.title, accounts: accounts)
         }
@@ -263,9 +268,15 @@ extension AppModel {
     func selectDocumentsConnection(_ id: Int64?) {
         documentsConnectionFilter = id
         guard let id, let account = documentsAccountFilter else { return }
-        if id == Self.documentsWithoutAccount || accountsByID[account]?.connectionId != id {
+        if id == Self.documentsWithoutAccount || !documentsConnectionAccountIDs(id).contains(account) {
             documentsAccountFilter = nil
         }
+    }
+
+    /// The accounts "Belege & Postbox" counts to bank connection `id`: its own and imported ones
+    /// of the same bank without a connection (#2714). A small query on the accounts table.
+    func documentsConnectionAccountIDs(_ id: Int64) -> Set<Int64> {
+        Set((try? vault?.documentConnectionAccountIds(connectionId: id)) ?? [])
     }
 
     func documentData(_ doc: DocumentInfo) -> Data? {

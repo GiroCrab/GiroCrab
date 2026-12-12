@@ -374,14 +374,7 @@ mod tests {
     /// Der Weg der Zeile: Aufruf, Warteschlange, eigener Faden, Datei.
     #[test]
     fn a_line_reaches_the_file_through_the_writer_thread() {
-        let path = std::env::temp_dir().join(format!(
-            "girocrab-diag-writer-{}-{}.log",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let path = crate::test_tmp::path("diag-writer.log");
         init(path.clone());
         info("bank-add", "worker start");
         let mut seen = String::new();

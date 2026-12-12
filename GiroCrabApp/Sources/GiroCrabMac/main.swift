@@ -100,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateDockPresence() {
         // titled = real windows (main, settings, help); the popover and status item are not
         let hasWindow = NSApp.windows.contains { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
-        let menuBarOnly = MenuBarKeepAlive.isEnabled && !DockKeepAlive.isEnabled && !hasWindow
+        let menuBarOnly = DockKeepAlive.usesMenuBarOnlyPresentation(hasWindow: hasWindow)
         let target: NSApplication.ActivationPolicy = menuBarOnly ? .accessory : .regular
         guard NSApp.activationPolicy() != target else { return }
         NSApp.setActivationPolicy(target)
@@ -108,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !DockKeepAlive.isEnabled && !MenuBarKeepAlive.isEnabled
+        DockKeepAlive.shouldTerminateAfterLastWindowClosed
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

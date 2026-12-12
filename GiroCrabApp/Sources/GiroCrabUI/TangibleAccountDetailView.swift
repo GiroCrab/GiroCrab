@@ -63,7 +63,7 @@ struct TangibleAccountDetailView: View {
                 }
             }
         )
-        .task(id: "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(model.vaultRevision)-\(reloadToken)") {
+        .task(id: "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(account.archivedUnix ?? 0)-\(model.assetClassificationVersion)-\(model.vaultRevision)-\(reloadToken)") {
             await loadClassification()
         }
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
@@ -118,8 +118,8 @@ struct TangibleAccountDetailView: View {
             Label("Klassifizierung konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
                 .appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.warning)
             Text("Klassifizierungen fehlen: die Zusammensetzung, das Klassifizieren im Kontextmenü und die Suche nach Klassifizierung sind unvollständig.")
-                .appFont(.caption).foregroundStyle(Theme.secondary)
-            Text(message).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3)
+                .appFont(.caption).foregroundStyle(BandText.secondary)
+            Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3)
             Button("Erneut versuchen") { reloadToken += 1 }.buttonStyle(.borderless).appFont(.caption)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
@@ -143,7 +143,7 @@ struct TangibleAccountDetailView: View {
             valueLabel: item.map { $0.sold ? String(localized: "Verkauft") : String(localized: "Wert heute") } ?? String(localized: "Wert heute"),
             subtitle: { subtitle },
             valueNote: { EmptyView() },
-            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote) },
+            accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote, periodControl: .general) },
             actions: { actions }
         )
     }
@@ -153,14 +153,14 @@ struct TangibleAccountDetailView: View {
         let line = [account.bankName, account.iban.isEmpty ? "" : formatIBAN(account.iban)].filter { !$0.isEmpty }.joined(separator: " · ")
         let note = model.accountNote(for: account.id)
         if !line.isEmpty {
-            Text(line).sensitive().appFont(.caption).foregroundStyle(Theme.secondary)
+            Text(line).sensitive().appFont(.caption).foregroundStyle(BandText.secondary)
         }
         if !note.isEmpty {
-            Text(note).sensitive().appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(2).help(note)
+            Text(note).sensitive().appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2).help(note)
         }
         statusLine
         if !heldItems.isEmpty {
-            Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(1)
+            Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
         }
     }
 
@@ -182,7 +182,7 @@ struct TangibleAccountDetailView: View {
             // a date stays with its "vom"/"bis" (no-break space): the line wraps between the statements, not inside a date
             Text(parts.map { $0.replacingOccurrences(of: "vom ", with: "vom\u{00A0}").replacingOccurrences(of: "bis ", with: "bis\u{00A0}") }
                 .joined(separator: " · "))
-                .appFont(.caption).foregroundStyle(Theme.secondary).lineLimit(4)
+                .appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(4)
         }
     }
 
@@ -258,9 +258,14 @@ enum TangiblePositions {
         return item.setup.priceSource == "manual" && item.holding.quantity == 1
     }
 
-    static func positions(items: [AssetItem], classified: [ClassifiedAsset]) -> [DepotPosition] {
-        DepotPosition.make(assets(items: items, classified: classified), gain: { gain($0, items: items) },
-                           hidesPrice: { hidesPrice($0, items: items) })
+    /// `unvalued`: items without a valuation on the shown (past) day. Their row shows no value,
+    /// price, share or gain instead of figures computed from a value of 0.
+    static func positions(items: [AssetItem], classified: [ClassifiedAsset], unvalued: Set<Int64> = []) -> [DepotPosition] {
+        let lacksValue = { (a: ClassifiedAsset) in a.assetItemId.map(unvalued.contains) ?? false }
+        return DepotPosition.make(assets(items: items, classified: classified),
+                                  gain: { lacksValue($0) ? nil : gain($0, items: items) },
+                                  hidesPrice: { lacksValue($0) || hidesPrice($0, items: items) },
+                                  hidesValue: lacksValue)
     }
 }
 
@@ -310,7 +315,7 @@ struct TangibleAssetsList: View {
             DepotPositionsTable(
                 positions: heldPositions, totalCount: allPositions.count, sort: $sort, wide: wide, currency: currency,
                 onClassify: { editingClassification = $0 },
-                copyAll: { copyToPasteboard(allPositions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) },
+                copyAll: { model.copyHoldings(allPositions.map(\.clipboardLine).joined(separator: "\n")) },
                 notesCalculatedGain: false,
                 selectedID: allPositions.first { $0.asset.assetItemId == model.assetStore.selected && model.assetStore.selected != nil }?.id,
                 onSelect: { p in p.asset.assetItemId.map { model.selectAssetItem($0) } },
@@ -336,7 +341,7 @@ struct TangibleAssetsList: View {
                         Text("Ehemalige Positionen (\(sold.count))").appFont(.subheadline, weight: .semibold)
                         Spacer()
                     }
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(BandText.secondary)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -417,7 +422,7 @@ struct TangibleAssetsList: View {
             Text(title).appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
             Spacer()
             if let total {
-                Text(Money.format(total)).sensitive(.amounts).appFont(.subheadline, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                Text(Money.format(total)).sensitive(.amounts).appFont(.subheadline, monospacedDigit: true).foregroundStyle(BandText.secondary)
             }
         }
     }

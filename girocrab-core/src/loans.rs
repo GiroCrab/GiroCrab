@@ -24,6 +24,14 @@ use crate::schema::has_table;
 use crate::search_expr::SearchExpr;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
+mod account_plan;
+mod plan;
+#[cfg(test)]
+mod plan_tests;
+pub use plan::{
+    LoanExtraPayment, LoanSchedule, LoanScheduleInput, LoanSchedulePeriod, loan_schedule_for,
+};
+
 pub(crate) const LOAN_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS loan_terms (
     account_id           INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -107,11 +115,15 @@ pub struct LoanPreview {
     pub match_count: u32,
 }
 
-/// A booking linked to a manual loan.
+/// A booking (or split part, #2345) linked to a manual loan.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LoanLink {
     pub transaction_id: i64,
+    /// Split part UUID (`""` = whole booking, #2345).
+    #[uniffi(default = "")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub part_uuid: String,
     pub loan_account_id: i64,
     /// Linked by the loan's search expression (not by hand).
     pub by_rule: bool,
@@ -277,7 +289,7 @@ fn candidates(
         "SELECT {}, CASE WHEN l.source = 'excluded' THEN l.loan_account_id END,
                 COALESCE(NULLIF(t.currency, ''), a.currency)
            FROM transactions t JOIN accounts a ON a.id = t.account_id
-           LEFT JOIN loan_links l ON l.transaction_id = t.id
+           LEFT JOIN loan_links l ON l.transaction_id = t.id AND l.part_uuid = ''
           WHERE a.kind != 'loan' AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL
             AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id) {} {}",
         RuleRow::COLUMNS,
@@ -327,13 +339,21 @@ fn require_setup(conn: &Connection, account_id: i64) -> CoreResult<LoanSetup> {
 
 fn linked_bookings(conn: &Connection, loan_id: i64) -> CoreResult<Vec<(String, i64)>> {
     let mut st = conn.prepare(&format!(
-        "SELECT t.booking_date, t.amount_cents
+        "SELECT t.booking_date,
+                SUM(CASE WHEN l.part_uuid = '' THEN t.amount_cents ELSE sp.amount_cents END)
            FROM loan_links l
            JOIN transactions t ON t.id = l.transaction_id
            JOIN accounts ta ON ta.id = t.account_id
            JOIN accounts la ON la.id = l.loan_account_id
-          WHERE l.loan_account_id = ?1 AND l.source != 'excluded' AND t.deleted_ms IS NULL
-            AND {SAME_CURRENCY_SQL}"
+           LEFT JOIN transaction_splits sp
+             ON l.part_uuid != '' AND sp.transaction_id = l.transaction_id AND sp.uuid = l.part_uuid
+          WHERE l.loan_account_id = ?1
+            AND l.source != 'excluded'
+            AND t.deleted_ms IS NULL
+            AND (l.part_uuid = '' OR sp.id IS NOT NULL)
+            AND {SAME_CURRENCY_SQL}
+          GROUP BY t.id
+          ORDER BY t.booking_date, t.id"
     ))?;
     let rows = st.query_map([loan_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -355,6 +375,31 @@ pub(crate) fn is_manual_loan(conn: &Connection, account_id: i64) -> CoreResult<b
         return Ok(false);
     }
     Ok(load_setup(conn, account_id)?.is_some())
+}
+
+/// Historical balance of a manual loan as of end-of-day `date` (`YYYY-MM-DD`):
+/// `None` if `account_id` is not a manual loan, `Some(None)` before its anchor date,
+/// else `Some(Some((negative_remaining_cents, as_of_date)))`.
+pub(crate) fn manual_loan_balance_on(
+    conn: &Connection,
+    account_id: i64,
+    date: &str,
+) -> CoreResult<Option<Option<(i64, String)>>> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(None);
+    }
+    let Some(setup) = load_setup(conn, account_id)? else {
+        return Ok(None);
+    };
+    if date < setup.anchor_date.as_str() {
+        return Ok(Some(None));
+    }
+    let bookings: Vec<(String, i64)> = linked_bookings(conn, account_id)?
+        .into_iter()
+        .filter(|(d, _)| d.as_str() <= date)
+        .collect();
+    let st = compute_status(&setup, &bookings);
+    Ok(Some(Some((-st.remaining_cents, st.as_of_date))))
 }
 
 /// A manual loan whose kind the user changed (e.g. to cash) is an ordinary
@@ -475,7 +520,7 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
                 continue;
             };
             conn.execute(
-                "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+                "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
                 params![c.id, loan],
             )?;
             linked.push(*loan);
@@ -484,9 +529,10 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
     Ok(linked)
 }
 
-/// Takes over manual loans and their hand-made links from an attached vault
+/// Takes over loan conditions (`loan_conditions`), manual loans and their hand-made links from an attached vault
 /// (`other`). Rule links are re-derived afterwards.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
+    conditions::merge_attached(conn, acc_map)?;
     if !has_table(conn, "other", "loan_terms")? || !has_table(conn, "other", "loan_links")? {
         return Ok(());
     }
@@ -510,17 +556,35 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         }
     }
     // links of live bookings only; a deleted booking has none
-    let mut st = conn.prepare(
-        "SELECT t.account_id, t.external_id, t.import_fp, l.loan_account_id, l.source
+    let part_col = if crate::schema::has_column(conn, "other", "loan_links", "part_uuid")? {
+        "l.part_uuid"
+    } else {
+        "''"
+    };
+    let stamp_col = if crate::schema::has_column(conn, "other", "loan_links", "updated_ms")? {
+        "l.updated_ms"
+    } else {
+        "0"
+    };
+    let mut st = conn.prepare(&format!(
+        "SELECT t.account_id, t.external_id, t.import_fp, {part_col}, l.loan_account_id, l.source, {stamp_col}
            FROM other.loan_links l JOIN other.transactions t ON t.id = l.transaction_id
-          WHERE l.source != 'rule' AND t.deleted_ms IS NULL",
-    )?;
-    let rows: Vec<(i64, String, String, i64, String)> = st
+          WHERE l.source != 'rule' AND t.deleted_ms IS NULL"
+    ))?;
+    let rows: Vec<(i64, String, String, String, i64, String, i64)> = st
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
         })?
         .collect::<Result<_, _>>()?;
-    for (oacc, ext, fp, oloan, source) in rows {
+    for (oacc, ext, fp, part_uuid, oloan, source, other_ms) in rows {
         let (Some(acc), Some(loan)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
             continue;
         };
@@ -560,6 +624,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if let (Some(tx), true) = (tx, loan_live) {
+            if !part_uuid.is_empty() {
+                let part_exists: bool = conn.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1 AND uuid = ?2)",
+                )?
+                .query_row(params![tx, &part_uuid], |r| r.get(0))?;
+                if !part_exists {
+                    continue;
+                }
+            }
             let currency_ok = if source == "excluded" {
                 true
             } else {
@@ -573,10 +646,33 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 same_currency(&tx_currency, &loan_currency)
             };
             if currency_ok {
-                conn.execute(
-                    "INSERT OR IGNORE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, ?3)",
-                    params![tx, loan, source],
-                )?;
+                let local: Option<(String, i64)> = conn
+                    .prepare_cached(
+                        "SELECT source, updated_ms FROM loan_links
+                          WHERE transaction_id = ?1 AND part_uuid = ?2",
+                    )?
+                    .query_row(params![tx, &part_uuid], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                match local {
+                    None => {
+                        conn.execute(
+                            "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![tx, part_uuid, loan, source, other_ms],
+                        )?;
+                    }
+                    // Newer user decision wins across devices (both unlink -> manual and manual -> unlink);
+                    // any user decision beats a local automatic rule link.
+                    Some((local_src, local_ms)) if local_src == "rule" || other_ms > local_ms => {
+                        conn.execute(
+                            "UPDATE loan_links
+                                SET loan_account_id = ?3, source = ?4, updated_ms = ?5
+                              WHERE transaction_id = ?1 AND part_uuid = ?2",
+                            params![tx, part_uuid, loan, source, other_ms],
+                        )?;
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -627,7 +723,7 @@ impl Vault {
         )?;
         // the expression may have changed: re-derive this loan's rule links
         conn.execute(
-            "DELETE FROM loan_links WHERE loan_account_id = ?1 AND source = 'rule'",
+            "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'",
             [id],
         )?;
         apply_loan_rules(conn)?;
@@ -748,26 +844,31 @@ impl Vault {
                 }
             }
         }
-        let mut st =
-            db.prepare("SELECT transaction_id, loan_account_id, source FROM loan_links")?;
-        let links: Vec<(i64, i64, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let mut st = db
+            .prepare("SELECT transaction_id, part_uuid, loan_account_id, source FROM loan_links")?;
+        let links: Vec<(i64, String, i64, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         let mut taken = HashSet::new();
         let mut manual = HashSet::new();
-        for (t, loan, src) in links {
-            if Some(loan) == account_id {
-                match src.as_str() {
-                    "manual" => {
-                        manual.insert(t);
+        let mut manual_parts: Vec<(i64, String)> = Vec::new();
+        for (t, part_uuid, loan, src) in links {
+            if part_uuid.is_empty() {
+                if Some(loan) == account_id {
+                    match src.as_str() {
+                        "manual" => {
+                            manual.insert(t);
+                        }
+                        "excluded" => {
+                            taken.insert(t);
+                        }
+                        _ => {}
                     }
-                    "excluded" => {
-                        taken.insert(t);
-                    }
-                    _ => {}
+                } else if src != "excluded" {
+                    taken.insert(t);
                 }
-            } else if src != "excluded" {
-                taken.insert(t);
+            } else if Some(loan) == account_id && src == "manual" {
+                manual_parts.push((t, part_uuid));
             }
         }
         // Status from (date, amount) of every match; only the listed ones are enriched.
@@ -776,51 +877,103 @@ impl Vault {
             .chain(ids.difference(&taken))
             .copied()
             .collect();
-        let mut st = db.prepare(&format!(
-            "SELECT t.id, t.booking_date, t.amount_cents
-               FROM transactions t JOIN accounts a ON a.id = t.account_id
-              WHERE {LIVE_BOOKINGS_SQL} AND t.id IN ({})
-                AND (COALESCE(NULLIF(t.currency, ''), a.currency) = ''
-                     OR ?1 = ''
-                     OR upper(COALESCE(NULLIF(t.currency, ''), a.currency)) = upper(?1))
-              ORDER BY t.booking_date DESC, t.id DESC",
-            sql_int_list(&wanted)
-        ))?;
-        let n = limit.max(1) as usize;
-        let mut shown = Vec::new();
-        let mut pairs: Vec<(String, i64)> = Vec::new();
-        for row in st.query_map([&loan_currency], |r| {
-            Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?)))
-        })? {
-            let (id, pair) = row?;
-            if shown.len() < n {
-                shown.push(id);
+        let mut by_tx: HashMap<i64, (String, i64)> = HashMap::new();
+        if !wanted.is_empty() {
+            let mut st = db.prepare(&format!(
+                "SELECT t.id, t.booking_date, t.amount_cents
+                   FROM transactions t JOIN accounts a ON a.id = t.account_id
+                  WHERE {LIVE_BOOKINGS_SQL} AND t.id IN ({})
+                    AND (COALESCE(NULLIF(t.currency, ''), a.currency) = ''
+                         OR ?1 = ''
+                         OR upper(COALESCE(NULLIF(t.currency, ''), a.currency)) = upper(?1))",
+                sql_int_list(&wanted)
+            ))?;
+            for row in st.query_map([&loan_currency], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })? {
+                let (id, date, amt) = row?;
+                by_tx.insert(id, (date, amt));
             }
-            pairs.push(pair);
+        }
+        let mut part_shares: HashMap<i64, i64> = HashMap::new();
+        if !manual_parts.is_empty() {
+            let mut st = db.prepare(&format!(
+                "SELECT t.booking_date, sp.amount_cents
+                   FROM transaction_splits sp
+                   JOIN transactions t ON t.id = sp.transaction_id
+                   JOIN accounts a ON a.id = t.account_id
+                  WHERE {LIVE_BOOKINGS_SQL} AND sp.transaction_id = ?1 AND sp.uuid = ?2
+                    AND (COALESCE(NULLIF(t.currency, ''), a.currency) = ''
+                         OR ?3 = ''
+                         OR upper(COALESCE(NULLIF(t.currency, ''), a.currency)) = upper(?3))"
+            ))?;
+            for (tx_id, uuid) in &manual_parts {
+                if let Some((date, amt)) = st
+                    .query_row(params![tx_id, uuid, &loan_currency], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                    })
+                    .optional()?
+                {
+                    *part_shares.entry(*tx_id).or_default() += amt;
+                    by_tx
+                        .entry(*tx_id)
+                        .and_modify(|e| e.1 += amt)
+                        .or_insert((date, amt));
+                }
+            }
+        }
+        let mut matched: Vec<(String, i64, i64)> = by_tx
+            .into_iter()
+            .map(|(id, (date, amt))| (date, id, amt))
+            .collect();
+        matched.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        let n = limit.max(1) as usize;
+        let shown: Vec<i64> = matched.iter().take(n).map(|(_, id, _)| *id).collect();
+        let pairs: Vec<(String, i64)> = matched
+            .iter()
+            .rev()
+            .map(|(date, _, amt)| (date.clone(), *amt))
+            .collect();
+        let mut matches = self.bookings_by_ids(&db, &shown)?;
+        for b in &mut matches {
+            if let Some(&cents) = part_shares.get(&b.id)
+                && cents != b.amount_cents
+            {
+                b.shown_cents = Some(cents);
+            }
         }
         Ok(LoanPreview {
             status: compute_status(&setup, &pairs),
-            matches: self.bookings_by_ids(&db, &shown)?,
+            matches,
             match_count: pairs.len() as u32,
         })
     }
 
-    /// All bookings currently linked to a manual loan (exclusions left out).
+    /// All bookings (and split parts, #2345) currently linked to a manual loan (exclusions left out).
     pub fn list_loan_links(&self) -> Result<Vec<LoanLink>, CoreError> {
         let db = self.db()?;
         let mut st = db.prepare(&format!(
-            "SELECT l.transaction_id, l.loan_account_id, l.source = 'rule' FROM loan_links l
-              JOIN transactions t ON t.id = l.transaction_id AND t.deleted_ms IS NULL
-              JOIN accounts ta ON ta.id = t.account_id
-              JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL
-             WHERE l.source != 'excluded'
-               AND {SAME_CURRENCY_SQL}"
+            "SELECT l.transaction_id, l.part_uuid, l.loan_account_id, l.source = 'rule'
+               FROM loan_links l
+               JOIN transactions t ON t.id = l.transaction_id AND t.deleted_ms IS NULL
+               JOIN accounts ta ON ta.id = t.account_id
+               JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan'
+               LEFT JOIN transaction_splits sp
+                 ON l.part_uuid != '' AND sp.transaction_id = l.transaction_id AND sp.uuid = l.part_uuid
+              WHERE l.source != 'excluded'
+                AND (l.part_uuid = '' OR sp.id IS NOT NULL)
+                AND {SAME_CURRENCY_SQL}"
         ))?;
         let rows = st.query_map([], |r| {
             Ok(LoanLink {
                 transaction_id: r.get(0)?,
-                loan_account_id: r.get(1)?,
-                by_rule: r.get(2)?,
+                part_uuid: r.get(1)?,
+                loan_account_id: r.get(2)?,
+                by_rule: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -859,7 +1012,7 @@ impl Vault {
         };
         let previous: Option<(i64, String)> = tx
             .query_row(
-                "SELECT loan_account_id, source FROM loan_links WHERE transaction_id = ?1",
+                "SELECT loan_account_id, source FROM loan_links WHERE transaction_id = ?1 AND part_uuid = ''",
                 [transaction_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -877,19 +1030,21 @@ impl Vault {
                     )));
                 }
                 // a split booking counts by its parts, not as one loan payment (#1662)
-                let split: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-                    [transaction_id],
-                    |r| r.get(0),
-                )?;
+                let split = crate::planning::is_split(&tx, transaction_id)?;
                 if split {
                     return Err(CoreError::invalid(tr(
                         "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
                     )));
                 }
+                let now = crate::dates::now_ms();
                 tx.execute(
-                    "INSERT OR REPLACE INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'manual')",
-                    params![transaction_id, loan],
+                    "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+                     VALUES (?1, '', ?2, 'manual', ?3)
+                     ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET
+                         loan_account_id = excluded.loan_account_id,
+                         source = excluded.source,
+                         updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
+                    params![transaction_id, loan, now],
                 )?;
                 refresh(&tx, loan)?;
             }
@@ -897,8 +1052,10 @@ impl Vault {
                 if let Some((_, src)) = &previous {
                     if src != "excluded" {
                         tx.execute(
-                            "UPDATE loan_links SET source = 'excluded' WHERE transaction_id = ?1",
-                            [transaction_id],
+                            "UPDATE loan_links
+                                SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?2)
+                              WHERE transaction_id = ?1 AND part_uuid = ''",
+                            params![transaction_id, crate::dates::now_ms()],
                         )?;
                     }
                     // another loan's expression may claim it now
@@ -908,6 +1065,108 @@ impl Vault {
         }
         if let Some((prev, _)) = previous
             && Some(prev) != loan_account_id
+            && load_setup(&tx, prev)?.is_some()
+        {
+            refresh(&tx, prev)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Links one part of a split booking to a manual loan by hand, or (`None`)
+    /// unlinks that part (#2345).
+    pub fn set_split_part_loan(
+        &self,
+        transaction_id: i64,
+        part_uuid: String,
+        loan_account_id: Option<i64>,
+    ) -> Result<(), CoreError> {
+        let part_uuid = part_uuid.trim().to_string();
+        if part_uuid.is_empty() {
+            return Err(CoreError::invalid(tr("Bitte eine Teilbuchung angeben.")));
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let booking_info: Option<(String, String)> = tx
+            .query_row(
+                "SELECT a.kind, COALESCE(NULLIF(t.currency, ''), a.currency)
+                   FROM transactions t JOIN accounts a ON a.id = t.account_id
+                  WHERE t.id = ?1 AND t.deleted_ms IS NULL AND a.deleted_ms IS NULL",
+                [transaction_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let tx_currency = match booking_info {
+            None => {
+                return Err(CoreError::NotFound {
+                    what: trf("Buchung {0}", &[&transaction_id]),
+                });
+            }
+            Some((kind, _)) if kind == "loan" => {
+                return Err(CoreError::invalid(tr(
+                    "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen.",
+                )));
+            }
+            Some((_, curr)) => curr,
+        };
+        let part_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1 AND uuid = ?2)",
+            params![transaction_id, &part_uuid],
+            |r| r.get(0),
+        )?;
+        if !part_exists {
+            return Err(CoreError::NotFound {
+                what: trf("Teilbuchung {0}", &[&part_uuid]),
+            });
+        }
+        let previous: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT loan_account_id, source FROM loan_links WHERE transaction_id = ?1 AND part_uuid = ?2",
+                params![transaction_id, &part_uuid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match loan_account_id {
+            Some(loan) => {
+                require_setup(&tx, loan)?;
+                let loan_currency: String =
+                    tx.query_row("SELECT currency FROM accounts WHERE id = ?1", [loan], |r| {
+                        r.get(0)
+                    })?;
+                if !same_currency(&tx_currency, &loan_currency) {
+                    return Err(CoreError::invalid(tr(
+                        "Buchung und Darlehenskonto müssen dieselbe Währung haben.",
+                    )));
+                }
+                let now = crate::dates::now_ms();
+                tx.execute(
+                    "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
+                     VALUES (?1, ?2, ?3, 'manual', ?4)
+                     ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET
+                         loan_account_id = excluded.loan_account_id,
+                         source = excluded.source,
+                         updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
+                    params![transaction_id, &part_uuid, loan, now],
+                )?;
+                refresh(&tx, loan)?;
+            }
+            None => {
+                if let Some((_, src)) = &previous
+                    && src != "excluded"
+                {
+                    tx.execute(
+                        "UPDATE loan_links
+                            SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?3)
+                          WHERE transaction_id = ?1 AND part_uuid = ?2",
+                        params![transaction_id, &part_uuid, crate::dates::now_ms()],
+                    )?;
+                }
+            }
+        }
+        if let Some((prev, src)) = previous
+            && src != "excluded"
+            && Some(prev) != loan_account_id
+            && load_setup(&tx, prev)?.is_some()
         {
             refresh(&tx, prev)?;
         }
@@ -916,19 +1175,51 @@ impl Vault {
     }
 }
 
-/// Booking id → manual loan for the loan view and flow classification.
+/// Whole-booking id → manual loan for the loan view and flow classification.
 pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
     let mut st = conn.prepare(&format!(
-        "SELECT l.transaction_id, l.loan_account_id FROM loan_links l
+        "SELECT l.transaction_id, l.loan_account_id
+           FROM loan_links l
            JOIN transactions t ON t.id = l.transaction_id
            JOIN accounts ta ON ta.id = t.account_id
-           JOIN accounts la ON la.id = l.loan_account_id
-          WHERE l.source != 'excluded'
+           JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan'
+          WHERE l.part_uuid = '' AND l.source != 'excluded'
             AND {SAME_CURRENCY_SQL}"
     ))?;
     let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
+
+/// Split-part links indexed by `transaction_id` → `(part_uuid, loan_account_id)` for part flow
+/// classification (#2345).
+pub(crate) fn part_link_map(conn: &Connection) -> CoreResult<HashMap<i64, Vec<(String, i64)>>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT l.transaction_id, l.part_uuid, l.loan_account_id
+           FROM loan_links l
+           JOIN transactions t ON t.id = l.transaction_id
+           JOIN accounts ta ON ta.id = t.account_id
+           JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan'
+           JOIN transaction_splits sp
+             ON sp.transaction_id = l.transaction_id AND sp.uuid = l.part_uuid
+          WHERE l.part_uuid != '' AND l.source != 'excluded'
+            AND {SAME_CURRENCY_SQL}"
+    ))?;
+    let mut out: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
+    for row in st.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (tx, uuid, loan) = row?;
+        out.entry(tx).or_default().push((uuid, loan));
+    }
+    Ok(out)
+}
+
+pub(crate) mod conditions;
+pub use conditions::LoanConditions;
 
 #[cfg(test)]
 mod tests;

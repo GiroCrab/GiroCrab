@@ -285,14 +285,17 @@ fn filters_and_cursor_are_validated() {
 fn search_cannot_probe_hidden_fields() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");
-    // "INGB" / "DE89" would match hidden IBANs, "Miete" hidden purposes.
+    // "INGB" / "DE89" would match hidden IBANs, "Miete" hidden purposes; a term
+    // could also match a hidden note of a booking or of one of its parts.
     for hidden in [
         |s: &mut ShareScope| s.share_account_numbers = false,
         |s: &mut ShareScope| s.share_purpose = false,
         |s: &mut ShareScope| s.share_counterparty = false,
+        |s: &mut ShareScope| s.share_notes = false,
     ] {
         share(&v, &[giro], |s| {
             s.share_account_numbers = true;
+            s.share_notes = true;
             hidden(s);
         });
         for q in ["Miete", "INGB", "DE89"] {
@@ -302,7 +305,10 @@ fn search_cannot_probe_hidden_fields() {
             );
         }
     }
-    share(&v, &[giro], |s| s.share_account_numbers = true);
+    share(&v, &[giro], |s| {
+        s.share_account_numbers = true;
+        s.share_notes = true;
+    });
     ok(&v, "transactions", json!({ "search": "DE89" }));
     ok(&v, "transactions", json!({ "search": "Miete" }));
 }
@@ -545,15 +551,18 @@ fn unshared_loan_payments_read_as_transfers() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");
     let loan = account_id(&v, "Immobilien-Darlehen");
+    // the newest expense that is not split: a split booking reads `split` (#1662)
     let linked = v
         .list_transactions(BookingFilter {
             account_ids: vec![giro],
             direction: BookingDirection::Expense,
-            limit: 1,
             ..Default::default()
         })
         .unwrap()
-        .transactions[0]
+        .transactions
+        .into_iter()
+        .find(|t| t.split_count == 0)
+        .unwrap()
         .id;
     v.db()
         .unwrap()
@@ -781,4 +790,217 @@ fn merchant_names_are_masked_like_the_texts_they_come_from() {
         merchants(&v).iter().any(|m| long.is_match(m)),
         "shown when shared"
     );
+}
+
+/// #2345: a split part linked to an unshared manual loan reads as Transfer (neutral) in
+/// `summary`, both cold and with a warm booking-class cache, and as Loan (expense) once the
+/// loan account is shared too.
+#[test]
+fn split_part_linked_to_unshared_loan_reads_as_transfer_in_summary() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    let (from, to) = summary_range();
+    let b = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![giro],
+            date_from: Some(from.clone()),
+            date_to: Some(to.clone()),
+            ..Default::default()
+        })
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| {
+            !t.is_pending
+                && t.split_count == 0
+                && t.currency == "EUR"
+                && t.amount_cents < -1000
+                && t.flow == FlowKind::Consumption
+        })
+        .unwrap();
+    let half = b.amount_cents / 2;
+    let rest = b.amount_cents - half;
+    let part = |category_id, amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(
+        b.id,
+        vec![part(b.category_id, half), part(b.category_id, rest)],
+    )
+    .unwrap();
+    let part_uuid = v.list_transaction_splits(b.id).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Privatkredit".into(),
+            anchor_date: "2020-01-01".into(),
+            anchor_balance_cents: 100_000,
+            original_cents: None,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    v.set_split_part_loan(b.id, part_uuid, Some(loan)).unwrap();
+
+    // every scope write empties the class cache: warm it after the write, if at all
+    let expense = |accounts: &[i64], warm: bool| {
+        share(&v, accounts, |_| {});
+        if warm {
+            v.booking_classes(&v.db().unwrap()).unwrap();
+        }
+        let cached = v.cached_booking_classes(&v.db().unwrap()).is_some();
+        assert_eq!(cached, warm);
+        ok(
+            &v,
+            "summary",
+            json!({ "account_ids": [giro], "date_from": from, "date_to": to }),
+        )["totals"][0]["expense_cents"]
+            .as_i64()
+            .unwrap()
+    };
+    let hidden_cold = expense(&[giro], false);
+    let visible_cold = expense(&[giro, loan], false);
+    assert_eq!(visible_cold - hidden_cold, -half);
+    // a warm class cache must still hide the unshared loan
+    assert_eq!(expense(&[giro], true), hidden_cold);
+    assert_eq!(expense(&[giro, loan], true), visible_cold);
+
+    // Booking::parts masks the unshared loan when `visible` excludes it
+    let page = v
+        .booking_page_after(
+            &v.db().unwrap(),
+            &BookingFilter {
+                date_from: Some(from),
+                date_to: Some(to),
+                ..Default::default()
+            },
+            &[giro],
+            &[giro],
+            None,
+            0,
+        )
+        .unwrap();
+    let row = page.into_iter().find(|t| t.id == b.id).unwrap();
+    assert!(
+        row.parts
+            .iter()
+            .all(|p| p.loan_account_id.is_none() && p.loan_account_name.is_empty())
+    );
+}
+
+/// #1662: a split booking has no flow of its own. `transactions` reads `split` and lists
+/// every part with its amount, category and flow, the same cold and with a warm class
+/// cache, also under a category filter that only one part meets.
+#[test]
+fn split_booking_lists_its_parts_with_their_flows() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    share(&v, &[giro], |_| {});
+    let b = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![giro],
+            ..Default::default()
+        })
+        .unwrap()
+        .transactions
+        .into_iter()
+        .find(|t| {
+            !t.is_pending
+                && t.split_count == 0
+                && t.amount_cents < -1000
+                && t.flow == FlowKind::Consumption
+                && t.category_id.is_some()
+        })
+        .unwrap();
+    let food = b.category_id.unwrap();
+    let lent = v
+        .create_category("Ausgelegt".into(), None, String::new(), String::new())
+        .unwrap();
+    v.set_category_role(lent, Some(CategoryRole::Neutral))
+        .unwrap();
+    let half = b.amount_cents / 2;
+    let part = |category_id, amount_cents| TransactionSplitInput {
+        uuid: None,
+        category_id: Some(category_id),
+        amount_cents,
+        note: "Hälfte Anna".into(),
+    };
+    v.set_transaction_splits(
+        b.id,
+        vec![part(food, half), part(lent, b.amount_cents - half)],
+    )
+    .unwrap();
+    let paths = Vault::category_paths(&v.db().unwrap()).unwrap();
+    let row = |params: Value| {
+        all_pages(&v, params, 100)
+            .into_iter()
+            .find(|t| t["id"] == b.id)
+            .unwrap()
+    };
+    let expected = json!([
+        { "amount_cents": half, "category_id": food,
+          "category_path": paths[&food].1, "flow": "consumption" },
+        { "amount_cents": b.amount_cents - half, "category_id": lent,
+          "category_path": "Ausgelegt", "flow": "transfer" },
+    ]);
+    // right after the write the class cache is empty: the parts are classified here
+    assert!(v.cached_booking_classes(&v.db().unwrap()).is_none());
+    let cold = row(json!({}));
+    assert_eq!(cold["flow"], "split");
+    assert_eq!(cold["amount_cents"], b.amount_cents);
+    assert_eq!(cold["parts"], expected);
+    assert!(!serde_json::to_string(&cold).unwrap().contains("Anna"));
+    // a filled cache gives the same flows
+    v.booking_classes(&v.db().unwrap()).unwrap();
+    assert_eq!(row(json!({})), cold);
+    // all parts, also when only one of them meets the filter
+    let filtered = row(json!({ "category_id": food }));
+    assert_eq!(filtered["parts"], expected);
+    // every row: parts exactly when the flow is `split`, and they add up to the booking
+    let rows = all_pages(&v, json!({}), 100);
+    assert!(rows.iter().any(|t| t.get("parts").is_none()));
+    for t in &rows {
+        let Some(parts) = t.get("parts") else {
+            assert_ne!(t["flow"], "split", "{t}");
+            continue;
+        };
+        assert_eq!(t["flow"], "split", "{t}");
+        let parts = parts.as_array().unwrap();
+        assert!(parts.iter().all(|p| p["flow"] != "split"), "{t}");
+        let sum: i64 = parts
+            .iter()
+            .map(|p| p["amount_cents"].as_i64().unwrap())
+            .sum();
+        assert_eq!(sum, t["amount_cents"].as_i64().unwrap(), "{t}");
+    }
+
+    // #2345: a part linked to a manual loan reads `loan` only while the loan is shared
+    let first = v.list_transaction_splits(b.id).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Privatkredit".into(),
+            anchor_date: "2020-01-01".into(),
+            anchor_balance_cents: 100_000,
+            original_cents: None,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    v.set_split_part_loan(b.id, first, Some(loan)).unwrap();
+    // every scope write empties the class cache: warm it after the write, if at all
+    let first_flow = |accounts: &[i64], warm: bool| {
+        share(&v, accounts, |_| {});
+        if warm {
+            v.booking_classes(&v.db().unwrap()).unwrap();
+        }
+        let cached = v.cached_booking_classes(&v.db().unwrap()).is_some();
+        assert_eq!(cached, warm);
+        row(json!({ "account_ids": [giro] }))["parts"][0]["flow"].clone()
+    };
+    for warm in [false, true] {
+        assert_eq!(first_flow(&[giro], warm), "transfer", "warm: {warm}");
+        assert_eq!(first_flow(&[giro, loan], warm), "loan", "warm: {warm}");
+    }
 }

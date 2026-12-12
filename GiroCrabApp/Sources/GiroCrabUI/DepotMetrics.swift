@@ -130,9 +130,17 @@ enum HoldingFigures {
 
     /// One position as plain text: name, ISIN/WKN, quantity, price, value.
     static func clipboardLine(_ h: Holding) -> String {
+        clipboardLine(h, hidesQuantity: false, hidesPrice: false, hidesValue: false)
+    }
+
+    /// A figure the table does not show (unknown on a past day, no price of its own) is left out,
+    /// never written as 0.
+    static func clipboardLine(_ h: Holding, hidesQuantity: Bool = false, hidesPrice: Bool = false,
+                              hidesValue: Bool = false) -> String {
         let id = h.isin.isEmpty ? h.wkn : h.isin
-        let qty = h.quantity.formatted(.number.precision(.fractionLength(0...4)))
-        return [h.name, id, "\(qty) × \(Money.format(h.currentPriceCents))", Money.format(h.valueCents)]
+        let qty = hidesQuantity ? nil : h.quantity.formatted(.number.precision(.fractionLength(0...4)))
+        let price = hidesPrice || hidesValue ? nil : Money.format(h.currentPriceCents)
+        return [h.name, id, [qty, price].compactMap { $0 }.joined(separator: " × "), hidesValue ? "" : Money.format(h.valueCents)]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -244,6 +252,11 @@ struct DepotPosition: Identifiable, Equatable {
     /// No market price to show: one piece of a manually valued item has no price of its own
     /// (the "price" would only repeat the market value).
     var hidesPrice = false
+    /// No quantity recorded (e.g. a value-only historical observation).
+    var hidesQuantity = false
+    /// No valuation on the shown day (a Sachwert without a price on a past day): the value is
+    /// unknown, not 0.
+    var hidesValue = false
     /// An item the user named himself (Sachwert): its name is personal data.
     var isOwnItem: Bool { asset.assetItemId != nil }
     var holding: Holding { asset.holding }
@@ -252,11 +265,30 @@ struct DepotPosition: Identifiable, Equatable {
         holding.name.isEmpty ? (holding.isin.isEmpty ? holding.wkn : holding.isin) : holding.name
     }
     var identifier: String { holding.isin.isEmpty ? holding.wkn : holding.isin }
+    /// The row as plain text, with the figures the table shows.
+    var clipboardLine: String {
+        HoldingFigures.clipboardLine(holding, hidesQuantity: hidesQuantity, hidesPrice: hidesPrice, hidesValue: hidesValue)
+    }
+
+    /// Footer totals over `positions`: excludes rows with `hidesValue` from the value sum, returning
+    /// `nil` for `valueCents` when every displayed row hides its value (keeping `0` for empty or
+    /// genuinely zero-valued lists) and `nil` for `share` when displayed rows carry no shares.
+    static func footerTotals(_ positions: [Self]) -> (valueCents: Int64?, share: Double?) {
+        let valued = positions.filter { !$0.hidesValue }
+        let valueCents: Int64? = (positions.isEmpty || !valued.isEmpty)
+            ? valued.reduce(Int64(0)) { $0 + $1.holding.valueCents }
+            : nil
+        let shares = valued.compactMap(\.share)
+        let share: Double? = positions.isEmpty ? 0.0 : (shares.isEmpty ? nil : shares.reduce(0.0, +))
+        return (valueCents, share)
+    }
 
     /// `gainOf` decides where the gain comes from: securities use the bank's figure or the cost price
     /// (`HoldingFigures.gain`), Sachwerte their own purchase data.
     static func make(_ assets: [ClassifiedAsset], gain gainOf: (ClassifiedAsset) -> HoldingFigures.Gain? = { HoldingFigures.gain($0) },
-                     hidesPrice: (ClassifiedAsset) -> Bool = { _ in false }) -> [DepotPosition] {
+                     hidesPrice: (ClassifiedAsset) -> Bool = { _ in false },
+                     hidesQuantity: (ClassifiedAsset) -> Bool = { _ in false },
+                     hidesValue: (ClassifiedAsset) -> Bool = { _ in false }) -> [DepotPosition] {
         let total = assets.reduce(Int64(0)) { $0 + max($1.holding.valueCents, 0) }
         var seen: [String: Int] = [:]
         return assets.map { a in
@@ -267,14 +299,17 @@ struct DepotPosition: Identifiable, Equatable {
             return DepotPosition(id: n == 0 ? base : "\(base)#\(n)", asset: a,
                                  basis: HoldingFigures.priceBasis(h, isBond: HoldingFigures.isBond(a)),
                                  gain: gainOf(a),
-                                 share: DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
-                                 hidesPrice: hidesPrice(a))
+                                 share: hidesValue(a) ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
+                                 hidesPrice: hidesPrice(a),
+                                 hidesQuantity: hidesQuantity(a),
+                                 hidesValue: hidesValue(a))
         }
     }
 
     /// One row per security across several depots: quantity, value, share and gain add up (the gain
     /// over the lines that have one; it counts as reported only if every line is). Classification and
-    /// price come from the largest line.
+    /// price come from the largest line. A figure one of the lines lacks is hidden: the sum of the
+    /// known quantities next to the value of all lines would be a wrong figure.
     static func merged(_ items: [DepotPosition]) -> [DepotPosition] {
         let groups = Dictionary(grouping: items) { DepotComposition.key($0.holding) }
         var seen = Set<String>()
@@ -299,7 +334,9 @@ struct DepotPosition: Identifiable, Equatable {
             out.append(DepotPosition(
                 id: key, asset: ClassifiedAsset(holding: h, classification: lead.asset.classification, assetItemId: lead.asset.assetItemId),
                 basis: lead.basis, gain: gain, share: shares.isEmpty ? nil : shares.reduce(0, +),
-                hidesPrice: group.allSatisfy(\.hidesPrice)))
+                hidesPrice: group.contains(where: \.hidesPrice),
+                hidesQuantity: group.contains(where: \.hidesQuantity),
+                hidesValue: group.contains(where: \.hidesValue)))
         }
         return out
     }
@@ -319,7 +356,7 @@ struct DepotPosition: Identifiable, Equatable {
         }
         switch sort.key {
         case .name: return items.sorted { sort.ascending ? name($0, $1) : name($1, $0) }
-        case .value: return items.sorted { ordered($0, $1) { $0.holding.valueCents } }
+        case .value: return items.sorted { ordered($0, $1) { $0.hidesValue ? nil : $0.holding.valueCents } }
         case .gain: return items.sorted { ordered($0, $1) { $0.gain?.cents } }
         }
     }
@@ -736,9 +773,11 @@ extension Holding {
 
 /// The savings plans of a depot that match the search (name, ISIN or WKN); the totals follow.
 enum DepotPlans {
-    static func matching(_ dashboard: InvestmentDashboard, query: String) -> InvestmentDashboard {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return dashboard }
+    /// The plans that match the search; with `lastMonths`, only the last months of the grid.
+    static func matching(_ dashboard: InvestmentDashboard, query: String, lastMonths: Int? = nil) -> InvestmentDashboard {
         var d = dashboard
+        if let lastMonths { d.months = Array(d.months.suffix(lastMonths)) }
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return d }
         d.plans = dashboard.plans.filter {
             DepotMetrics.matches(query: query, name: $0.merchant.name, isin: $0.merchant.isin, wkn: $0.merchant.wkn)
         }

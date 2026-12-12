@@ -162,7 +162,8 @@ pub struct ApiTransaction {
     pub tags: Vec<String>,
     /// Recognised merchant ("" = none).
     pub merchant: String,
-    /// `consumption`, `income`, `investment`, `perk`, `transfer`, `loan`.
+    /// `consumption`, `income`, `investment`, `perk`, `transfer`, `loan`; `split` for a
+    /// split booking, whose parts each carry their own (#1662).
     pub flow: String,
     pub payment_method: String,
     /// Not booked yet: the bank can still change or drop it.
@@ -177,6 +178,21 @@ pub struct ApiTransaction {
     pub booking_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A split booking's parts in their order, all of them also under a category filter;
+    /// missing for other bookings (#1662).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<ApiPart>,
+}
+
+/// One part of a split booking: it counts by its own category and flow (#1662).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ApiPart {
+    /// Negative = outflow; the parts add up to the booking's `amount_cents`.
+    pub amount_cents: i64,
+    pub category_id: Option<i64>,
+    pub category_path: String,
+    /// Like a booking's `flow`, never `split`.
+    pub flow: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -632,8 +648,17 @@ impl Vault {
         } else {
             None
         };
+        let split: Vec<i64> = rows
+            .iter()
+            .filter(|t| !t.parts.is_empty())
+            .map(|t| t.id)
+            .collect();
+        let flows = self.split_part_flows(&db, &split, Some(&shared))?;
         Ok(ApiTransactionPage {
-            transactions: rows.iter().map(|t| api_transaction(scope, t)).collect(),
+            transactions: rows
+                .iter()
+                .map(|t| api_transaction(scope, t, flows.get(&t.id)))
+                .collect(),
             next_cursor,
         })
     }
@@ -670,7 +695,7 @@ impl Vault {
         };
         let bookings = self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)?;
         let ids: Vec<i64> = bookings.iter().map(|t| t.id).collect();
-        let parts = self.split_part_flows(&db, &ids)?;
+        let parts = self.split_part_flows(&db, &ids, Some(&shared))?;
         let mut totals: BTreeMap<String, ApiCurrencyTotals> = BTreeMap::new();
         for t in bookings {
             let e = totals
@@ -682,8 +707,8 @@ impl Vault {
                     booking_count: 0,
                 });
             e.booking_count += 1;
-            let whole = [(t.flow, t.amount_cents)];
-            for &(flow, cents) in parts.get(&t.id).map_or(&whole[..], Vec::as_slice) {
+            let whole = [(String::new(), t.flow, t.amount_cents)];
+            for &(_, flow, cents) in parts.get(&t.id).map_or(&whole[..], Vec::as_slice) {
                 match kpi_side(flow, cents) {
                     KpiSide::Income => e.income_cents += cents,
                     KpiSide::Expense => e.expense_cents -= cents,
@@ -875,15 +900,20 @@ fn parse_cursor(cursor: &str) -> ApiResult<(String, i64)> {
 
 /// The booking search also matches the fields the scope can hide (counterparty,
 /// purpose, own and counterparty IBANs and account numbers, also with
-/// letters-only terms such as a bank code), so it needs all of them shared.
+/// letters-only terms such as a bank code, and the notes of a booking and of its
+/// parts), so it needs all of them shared.
 fn check_search(scope: &ShareScope, search: Option<String>) -> ApiResult<Option<String>> {
     let Some(q) = search.filter(|s| !s.trim().is_empty()) else {
         return Ok(None);
     };
-    if !(scope.share_counterparty && scope.share_purpose && scope.share_account_numbers) {
+    if !(scope.share_counterparty
+        && scope.share_purpose
+        && scope.share_account_numbers
+        && scope.share_notes)
+    {
         return Err(ApiError::new(
             ApiErrorCode::NotShared,
-            "search needs counterparty, purpose and account numbers to be shared",
+            "search needs counterparty, purpose, account numbers and notes to be shared",
         ));
     }
     Ok(Some(q))
@@ -926,7 +956,18 @@ fn is_calendar_date(s: &str) -> bool {
         .any(|d| (1900..=2100).contains(&d.year()))
 }
 
-fn api_transaction(scope: &ShareScope, t: &Booking) -> ApiTransaction {
+/// `part_flows`: the flows of a split booking's parts by uuid (`split_part_flows`).
+fn api_transaction(
+    scope: &ShareScope,
+    t: &Booking,
+    part_flows: Option<&Vec<(String, FlowKind, i64)>>,
+) -> ApiTransaction {
+    let part_flow = |uuid: &str| {
+        let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u == uuid));
+        // both come from the same stored parts; the booking's flow is only a fallback
+        debug_assert!(found.is_some(), "no flow for part {uuid}");
+        found.map_or(t.flow, |(_, flow, _)| *flow)
+    };
     ApiTransaction {
         id: t.id,
         account_id: t.account_id,
@@ -946,7 +987,12 @@ fn api_transaction(scope: &ShareScope, t: &Booking) -> ApiTransaction {
             &t.merchant_name,
         )
         .unwrap_or_default(),
-        flow: flow_str(t.flow).into(),
+        flow: if t.parts.is_empty() {
+            flow_str(t.flow)
+        } else {
+            "split"
+        }
+        .into(),
         // Read from booking text and purpose.
         payment_method: if scope.share_purpose {
             t.payment_method.clone()
@@ -960,6 +1006,16 @@ fn api_transaction(scope: &ShareScope, t: &Booking) -> ApiTransaction {
         purpose: shared_text(scope, scope.share_purpose, &t.purpose),
         booking_text: shared_text(scope, scope.share_purpose, &t.booking_text),
         note: shared_text(scope, scope.share_notes, &t.note).filter(|n| !n.is_empty()),
+        parts: t
+            .parts
+            .iter()
+            .map(|p| ApiPart {
+                amount_cents: p.amount_cents,
+                category_id: p.category_id,
+                category_path: p.category_path.clone(),
+                flow: flow_str(part_flow(&p.uuid)).into(),
+            })
+            .collect(),
     }
 }
 

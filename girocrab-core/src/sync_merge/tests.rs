@@ -842,6 +842,74 @@ fn n(v: &Vault, sql: &str) -> i64 {
         .unwrap()
 }
 
+fn stored_identity(v: &Vault, id: i64) -> (String, String, i64) {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT sync_key, sync_origins, login_ms FROM bank_connections WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn schema66_connection_identity_survives_edit_reuse_and_first_copy() {
+    let dir = temp_dir("schema64-identity");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let add = |v: &Vault| {
+        v.add_bank_connection(ConnectorKind::Direkt1822, "Bank".into(), "first".into())
+            .unwrap()
+    };
+    let id = add(&a);
+    let (key, origins, stamp) = stored_identity(&a, id);
+    assert!(!key.is_empty());
+    assert_ne!(origins, "[]");
+    assert_eq!(stamp, 0);
+    a.update_bank_connection(id, "Bank".into(), "second".into())
+        .unwrap();
+    let edited = stored_identity(&a, id);
+    assert_eq!((&edited.0, &edited.1), (&key, &origins));
+    assert!(edited.2 > stamp);
+    let reused = add(&a);
+    let independent = stored_identity(&a, reused);
+    assert_ne!(independent.0, key);
+    assert_ne!(independent.1, origins);
+    merge(&b, &a);
+    for (login, expected) in [("second", edited), ("first", independent)] {
+        let copied = b
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM bank_connections WHERE login_name = ?1",
+                [login],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_identity(&b, copied), expected);
+    }
+}
+
+#[test]
+fn schema66_display_name_edit_repairs_missing_identity_without_stamping_login() {
+    let dir = temp_dir("schema64-name-only");
+    let v = open(&dir, "a.db");
+    let id = v
+        .add_bank_connection(ConnectorKind::Direkt1822, "Bank".into(), "login".into())
+        .unwrap();
+    let expected_key = stored_identity(&v, id).0;
+    v.db().unwrap().execute("UPDATE bank_connections SET sync_key = NULL, sync_origins = '[]', created_ms = 9 WHERE id = ?1", [id]).unwrap();
+    v.update_bank_connection(id, "Neuer Name".into(), "login".into())
+        .unwrap();
+    let (key, origins, stamp) = stored_identity(&v, id);
+    assert_eq!(key, expected_key);
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&origins).unwrap(),
+        [format!("v65:9:{key}")]
+    );
+    assert_eq!(stamp, 0);
+}
+
 /// One connection `c` with two accounts and one booking each, plus an unrelated
 /// loose account with a booking. Returns (connection, account 1, account 2, loose).
 fn bank_fixture(v: &Vault) -> (i64, i64, i64, i64) {
@@ -1038,6 +1106,130 @@ fn remote_account(ext: &str) -> crate::connectors::RemoteAccount {
         kind: crate::models::AccountKind::Checking,
         balance_cents: 0,
         balance_date: "2026-11-10".into(),
+    }
+}
+
+fn bank_balance_fetch(v: &Vault, cents: i64, reported: bool) {
+    let c = n(v, "SELECT id FROM bank_connections");
+    let mut account = remote_account("card");
+    account.kind = crate::models::AccountKind::CreditCard;
+    account.balance_cents = cents;
+    crate::connectors::store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        c,
+        crate::connectors::FetchResult {
+            accounts: vec![account],
+            transactions: vec![remote_tx("card", "example")],
+            balances_reported: if reported {
+                vec!["card".into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn bank_balance_sync_same_day_both_orders() {
+    for newer_first in [false, true] {
+        let dir = temp_dir(if newer_first {
+            "new-first"
+        } else {
+            "old-first"
+        });
+        let (old, new) = (open(&dir, "old.db"), open(&dir, "new.db"));
+        for v in [&old, &new] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+        }
+        bank_balance_fetch(&old, -1500, true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        bank_balance_fetch(&new, -3200, true);
+        // A placeholder zero must not re-stamp the old device's remembered balance.
+        bank_balance_fetch(&old, 0, false);
+        let (source, target) = if newer_first {
+            (&new, &old)
+        } else {
+            (&old, &new)
+        };
+        merge(target, source);
+        merge(source, target);
+        for v in [&old, &new] {
+            assert_eq!(n(v, "SELECT balance_cents FROM accounts"), -3200);
+            assert_eq!(text(v, "SELECT balance_date FROM accounts"), "2026-11-10");
+            let page = v
+                .list_transactions(crate::models::BookingFilter {
+                    account_ids: vec![n(v, "SELECT id FROM accounts")],
+                    with_balances: true,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(page.running_balances.len(), 1);
+            assert_eq!(page.running_balances[0].balance_cents, -3200);
+        }
+        // An explicitly reported zero is a genuine new balance.
+        bank_balance_fetch(&old, 0, true);
+        merge(&new, &old);
+        assert_eq!(n(&new, "SELECT balance_cents FROM accounts"), 0);
+        merge(&old, &new);
+        assert_eq!(n(&old, "SELECT balance_cents FROM accounts"), 0);
+    }
+}
+
+#[test]
+fn bank_balance_sync_ignores_imports_and_protects_derived_accounts() {
+    let dir = temp_dir("bank-balance-provenance");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    a.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    bank_balance_fetch(&a, 1500, true);
+    merge(&b, &a); // a newly added account carries the observation, too
+    assert_eq!(
+        n(&b, "SELECT balance_cents FROM bank_balance_observations"),
+        1500
+    );
+    // Stand in for a subsequent import on A: it has no bank fetch stamp.
+    a.db()
+        .unwrap()
+        .execute("UPDATE accounts SET balance_cents = 4000", [])
+        .unwrap();
+    merge(&b, &a);
+    assert_eq!(n(&b, "SELECT balance_cents FROM accounts"), 1500);
+    merge(&a, &b);
+    assert_eq!(n(&a, "SELECT balance_cents FROM accounts"), 4000);
+
+    a.db()
+        .unwrap()
+        .execute("UPDATE accounts SET balance_derived = 1", [])
+        .unwrap();
+    bank_balance_fetch(&b, 500, true);
+    merge(&a, &b);
+    assert_eq!(n(&a, "SELECT balance_cents FROM accounts"), 4000);
+}
+
+#[test]
+fn bank_balance_sync_equal_fetch_times_converge() {
+    for newer_first in [false, true] {
+        let dir = temp_dir(if newer_first { "tie-a" } else { "tie-b" });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        for (v, cents) in [(&a, 900), (&b, 500)] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+            bank_balance_fetch(v, cents, true);
+            v.db()
+                .unwrap()
+                .execute("UPDATE bank_balance_observations SET fetched_ms = 42", [])
+                .unwrap();
+        }
+        let (source, target) = if newer_first { (&a, &b) } else { (&b, &a) };
+        merge(target, source);
+        merge(source, target);
+        assert_eq!(n(&a, "SELECT balance_cents FROM accounts"), 900);
+        assert_eq!(n(&b, "SELECT balance_cents FROM accounts"), 900);
+        assert_eq!(merge(&a, &b).groups_updated, 0);
     }
 }
 
@@ -1297,6 +1489,56 @@ fn twin_merge_soft_deletes_the_bank_copy() {
 }
 
 #[test]
+fn twin_merge_keeps_a_rule_loan_link_the_moneymoney_row_is_excluded_from() {
+    let v = open(&temp_dir("twin-loan"), "a.db");
+    let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie;Notiz\n10.05.2026;REWE Markt;Einkauf;-12,50;;\n";
+    let acc = v
+        .import_moneymoney_data(csv.as_bytes().to_vec(), "t.csv".into(), None, true, true)
+        .unwrap()
+        .account_id;
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+         VALUES (?1, 'f1', '2026-05-10', -1250, 'REWE', 'Einkauf')",
+        [acc],
+    )
+    .unwrap();
+    let bank_id = db.last_insert_rowid();
+    // the loan rule matched the bank row; the user excluded the MoneyMoney row from that loan
+    db.execute(
+        "INSERT INTO loan_links(transaction_id, loan_account_id, source) VALUES (?1, ?2, 'rule')",
+        [bank_id, acc],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO loan_links(transaction_id, loan_account_id, source)
+         SELECT id, ?1, 'excluded' FROM transactions WHERE id != ?2",
+        [acc, bank_id],
+    )
+    .unwrap();
+    assert!(
+        !crate::importers::moneymoney_import::merge_synced_twin(
+            &db,
+            bank_id,
+            "2026-05-10",
+            -1250,
+            "",
+            "REWE",
+            "Einkauf"
+        )
+        .unwrap()
+    );
+    let live: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
+            [bank_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live, 1);
+}
+
+#[test]
 fn revive_brings_back_cascade_bookings_but_not_individually_deleted_ones() {
     let v = open(&temp_dir("cascade"), "a.db");
     let c = v
@@ -1551,7 +1793,8 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
 ///   `list_transfer_templates`
 /// - recurring / salary: `list_recurring`, `recurring_month`,
 ///   `list_ignored_recurring`, `salary_cycle`
-/// - loans: `list_manual_loans`, `preview_manual_loan`, `list_loan_links`
+/// - loans: `list_manual_loans`, `preview_manual_loan`, `list_loan_links`,
+///   `loan_schedule` (per account)
 /// - insights: `merchant_stats` (every merchant key), `investment_dashboard`
 /// - user groups: `list_user_groups`
 /// - documents: `list_documents_for_booking`, `list_all_documents` (all, per
@@ -1698,6 +1941,7 @@ fn soft_deleted_rows_appear_in_no_public_api() {
         both!(format!("list_recurring({id})"), |v| v
             .list_recurring(vec![id]));
         both!(format!("salary_cycle({id})"), |v| v.salary_cycle(vec![id]));
+        both!(format!("loan_schedule({id})"), |v| v.loan_schedule(id));
         both!(format!("auto_statements_enabled({id})"), |v| v
             .auto_statements_enabled(id));
         both!(format!("list_transactions(account {id})"), |v| v
@@ -4798,6 +5042,38 @@ fn moneymoney_twin_of_a_bank_account_is_folded_on_open() {
     );
 }
 
+/// #2607 review: an IBAN typed into the bank account (the bank sends none) keeps
+/// the MoneyMoney account without IBAN its twin: number, kind and bookings decide.
+#[test]
+fn a_typed_iban_keeps_the_moneymoney_twin_a_twin() {
+    let dir = temp_dir("twin-typed-iban");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2", "b1"]);
+    giro(&v, c, MM_GIRO, &["mm-1", "mm-2", "mm-3"]);
+    exec(
+        &v,
+        &format!(
+            "UPDATE accounts SET iban = '';
+             UPDATE accounts SET iban = '{GIRO_IBAN}', iban_ms = 5 WHERE id = {bank};"
+        ),
+    );
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(
+        n(&v, "SELECT count(*) FROM accounts WHERE deleted_ms IS NULL"),
+        1
+    );
+    assert_eq!(
+        text(
+            &v,
+            &format!("SELECT iban FROM accounts WHERE id = {bank} AND deleted_ms IS NULL")
+        ),
+        GIRO_IBAN,
+        "the bank account stays, with the IBAN"
+    );
+}
+
 /// Issue #94: MoneyMoney keeps a closed account with the same IBAN. Without
 /// shared bookings it is a different account and stays.
 #[test]
@@ -6033,6 +6309,180 @@ fn folded_twin_hands_over_rules_documents_and_loan_links() {
         ),
         format!("{}:{bank}:1:1", bank_booking("mm-2"))
     );
+}
+
+/// A vault with a twin and its bank account, both loans; the terms are stored with the given
+/// stamps (`None`: no row) and the twin is folded by reopening. Returns the vault and the bank id.
+fn fold_loan_twin(
+    name: &str,
+    twin_ms: Option<i64>,
+    bank_ms: Option<i64>,
+) -> (Arc<Vault>, i64, std::path::PathBuf) {
+    let dir = temp_dir(name);
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank}, {twin})"),
+    );
+    for (id, ms, rate) in [(twin, twin_ms, 20_000), (bank, bank_ms, 40_000)] {
+        let Some(ms) = ms else { continue };
+        let conditions = crate::loans::LoanConditions {
+            interest_rate_ppm: Some(rate),
+            payment_cents: Some(90_000),
+            ..Default::default()
+        };
+        v.set_loan_conditions(id, conditions).unwrap();
+        exec(
+            &v,
+            &format!("UPDATE loan_conditions SET updated_ms = {ms} WHERE account_id = {id}"),
+        );
+    }
+    drop(v);
+    (open(&dir, "a.db"), bank, dir)
+}
+
+#[test]
+fn folded_twin_hands_over_its_loan_conditions() {
+    let (v, bank, dir) = fold_loan_twin("twin-conditions", Some(7), None);
+    let c = v.loan_conditions(bank).unwrap();
+    assert_eq!(c.interest_rate_ppm, Some(20_000));
+    assert_eq!(c.payment_cents, Some(90_000));
+    // the stamp is the edit's, not the fold's
+    let rows = "SELECT count(*) FROM loan_conditions";
+    assert_eq!(n(&v, rows), 1);
+    assert_eq!(
+        n(
+            &v,
+            &format!("SELECT updated_ms FROM loan_conditions WHERE account_id = {bank}")
+        ),
+        7
+    );
+    // a second run changes nothing
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(n(&v, rows), 1);
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+}
+
+#[test]
+fn newer_loan_conditions_win_when_a_twin_is_folded() {
+    let stamp = |v: &Vault, bank: i64| {
+        n(
+            v,
+            &format!("SELECT updated_ms FROM loan_conditions WHERE account_id = {bank}"),
+        )
+    };
+    // twin newer: its values and stamp
+    let (v, bank, _) = fold_loan_twin("twin-cond-newer", Some(9), Some(5));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+    assert_eq!(stamp(&v, bank), 9);
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    // bank account newer: stays
+    let (v, bank, _) = fold_loan_twin("twin-cond-older", Some(5), Some(9));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(40_000)
+    );
+    assert_eq!(stamp(&v, bank), 9);
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    // same stamp: the bank account stays
+    let (v, bank, _) = fold_loan_twin("twin-cond-tie", Some(5), Some(5));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(40_000)
+    );
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+}
+
+/// Device B has not folded its twin yet and edits the terms there; the merge into the folded
+/// device A (bank `bank_ms`, if any) puts them on the bank account.
+fn merge_twin_terms(name: &str, b_ms: i64, bank_ms: Option<i64>) -> (Arc<Vault>, Arc<Vault>, i64) {
+    let (a, bank, dir) = fold_loan_twin(name, None, bank_ms);
+    let b = open(&dir, "b.db");
+    let cb = comdirect(&b);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &b,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {twin}"),
+    );
+    let conditions = crate::loans::LoanConditions {
+        interest_rate_ppm: Some(20_000),
+        ..Default::default()
+    };
+    b.set_loan_conditions(twin, conditions).unwrap();
+    exec(
+        &b,
+        &format!("UPDATE loan_conditions SET updated_ms = {b_ms}"),
+    );
+    merge(&a, &b);
+    (a, b, bank)
+}
+
+#[test]
+fn loan_conditions_of_an_unfolded_twin_reach_the_bank_account_in_a_merge() {
+    let (v, b, bank) = merge_twin_terms("twin-cond-merge", 7, None);
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+    // no row stays on the invisible twin
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    // merging again changes nothing
+    merge(&v, &b);
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(20_000)
+    );
+}
+
+#[test]
+fn a_newer_bank_row_stays_when_an_unfolded_twin_merges() {
+    let (v, _, bank) = merge_twin_terms("twin-cond-merge-older", 5, Some(9));
+    assert_eq!(
+        v.loan_conditions(bank).unwrap().interest_rate_ppm,
+        Some(40_000)
+    );
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_conditions"), 1);
+}
+
+#[test]
+fn newer_cleared_loan_conditions_of_a_twin_clear_the_bank_account() {
+    let dir = temp_dir("twin-cond-cleared");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank}, {twin})"),
+    );
+    let set = crate::loans::LoanConditions {
+        interest_rate_ppm: Some(40_000),
+        ..Default::default()
+    };
+    v.set_loan_conditions(bank, set.clone()).unwrap();
+    v.set_loan_conditions(twin, set).unwrap();
+    v.set_loan_conditions(twin, Default::default()).unwrap();
+    exec(
+        &v,
+        &format!(
+            "UPDATE loan_conditions SET updated_ms = 5 WHERE account_id = {bank};
+             UPDATE loan_conditions SET updated_ms = 9 WHERE account_id = {twin};"
+        ),
+    );
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(v.loan_conditions(bank).unwrap(), Default::default());
 }
 
 /// A device that still has the twin links a receipt to one of its bookings

@@ -48,6 +48,19 @@ CREATE INDEX IF NOT EXISTS booking_documents_info ON booking_documents(
     length(pdf_bytes), source_url, created_at);
 "#;
 
+/// "Is a document stored under this `source_url`?" – `source_url != ''` repeats
+/// the condition of the partial index `booking_documents_source`; without it
+/// SQLite can't use that index for a bound value and scans the whole table,
+/// reading past every stored file (`source_url` comes after the blob), once per
+/// looked-up document.
+pub(crate) const DOCUMENT_EXISTS_SQL: &str =
+    "SELECT EXISTS (SELECT 1 FROM booking_documents WHERE source_url = ?1 AND source_url != '')";
+
+/// Is a document stored under `source_url`?
+pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
+    Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [source_url], |r| r.get(0))?)
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DocumentInfo {
@@ -85,8 +98,44 @@ pub struct DocumentFilter {
     /// Only documents not linked to a booking (PostBox / unmatched).
     pub unlinked_only: bool,
     /// Only documents of accounts of this bank connection (`accounts.connection_id` of the
-    /// document's account; documents without an account never match).
+    /// document's account, plus accounts of the same bank without a connection, see
+    /// [`connection_accounts_sql`]; documents without an account never match).
     pub connection_id: Option<i64>,
+}
+
+/// German bank code (BLZ) of an IBAN column, '' for other IBANs.
+fn blz_sql(col: &str) -> String {
+    let c = format!("replace({col}, ' ', '')");
+    format!(
+        "(CASE WHEN upper(substr({c}, 1, 2)) = 'DE' AND length({c}) = 22 THEN substr({c}, 5, 8) ELSE '' END)"
+    )
+}
+
+/// Whether account `x` (no connection) is of the same bank as account `c` of connection `b`:
+/// the same bank name, or the bank code of its IBAN is that of `c`'s IBAN or of the login.
+fn same_bank_sql() -> String {
+    let (x, c) = (blz_sql("x.iban"), blz_sql("c.iban"));
+    format!(
+        "((trim(x.bank_name) != '' AND lower(trim(x.bank_name)) = lower(trim(c.bank_name)))
+          OR ({x} != '' AND ({x} = {c} OR {x} = b.bank_code)))"
+    )
+}
+
+/// The ids of the accounts the document filter counts to bank connection `param` (#2714): its
+/// own accounts and accounts without a connection (e.g. imported ones) of the same bank, when
+/// no other connection is of that bank too (two logins at one bank keep their own accounts).
+pub(crate) fn connection_accounts_sql(param: &str) -> String {
+    let same = same_bank_sql();
+    format!(
+        "SELECT x.id FROM accounts x
+          WHERE x.deleted_ms IS NULL AND (x.connection_id = {param}
+             OR (x.connection_id IS NULL
+                 AND EXISTS (SELECT 1 FROM accounts c JOIN bank_connections b ON b.id = c.connection_id
+                              WHERE c.connection_id = {param} AND c.deleted_ms IS NULL AND {same})
+                 AND (SELECT count(DISTINCT c.connection_id) FROM accounts c
+                        JOIN bank_connections b ON b.id = c.connection_id AND b.deleted_ms IS NULL
+                       WHERE c.deleted_ms IS NULL AND {same}) = 1))"
+    )
 }
 
 /// Document delivered by a bank connector.
@@ -185,6 +234,86 @@ pub(crate) fn insert_doc(
     } else {
         None
     })
+}
+
+/// A stored document with exactly these bytes, if there is one. A file added by hand has no
+/// `source_url`, so `booking_documents_source` does not catch the second drop of the same PDF
+/// (#2714). Candidates of the same length come from `booking_documents_info` alone; only their
+/// files are read and compared.
+pub(crate) fn same_file(conn: &Connection, bytes: &[u8]) -> CoreResult<Option<i64>> {
+    let candidates: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM booking_documents INDEXED BY booking_documents_info
+              WHERE length(pdf_bytes) = ?1",
+        )?
+        .query_map([bytes.len() as i64], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut same = conn.prepare("SELECT pdf_bytes = ?2 FROM booking_documents WHERE id = ?1")?;
+    for id in candidates {
+        if same.query_row(params![id, bytes], |r| r.get::<_, bool>(0))? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// Dieselbe Suche wie [`same_file`], aber nur innerhalb einer Buchung (#2803): dieselben
+/// Bytes an derselben Buchung sind eine Kopie — dieselben Bytes an einer anderen Buchung
+/// nicht (ein Beleg kann zu zwei Buchungen gehören, siehe `document_links`).
+pub(crate) fn same_file_on_booking(
+    conn: &Connection,
+    booking_id: i64,
+    bytes: &[u8],
+) -> CoreResult<Option<i64>> {
+    let candidates: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM booking_documents INDEXED BY booking_documents_info
+              WHERE length(pdf_bytes) = ?1 AND booking_id = ?2",
+        )?
+        .query_map(params![bytes.len() as i64, booking_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut same = conn.prepare("SELECT pdf_bytes = ?2 FROM booking_documents WHERE id = ?1")?;
+    for id in candidates {
+        if same.query_row(params![id, bytes], |r| r.get::<_, bool>(0))? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// "Already stored", naming the stored copy and its account: after deleting one copy the user
+/// must find the other one (#2714).
+fn already_stored(conn: &Connection, id: i64) -> CoreError {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT CASE WHEN d.title != '' THEN d.title ELSE d.file_name END,
+                    COALESCE(a.name, '')
+               FROM booking_documents d
+               LEFT JOIN transactions t ON t.id = d.booking_id AND t.deleted_ms IS NULL
+               LEFT JOIN accounts da ON da.id = d.account_id AND da.deleted_ms IS NULL
+               LEFT JOIN accounts a ON a.id = COALESCE(da.id, t.account_id)
+              WHERE d.id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let message = match found {
+        Some((title, account)) => {
+            let account = if account.trim().is_empty() {
+                tr("Ohne Konto").to_string()
+            } else {
+                account
+            };
+            trf(
+                "Dokument bereits vorhanden: „{0}“ bei {1}",
+                &[&title, &account],
+            )
+        }
+        None => tr("Dokument bereits vorhanden").to_string(),
+    };
+    CoreError::InvalidInput { message }
 }
 
 // ------------------------------------------------------------------ PDF text extraction
@@ -518,6 +647,14 @@ pub(crate) fn amount_occurrences(text: &str) -> impl Iterator<Item = (usize, i64
         {
             return None;
         }
+        // A rate is no amount: "Zinssatz 3,00 % p. a." linked a savings statement to a 3,00 EUR
+        // booking (#2714).
+        if text[amount.end()..]
+            .trim_start_matches([' ', '\u{a0}', '\u{202f}'])
+            .starts_with('%')
+        {
+            return None;
+        }
         let cents = crate::money::parse_cents(amount.as_str()).ok()?.abs();
         (cents > 0).then_some((amount.start(), cents))
     })
@@ -759,12 +896,14 @@ fn list_all_documents_sql() -> String {
         "FROM booking_documents d",
         "FROM booking_documents d INDEXED BY booking_documents_info",
     );
+    let connected = connection_accounts_sql("?5");
     format!(
         "{select} WHERE (?1 IS NULL OR COALESCE(da.id, t.account_id) = ?1)
             AND (?2 IS NULL OR d.doc_type = ?2)
-            AND (?3 IS NULL OR d.title LIKE ?3 OR d.file_name LIKE ?3 OR t.counterparty LIKE ?3)
+            AND (?3 IS NULL OR d.title LIKE ?3 OR d.file_name LIKE ?3 OR t.counterparty LIKE ?3
+                 OR a.name LIKE ?3 OR a.bank_name LIKE ?3)
             AND (?4 = 0 OR t.id IS NULL)
-            AND (?5 IS NULL OR a.connection_id = ?5)
+            AND (?5 IS NULL OR a.id IN ({connected}))
          ORDER BY COALESCE(NULLIF(d.doc_date,''), t.booking_date) DESC, d.id DESC"
     )
 }
@@ -854,6 +993,21 @@ impl Vault {
         Ok(with_links(rows, links))
     }
 
+    /// The accounts the document filter counts to bank connection `connection_id`: its own and
+    /// those of the same bank without a connection (#2714), for the account menu of
+    /// "Belege & Postbox".
+    pub fn document_connection_account_ids(
+        &self,
+        connection_id: i64,
+    ) -> Result<Vec<i64>, CoreError> {
+        let db = self.db()?;
+        let mut st = db.prepare(&connection_accounts_sql("?1"))?;
+        let ids = st
+            .query_map([connection_id], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
+    }
+
     /// Marks documents read (`seen` true) or unread. Returns how many changed.
     /// Only stored files have a read status: a linked receipt (#590,
     /// `link_url` set) is always read and never counts here, so front ends
@@ -884,6 +1038,29 @@ impl Vault {
             [],
             |r| r.get::<_, i64>(0),
         )? as u32)
+    }
+
+    /// The accounts at least one document belongs to, as the document list assigns them (its own
+    /// account, else that of its booking), references (#590) included. The account menu of
+    /// "Belege & Postbox" keeps an archived account only when it is in here (#2015, #2714).
+    pub fn document_account_ids(&self) -> Result<Vec<i64>, CoreError> {
+        let db = self.db()?;
+        let mut st = db.prepare(
+            "SELECT COALESCE(da.id, t.account_id) AS acc
+               FROM booking_documents d INDEXED BY booking_documents_info
+               LEFT JOIN transactions t ON t.id = d.booking_id AND t.deleted_ms IS NULL
+               LEFT JOIN accounts da ON da.id = d.account_id AND da.deleted_ms IS NULL
+              WHERE acc IS NOT NULL
+             UNION
+             SELECT COALESCE(la.id, t.account_id) AS acc FROM document_links l
+               LEFT JOIN transactions t ON t.id = l.booking_id AND t.deleted_ms IS NULL
+               LEFT JOIN accounts la ON la.id = l.account_id AND la.deleted_ms IS NULL
+              WHERE l.deleted_ms IS NULL AND acc IS NOT NULL",
+        )?;
+        let ids = st
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
     }
 
     /// The file of a stored document. A reference (#590) has none.
@@ -921,6 +1098,13 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Buchung {0}", &[&booking_id]),
             })?;
+        // Dasselbe Blatt gehört nicht zweimal an dieselbe Buchung: auch ohne `source_url`
+        // (von Hand abgelegter Beleg) erkannte die Zweitkopie sonst nicht (#2803) —
+        // `INSERT OR IGNORE` allein hilft nur, wenn eine `source_url` gesetzt ist.
+        // Nur dieselbe Buchung zählt: dasselbe Blatt darf ruhig zu einer zweiten Buchung.
+        if let Some(id) = same_file_on_booking(&db, booking_id, &bytes)? {
+            return Err(already_stored(&db, id));
+        }
         let mime = sniff_mime(&bytes, &file_name);
         let id = insert_doc(
             &db,
@@ -952,6 +1136,9 @@ impl Vault {
         doc_type: String,
     ) -> Result<i64, CoreError> {
         let db = self.db()?;
+        if let Some(id) = same_file(&db, &bytes)? {
+            return Err(already_stored(&db, id));
+        }
         let mime = sniff_mime(&bytes, &file_name);
         let today = crate::dates::today_iso();
         let id = insert_doc(
@@ -1117,6 +1304,13 @@ impl Vault {
         if bytes.starts_with(b"%PDF") {
             text.push(' ');
             text.push_str(&extract_pdf_text(&bytes));
+        }
+        // the same file dropped again (#2714): no second copy, and no second booking for it
+        {
+            let db = self.db()?;
+            if let Some(id) = same_file(&db, &bytes)? {
+                return Err(already_stored(&db, id));
+            }
         }
         let mut bookings = self.bookings_for_matching(&text)?;
         if let Some(acc) = account_id {
@@ -1694,6 +1888,28 @@ mod tests {
         assert_eq!(safe_name("Beleg 1.pdf"), "Beleg_1.pdf");
     }
 
+    /// Every lookup by a bound `source_url` must use the partial index
+    /// `booking_documents_source`, not scan the table (and with it every stored PDF).
+    #[test]
+    fn lookups_by_source_url_use_the_source_index() {
+        let path_dir = crate::test_support::TempDir::new("gc-docs-source-plan");
+        let path = path_dir.join("v.db");
+        let v = Vault::open(path.to_string_lossy().into(), vec![5u8; 32]).unwrap();
+        let db = v.db().unwrap();
+        let one: &[&dyn rusqlite::ToSql] = &[&"fnz:1:abc"];
+        let two: &[&dyn rusqlite::ToSql] = &[&1i64, &"tr:1:abc"];
+        let three: &[&dyn rusqlite::ToSql] = &[&1i64, &"tr:1:abc", &1i64];
+        let lookups = [
+            (DOCUMENT_EXISTS_SQL, one),
+            (crate::connectors::LINK_RECEIPT_BOOKING_SQL, three),
+            (crate::connectors::ASSIGN_DOCUMENT_ACCOUNT_SQL, two),
+        ];
+        for (sql, params) in lookups {
+            let plan = query_plan(&db, sql, params);
+            assert!(plan.contains("booking_documents_source"), "{sql}: {plan}");
+            assert!(!plan.contains("SCAN booking_documents"), "{sql}: {plan}");
+        }
+    }
     /// The document list must come from the covering index: a table scan
     /// reads through every stored PDF to reach the columns behind the blob.
     #[test]
@@ -1825,6 +2041,57 @@ mod tests {
         }
     }
 
+    /// #2714: the search finds a document by the name and bank of its account, also when the
+    /// account is archived and so missing from the account menu.
+    #[test]
+    fn search_finds_documents_by_account_and_bank_name() {
+        let dir = crate::test_support::TempDir::new("girocrab-docs-search");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![8u8; 32],
+        )
+        .unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, bank_name, archived_unix)
+                 VALUES (?1, 'x', 'Plus Sparbrief', 'Beispielbank', 1)",
+                [g],
+            )
+            .unwrap();
+            let acc = db.last_insert_rowid();
+            insert_doc(
+                &db,
+                None,
+                Some(acc),
+                "Bestaetigung Kontoeroeffnung",
+                "postbox",
+                "application/pdf",
+                "a.pdf",
+                b"%PDF-1.4 a",
+                "",
+                "2026-01-02",
+            )
+            .unwrap()
+            .unwrap();
+        }
+        let found = |q: &str| {
+            v.list_all_documents(DocumentFilter {
+                search: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len()
+        };
+        assert_eq!(found("Sparbrief"), 1);
+        assert_eq!(found("beispielbank"), 1);
+        assert_eq!(found("Kontoeroeffnung"), 1);
+        assert_eq!(found("Girokonto"), 0);
+    }
+
     #[test]
     fn reads_amounts_and_dates() {
         assert_eq!(amounts_in("Summe EUR 56,13 bar 60,00"), vec![56_13, 60_00]);
@@ -1872,6 +2139,95 @@ mod tests {
         assert_eq!(stored("../x"), "");
     }
 
+    /// #2714: a bank connection also shows the documents of imported accounts of its bank
+    /// (same bank name or bank code), unless another login is of that bank too.
+    #[test]
+    fn connection_filter_includes_imported_accounts_of_the_same_bank() {
+        let dir = crate::test_support::TempDir::new("girocrab-docs-same-bank");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![8u8; 32],
+        )
+        .unwrap();
+        let (conn, own, by_blz, by_name, other_bank) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, bank_code)
+                 VALUES ('demo', 'Bank', '12030000')",
+                [],
+            )
+            .unwrap();
+            let conn = db.last_insert_rowid();
+            let add = |ext: &str, conn: Option<i64>, bank: &str, iban: &str| {
+                db.execute(
+                    "INSERT INTO accounts(group_id, external_ref, name, connection_id, bank_name, iban)
+                     VALUES ((SELECT id FROM account_groups), ?1, ?1, ?2, ?3, ?4)",
+                    params![ext, conn, bank, iban],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            let own = add("own", Some(conn), "Beispielbank", "DE02120300000000202051");
+            let by_blz = add("imp-blz", None, "", "DE02 1203 0000 0000 2020 99");
+            let by_name = add("imp-name", None, "beispielbank ", "");
+            let other_bank = add("imp-other", None, "Andere Bank", "DE89370400440532013000");
+            for acc in [own, by_blz, by_name, other_bank] {
+                insert_doc(
+                    &db,
+                    None,
+                    Some(acc),
+                    &format!("Doc {acc}"),
+                    "kontoauszug",
+                    "application/pdf",
+                    "x.pdf",
+                    format!("%PDF-1.4 {acc}").as_bytes(),
+                    "",
+                    "2026-01-02",
+                )
+                .unwrap()
+                .unwrap();
+            }
+            (conn, own, by_blz, by_name, other_bank)
+        };
+        let listed = || {
+            let mut ids: Vec<i64> = v
+                .list_all_documents(DocumentFilter {
+                    connection_id: Some(conn),
+                    ..Default::default()
+                })
+                .unwrap()
+                .into_iter()
+                .filter_map(|d| d.account_id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(listed(), vec![own, by_blz, by_name]);
+        assert!(!listed().contains(&other_bank));
+
+        // a second login at the same bank: imported accounts are no longer guessed
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, bank_code)
+                 VALUES ('demo', 'Bank 2', '12030000')",
+                [],
+            )
+            .unwrap();
+            let second = db.last_insert_rowid();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, connection_id, bank_name, iban)
+                 VALUES ((SELECT id FROM account_groups), 'two', 'two', ?1, 'Beispielbank',
+                         'DE02120300000000202077')",
+                [second],
+            )
+            .unwrap();
+        }
+        assert_eq!(listed(), vec![own]);
+    }
+
     #[test]
     fn export_folders_are_years_only() {
         assert_eq!(year_folder("2025-03-02"), "2025");
@@ -1890,6 +2246,18 @@ mod tests {
         );
         assert!(dates_in("am 31.02.2025 fällig").is_empty());
         assert!(dates_in("Rechnung_2025-02-30.pdf").is_empty());
+    }
+
+    #[test]
+    fn rates_are_no_amounts() {
+        // #2714: the rate of a savings account opening letter matched a 3,00 EUR booking
+        assert_eq!(
+            amounts_in("Zinssatz 3,00 % p. a., Anlagebetrag 10.000,00 EUR"),
+            vec![10_000_00]
+        );
+        assert_eq!(amounts_in("Zins 2,50%"), Vec::<i64>::new());
+        assert_eq!(amounts_in("Zins 1,75\u{a0}%"), Vec::<i64>::new());
+        assert_eq!(amounts_in("Gebühr 3,00 EUR"), vec![3_00]);
     }
 
     fn demo_vault() -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
@@ -1940,11 +2308,13 @@ mod tests {
         let yesterday = (crate::dates::today() - crate::dates::days(1))
             .strftime("%d.%m.%Y")
             .to_string();
-        let lines = || {
+        // two different files of one receipt: the same file twice is refused (#2714)
+        let lines = |copy: &str| {
             simple_pdf(&[
                 "REWE Markt GmbH".into(),
                 format!("Datum {yesterday}"),
                 "Summe 47,82 EUR".into(),
+                copy.into(),
             ])
         };
         let rewe = v
@@ -1972,7 +2342,7 @@ mod tests {
         // The booking belongs to another account: no match, kept on the chosen one.
         let before = docs_of(other).len();
         let hit = v
-            .auto_match_document_for_account("a.pdf".into(), lines(), None, Some(other))
+            .auto_match_document_for_account("a.pdf".into(), lines("Kopie 1"), None, Some(other))
             .unwrap();
         assert!(hit.is_none(), "{hit:?}");
         let docs = docs_of(other);
@@ -1984,7 +2354,7 @@ mod tests {
 
         // Its own account still finds the booking.
         let hit = v
-            .auto_match_document_for_account("b.pdf".into(), lines(), None, Some(rewe))
+            .auto_match_document_for_account("b.pdf".into(), lines("Kopie 2"), None, Some(rewe))
             .unwrap();
         assert!(hit.as_deref().unwrap_or("").starts_with("REWE"), "{hit:?}");
         assert!(
@@ -2199,6 +2569,86 @@ mod tests {
         assert_eq!(listed, 4);
     }
 
+    /// #2714: dropping the same PDF again stores no second copy, also when it matched no booking.
+    #[test]
+    fn the_same_file_is_stored_once() {
+        let (_dir, v) = demo_vault();
+        let pdf = simple_pdf(&["Information Einlagensicherung".into()]);
+        assert_eq!(
+            v.auto_match_document_for_account("info.pdf".into(), pdf.clone(), None, None)
+                .unwrap(),
+            None
+        );
+        let count = || -> i64 {
+            v.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = count();
+        let again = v.auto_match_document_for_account("info.pdf".into(), pdf.clone(), None, None);
+        // names the stored copy, so it can be found after deleting another one
+        assert!(
+            matches!(&again, Err(CoreError::InvalidInput { message }) if message.contains("„info“")),
+            "{again:?}"
+        );
+        let acc: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT id FROM accounts LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let to_account = v.attach_document_to_account(
+            acc,
+            "Info".into(),
+            "info.pdf".into(),
+            pdf,
+            "beleg".into(),
+        );
+        assert!(matches!(to_account, Err(CoreError::InvalidInput { .. })));
+        assert_eq!(count(), before);
+        // another file of the same length is no duplicate
+        let other = simple_pdf(&["Information Einlagensicherunh".into()]);
+        v.auto_match_document_for_account("other.pdf".into(), other, None, None)
+            .unwrap();
+        assert_eq!(count(), before + 1);
+    }
+
+    /// #2803: auch auf eine Buchung gezogen wird dasselbe Blatt nur einmal gespeichert.
+    #[test]
+    fn a_booking_attachment_is_stored_once() {
+        let (_dir, v) = demo_vault();
+        let booking: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let pdf = simple_pdf(&["Quittung Werksverkauf".into()]);
+        v.attach_document_to_booking(booking, "quittung.pdf".into(), pdf.clone())
+            .unwrap();
+        let count = || -> i64 {
+            v.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM booking_documents", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = count();
+        let again = v.attach_document_to_booking(booking, "quittung.pdf".into(), pdf);
+        assert!(
+            matches!(again, Err(CoreError::InvalidInput { .. })),
+            "{again:?}"
+        );
+        assert_eq!(count(), before);
+        // ein anderes Blatt gleicher Länge ist keine Kopie
+        let other = simple_pdf(&["Quittung Werksverkal".into()]);
+        v.attach_document_to_booking(booking, "andere.pdf".into(), other)
+            .unwrap();
+        assert_eq!(count(), before + 1);
+    }
+
     #[test]
     fn drop_matches_metro_receipt_and_stores_encrypted() {
         let p_dir = crate::test_support::TempDir::new("girocrab-docs");
@@ -2393,5 +2843,76 @@ mod mirror_tests {
         assert_eq!(std::fs::read_dir(&year).unwrap().count(), 2);
         drop(v);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #2714: the account menu of "Belege & Postbox" needs the accounts with documents, archived
+    /// ones included; a deleted account and an account without documents are not among them.
+    #[test]
+    fn document_account_ids_name_each_account_with_documents() {
+        let dir = crate::test_support::TempDir::new("girocrab-docs-accounts");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![8u8; 32],
+        )
+        .unwrap();
+        let (archived, booked, deleted) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let add = |ext: &str| {
+                db.execute(
+                    "INSERT INTO accounts(group_id, external_ref, name) VALUES (?1, ?2, 'Konto')",
+                    params![g, ext],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            let archived = add("a");
+            let booked = add("b");
+            let deleted = add("c");
+            let _empty = add("d");
+            db.execute(
+                "UPDATE accounts SET archived_unix = 1 WHERE id = ?1",
+                [archived],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                 VALUES (?1, 'x1', '2026-01-02', -100)",
+                [booked],
+            )
+            .unwrap();
+            let booking = db.last_insert_rowid();
+            let doc = |booking: Option<i64>, acc: Option<i64>, bytes: &[u8]| {
+                insert_doc(
+                    &db,
+                    booking,
+                    acc,
+                    "T",
+                    "kontoauszug",
+                    "application/pdf",
+                    "x.pdf",
+                    bytes,
+                    "",
+                    "2026-01-02",
+                )
+                .unwrap()
+                .unwrap();
+            };
+            doc(None, Some(archived), b"%PDF-1.4 a");
+            doc(Some(booking), None, b"%PDF-1.4 b");
+            doc(None, Some(deleted), b"%PDF-1.4 c");
+            db.execute(
+                "UPDATE accounts SET deleted_ms = 1 WHERE id = ?1",
+                [deleted],
+            )
+            .unwrap();
+            (archived, booked, deleted)
+        };
+        let mut ids = v.document_account_ids().unwrap();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![archived, booked]);
+        assert!(!ids.contains(&deleted));
     }
 }

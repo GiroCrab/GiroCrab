@@ -59,6 +59,9 @@ Design context for reviews: `PRODUCT.md` (product, users, platforms), `DESIGN.md
 ## Builds
 - **Swift-only change** (only `GiroCrabApp/**/*.swift`): NEVER rebuild `girocrab-core` or run `./build-xcframework.sh`. Run only `swift build -q` (in `GiroCrabApp/`) or `xcodebuild -quiet`.
 - Rust change: `cargo check -q -p girocrab-core`; rebuild the xcframework only if the UniFFI API changed.
+- Rust version: `rust-toolchain.toml` pins it for rustup, CI, release builds and `flake.nix` (not Flatpak: its manifest uses the SDK's `rust-stable`).
+  Raise it only on purpose, in its own PR (then clippy + tests; `nix flake update rust-overlay` if `flake.lock` does not know the version).
+  CI installs it with `rustup toolchain install`; a change to the file runs every Rust job.
 - Before every push run `cargo fmt --all`: CI fails on `cargo fmt --check` and then skips the Swift job. Enable the hook once: `git config core.hooksPath .githooks`
   (pre-push runs every cheap CI lint via `scripts/verify-fast.sh --lint-only`, ~10 s; without the flag it adds clippy and the serde check for the changed files, `--tests` the unit tests).
 - Always pass `-q`/`--quiet` to `cargo check`, `cargo test`, `xcodebuild`. If output is still long, pipe through `tail -n 40`.
@@ -97,7 +100,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   Screenshot inventory for UI reviews (local, not CI): `python3 -I scripts/ui-shots.py macos|iphone|ipad [--only <view|kind-view>]` writes every row with
   a launch route, light and dark, to `build/ui-shots/<platform>/` with a `manifest.json`; exit 1 if an image is missing. macOS needs `swift build -q`;
   iPhone/iPad build the app (xcframework with the simulator slice) under a separate bundle id with announcements off and a fixed status bar.
-  Overview page with buttons to (re)generate: double-click `scripts/ui-shots.command` (or `ui-shots.py serve --open`); `ui-shots.py index|compare` build the HTML page without a server.
+  Overview page with buttons to (re)generate: double-click `scripts/ui-shots.command` (or `ui-shots.py serve --open`); `ui-shots.py index|compare` build the HTML page without a server; `ui-shots.py pdf` (button "Review-PDF" on the page, macOS only) writes `review.pdf` (high-res) and `review-klein.pdf` (under 25 MB) with one landscape page per screen.
 - **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
   - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
@@ -106,14 +109,14 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
     (helpers in `NavigationSupport.swift`).
   - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
     `--demo-seed --view <alle|vermoegen|vermoegen-cash|vermoegen-wertpapiere|vermoegen-sachwerte|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
-    `--pick <merchant|document|asset|pending|split>`, `--demo-sheet` (`sidebar`: iPad with the sidebar open), `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (`general|banks|merchants|security` also on
+    `--pick <merchant|document|asset|pending|split>`, `--demo-sheet` (`sidebar`: iPad with the sidebar open), `--demo-logos <duckduckgo|google>` (logo provider on), `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (`general|banks|merchants|security` also on
     iOS/iPadOS; `documents|external` macOS only) (`LaunchOptions.swift`, `AppModel.swift`
     `initialView`). Anything else: write an XCUITest.
   - iPhone/iPad screenshots (before/after for PRs): recipe in `docs/ui-audit.md` › iPhone (separate bundle id, announcements off).
 - Swift: `cd GiroCrabApp && swift test -q --filter <Suite>`; whole suite ~30 s. `AppModel` tests
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.
-- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer mit `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
+- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
@@ -191,7 +194,7 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   a recipient's bank looked up from the IBAN is personal (it narrows down the IBAN).
 - The modifier does not draw the content (opacity 0) and puts a soft, fixed smudge in its place (gradients, no `.blur`),
   so it also covers AppKit/UIKit-backed views (TextEditor, PDFView). Never use `.redacted(reason:)`, `.blur` or a plain
-  overlay for this. In a parameter string use `redaction.masking(text, .amounts)` for an amount.
+  overlay for this. In privacy mode it also disables the content (a hidden field gives up the focus, #2717), not during a capture. In a parameter string use `redaction.masking(text, .amounts)` for an amount.
 - Text that is a parameter (`navigationTitle`, `ContentUnavailableView(description:)`, `.help`, title bars) cannot
   carry the modifier: read `@Environment(\.reportRedaction)` and substitute (see `WindowTitle`, the empty state in
   `BookingStreamView`). AppKit/UIKit-drawn search fields are handled in `BugReport` – new platform text controls
@@ -262,16 +265,17 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
 whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release changes:
 - Icon: `docs/assets/app-icon.png` (256 px, cropped from `icon-1024.png`) and `GiroCrabApp/Assets/girocrab-icon.svg` mirror the appiconset; the website's `img/` icons too. Never reuse the old logo.
 - Download buttons `docs/assets/download-macos.svg` / `download-ios.svg` carry the version; the site hero must show the same version and links.
-- Marketing screenshots: `--screenshot` hides the demo banners; re-shoot, then copy to `../girocrab.de/img/screenshots/`.
+- Marketing screenshots: listed in `docs/screenshots/site-shots.tsv`; `python3 -I scripts/ui-shots.py site [--ios]` re-shoots them with demo data into `build/ui-shots/site/` (comparison page `index.html`), `python3 -I scripts/site_shots.py apply build/ui-shots/site` copies them to `docs/screenshots/` and `../girocrab.de/img/screenshots/` and updates the image sizes on the site. `scripts/notarize.sh --upload` runs `scripts/release-site-shots.sh` for stable tags: after ≥ 300 changed lines in `GiroCrabApp/Sources` since the previous stable tag it re-shoots, opens the comparison and, after confirmation, opens a README PR and pushes the site (`--no-shots` skips).
 - Never remove from `../girocrab.de/index.html` the support section `#unterstuetzen` ("☕ Projekt unterstützen (Freiwillige Zuwendung)", paypal.me/aprinz) and its `THIRD_PARTY_NOTICES.md` link; keep it above the footer on every sync.
 - Social preview: `og:image`/`twitter:image` use the square `og-logo-v2.png` (512×512, from `icon-1024.png`; `twitter:card=summary`). Regenerate it when the icon changes.
-- Automated: `scripts/sync-docs-and-website.sh` (`--dry-run` / `--push`) syncs version strings and the `<!-- sync:connectors -->` blocks (from `catalog.rs`) in README + site; runs from `release.yml` (on publish) and `nightly.yml` (needs secret `WEBSITE_DEPLOY_TOKEN`, see `docs/docs-website-sync.md`). Prose, screenshots and "Neu in v…" stay manual.
+- Automated: `scripts/sync-docs-and-website.sh` (`--dry-run` / `--push`) syncs version strings and the `<!-- sync:connectors -->` blocks (from `catalog.rs`) in README + site, and the site's `<!-- sync:news -->` block ("Neu in v…", from the README section `### ✨ Neu in v…`); runs from `release.yml` (on publish) and `nightly.yml` (needs secret `WEBSITE_DEPLOY_TOKEN`, see `docs/docs-website-sync.md`). Other prose and screenshots stay manual.
 - Commit + push both repos in the same session. `scripts/notarize.sh` warns if the site lacks the new version.
 
 ## Third-party notices (dependencies)
 - **Rule:** whenever dependencies in `Cargo.toml` (any workspace crate), `Cargo.lock` or `GiroCrabApp/Package.swift` are added, removed or upgraded (and before every release), `THIRD_PARTY_NOTICES.md` MUST be updated in the same commit/PR (name, version, exact license, repository).
 - Linux: whenever `girocrab-core/Cargo.toml` dependencies or versions change, also sync `GiroCrabLinux/Cargo.lock` (`cargo update -w --manifest-path GiroCrabLinux/Cargo.toml`) and `GiroCrabLinux/packaging/flatpak/cargo-sources.json` (`GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh`) so Flatpak CI (`--locked --offline`) stays green.
-- Check: `scripts/check-third-party-notices.sh` fails if a direct crate or Swift package is missing from the notices (also runs in CI). Run it before pushing and before `scripts/notarize.sh`.
+- Swift packages in `GiroCrabApp/Package.swift` use `exact:` versions (no `Package.resolved` in the repo); upgrade one only on purpose, together with its notices row.
+- Check: `scripts/check-third-party-notices.sh` fails if a direct crate or Swift package is missing from the notices, or a Swift package is not pinned with `exact:` to the version in its row (also runs in CI). Run it before pushing and before `scripts/notarize.sh`.
 
 ## Release checklist (`scripts/notarize.sh --upload vX.Y.Z`)
 - Before running: update `../girocrab.de` + icon/buttons/screenshots in lockstep (see above); bump `version` in `Cargo.toml`, and in `README.md` rename `### ✨ Neu in v…` / `### ✨ What's new in v…` to the new version with updated highlights (DE + EN).

@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, Documents,
-    FetchResult, Phase, RemoteAccount, RemoteTransaction,
+    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, ContentIds,
+    Documents, FetchResult, Phase, RemoteAccount, RemoteTransaction,
 };
 use crate::{
     error::{CoreError, CoreResult},
@@ -32,6 +32,8 @@ const BASE: &str = "https://banking.easybank.de";
 const MAX_DAYS: i64 = 730;
 /// Without a fresh SCA the portal serves 90 days (PSD2).
 const NO_TAN_DAYS: i64 = 89;
+/// external_id prefix of pre-authorised card payments (holds, #2640).
+const HOLD_PREFIX: &str = "pending-hold-easybank-";
 /// Session cookies are recreated on every login; everything else (the
 /// browser-tracking cookie) is kept so the portal recognises GiroCrab.
 const SESSION_COOKIES: [&str; 6] = [
@@ -49,14 +51,29 @@ fn invalid() -> CoreError {
     }
 }
 
+/// Name of a field the portal left out or sent in another form (never its value): the
+/// warning about the account names it, so a report says what changed (#2852).
+type Field = &'static str;
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().map(str::trim).unwrap_or("")
 }
 
-fn required<'a>(v: &'a Value, key: &str) -> CoreResult<&'a str> {
-    Some(text(v, key))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(invalid)
+fn required(v: &Value, key: Field) -> Result<&str, Field> {
+    Some(text(v, key)).filter(|s| !s.is_empty()).ok_or(key)
+}
+
+/// Installment loans (`AccountType: "Loan"`, #2852) are listed with the cards, but their
+/// figures come from another call and their bookings were never seen: left out, not read as a card.
+fn is_loan(a: &Value) -> bool {
+    text(a, "AccountType") == "Loan"
+}
+
+/// `AccountType` for a warning: the portal's type name only, never other text.
+fn account_type(a: &Value) -> &str {
+    Some(text(a, "AccountType"))
+        .filter(|t| !t.is_empty() && t.len() <= 20 && t.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("?")
 }
 
 /// `YYYY-MM-DD` of an ISO timestamp; `None` for the portal's empty `0001-01-01`.
@@ -68,13 +85,13 @@ fn date(v: &Value, key: &str) -> Option<String> {
 
 /// `{ "Value": 12.34, "Currency": { "Code": "EUR" } }` → (cents, currency).
 /// The portal returns binary-float artefacts; round once at the boundary.
-fn money(v: &Value, key: &str) -> CoreResult<(i64, String)> {
+fn money(v: &Value, key: Field) -> Result<(i64, String), Field> {
     let m = &v[key];
-    let cents = crate::money::json_number_to_cents_rounded(&m["Value"]).map_err(|_| invalid())?;
+    let cents = crate::money::json_number_to_cents_rounded(&m["Value"]).map_err(|_| key)?;
     Ok((cents, text(&m["Currency"], "Code").to_uppercase()))
 }
 
-fn account(a: &Value) -> CoreResult<RemoteAccount> {
+fn account(a: &Value) -> Result<RemoteAccount, Field> {
     let number = required(a, "Number")?;
     let (balance_cents, currency) = money(a, "CurrentBalance")?;
     let name = [text(a, "ProductName"), text(a, "AccountName")]
@@ -98,15 +115,59 @@ fn account(a: &Value) -> CoreResult<RemoteAccount> {
     })
 }
 
-/// One booking; `None` for pending (pre-authorised) card payments, which the
-/// portal re-issues with a new id once they are booked.
-fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransaction>> {
-    if t["IsPending"].as_bool().unwrap_or(false) {
-        return Ok(None);
+/// Credit line of a card (`CurrentCreditLimit`, cents ≥ 0) in the card's currency (#2592).
+/// Display metadata only: an absent, unreadable or foreign-currency value is `None` and never
+/// fails the fetch. `AvailableCreditLimit` is what is left, so it is never used as the line.
+fn credit_limit(a: &Value, currency: &str) -> Option<i64> {
+    let limit = &a["CurrentCreditLimit"];
+    let (amount, code) = if limit.is_object() {
+        (&limit["Value"], text(&limit["Currency"], "Code"))
+    } else {
+        (limit, "")
+    };
+    if !code.is_empty() && !code.eq_ignore_ascii_case(currency) {
+        return None;
     }
+    // the sign is checked before rounding: -0.001 would round to a valid 0 and wipe the stored line
+    let negative = amount.as_f64().is_some_and(|v| v < 0.0)
+        || amount
+            .as_str()
+            .is_some_and(|s| s.trim_start().starts_with('-'));
+    if negative {
+        return None;
+    }
+    crate::money::json_number_to_cents_rounded(amount).ok()
+}
+
+/// What the bank still lets the card spend (`AvailableCreditLimit`, cents) in the card's currency
+/// (#2626). The bank deducts pending payments here, the balance does not. It may be 0 or negative
+/// (over the line). Display metadata only: an absent, unreadable or foreign-currency value is
+/// `None` and never fails the fetch. It is never stored as the credit line.
+fn available_credit(a: &Value, currency: &str) -> Option<i64> {
+    let available = &a["AvailableCreditLimit"];
+    let (amount, code) = if available.is_object() {
+        (&available["Value"], text(&available["Currency"], "Code"))
+    } else {
+        (available, "")
+    };
+    if !code.is_empty() && !code.eq_ignore_ascii_case(currency) {
+        return None;
+    }
+    crate::money::json_number_to_cents_rounded(amount).ok()
+}
+
+/// A pre-authorised card payment: the booking list marks it with
+/// `TransactionType: "Pending"` (with `IsPending: false`), the dashboard with
+/// `IsPending: true` (#2640).
+fn is_pending(t: &Value) -> bool {
+    t["IsPending"].as_bool() == Some(true) || text(t, "TransactionType") == "Pending"
+}
+
+/// One booking or hold; `snapshot` gives holds their id.
+fn transaction(account_ref: &str, t: &Value) -> Result<RemoteTransaction, Field> {
     let booking_date = date(t, "PostingDate")
         .or_else(|| date(t, "TransactionDate"))
-        .ok_or_else(invalid)?;
+        .ok_or("PostingDate")?;
     let value_date = date(t, "TransactionDate")
         .or_else(|| date(t, "ValueDate"))
         .unwrap_or_else(|| booking_date.clone());
@@ -116,7 +177,7 @@ fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransact
     let sign = match text(t, "TransactionNature") {
         "Debit" => -1,
         "Credit" => 1,
-        _ => return Err(invalid()),
+        _ => return Err("TransactionNature"),
     };
     let merchant = text(t, "MerchantName");
     let description = text(t, "Description");
@@ -156,7 +217,7 @@ fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransact
     .find(|s| !s.is_empty())
     .unwrap_or("")
     .to_string();
-    Ok(Some(RemoteTransaction {
+    Ok(RemoteTransaction {
         account_ref: account_ref.into(),
         // `InternalID` is regenerated on every login (live-tested: a second
         // sync duplicated every booking) and the portal's reference numbers
@@ -176,11 +237,12 @@ fn transaction(account_ref: &str, t: &Value) -> CoreResult<Option<RemoteTransact
         purpose,
         booking_text,
         ..Default::default()
-    }))
+    })
 }
 
 /// Maps collected cards: `{ "version": 1, "cards": [ { "account": {…},
-/// "transactions": [ … ] } ] }` (field names as the portal returns them).
+/// "transactions": [ … ], "holds_incomplete": bool } ] }` (field names as the
+/// portal returns them; `holds_incomplete` and `endless` are set by `card_entry`).
 pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let v: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if v["version"].as_u64() != Some(1) {
@@ -189,18 +251,72 @@ pub(crate) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let cards = v["cards"].as_array().ok_or_else(invalid)?;
     let mut out = FetchResult::default();
     for card in cards {
-        let acc = account(&card["account"])?;
-        for t in card["transactions"].as_array().ok_or_else(invalid)? {
-            if let Some(tx) = transaction(&acc.external_ref, t)? {
-                out.transactions.push(tx);
+        if is_loan(&card["account"]) {
+            let hint =
+                tr("easybank: Ratenkredite ruft GiroCrab noch nicht ab, nur die Kreditkarten.");
+            if !out.hints.iter().any(|h| h == hint) {
+                out.hints.push(hint.into());
             }
+            continue;
         }
-        out.accounts.push(acc);
+        if card["endless"].as_bool() == Some(true) {
+            out.warnings.push(crate::i18n::trf(
+                "easybank: Die Umsatzliste eines Kontos vom Typ „{0}“ endet nach 60 Seiten (3000 Umsätze) nicht; das Konto wurde nicht übernommen.",
+                &[&account_type(&card["account"])],
+            ));
+        // One account the portal answers for in another form must not cost the others (#2852).
+        } else if let Err(field) = add_card(&mut out, card) {
+            out.warnings.push(crate::i18n::trf(
+                "easybank: Ein Konto vom Typ „{0}“ wurde nicht übernommen, weil die Portalantwort unvollständig oder ungültig ist (Feld {1}).",
+                &[&account_type(&card["account"]), &field],
+            ));
+        }
     }
     if out.accounts.is_empty() {
-        return Err(invalid());
+        // nothing to store: the alert names the reason (only loans: the hint says it)
+        if let Some(message) = out.warnings.first() {
+            return Err(CoreError::InvalidInput {
+                message: message.clone(),
+            });
+        }
+        if out.hints.is_empty() {
+            return Err(invalid());
+        }
     }
+    out.hold_prefix = Some(HOLD_PREFIX.into());
     Ok(out)
+}
+
+/// One card with its bookings: added only when all of it reads.
+fn add_card(out: &mut FetchResult, card: &Value) -> Result<(), Field> {
+    let acc = account(&card["account"])?;
+    let mut hold_ids = ContentIds::default();
+    let mut transactions = Vec::new();
+    for t in card["transactions"].as_array().ok_or("Transactions")? {
+        let mut tx = transaction(&acc.external_ref, t)?;
+        // A hold has no posting date yet, so its content id changes once
+        // it is booked: as a hold it is replaced by the booking.
+        if is_pending(t) {
+            tx.external_id = format!("{HOLD_PREFIX}{}", hold_ids.next(&tx));
+        }
+        transactions.push(tx);
+    }
+    // `account` requires `CurrentBalance`: the balance is always reported (also 0), so
+    // `store_fetch` never derives one from the stored rows (which include the holds).
+    out.balances_reported.push(acc.external_ref.clone());
+    out.transactions.extend(transactions);
+    if card["holds_incomplete"].as_bool() == Some(true) {
+        out.holds_incomplete.push(acc.external_ref.clone());
+    }
+    if let Some(cents) = credit_limit(&card["account"], &acc.currency) {
+        out.credit_limits.push((acc.external_ref.clone(), cents));
+    }
+    if let Some(cents) = available_credit(&card["account"], &acc.currency) {
+        out.available_credits
+            .push((acc.external_ref.clone(), cents));
+    }
+    out.accounts.push(acc);
+    Ok(())
 }
 
 fn bank_error(item: &Value) -> CoreError {
@@ -329,6 +445,8 @@ pub struct EasybankConnector {
     /// `Item.Request` of the last login step, echoed to the next one.
     login_request: Value,
     logged_in: bool,
+    /// Statement dates of the stored state, kept when a fetch fails.
+    stored_statements: HashMap<String, Vec<String>>,
 }
 
 impl EasybankConnector {
@@ -488,9 +606,9 @@ impl EasybankConnector {
         Ok(())
     }
 
-    async fn bookings(&mut self, account: &Value, days: i64) -> CoreResult<Option<Vec<Value>>> {
+    async fn bookings(&mut self, account: &Value, days: i64) -> CoreResult<Listing> {
         let mut out = Vec::new();
-        for page in 0..60 {
+        for page in 0..MAX_BOOKING_PAGES {
             let item = self
                 .call(
                     "call/directive/TransactionViewDirective/GetTransactions",
@@ -498,16 +616,54 @@ impl EasybankConnector {
                 )
                 .await?;
             if item["OTPRequired"].as_bool() == Some(true) {
-                return Ok(None);
+                return Ok(Listing::NeedsTan);
             }
             let list = item["Transactions"].as_array().cloned().unwrap_or_default();
             let n = list.len();
             out.extend(list);
             if item["HasMore"].as_bool() != Some(true) || n == 0 {
-                return Ok(Some(out));
+                return Ok(Listing::Complete(out));
             }
         }
-        Err(invalid())
+        Ok(Listing::Endless)
+    }
+}
+
+/// 60 pages of 50 bookings; a list that is longer for the period never ends.
+const MAX_BOOKING_PAGES: u32 = 60;
+
+/// A card's booking list for one period.
+pub(super) enum Listing {
+    Complete(Vec<Value>),
+    /// The portal wants an SMS-TAN for this period.
+    NeedsTan,
+    /// Still `HasMore` after `MAX_BOOKING_PAGES` pages.
+    Endless,
+}
+
+/// Whether a card's list for the period since its newest booking is asked again for the window
+/// without TAN: when the portal wants a TAN, and for a list that does not end only in the login's
+/// full fetch. In an ordinary sync the bookings between would be skipped for good
+/// (`ConnectContext::full_fetch`), so the card is left out instead (#2852).
+pub(super) fn retry_without_tan(first: &Listing, full_fetch: bool) -> bool {
+    match first {
+        Listing::NeedsTan => true,
+        Listing::Endless => full_fetch,
+        Listing::Complete(_) => false,
+    }
+}
+
+/// A card as `snapshot` reads it.
+pub(super) fn card_entry(account: &Value, listing: Listing) -> Value {
+    match listing {
+        Listing::Complete(transactions) => {
+            json!({ "account": account, "transactions": transactions })
+        }
+        // still a TAN: the card stays, its stored holds too (#2640)
+        Listing::NeedsTan => {
+            json!({ "account": account, "transactions": [], "holds_incomplete": true })
+        }
+        Listing::Endless => json!({ "account": account, "endless": true }),
     }
 }
 
@@ -518,12 +674,14 @@ const MAX_PDF_BYTES: usize = 20 * 1024 * 1024;
 #[async_trait]
 impl BankConnector for EasybankConnector {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        let stored = stored_state(&ctx.state);
+        self.stored_statements = stored.statements;
         if ctx.login_name.trim().is_empty() || ctx.secret.expose().is_empty() {
             return Err(CoreError::Authentication {
                 message: tr("Benutzername und Passwort erforderlich").into(),
             });
         }
-        self.restore_cookies(&stored_state(&ctx.state).cookies);
+        self.restore_cookies(&stored.cookies);
         self.trace_id = uuid::Uuid::new_v4().to_string();
         let client = self.client()?;
         let html =
@@ -634,16 +792,19 @@ impl BankConnector for EasybankConnector {
             .iter()
             .filter(|a| !text(a, "Number").is_empty() && text(a, "AccountStatus") != "Closed")
         {
+            if is_loan(account) {
+                cards.push(json!({ "account": account }));
+                continue;
+            }
             let external = format!("card:{}", text(account, "Number"));
-            let days = days_since(ctx.since_for(&external));
-            let transactions = match self.bookings(account, days).await? {
-                Some(t) => t,
-                None => self
-                    .bookings(account, NO_TAN_DAYS)
-                    .await?
-                    .unwrap_or_default(),
-            };
-            cards.push(json!({ "account": account, "transactions": transactions }));
+            // At least the window without OTP: the list must hold every open
+            // hold, `hold_prefix` removes the stored ones it lacks (#2640).
+            let days = days_since(ctx.since_for(&external)).max(NO_TAN_DAYS);
+            let mut listing = self.bookings(account, days).await?;
+            if retry_without_tan(&listing, ctx.full_fetch) {
+                listing = self.bookings(account, NO_TAN_DAYS).await?;
+            }
+            cards.push(card_entry(account, listing));
         }
         let mut out = snapshot(&json!({ "version": 1, "cards": cards }).to_string())?;
         let due = ctx.documents.due_statements();
@@ -660,6 +821,14 @@ impl BankConnector for EasybankConnector {
         }
         out.state = self.state(known);
         Ok(out)
+    }
+
+    /// After the login the portal recognises GiroCrab by its cookie: a failed fetch keeps it
+    /// (and the statement dates it started with), so a retry needs no new SMS-TAN (#2852).
+    fn state_after_failed_fetch(&self) -> Option<SecretJson> {
+        self.logged_in
+            .then(|| self.state(self.stored_statements.clone()))
+            .flatten()
     }
 }
 
@@ -856,6 +1025,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// `HOLD_PREFIX` as a literal, so the tests also build without it (Fix-Proof).
+    const HOLD: &str = "pending-hold-easybank-";
+
     fn eur(v: f64) -> Value {
         json!({"Value": v, "Currency": {"ID": 0, "Code": "EUR"}})
     }
@@ -898,8 +1070,19 @@ mod tests {
             (a.external_ref.as_str(), a.kind, a.balance_cents),
             ("card:1234567890", AccountKind::CreditCard, -12345)
         );
-        assert_eq!(r.transactions.len(), 3, "pending booking is skipped");
+        assert_eq!(r.transactions.len(), 4, "pending booking is a hold");
+        assert_eq!(r.hold_prefix.as_deref(), Some(HOLD));
+        assert!(r.holds_incomplete.is_empty());
         let t = &r.transactions;
+        assert!(t[3].external_id.starts_with(HOLD));
+        assert!(
+            t[3].external_id.starts_with("pending-"),
+            "Booking.is_pending"
+        );
+        assert_eq!(
+            (t[3].booking_date.as_str(), t[3].amount_cents),
+            ("2026-11-12", -500)
+        );
         assert_eq!(t[0].amount_cents, -1999);
         assert_eq!(
             (t[0].booking_date.as_str(), t[0].value_date.as_str()),
@@ -909,13 +1092,135 @@ mod tests {
         assert_eq!(t[0].purpose, "PAYPAL *BEISPIEL SHOP 0123 DE");
         assert_eq!(t[0].booking_text, "6107");
         assert!(
-            t.iter().all(|t| t.external_id.is_empty()),
+            t[..3].iter().all(|t| t.external_id.is_empty()),
             "content ids, not InternalID"
         );
         assert_eq!((t[1].amount_cents, t[1].currency.as_str()), (10000, "EUR"));
         assert_eq!(t[1].purpose, "");
         assert_eq!(t[2].amount_cents, -2317);
         assert_eq!(t[2].purpose, "USD 25.00");
+    }
+
+    #[test]
+    fn credit_line_is_read_from_the_limit_field_and_leaves_the_balance_alone() {
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentCreditLimit"] = eur(2500.0);
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2376.55);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(
+            r.credit_limits,
+            vec![("card:1234567890".to_string(), 250_000)]
+        );
+        assert_eq!(r.accounts[0].balance_cents, -12345);
+        // a bare number is accepted as well
+        f["cards"][0]["account"]["CurrentCreditLimit"] = json!(2500.5);
+        assert_eq!(
+            snapshot(&f.to_string()).unwrap().credit_limits[0].1,
+            250_050
+        );
+        // a reported zero is passed on (the store replaces the line, shown as no line)
+        f["cards"][0]["account"]["CurrentCreditLimit"] = eur(0.0);
+        assert_eq!(snapshot(&f.to_string()).unwrap().credit_limits[0].1, 0);
+    }
+
+    #[test]
+    fn missing_or_unreadable_credit_line_is_ignored_and_does_not_fail() {
+        let mut usd = eur(100.0);
+        usd["Currency"]["Code"] = json!("USD");
+        for bad in [
+            json!(null),
+            json!("viel"),
+            json!(1e30),
+            json!(-5),
+            json!(-0.001),
+            json!("-0.001"),
+            eur(-5.0),
+            eur(-0.001),
+            usd,
+        ] {
+            let mut f = fixture();
+            f["cards"][0]["account"]["CurrentCreditLimit"] = bad.clone();
+            let r = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
+            assert!(r.credit_limits.is_empty(), "{bad}");
+            assert_eq!(r.transactions.len(), 4, "{bad}");
+        }
+        // only the available amount: never taken as the line
+        let mut f = fixture();
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2376.55);
+        assert!(snapshot(&f.to_string()).unwrap().credit_limits.is_empty());
+    }
+
+    #[test]
+    fn available_amount_of_the_bank_is_read_and_leaves_balance_and_line_alone() {
+        // Invented numbers: line 2500, balance -123.45, a pending 5.00 payment the balance lacks.
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentCreditLimit"] = eur(2500.0);
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2371.55);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(
+            r.available_credits,
+            vec![("card:1234567890".to_string(), 237_155)]
+        );
+        assert_eq!(r.accounts[0].balance_cents, -12345);
+        assert_eq!(r.credit_limits[0].1, 250_000, "the line is its own field");
+        // zero and over the line (negative) are real values
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(0.0);
+        assert_eq!(snapshot(&f.to_string()).unwrap().available_credits[0].1, 0);
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(-10.5);
+        assert_eq!(
+            snapshot(&f.to_string()).unwrap().available_credits[0].1,
+            -1050
+        );
+    }
+
+    #[test]
+    fn missing_or_unreadable_available_amount_is_ignored_and_does_not_fail() {
+        let mut usd = eur(100.0);
+        usd["Currency"]["Code"] = json!("USD");
+        for bad in [json!(null), json!("viel"), json!(1e30), usd] {
+            let mut f = fixture();
+            f["cards"][0]["account"]["AvailableCreditLimit"] = bad.clone();
+            let r = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
+            assert!(r.available_credits.is_empty(), "{bad}");
+            // 3 bookings and the pending payment as a hold
+            assert_eq!(r.transactions.len(), 4, "{bad}");
+        }
+        assert!(
+            snapshot(&fixture().to_string())
+                .unwrap()
+                .available_credits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn available_amount_is_stored_and_cleared_when_a_later_fetch_lacks_it() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-available");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let store = |v: &Value| {
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&v.to_string()).unwrap(),
+            )
+            .unwrap();
+            vault.list_accounts().unwrap()[0].available_credit_cents
+        };
+        let mut f = fixture();
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(2371.55);
+        assert_eq!(store(&f), Some(237_155));
+        // a zero is a value and replaces the old one
+        f["cards"][0]["account"]["AvailableCreditLimit"] = eur(0.0);
+        assert_eq!(store(&f), Some(0));
+        // not delivered: the old figure would not match the new balance, so it goes
+        assert_eq!(store(&fixture()), None);
     }
 
     #[test]
@@ -930,6 +1235,100 @@ mod tests {
         let mut f = fixture();
         f["cards"][0]["transactions"][0]["TransactionNature"] = json!("Unknown");
         assert!(snapshot(&f.to_string()).is_err());
+    }
+
+    /// #2852: a second account the portal sends in another form is left out with a warning
+    /// naming its type and the field (never its number); the readable card is still stored.
+    #[test]
+    fn an_unreadable_account_is_left_out_and_the_others_are_kept() {
+        let mut f = fixture();
+        let mut other = f["cards"][0].clone();
+        other["account"]["Number"] = json!("9876543210");
+        other["account"]["AccountType"] = json!("Card");
+        other["transactions"][1]["TransactionNature"] = json!(null);
+        f["cards"].as_array_mut().unwrap().push(other);
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.accounts.len(), 1);
+        assert_eq!(r.balances_reported, ["card:1234567890"]);
+        assert_eq!(r.transactions.len(), 4, "only the readable card's bookings");
+        assert!(
+            r.transactions
+                .iter()
+                .all(|t| t.account_ref == "card:1234567890")
+        );
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        let w = &r.warnings[0];
+        assert!(w.contains("Card") && w.contains("TransactionNature"), "{w}");
+        assert!(!w.contains("9876543210"), "{w}");
+        // a booking list the portal does not end is left out the same way
+        f["cards"][1] = json!({"account": f["cards"][1]["account"].clone(), "endless": true});
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.accounts.len(), 1);
+        assert!(r.warnings[0].contains("3000"), "{:?}", r.warnings);
+        assert!(
+            !r.warnings[0].contains("TransactionNature"),
+            "{:?}",
+            r.warnings
+        );
+    }
+
+    /// #2852: an installment loan listed with the cards is left out with a hint; it neither
+    /// fails the card nor counts as an unreadable account.
+    #[test]
+    fn loans_are_left_out_with_a_hint() {
+        let loan = json!({"account": {"Number": "5555555555", "AccountType": "Loan"}});
+        let mut f = fixture();
+        f["cards"].as_array_mut().unwrap().push(loan.clone());
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.accounts.len(), 1);
+        assert_eq!(r.accounts[0].kind, AccountKind::CreditCard);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(r.hints.len(), 1, "{:?}", r.hints);
+        // only loans: nothing to store, the hint says why
+        let only = json!({"version": 1, "cards": [loan.clone(), loan]});
+        let r = snapshot(&only.to_string()).unwrap();
+        assert!(r.accounts.is_empty());
+        assert_eq!(r.hints.len(), 1, "once for several loans");
+    }
+
+    /// #2852: when no account can be read, the error names the field instead of only
+    /// "incomplete or invalid portal response".
+    #[test]
+    fn no_readable_account_fails_with_the_field() {
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentBalance"] = json!(null);
+        let Err(CoreError::InvalidInput { message }) = snapshot(&f.to_string()) else {
+            panic!("expected InvalidInput");
+        };
+        assert!(message.contains("CurrentBalance"), "{message}");
+    }
+
+    /// #2852: a fetch that fails after the login keeps the cookie that spares the next login
+    /// its SMS-TAN, and the statement dates the sync started with.
+    #[tokio::test]
+    async fn failed_fetch_keeps_cookies_and_statement_dates() {
+        let mut dates = HashMap::new();
+        dates.insert(
+            "card:1234567890".to_string(),
+            vec!["2026-11-30".to_string()],
+        );
+        let stored = StoredState {
+            cookies: Vec::new(),
+            statements: dates.clone(),
+        };
+        let ctx = ConnectContext {
+            state: SecretJson::encode(&stored).unwrap(),
+            ..Default::default()
+        };
+        let mut c = EasybankConnector::new();
+        // no login name: `begin` stops before any request
+        assert!(c.begin(&ctx).await.is_err());
+        c.restore_cookies(&[SecretString::from("tracking=1")]);
+        c.logged_in = true;
+        let kept = stored_state(&c.state_after_failed_fetch().expect("state kept"));
+        let cookies: Vec<&str> = kept.cookies.iter().map(|c| c.expose()).collect();
+        assert_eq!(cookies, ["tracking=1"]);
+        assert_eq!(kept.statements, dates);
     }
 
     #[test]
@@ -1014,8 +1413,107 @@ mod tests {
             .unwrap()
             .transactions_imported
         };
-        assert_eq!(store(&first), 3);
+        assert_eq!(store(&first), 4);
         assert_eq!(store(&second), 0, "same bookings, new ids → no duplicates");
+    }
+
+    /// #2640: the booking list marks a hold only by `TransactionType`.
+    #[test]
+    fn pending_transaction_type_is_a_hold_although_is_pending_is_false() {
+        let mut f = fixture();
+        let hold = &mut f["cards"][0]["transactions"][3];
+        hold["IsPending"] = json!(false);
+        hold["TransactionType"] = json!("Pending");
+        let r = snapshot(&f.to_string()).unwrap();
+        assert_eq!(r.transactions.len(), 4);
+        assert!(r.transactions[3].external_id.starts_with(HOLD));
+        assert!(r.transactions[..3].iter().all(|t| t.external_id.is_empty()));
+    }
+
+    /// A card reporting 0 with only a hold keeps the reported 0: the hold is
+    /// never summed into a derived balance.
+    #[test]
+    fn reported_zero_balance_is_not_replaced_by_a_hold() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-zero");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let mut f = fixture();
+        f["cards"][0]["account"]["CurrentBalance"] = eur(0.0);
+        let hold = f["cards"][0]["transactions"][3].clone();
+        f["cards"][0]["transactions"] = json!([hold]);
+        for _ in 0..2 {
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&f.to_string()).unwrap(),
+            )
+            .unwrap();
+        }
+        let db = vault.db().unwrap();
+        let mut q = db.prepare("SELECT balance_cents FROM accounts").unwrap();
+        let balances: Vec<i64> = q
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(balances, vec![0]);
+    }
+
+    #[test]
+    fn booked_hold_replaces_the_hold_and_an_incomplete_card_keeps_it() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-hold");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let hold = json!({"PostingDate": "0001-01-01T00:00:00+00:00",
+            "TransactionDate": "2026-11-12T08:00:00+00:00", "TransactionNature": "Debit",
+            "Amount": eur(5.0), "LocalCurrencyAmount": eur(5.0), "Description": "Café",
+            "MerchantName": "CAFE 01 MUSTERSTADT", "TransactionType": "Pending", "IsPending": false});
+        let mut booked = hold.clone();
+        booked["PostingDate"] = json!("2026-11-13T00:00:00+00:00");
+        booked["TransactionType"] = json!("Unbilled");
+        let store = |txs: Vec<Value>, incomplete: bool| {
+            let mut f = fixture();
+            f["cards"][0]["transactions"] = json!(txs);
+            f["cards"][0]["holds_incomplete"] = json!(incomplete);
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&f.to_string()).unwrap(),
+            )
+            .unwrap();
+        };
+        let rows = || -> Vec<String> {
+            let db = vault.db().unwrap();
+            let mut q = db
+                .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY 1")
+                .unwrap();
+            q.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        store(vec![hold], false);
+        let r = rows();
+        assert!(r.len() == 1 && r[0].starts_with(HOLD), "{r:?}");
+        // OTP blocked the list: the hold stays
+        store(Vec::new(), true);
+        assert_eq!(rows(), r);
+        // booked: the hold is gone, the booking is there once
+        store(vec![booked], false);
+        let r = rows();
+        assert!(r.len() == 1 && !r[0].starts_with("pending-"), "{r:?}");
     }
 
     #[test]

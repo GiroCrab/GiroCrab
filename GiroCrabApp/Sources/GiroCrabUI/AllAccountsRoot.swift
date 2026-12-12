@@ -59,11 +59,15 @@ struct AllAccountsRow: View {
     var body: some View {
         let hasAccounts = !model.allAccounts.isEmpty
         let open = model.showsAccountTree
-        HStack(spacing: DisclosureChevron.gap) {
+        let toggle = {
+            let recursive = SidebarInput.isOptionPressed
+            withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
+                model.toggleAllAccountsCollapsed(recursive: recursive)
+            }
+        }
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             if hasAccounts {
-                Button {
-                    withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.allAccountsCollapsed.toggle() }
-                } label: {
+                Button(action: toggle) {
                     DisclosureChevron(open: open)
                 }
                 .buttonStyle(.plain)
@@ -74,6 +78,19 @@ struct AllAccountsRow: View {
                 Color.clear.frame(width: DisclosureChevron.width, height: 18) // keeps the icon axis
             }
             SidebarNavigationIcon(systemName: "square.grid.2x2")
+            #if os(macOS)
+            let totals = AllAccountsTotal.totals(of: model.allAccounts)
+            SidebarValueRow(hasAmount: !totals.isEmpty) {
+                Text("Alle Konten").fontWeight(.semibold).appDefaultFont()
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            } amount: {
+                VStack(alignment: .trailing, spacing: 1) {
+                    ForEach(totals, id: \.currency) { total in
+                        totalAmount(total)
+                    }
+                }
+            }
+            #else
             let layout = usesLargeText
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                 : AnyLayout(HStackLayout(spacing: DisclosureChevron.gap))
@@ -87,15 +104,20 @@ struct AllAccountsRow: View {
                     Spacer(minLength: 2)
                 }
                 ForEach(AllAccountsTotal.totals(of: model.allAccounts), id: \.currency) { total in
-                    Text(Money.format(total.cents, currency: total.currency))
-                        .sensitive(.amounts)
-                        .appFont(.footnote, weight: .semibold, monospacedDigit: true)
-                        .foregroundStyle(total.cents < 0 ? Theme.negative : Theme.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
+                    totalAmount(total)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            #endif
         }
+    }
+
+    private func totalAmount(_ total: (currency: String, cents: Int64)) -> some View {
+        Text(Money.format(total.cents, currency: total.currency))
+            .sensitive(.amounts)
+            .appFont(.footnote, weight: .semibold, monospacedDigit: true)
+            .foregroundStyle(total.cents < 0 ? Theme.negative : Theme.secondary)
+            .lineLimit(1)
+            .fixedSize()
     }
 }

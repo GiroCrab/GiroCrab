@@ -3,6 +3,9 @@
 <!-- sync:connector-note:start -->
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Union Investment. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with Union Investment. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze – · Salden ✓ · Depot ✓ · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions – · Balances ✓ · Securities ✓ · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
 Sign in through **Add bank → Union Investment** (UnionDepot). Login, SMS code and
@@ -31,16 +34,17 @@ depot and position fields. Passwords, tokens, addresses, bank accounts and the
 e-mail address are not exported or logged. The generic portal traffic recorder
 is disabled for this connector.
 
-Base URL: `https://service.meindepot.union-investment.de`.
+Base URL: `https://service.meindepot.union-investment.de`; the mailbox paths use
+`https://service-prod-cluster.meindepot.union-investment.de`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/customer-functional-service/customer/depot/list/master-deposits` | Depots, owner, depot value |
 | GET | `/anlageziel-functional-service/depot/anlageziel` | Funds per goal: ISIN, quantity, redemption price, value, gain |
-| GET | `/postbox/depots` | Postbox depot index → depot number |
-| GET | `/postbox?folder=INBOX&offset=…&maxResults=20` | Mailbox list (subject, date, attachment path) |
-| GET | `/postbox/depot/{index}/message/{id}/attachment/{n}` | The PDF |
-| GET | `/postbox/user/depotowner/{n}/message/{id}/attachment/{n}` | The PDF of a letter to the depot owner |
+| GET | `/postbox-functional-service/depots` | Postbox depot index → depot number |
+| GET | `/postbox-functional-service?folder=INBOX&offset=…&maxResults=20` | Mailbox list (subject, date, attachment path) |
+| GET | `/postbox-functional-service/depot/{index}/message/{id}/attachment/{n}` | The PDF |
+| GET | `/postbox-functional-service/user/depotowner/{n}/message/{id}/attachment/{n}` | The PDF of a letter to the depot owner |
 
 ## Postbox
 

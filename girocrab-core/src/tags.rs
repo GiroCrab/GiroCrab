@@ -167,6 +167,21 @@ fn tag_row(conn: &Connection, id: i64) -> CoreResult<Tag> {
 }
 
 /// Stamps the tag sets of `ids` as edited now.
+/// Gives booking `to` the live tags of `from` it lacks (a duplicate that goes, #2559),
+/// whoever set them, and stamps `to` when its set changed, so sync carries it.
+pub(crate) fn hand_over_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
+    let added = conn.execute(
+        "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id)
+         SELECT ?2, x.tag_id FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+          WHERE x.transaction_id = ?1 AND g.deleted_ms IS NULL",
+        params![from, to],
+    )?;
+    if added > 0 {
+        stamp_bookings(conn, &[to], now_ms())?;
+    }
+    Ok(())
+}
+
 fn stamp_bookings(conn: &Connection, ids: &[i64], now: i64) -> CoreResult<()> {
     for chunk in ids.chunks(500) {
         let ph = vec!["?"; chunk.len()].join(",");

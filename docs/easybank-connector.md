@@ -3,6 +3,9 @@
 <!-- sync:connector-note:start -->
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter easybank. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with easybank. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot – · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
 Status: **funktioniert** (live getestet 2026-11-14: Login, SMS-TAN, Karten, Umsätze) –
@@ -56,6 +59,8 @@ Sitzung) und enthält den `UniqueKey`.
 alle dauerhaften Cookies (ohne Sitzungs-, XSRF- und ARR-Cookies) im Verbindungszustand.
 Captcha möglich (`Request.NeedCaptcha`), dann Fehlermeldung mit Hinweis auf einen Login im Portal.
 Sitzungen enden nach kurzer Inaktivität (`/login?logoutReason=AutoLogout`).
+Scheitert der Abruf nach dem Login, bleiben die Cookies trotzdem gespeichert (`state_after_failed_fetch`, #2852):
+der nächste Versuch braucht keine neue SMS-TAN.
 
 ## Konten
 
@@ -67,6 +72,19 @@ Server-Kontext für `GetTransactions`) und liefert die Karten unter
 `CurrentBalance{Value,Currency.Code}`, `AvailableCreditLimit`, `CurrentCreditLimit`,
 `NextPaymentDate`, `NextPaymentAmount`, `TotalAmountDue`.
 Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentBalance.Value` (negativ = Schuld).
+`AccountType` kennt im Portal-Skript u. a. `Card`, `Loan`, `Dispo`, `Amazon` (#2852). Ratenkredite (`Loan`) stehen in derselben
+Liste; ihre Beträge (`TotalLoanAmount`, `RemainingLoanAmount`, …) kommen aus `GetOpenCycleInfoTransaction`, ihre Umsätze sind
+nicht untersucht. Sie werden daher übersprungen, ohne Umsatzabruf, mit einem Hinweis (der Abruf bleibt „ok“).
+Jedes Konto wird für sich gelesen: Fehlt einem Konto oder einer seiner Buchungen ein Pflichtfeld, entfällt nur dieses Konto,
+mit einer Warnung, die den Typ und den Feldnamen nennt (nie Werte oder die Nummer; Abruf „teilweise“). Lässt sich kein Konto
+lesen, scheitert der Abruf mit diesem Text statt der allgemeinen Meldung.
+`AvailableCreditLimit{Value,Currency.Code}` ist der Betrag, den die Bank als „noch verfügbar“ führt (Vormerkungen schon abgezogen,
+im Saldo nicht): wird je Karte gespeichert (`available_credit_cents`, #2626) und im Kartenkopf als „Verfügbar“ gezeigt.
+`OpenToBuyAmount`, `AvailableCash` und `AvailableBalanceInLocalCurrency` lieferten im Live-Test denselben Wert.
+Kreditrahmen (#2592) = `CurrentCreditLimit` (Betrag oder `{Value, Currency.Code}`; ein Code muss zur Karte passen) → `FetchResult.credit_limits`,
+Anzeige „Verfügbar X von Y“. Fehlt der Wert, ist er kein Betrag, negativ oder in anderer Währung, bleibt der gespeicherte Rahmen unverändert
+und der Abruf läuft weiter; `0` ersetzt den Rahmen („kein Rahmen“). `AvailableCreditLimit` ist der noch verfügbare Betrag und wird nie als Rahmen gespeichert.
+An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y“) und `CurrentBalance` stimmt mit dem Saldo der easybank-App überein. „Verfügbar“ zeigt `AvailableCreditLimit` (wie „noch verfügbar“ in der App, Vormerkungen schon abgezogen), auch ohne Rahmen und auch negativ. Nur wenn die Bank keinen brauchbaren Betrag liefert, bleibt die Rückfallrechnung `Rahmen + Saldo` (gebuchte Sicht, um die Vormerkungen höher). Der Rahmen wird nie aus `AvailableCreditLimit + |CurrentBalance|` abgeleitet, er wäre um die Vormerkungen zu klein.
 
 ## Umsätze
 
@@ -91,7 +109,9 @@ Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentB
   (`OTPRequired: true` → `SendOTP` → erneut mit `TwoFactorAuthentication.Password = <mTAN>`).
   Zeitraum wie bei allen Banken: erster Abruf `sync.days_back` (Standard „max“, hier 730 Tage,
   `connectors/history.rs`), danach ab der neuesten Buchung − 10 Tage; Obergrenze 730 Tage (Portal). Bei `OTPRequired` fällt der Connector
-  auf 89 Tage zurück.
+  auf 89 Tage zurück. Meldet die Liste nach 60 Seiten (3000 Umsätze) noch `HasMore`, gilt das nur im vollständigen Abruf
+  (`full_fetch`, auch der erste Abruf eines neuen Logins); in einem gewöhnlichen Abruf würden die Umsätze dazwischen nie mehr
+  geholt. Dort, oder wenn auch die 89-Tage-Liste nicht endet, entfällt das Konto mit einer eigenen Warnung (Seitengrenze).
 
 ### Felder je Buchung → `RemoteTransaction`
 
@@ -105,11 +125,14 @@ Mapping: `AccountKind::CreditCard`, `external_ref` = `Number`, Saldo = `CurrentB
 | `TransactionCodeDescription` / `TransactionCode` | `booking_text` | Codes z. B. `6107` Kauf, `6124` Gutschrift, `6550` Lastschrift-Gutschrift |
 | `Amount.Value` + `Amount.Currency.Code` | (Fremdwährung) | bei Nicht-EUR Originalbetrag, z. B. in `purpose` anhängen |
 | – | `external_id` | leer → Inhalts-ID aus `store_fetch`. `InternalID` wird **bei jedem Login neu vergeben** (Live-Test: zweiter Abruf verdoppelte alle Buchungen); `ReferenceNumber`/`TransactionReferenceNumber` sind nicht eindeutig. |
-| `TransactionType` | | `Billed` (abgerechnet, `StatementDate` gesetzt) / `Unbilled` |
-| `IsPending` | | vorgemerkte Umsätze – werden übersprungen |
+| `TransactionType` | | `Billed` (abgerechnet, `StatementDate` gesetzt) / `Unbilled` / `Pending` (Vormerkung) |
+| `IsPending` | | `true` nur im Dashboard; in `GetTransactions` tragen Vormerkungen `IsPending: false` |
+| `TransactionType == "Pending"` oder `IsPending` | `external_id` | Vormerkung (#2640): `pending-hold-easybank-<Inhalts-ID>`, gestrichelt, zählt nicht im Saldo. Jeder Abruf liest mindestens 89 Tage, damit `hold_prefix` Vormerkungen entfernt, die nicht mehr gemeldet werden. Liefert auch der 89-Tage-Abruf wegen OTP keine Liste, bleibt die Karte in `holds_incomplete`. Vormerkungen, die ältere Versionen als Buchung gespeichert haben, tragen keinen Marker und bleiben bis zum Löschen stehen. |
 | `MCCCode`, `CountryCode`, `MerchantData.Name` | | optional für Händlerzuordnung |
 
 ## Offene Punkte
+
+- [x] „Verfügbar“ ohne Vormerkungen (#2592): umgesetzt in #2626, `AvailableCreditLimit` wird je Karte gespeichert (`available_credit_cents`) und im Kartenkopf gezeigt. Offen: die Ports (Linux, Windows, Android) zeigen den Betrag noch nicht.
 
 - [x] `InternalID` ist nicht stabil (neu pro Login) → Inhalts-ID.
 - [ ] Bleiben Datum/Händler/Zweck beim Wechsel `Unbilled` → `Billed` gleich? (Sonst Dublette nach

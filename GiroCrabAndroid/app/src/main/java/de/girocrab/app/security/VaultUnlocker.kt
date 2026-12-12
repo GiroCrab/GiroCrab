@@ -69,6 +69,8 @@ class VaultUnlocker(
     private val filesDir: File,
     private val title: String = "GiroCrab entsperren",
     private val subtitle: String = "Bestätige deine Identität, um den Tresor zu öffnen",
+    private val setupTitle: String = "GiroCrab einrichten",
+    private val setupSubtitle: String = "Bestätige deine Identität, um den Tresor anzulegen",
 ) {
     /** A second request while a prompt is open must not stack a second prompt. */
     private var prompting = false
@@ -165,6 +167,115 @@ class VaultUnlocker(
         } catch (e: Exception) {
             prompting = false
             deliver(UnlockResult.Refused("Entsperren nicht möglich (${e.javaClass.simpleName}: ${e.message})"))
+        }
+    }
+
+    /**
+     * Legt Tresor und Geräteschlüssel an — der Weg des Apple-Clients (erster Unlock mit leerer
+     * Tresordatei erzeugt beides), ohne den Tresor-Manager des Kerns.
+     *
+     * Die Regel ist die des Vorbilds ([VaultKeyStore] und #1459-Entscheidung): **Anlegen nur,
+     * wenn es nichts zu zerstören gibt.** Eine existierende Tresordatei + fehlender Schlüssel
+     * ist `VaultMissing` (der echte Tresor wartet hinter einer Sicherung) — ein neuer Schlüssel
+     * dürfte die alte Datei nie überlagern, sonst sähe „Daten sind weg“ aus wie „frisch
+     * eingerichtet“. Ein bereits vorhandener Geräteschlüssel wird nicht überschrieben.
+     */
+    fun setup(onResult: (UnlockResult) -> Unit) {
+        if (prompting) return
+        val delivered = AtomicBoolean(false)
+        val deliver: (UnlockResult) -> Unit = { result ->
+            if (delivered.compareAndSet(false, true)) onResult(result)
+        }
+        // Erst der Schlüsselzustand: „ungültig“ heißt, die Daten warten hinter einer Sicherung —
+        // das ist die ehrliche Antwort, auch wenn eine Tresordatei daneben liegt.
+        when (val state = try {
+            keyStore.state()
+        } catch (e: Exception) {
+            return deliver(
+                UnlockResult.Refused(
+                    "Tresorschlüssel nicht lesbar (${e.javaClass.simpleName}: ${e.message}) — neuer Versuch möglich.",
+                ),
+            )
+        }) {
+            // Ein vorhandener Schlüssel gehört zu einem Tresor, den nur das Entsperren kennt —
+            // still zu überschreiben wäre der falsche Weg, ihn zu verlieren.
+            VaultKeyStore.State.Ready -> return deliver(
+                UnlockResult.Refused(
+                    "Auf diesem Gerät ist bereits ein Schlüssel hinterlegt — bitte entsperren.",
+                ),
+            )
+            VaultKeyStore.State.Invalidated -> return deliver(UnlockResult.KeyInvalidated)
+            VaultKeyStore.State.NotSetUp -> Unit
+        }
+        // Erst nach dem Schlüssel: es gibt nur einen Tresorpfad pro Gerät. Eine Datei dort heißt,
+        // es gibt nichts anzulegen — ein neuer Schlüssel dürfte die alte Datei nie überlagern.
+        val vaultFile = File(opener.defaultVaultPath(filesDir))
+        if (vaultFile.isFile && vaultFile.length() > 0L) {
+            return deliver(
+                UnlockResult.Refused(
+                    "Auf diesem Gerät gibt es schon einen Tresor. Bitte entsperren oder eine Sicherung einspielen.",
+                ),
+            )
+        }
+        val cipher = try {
+            keyStore.setupCipher()
+        } catch (e: Exception) {
+            return deliver(unreadableKey(e))
+        }
+        prompting = true
+        try {
+            prompt.authenticate(cipher, setupTitle, setupSubtitle) { result ->
+                prompting = false
+                when (result) {
+                    PromptResult.Cancelled -> deliver(UnlockResult.Refused(null))
+                    is PromptResult.Unavailable -> deliver(UnlockResult.Unavailable)
+                    is PromptResult.Failed -> deliver(UnlockResult.Refused(result.message))
+                    is PromptResult.Succeeded -> onSetupAuthenticated(cipher, result.cipher, deliver)
+                }
+            }
+        } catch (e: Exception) {
+            prompting = false
+            deliver(UnlockResult.Refused("Einrichten nicht möglich (${e.javaClass.simpleName}: ${e.message})"))
+        }
+    }
+
+    /** Schlüssel erzeugen, umwickeln, Tresor anlegen — und bei jedem Fehler sauber zurück. */
+    private fun onSetupAuthenticated(
+        expected: Cipher,
+        authenticated: Cipher,
+        onResult: (UnlockResult) -> Unit,
+    ) {
+        if (authenticated !== expected) {
+            onResult(UnlockResult.Refused("Der Prompt lieferte einen anderen Cipher als angefordert."))
+            return
+        }
+        val key = try {
+            opener.generateMasterKey()
+        } catch (e: Exception) {
+            onResult(UnlockResult.Refused(e.message))
+            return
+        }
+        try {
+            keyStore.storeWrapped(key, authenticated)
+            val path = opener.defaultVaultPath(filesDir)
+            val vault = opener.open(path, key)
+            if (vault == null) {
+                // Kein Kern geladen: den eben umwickelten Schlüssel wieder weg — sonst wartet
+                // der nächste Entsperren-Versuch mit `VaultMissing` auf eine Datei, die das
+                // Anlegen nie schreiben durfte, und der Weg wäre nur noch der Import.
+                keyStore.clearWrapped()
+                onResult(UnlockResult.Unavailable)
+                return
+            }
+            onResult(UnlockResult.Opened(vault))
+        } catch (e: Exception) {
+            // Der Kern ist daran gescheitert, die Datei anzulegen: ohne ihn ist der neue
+            // Schlüssel nutzlos, also zurück auf „nicht eingerichtet“ statt `VaultMissing`.
+            keyStore.clearWrapped()
+            onResult(UnlockResult.Refused(e.message))
+        } finally {
+            // Der Kern hat den Schlüssel; die rohen Bytes sterben hier.
+            key.fill(0)
         }
     }
 

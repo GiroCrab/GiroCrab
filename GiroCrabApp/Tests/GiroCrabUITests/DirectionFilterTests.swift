@@ -28,9 +28,10 @@ final class DirectionFilterTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
-    func testPrintSourceFollowsTheFilter() throws {
+    func testPrintSourceFollowsTheFilter() async throws {
         model.directionFilter = .income
-        let source = try XCTUnwrap(model.printSource())
+        let report = await model.loadPrintSource()
+        let source = try XCTUnwrap(report)
         XCTAssertFalse(source.rows.isEmpty)
         XCTAssertTrue(source.rows.allSatisfy { $0.amountCents > 0 })
         XCTAssertEqual(source.filterNotes, [PrintDirection.income.title])

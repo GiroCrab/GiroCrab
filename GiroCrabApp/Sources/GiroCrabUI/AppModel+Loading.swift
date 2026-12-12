@@ -86,12 +86,14 @@ extension AppModel {
         Task { [weak self] in
             guard let self,
                   let r = try? await self.vaultOffMain({ v in
-                      (Int(try v.countPlannedPayments()), Int(try v.countActiveMandates()), Int(try v.unseenDocumentCount()))
+                      (Int(try v.countPlannedPayments()), Int(try v.countActiveMandates()), Int(try v.unseenDocumentCount()),
+                       Set(try v.documentAccountIds()))
                   }) else { return }
             guard self.sidebarCountsGeneration == generation else { return }
             if self.plannedCount != r.0 { self.plannedCount = r.0 }
             if self.mandateCount != r.1 { self.mandateCount = r.1 }
             if self.unseenDocumentCount != r.2 { self.unseenDocumentCount = r.2 }
+            if self.documentAccountIDs != r.3 { self.documentAccountIDs = r.3 }
         }
     }
 
@@ -109,6 +111,7 @@ extension AppModel {
             // also clears a set left from another scope or vault
             loadScopeCategories()
             uncategorizedFilteredCount = Int(try vault.countTransactions(filter: uncategorizedCountFilter(request)))
+            uncategorizedPillCounted = try Self.countUncategorizedPill(vault, uncategorizedPillFilter)
         }
     }
 
@@ -749,7 +752,11 @@ extension AppModel {
         // the selection change that follows reloads with the period of the set
         suspendsPeriodReload = true
         if let from = next.customFrom, let to = next.customTo { customPeriodFrom = from; customPeriodTo = to }
-        period = next.period
+        // A caller that keeps the period (the natural reading without a date, the
+        // budget drilldown) must not get the set's period instead.
+        if !keepsPeriodOnCategorySelection {
+            period = next.period
+        }
         suspendsPeriodReload = false
     }
 
@@ -908,6 +915,16 @@ extension AppModel {
         !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) && isUnlocked
     }
 
+    /// Puts holdings (positions of a depot, Sachwerte) on the clipboard under the rule of an export
+    /// (`exportAllowed`): what privacy mode hides on screen must not leave the app as text either.
+    /// False when nothing was copied.
+    @discardableResult
+    func copyHoldings(_ text: @autoclosure () -> String, to write: (String) -> Void = copyToPasteboard) -> Bool {
+        guard exportAllowed else { return false }
+        write(text())
+        return true
+    }
+
     /// Opens the compact export dialog (PDF / CSV / XML).
     /// - Parameter selection: use the current multi-/single selection (context menu).
     func openBookingExport(selection: Bool = false) {
@@ -942,8 +959,10 @@ extension AppModel {
         guard let vault else { return }
         runCore {
             let filter = listFilter
+            let held = heldReadRequest
             let p = try Perf.interval("listTransactions") { try vault.listTransactions(filter: filter) }
-            Perf.interval("publishBookings") { publish(p, filter: filter) }
+            let read = Self.readHeld(held, in: vault)
+            Perf.interval("publishBookings") { publish(p, filter: filter, held: read) }
         }
         // a failed reload ends a ⌘A waiting for it (#1696); on success `publish` has taken it
         selectAllAfterReload = false
@@ -976,9 +995,15 @@ extension AppModel {
 
     /// Shows a freshly loaded list page. A selected booking the page no longer
     /// contains falls back to the first row, unless it is sticky (kept in the
-    /// inspector after an edit moved it out of the filter).
-    func publish(_ p: BookingPage, filter: BookingFilter) {
+    /// inspector after an edit moved it out of the filter). `held`: the held bookings
+    /// read in the same load; a read taken since the load started stays (#2710).
+    func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
         shownListFilter = filter
+        if let found = held.found, held.generation == heldReadGeneration {
+            applyHeldBookings(ids: held.ids, found: found)
+            // a background read that started before a write this load already shows is older
+            heldReadGeneration &+= 1
+        }
         // taken first: the fallback selection below would otherwise cancel it
         let selectAll = selectAllAfterReload
         selectAllAfterReload = false
@@ -988,18 +1013,18 @@ extension AppModel {
             // view neither shows nor selects it (#1808)
             let shown = Set(p.transactions.map(\.id))
             if let id = lingeringBookingID, !shown.contains(id) { lingeringBookingID = nil }
-            if let sticky = stickyBooking, !shown.contains(sticky.id) { stickyBooking = nil }
+            if let sticky = stickyBookingID, !shown.contains(sticky) { stickyBookingID = nil }
         }
         if filter.excludeArchivedAccounts, let sticky = stickyBooking, account(for: sticky.accountId)?.isArchived == true {
             // A row kept after an edit still has to respect archived account visibility.
             if lingeringBookingID == sticky.id { lingeringBookingID = nil }
-            stickyBooking = nil
+            stickyBookingID = nil
         }
         var balances = ListBalances(currency: balanceCurrency)
         balances.merge(p)
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
-        if let id = selectedBookingID, booking(withID: id) == nil, stickyBooking?.id != id {
+        if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
             if viewSwitchPending {
                 // a switch keeps what the new list still shows and otherwise selects nothing: a booking
                 // chosen unasked would start the auto review (#1808)
@@ -1039,8 +1064,9 @@ extension AppModel {
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
     var categorySumCurrency: String { sumCurrency(forAccounts: categorySumFilter.accounts) }
 
-    /// Currency of the running balances, KPIs and chart: that of the accounts the list shows
+    /// Currency of the running balances and KPIs (also as a pie): that of the accounts the list shows
     /// (one account, also a group or filter that narrows to one, its own; else the EUR sum).
+    /// The balance chart has its own accounts and currency, `historyCurrency`.
     var balanceCurrency: String {
         switch sidebarSelection {
         case .documents, .planned, .directDebits, .subscriptions, .wealth, .none: return "EUR"
@@ -1104,16 +1130,17 @@ extension AppModel {
         dropPendingPage()
         guard let vault else { return }
         let filter = listFilter
+        let held = heldReadRequest
         scopeLoadTask = Task { [weak self] in
             // a newer request cancels this one first: not cancelled = still the current task
             defer { if !Task.isCancelled { self?.scopeLoadTask = nil } }
             guard !Task.isCancelled else { return }
             let load = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
-                return try vault.listTransactions(filter: filter)
+                return (try vault.listTransactions(filter: filter), Self.readHeld(held, in: vault))
             }
             do {
-                let p = try await withTaskCancellationHandler {
+                let (p, read) = try await withTaskCancellationHandler {
                     try await load.value
                 } onCancel: {
                     load.cancel()
@@ -1124,7 +1151,7 @@ extension AppModel {
                 // a page requested while this scope was loading belongs to no list
                 self.dropPendingPage()
                 self.scopeLoadTask = nil // done: a ⌘A taken over by `publish` may load the rest
-                self.publish(p, filter: filter)
+                self.publish(p, filter: filter, held: read)
                 // selectionFlow always uses scope .all and is unchanged here.
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -1241,20 +1268,76 @@ extension AppModel {
         reloadCategoryHistory()
         settlePendingSelectionLoad()
         guard let vault else { return }
-        let (ids, days) = historyRequest
+        let (ids, days, aggregate) = historyRequest
         let (from, to) = periodRange
-        runCore { history = Self.trimmedHistory(try vault.balanceHistory(accountIds: ids, days: days), from: from, to: to) }
+        runCore {
+            let pts = aggregate
+                ? try vault.balanceHistoryAggregate(accountIds: ids, days: days)
+                : try vault.balanceHistory(accountIds: ids, days: days)
+            publishHistory(pts, accounts: ids, from: from, to: to)
+        }
     }
 
-    /// Accounts and day count of the balance chart for the current selection and period.
-    var historyRequest: (ids: [Int64], days: UInt32) {
-        let ids = chartAccountIDs(sidebarSelection)
-        // The chart follows the selected period. "Gesamter Zeitraum": up to ~15 years back,
-        // then the flat lead-in before the first booking is cut off.
+    /// The chart's points and their currency change together: the currency is that of the series
+    /// the core returned for `ids` (one account its own, several the EUR sum), never that of a
+    /// selection whose points are still loading (#2781).
+    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?) {
+        history = Self.trimmedHistory(points, from: from, to: to)
+        historyCurrency = sumCurrency(forAccounts: ids)
+    }
+
+    /// Accounts, day count and aggregate flag of the balance chart for the current selection and period.
+    var historyRequest: (ids: [Int64], days: UInt32, aggregate: Bool) {
+        let ids = historyAccountIDs(sidebarSelection)
+        let aggregate: Bool
+        if case .account = sidebarSelection { aggregate = false } else { aggregate = true }
+        // The chart follows the selected period. "Gesamter Zeitraum": 0 = from the oldest
+        // booking on (#2685), then the flat lead-in before the first change is cut off.
+        guard let start = periodRange.0.flatMap(DateText.date) else { return (ids, 0, aggregate) }
         let today = Calendar.current.startOfDay(for: Date())
-        let start = periodRange.0.flatMap(DateText.date) ?? Calendar.current.date(byAdding: .year, value: -15, to: today)!
         let days = max(2, (Calendar.current.dateComponents([.day], from: start, to: today).day ?? 120) + 1)
-        return (ids, UInt32(days))
+        return (ids, UInt32(days), aggregate)
+    }
+
+    /// Picks the account IDs for a group/bank/overview balance history (#2781): the active EUR
+    /// accounts as in the group sum plus the archived EUR accounts. The core plots another currency
+    /// only for exactly one account, so only a group with one active account, in another currency,
+    /// keeps that account; several of them would all be dropped and take the archived EUR history
+    /// with them. `allowForeignFallback` is false for the EUR overview: it takes EUR accounts only,
+    /// so no other currency is drawn under its EUR label.
+    static func historySelectionIDs(active: [Account], historyEligible: [Account], allowForeignFallback: Bool = true) -> [Int64] {
+        if allowForeignFallback, active.count == 1, active[0].currency != "EUR" { return [active[0].id] }
+        let activeIDs = active.filter { $0.currency == "EUR" }.map(\.id)
+        let archivedEUR = historyEligible.filter { $0.isArchived && $0.currency == "EUR" }.map(\.id)
+        if activeIDs.isEmpty && archivedEUR.isEmpty {
+            return allowForeignFallback && historyEligible.count == 1 ? [historyEligible[0].id] : []
+        }
+        return activeIDs + archivedEUR
+    }
+
+    /// Accounts behind the balance history chart of a selection (#2781): keeps history-eligible
+    /// archived accounts (`inHistory`) so closing an account leaves no retroactive hole.
+    private func historyAccountIDs(_ selection: SidebarItem?) -> [Int64] {
+        let ids: [Int64]
+        switch selection {
+        case .account(let id): ids = [id]
+        case .group(let gid):
+            let accs = groups.first(where: { $0.id == gid })?.accounts ?? []
+            ids = Self.historySelectionIDs(active: accs.filter(\.inTotal), historyEligible: accs.filter(\.inHistory))
+        case .bank(let key):
+            let accs = bankGroup(for: key)?.accounts ?? []
+            ids = Self.historySelectionIDs(active: accs.filter(\.inTotal), historyEligible: accs.filter(\.inHistory))
+        case .userGroup(let uuid):
+            let g = userGroupHistoryAccounts(uuid)
+            ids = Self.historySelectionIDs(active: g.active, historyEligible: g.eligible)
+        default:
+            ids = Self.historySelectionIDs(
+                active: liquidAccounts,
+                historyEligible: allAccounts.filter { $0.inHistory && LiquidityGrade.of($0.kind) == .immediate },
+                allowForeignFallback: false
+            )
+        }
+        return ids.isEmpty ? [-1] : ids
     }
 
     /// Accounts behind the header chart (balance history, expense pie #634) of a selection.
@@ -1365,9 +1448,171 @@ extension AppModel {
         bookingIndexByID[id].map { bookings[$0] }
     }
 
+    /// The read of the selected booking by its id is newer than its row (#2710): it comes after
+    /// every write in `runCore` and with every list load, and takes the rows' optimistic patches
+    /// (`patchLoadedRows`), so both show an edit whose write still runs. The copy stands in for
+    /// the row or for a booking kept in the inspector; without either the booking left the list
+    /// (placeholder of a selection load, failed period change) and is not shown, as before.
     var selectedBooking: Booking? {
         guard let id = selectedBookingID else { return nil }
-        return booking(withID: id) ?? (stickyBooking?.id == id ? stickyBooking : nil)
+        let row = booking(withID: id)
+        guard row != nil || stickyBookingID == id else { return nil }
+        return goneBookingIDs.contains(id) ? row : heldBookings[id] ?? row
+    }
+
+    /// The booking kept in the inspector after it left the list; setting it holds its id (#2710).
+    var stickyBooking: Booking? {
+        get { stickyBookingID.flatMap { heldBookings[$0] } }
+        set {
+            stickyBookingID = newValue?.id
+            if let b = newValue { heldBookings[b.id] = b }
+        }
+    }
+
+    /// Keeps the selected booking `b` in the inspector after it leaves the list. Its read after
+    /// the write stays; without one (the read failed), `b` stands in until the next read.
+    func keepSticky(_ b: Booking) {
+        stickyBookingID = b.id
+        holdBooking(b)
+    }
+
+    /// `b` (a row, the inspector's booking) stands in for a booking held from now on until it is read.
+    func holdBooking(_ b: Booking) {
+        if heldBookings[b.id] == nil { heldBookings[b.id] = b }
+    }
+
+    /// A held booking: its latest read, else its row in the list (#2710).
+    func heldBooking(_ id: Booking.ID) -> Booking? { heldBookings[id] ?? booking(withID: id) }
+
+    /// The booking of the open SplitSheet; setting it opens or closes the sheet and holds the id (#2710).
+    var splitBooking: Booking? {
+        get { splitBookingID.flatMap { heldBooking($0) } }
+        set {
+            splitBookingID = newValue?.id
+            if let b = newValue { holdBooking(b) }
+        }
+    }
+
+    /// The booking whose custom recurrence dates are being edited, held by its id (#2710).
+    var customRecurringBooking: Booking? {
+        get { customRecurringBookingID.flatMap { heldBooking($0) } }
+        set {
+            customRecurringBookingID = newValue?.id
+            if let b = newValue { holdBooking(b) }
+        }
+    }
+
+    /// The booking of the open refund picker, held by its id (#2710).
+    var refundPickerBooking: Booking? {
+        get { refundPickerBookingID.flatMap { heldBooking($0) } }
+        set {
+            refundPickerBookingID = newValue?.id
+            if let b = newValue { holdBooking(b) }
+        }
+    }
+
+    /// Split and Custom Dates can defer adoption of the synced vault until the sheet closes.
+    func bookingWindowDismissed() {
+        adoptPopulatedOwnVaultIfDeferred()
+    }
+
+    /// The bookings of the open windows (#2710).
+    var windowBookingIDs: Set<Booking.ID> {
+        Set([splitBookingID, customRecurringBookingID, refundPickerBookingID].compactMap { $0 })
+    }
+
+    /// The bookings read again by their id (#2710): the selected one (the sticky one is always
+    /// selected too) and those of the open windows.
+    var heldBookingIDs: [Booking.ID] {
+        var ids: [Booking.ID] = []
+        for id in [selectedBookingID, splitBookingID, customRecurringBookingID, refundPickerBookingID] {
+            if let id, !ids.contains(id) { ids.append(id) }
+        }
+        return ids
+    }
+
+    /// Drops the reads and „gone“ marks of bookings no longer held (selection changed, window closed).
+    func pruneHeldBookings() {
+        let ids = Set(heldBookingIDs)
+        if heldBookings.keys.contains(where: { !ids.contains($0) }) { heldBookings = heldBookings.filter { ids.contains($0.key) } }
+        if goneBookingIDs.contains(where: { !ids.contains($0) }) { goneBookingIDs = goneBookingIDs.filter { ids.contains($0) } }
+    }
+
+    /// What a list load reads of the held bookings, taken on the main thread when it starts.
+    var heldReadRequest: HeldRead { HeldRead(ids: heldBookingIDs, generation: heldReadGeneration) }
+
+    /// Reads the held bookings of `request` in a list load; a failed read leaves the shown ones.
+    nonisolated static func readHeld(_ request: HeldRead, in vault: Vault) -> HeldRead {
+        var read = request
+        if request.ids.isEmpty { read.found = [] } else { read.found = try? vault.listBookingsByIds(ids: request.ids) }
+        return read
+    }
+
+    /// Runs `body` (synchronous core calls); when they wrote, reads the held bookings again right
+    /// away, also when `body` throws (a loop may have written part of its changes). The core
+    /// counts only this thread's writes: a sync in the background does not count (#2710).
+    func rereadingHeld<T>(_ body: () throws -> T) rethrows -> T {
+        let before = threadWriteCount()
+        let vaultBefore = vault
+        // a body that swapped the vault leaves the held ids of the one before: nothing to read
+        defer {
+            if threadWriteCount() != before, let vaultBefore, vault === vaultBefore { refreshHeldBookings() }
+        }
+        return try body()
+    }
+
+    /// Reads the held bookings again: after a write in `runCore` or `rereadingHeld`, and after
+    /// writes that run off the main thread. One row while the data is unchanged (#2712); right
+    /// after a write it rebuilds what the next list read would rebuild anyway (the finisher,
+    /// with refund links in the vault their projection over every booking), so it runs off the
+    /// main thread: the edit shows at once through the optimistic patches (`patchLoadedRows`),
+    /// the derived fields follow from the read. A read of a vault that was locked or swapped
+    /// meanwhile, or that a later write's read superseded, is dropped (`publishHeldRead`).
+    func refreshHeldBookings() {
+        let ids = heldBookingIDs
+        guard !ids.isEmpty else { return }
+        heldReadGeneration &+= 1
+        let read = HeldRead(ids: ids, generation: heldReadGeneration)
+        heldReadTask?.cancel()   // superseded: its result would be dropped anyway
+        heldReadTask = Task { [weak self] in
+            guard let self, !Task.isCancelled,
+                  let found = try? await self.vaultOffMain({ try $0.listBookingsByIds(ids: ids) }) else { return }
+            self.publishHeldRead(HeldRead(ids: read.ids, generation: read.generation, found: found))
+        }
+    }
+
+    /// Takes a read of the held bookings started by `refreshHeldBookings`: only the latest one
+    /// (a later write's read supersedes it) of the open vault is shown.
+    func publishHeldRead(_ read: HeldRead) {
+        guard read.generation == heldReadGeneration, let found = read.found else { return }
+        let merchant = selectedBooking?.merchant.key
+        applyHeldBookings(ids: read.ids, found: found)
+        // an edited text can move the booking to another merchant: its history follows
+        if selectedBooking?.merchant.key != merchant { loadMerchantStats(keepShown: true) }
+    }
+
+    /// Takes a read of the held bookings `ids`; held bookings it did not ask for keep their read. One it
+    /// did not find (deleted, merged on sync) is marked gone: a window keeps its last read and saves
+    /// nothing, the inspector lets it go (no longer kept; the list decides).
+    func applyHeldBookings(ids: [Booking.ID], found: [Booking]) {
+        let heldIDs = Set(heldBookingIDs)
+        let windows = windowBookingIDs
+        var held = heldBookings.filter { heldIDs.contains($0.key) }
+        var gone = goneBookingIDs.filter { heldIDs.contains($0) }
+        for id in ids where heldIDs.contains(id) {
+            if let b = found.first(where: { $0.id == id }) {
+                held[id] = b
+                gone.remove(id)
+            } else {
+                gone.insert(id)
+                if !windows.contains(id) { held[id] = nil }
+            }
+        }
+        heldBookings = held
+        if gone != goneBookingIDs { goneBookingIDs = gone }
+        if let id = stickyBookingID, held[id] == nil || gone.contains(id) { stickyBookingID = nil }
+        // the refund picker closes when its booking is gone, as when its own read misses it
+        if let id = refundPickerBookingID, gone.contains(id) { refundPickerBookingID = nil }
     }
 
     var allAccounts: [Account] { groups.flatMap(\.accounts) }
@@ -1442,6 +1687,44 @@ extension AppModel {
     var uncategorizedCount: Int {
         uncategorizedFilteredCount ?? allAccounts.filter { $0.kind != .loan && (showArchivedAccounts || !$0.isArchived) }
             .reduce(0) { $0 + Int($1.uncategorizedCount) }
+    }
+
+    /// The accounts the „Ohne Kategorie“ pill narrows to in the account views (#2681): the selected account, the
+    /// accounts of the selected group, bank or user group, or those chosen in „Alle Konten“. nil = the badge's scope
+    /// (no accounts chosen, other views, or „Ohne Kategorie“ pinned with filters of its own, which stay untouched).
+    var uncategorizedPillAccounts: [Int64]? {
+        guard governingKey(for: "u") == nil else { return nil }
+        switch sidebarSelection {
+        case .account?, .group?, .bank?, .userGroup?, .allAccounts?:
+            let accounts = liveSumFilter.accounts
+            return accounts.isEmpty ? nil : accounts
+        default: return nil
+        }
+    }
+
+    /// The pill's query: what „Ohne Kategorie“ lists when the pill opens it (its filters with these accounts).
+    var uncategorizedPillFilter: BookingFilter? {
+        guard let accounts = uncategorizedPillAccounts else { return nil }
+        var sums = sumFilter(of: filterSet(forKey: "u"))
+        sums.accounts = accounts
+        return uncategorizedCountFilter(sums)
+    }
+
+    /// Number on the pill; nil while the count for the shown accounts is loading.
+    var uncategorizedPillCount: Int? {
+        guard let filter = uncategorizedPillFilter else { return uncategorizedCount }
+        return uncategorizedPillCounted.flatMap { $0.filter == filter ? $0.count : nil }
+    }
+
+    /// Counts the pill after a selection change that keeps the sums (and so the badge) as they are.
+    func refreshUncategorizedPill() {
+        guard let vault, let query = uncategorizedPillFilter, uncategorizedPillCounted?.filter != query else { return }
+        uncategorizedPillCounted = try? Self.countUncategorizedPill(vault, query)
+    }
+
+    /// Counts the pill's query; nil without one. Runs wherever the badge is counted (selection loads, edits, syncs).
+    nonisolated static func countUncategorizedPill(_ vault: Vault, _ query: BookingFilter?) throws -> (filter: BookingFilter, count: Int)? {
+        try query.map { ($0, Int(try vault.countTransactions(filter: $0))) }
     }
 
     /// The query behind the badge: what the „Ohne Kategorie“ list loads (`currentFilter`, which leaves out detected own
@@ -1527,24 +1810,31 @@ extension AppModel {
         }
     }
 
-    /// Accounts behind the header total of the current selection (nil: single account / not a total).
+    /// Accounts behind the header total of the current selection (nil: single account, a user group
+    /// – its sums come from the core, see `headerTotalSplit` – or not a total).
     /// Like the sum it shows: only effectively included accounts (#337).
     private var headerTotalAccounts: [Account]? {
         switch shownSelection {
         case .allAccounts, .none: return liquidAccounts
         case .group(let id): return groups.first { $0.id == id }?.accounts.filter(\.inTotal)
         case .bank(let key): return bankGroup(for: key)?.accounts.filter(\.inTotal)
-        case .userGroup(let uuid):
-            let ids = Set(userGroupAccountIDs(uuid))
-            return allAccounts.filter { ids.contains($0.id) && $0.inTotal }
         default: return nil
         }
     }
 
-    /// The header total split into base currency + further currencies (#569).
+    /// The header total split into base currency + further currencies (#569). A user group takes
+    /// the core's sums per currency (`UserGroup.balances`): they follow the rules of its EUR sum
+    /// (order accounts, an excluded group's own sum), so the split never shows another total.
     var headerTotalSplit: HeaderTotal.Split? {
-        guard let accounts = headerTotalAccounts else { return nil }
-        let split = HeaderTotal.split(accounts.map { ($0.currency, $0.balanceCents) })
+        let items: [(currency: String, cents: Int64)]
+        if case .userGroup(let uuid) = shownSelection {
+            guard let group = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
+            items = group.balances.map { ($0.currency, $0.cents) }
+        } else {
+            guard let accounts = headerTotalAccounts else { return nil }
+            items = accounts.map { ($0.currency, $0.balanceCents) }
+        }
+        let split = HeaderTotal.split(items)
         return split.others.isEmpty ? nil : split
     }
 
@@ -1557,6 +1847,20 @@ extension AppModel {
         }
         if let split = headerTotalSplit, let hb = headerBalanceUnsplit { return (hb.label, split.cents) }
         return headerBalanceUnsplit
+    }
+
+    /// „Alle Konten“ (#2560): „Verfügbar“ counts only everyday accounts, the sidebar row every account in the total
+    /// (Festgeld, Bausparen, Depots, loans too). The header shows that second figure below „Verfügbar“ whenever it
+    /// differs, so both numbers can be told apart. Base currency only, like the header total (#569).
+    var headerOverallTotal: Int64? {
+        switch shownSelection {
+        case .allAccounts, .none: break
+        default: return nil
+        }
+        guard !isOrderSelection, let hb = headerBalance else { return nil }
+        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
+        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        return split.cents
     }
 
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {
@@ -1597,14 +1901,15 @@ extension AppModel {
     /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
     /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
     /// says so. `nil` for offline accounts (they are never fetched).
-    func lastFetchText(for account: Account) -> (text: String, help: String?)? {
+    func lastFetchText(for account: Account, absolute: Bool = false) -> (text: String, help: String?)? {
         guard !isOffline(account.id) else { return nil }
         let connection = connections.first(where: { $0.id == account.connectionId })?.lastSyncUnix
         guard let latest = [connection, account.lastFetchUnix].compactMap({ $0 }).max() else {
-            return (String(localized: "Noch nie abgerufen"), nil)
+            return (absolute ? String(localized: "Noch nie") : String(localized: "Noch nie abgerufen"), nil)
         }
-        let relative = Self.relativeSyncText(latest)
-        var help = Date(timeIntervalSince1970: TimeInterval(latest)).formatted(date: .long, time: .shortened)
+        let date = Date(timeIntervalSince1970: TimeInterval(latest))
+        let time = absolute ? date.formatted(date: .numeric, time: .shortened) : Self.relativeSyncText(latest)
+        var help = date.formatted(date: .long, time: .shortened)
         if let own = account.lastFetchUnix, own > (connection ?? .min) {
             if let connection {
                 let whole = Self.relativeSyncText(connection)
@@ -1613,7 +1918,7 @@ extension AppModel {
                 help += "\n" + String(localized: "Nur dieses Konto abgerufen. Ganze Verbindung noch nie.")
             }
         }
-        return (String(localized: "Abgerufen \(relative)"), help)
+        return (absolute ? time : String(localized: "Abgerufen \(time)"), help)
     }
 
     private static func relativeSyncText(_ unix: Int64) -> String {

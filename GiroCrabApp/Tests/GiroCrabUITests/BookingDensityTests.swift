@@ -1,12 +1,15 @@
 // test: serial-defaults
 import XCTest
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 @testable import GiroCrabUI
 
 @MainActor
 final class BookingDensityTests: XCTestCase {
     func testPreferenceDefaultsAndPersistsAcrossReaders() throws {
-        let domain = "BookingDensityTests.\(UUID().uuidString)"
+        let domain = testDefaultsSuite("BookingDensityTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let preference = AppStorage(wrappedValue: BookingDensity.standard, BookingDensity.defaultsKey, store: defaults)
@@ -53,6 +56,81 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertTrue(BookingDensity.spacious.showsDetails(isActive: false))
     }
 
+    func testOnlyNonCompactStreamsHaveDatedDayHeaders() {
+        XCTAssertEqual(BookingDensity.allCases.filter(\.showsDatedDayHeaders), [.standard, .spacious])
+    }
+
+    #if os(macOS)
+    func testCompactColumnsGiveUpOptionalWidthsBeforeTheAmount() {
+        let scale = AppTextSize.larger.scale
+        let narrow = CompactBookingColumns(width: 560, scale: scale, hasBalance: true)
+        XCTAssertFalse(narrow.showsBalance)
+        XCTAssertFalse(narrow.showsCategory)
+        XCTAssertEqual(narrow.merchantMinimum, 0)
+
+        let medium = CompactBookingColumns(width: 690, scale: scale, hasBalance: true)
+        XCTAssertTrue(medium.showsBalance)
+        XCTAssertFalse(medium.showsCategory)
+        XCTAssertGreaterThan(medium.merchantMinimum, 0)
+
+        let wide = CompactBookingColumns(width: 850, scale: scale, hasBalance: true)
+        XCTAssertTrue(wide.showsBalance)
+        XCTAssertTrue(wide.showsCategory)
+        let withoutBalance = CompactBookingColumns(width: 850, scale: scale, hasBalance: false)
+        XCTAssertFalse(withoutBalance.showsBalance)
+        XCTAssertTrue(withoutBalance.showsCategory)
+    }
+
+    func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
+        let domain = testDefaultsSuite("CompactBookingBalance")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(BookingDensity.compact.rawValue, forKey: BookingDensity.defaultsKey)
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        booking.shownCents = nil
+        booking.amountCents = 12_345
+        model.selectedBookingID = booking.id
+        let balance = RunningBalance(cents: 23_456, currency: booking.currency)
+
+        func trailingPixels(width: CGFloat, showsBalance: Bool) throws -> Data {
+            let row = BookingRow(booking: booking, balance: showsBalance ? balance : nil,
+                                 hasRunningBalanceColumn: showsBalance)
+                .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
+                .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width)
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            let crop = try XCTUnwrap(image.cropping(to: CGRect(x: image.width - 180, y: 0, width: 180, height: 36)))
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+        }
+
+        let narrowAmount = try trailingPixels(width: 560, showsBalance: false)
+        XCTAssertEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
+        XCTAssertNotEqual(try trailingPixels(width: 850, showsBalance: true), try trailingPixels(width: 850, showsBalance: false))
+        booking.amountCents = 0
+        XCTAssertNotEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
+    }
+
+    func testSixDigitAmountsShareAColumnAndExceptionalAmountsStayWhole() {
+        for size in AppTextSize.allCases {
+            for currency in ["EUR", "CHF", "JPY"] {
+                let small = amountColumnWidth(0, currency: currency, scale: size.scale)
+                XCTAssertEqual(amountColumnWidth(99_999_999, currency: currency, scale: size.scale), small, accuracy: 1)
+                XCTAssertEqual(amountColumnWidth(-99_999_999, currency: currency, scale: size.scale), small, accuracy: 1)
+                let wide = amountColumnWidth(9_000_000_000_000_000_000, currency: currency, scale: size.scale)
+                let unframed = NSHostingView(rootView: AmountLabel(cents: 9_000_000_000_000_000_000, currency: currency)
+                    .fixedSize().environment(\.textScale, size.scale)).fittingSize.width
+                XCTAssertGreaterThan(wide, small)
+                XCTAssertEqual(wide, unframed, accuracy: 1)
+            }
+        }
+    }
+
+    private func amountColumnWidth(_ cents: Int64, currency: String, scale: CGFloat) -> CGFloat {
+        NSHostingView(rootView: AmountLabel(cents: cents, currency: currency)
+            .modifier(BookingAmountColumn()).environment(\.textScale, scale)).fittingSize.width
+    }
+    #endif
+
     func testReferenceValuesKeepSpacesAndIgnoreMissingReferences() {
         let fields = BookingInlineDetails.sepaFields(in: "SVWZ+Erfundene Pflanzen 🌱 EREF+DEMO 123 MREF+Mandat Beispiel CRED+DE00ZZZDEMO KREF+NOTPROVIDED")
         XCTAssertEqual(fields["EREF"], "DEMO 123")
@@ -93,6 +171,11 @@ final class BookingDensityTests: XCTestCase {
             .first { $0.id == "category" }
         XCTAssertEqual(field?.value, String(localized: "Ohne Kategorie"))
         XCTAssertEqual(field?.redaction, .labels)
+        XCTAssertFalse(BookingInlineDetails.fields(for: booking, includesUncategorized: true, categoryInSummary: true)
+            .contains { $0.id == "category" })
+        booking.categoryName = "Fiktive Einkäufe"
+        XCTAssertFalse(BookingInlineDetails.fields(for: booking, categoryInSummary: true).contains { $0.id == "category" })
+        XCTAssertTrue(BookingInlineDetails.fields(for: booking).contains { $0.id == "category" })
     }
 
     func testFullPurposePreservesOriginalCardTextAndMovesOnlyTaggedReferences() throws {
@@ -137,7 +220,7 @@ final class BookingDensityTests: XCTestCase {
     /// Exercises real SwiftUI layout with narrow widths, long text and large type.
     /// Optional local QA images contain only the fictional fixture below.
     func testNarrowRowsGrowForDetailsAndLargeText() throws {
-        let domain = "BookingDensityRendering.\(UUID().uuidString)"
+        let domain = testDefaultsSuite("BookingDensityRendering")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -182,8 +265,6 @@ final class BookingDensityTests: XCTestCase {
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))
                 let image = try XCTUnwrap(expanded.cgImage)
                 if size == .standard { expandedHeights[width] = image.height }
-                // The Mac's standard/spacious rows carry a wider date-and-category column than
-                // compact's date, so compact details are no longer at least as tall as spacious.
                 XCTAssertGreaterThan(image.height, heights[0], "Compact details grow the selected row")
                 let collapsed = ImageRenderer(content: BookingRow(booking: booking, compactDetailsCollapsed: true)
                     .environment(model).listSettingsEnvironment().defaultAppStorage(defaults).appTextSize(size).frame(width: width))

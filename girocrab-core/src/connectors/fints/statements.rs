@@ -445,11 +445,21 @@ impl FinTsConnector {
     }
 
     /// The statement transaction the bank offers: HKEKA (statement in a chosen
-    /// format) or HKEKP (statement as PDF, e.g. DKB, #449).
+    /// format) when it offers PDF, or HKEKP (statement as PDF, e.g. DKB, #449).
     pub(super) fn statement_tx(&self) -> Option<&'static str> {
         ["HKEKA", "HKEKP"]
             .into_iter()
-            .find(|tx| self.bank_supports(tx))
+            .find(|tx| self.bank_supports(tx) && (*tx != "HKEKA" || self.hkeka_offers_pdf()))
+    }
+
+    /// Whether HKEKA in the version we send offers PDF (format 3, HIEKAS): Sparkassen offer
+    /// only MT940 and refuse format 3 (9010 "Unerlaubter Wert für das Auszugsformat", #2575).
+    /// Without HIEKAS parameters it counts as offered.
+    fn hkeka_offers_pdf(&self) -> bool {
+        self.st
+            .hkeka_formats
+            .get(&self.version("HKEKA"))
+            .is_none_or(|formats| formats.iter().any(|f| f == "3"))
     }
 
     /// Acknowledges the statements stored by earlier fetches (HKQTG). A receipt
@@ -494,8 +504,9 @@ impl FinTsConnector {
         let tx = self.statement_tx().unwrap_or("HKEKA");
         let v = self.version(tx);
         let pdf_only = tx == "HKEKP";
-        // HKEKA from v5 and HKEKP from v2 address the account by IBAN (KTI).
-        let acct = if (pdf_only && v >= 2) || (!pdf_only && v >= 5) {
+        // HKEKA from v4 and every HKEKP address the account by IBAN (KTI), only HKEKA up
+        // to v3 nationally (KTV), as in hbci4java, python-fints and AqBanking (#2604).
+        let acct = if pdf_only || v >= 4 {
             Self::kti(acc)
         } else {
             Self::ktv(acc)

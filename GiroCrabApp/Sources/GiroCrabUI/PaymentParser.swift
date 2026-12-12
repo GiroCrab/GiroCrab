@@ -43,9 +43,10 @@ struct ParsedPayment: Equatable {
         set(\.purpose, purpose.map { String($0.prefix(140)) })
     }
 
-    /// Fictional payment of the transfer demos and screenshots.
+    /// Fictional payment of the transfer demos and screenshots; the IBAN is no demo account's, so
+    /// the screenshot does not show a transfer to the sender (#2566).
     static var demo: ParsedPayment {
-        ParsedPayment(name: "Stadtwerke München", iban: "DE89370400440532013000",
+        ParsedPayment(name: "Stadtwerke München", iban: "DE98701500001002233445",
                       amountText: Money.plain(8500), purpose: "Abschlag Strom Kd-Nr 482910")
     }
 }
