@@ -197,7 +197,7 @@ fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
         VALUES (?1,?2,?3,'Amazon Bestellungen (Demo)','Amazon','EUR','order','shippingbox',0,0,1,?4)",
         params![cid,group,format!("amazon-orders-{cid}"),crate::dates::iso(today)])?;
     let account = conn.last_insert_rowid();
-    let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox")?;
+    let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox", None)?;
     crate::user_groups::assign(conn, account, Some(&uuid), 0)?;
     for (days, code, cents, item) in [
         (3, "302-1234567-8901234", -3999, "USB-Kabel"),
@@ -2989,7 +2989,8 @@ impl Vault {
             ),
             ("Haus", "house", &["demo-darlehen"][..]),
         ] {
-            let (uuid, _) = crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym)?;
+            let (uuid, _) =
+                crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym, None)?;
             for r in refs {
                 crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), 0)?;
             }
@@ -3100,7 +3101,7 @@ impl Vault {
         }
         crate::opening_balance::refresh(&tx, cash)?;
         let (everyday, _) =
-            crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person")?;
+            crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person", None)?;
         crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;

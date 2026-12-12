@@ -133,6 +133,8 @@
 //!   deleted since step 50 shipped and before this step. In the iCloud merge a booking brought
 //!   back on any device outranks the deletions marked -1, never one made since.
 //! - 66: stable bank connection keys, login edit stamps and creation identities (#2864).
+//! - 67: account groups in different parents may share a name (#2627). Earlier builds
+//!   combine every pair of same-name groups on merge, so the schema version keeps them out.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -215,6 +217,7 @@ const STEPS: &[Step] = &[
     Step::Hook(account_card_balance_derived), // 64
     Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
     Step::Hook(bank_connection_origins), // 66 (#2864)
+    Step::Sql(""), // 67: compatibility fence for same-name groups (#2627)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1635,7 +1638,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 66);
+        assert_eq!(SCHEMA_VERSION, 67);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
