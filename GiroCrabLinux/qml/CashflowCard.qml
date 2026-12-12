@@ -48,7 +48,7 @@ Card {
     Component.onCompleted: load()
     /// CashflowBarSelection: the bar keeps its period, kind and figure for the detail sheet.
     function openBar(key, bar) {
-        CashflowDetail.open({ granularity: granularity, key: key, label: label(key), income: bar.income, expectedCents: bar.v })
+        CashflowDetail.open({ granularity: granularity, key: key, label: label(key), income: bar.income, expectedCents: bar.total })
     }
     function label(key) {
         if (granularity !== "Month") return key
@@ -177,7 +177,10 @@ Card {
                             // the other periods' bars fade while one is hovered
                             opacity: card.hovered < 0 || card.hovered === period.index ? 1 : 0.4
                             Repeater {
-                                model: [{ v: modelData.income_cents, c: card.hexes.income, income: true }, { v: Math.abs(modelData.expense_cents), c: card.hexes.expense, income: false }]
+                                // v: the drawn height; total: the signed figure the detail compares its rows with (refunds
+                                // above spending make the expense total negative)
+                                model: [{ v: modelData.income_cents, total: modelData.income_cents, c: card.hexes.income, income: true },
+                                        { v: Math.abs(modelData.expense_cents), total: modelData.expense_cents, c: card.hexes.expense, income: false }]
                                 Rectangle {
                                     id: bar
                                     required property var modelData
@@ -191,6 +194,13 @@ Card {
                                     Accessible.role: Accessible.Button
                                     Accessible.name: card.label(period.modelData.key) + ", " + (bar.modelData.income ? qsTr("Einnahmen") : qsTr("Ausgaben"))
                                     Accessible.onPressAction: if (bar.modelData.v !== 0) card.openBar(period.modelData.key, bar.modelData)
+                                    // keyboard: Tab reaches the bars with bookings, Enter/Space open them
+                                    activeFocusOnTab: bar.modelData.v !== 0
+                                    Keys.onReturnPressed: card.openBar(period.modelData.key, bar.modelData)
+                                    Keys.onEnterPressed: card.openBar(period.modelData.key, bar.modelData)
+                                    Keys.onSpacePressed: card.openBar(period.modelData.key, bar.modelData)
+                                    border.width: activeFocus ? 2 : 0
+                                    border.color: Theme.accent
                                     width: Math.min(46, parent.parent.width / 4)
                                     height: Math.max(0, modelData.v / card.maxValue * 140)
                                     radius: 5

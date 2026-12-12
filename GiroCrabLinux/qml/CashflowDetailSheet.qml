@@ -12,13 +12,17 @@ Sheet {
     readonly property var sel: CashflowDetail.selection
     readonly property var rows: CashflowDetail.rows
     readonly property var shown: { CashflowDetail.categoryFilter; CashflowDetail.bookingSort; return CashflowDetail.visibleRows(rows) }
-    function label(name, list) { return name + " (" + list.length + " · " + CashflowDetail.formattedTotal(list) + ")" }
+    /// The popup entries are drawn outside the closed control's Sensitive boxes: they mask the sum
+    /// (and a category name) as text, so amount privacy hides the sums but keeps the names.
+    function label(name, list) {
+        return name + " (" + list.length + " · " + AppModel.masking(CashflowDetail.formattedTotal(list), AppModel.redactAmounts) + ")"
+    }
     /// The category picker: groups, names and order of the same rows in one binding.
     readonly property var categoryOptions: {
         CashflowDetail.categorySort
         const g = CashflowDetail.groups(rows), n = CashflowDetail.names(g)
         return [{ key: "all", text: label(qsTr("Alle Kategorien"), rows) }]
-            .concat(CashflowDetail.sortedCategories(g, n).map(k => ({ key: k, text: label(n[k], g[k]) })))
+            .concat(CashflowDetail.sortedCategories(g, n).map(k => ({ key: k, text: label(AppModel.masking(n[k], AppModel.redactLabels), g[k]) })))
     }
 
     ColumnLayout {
@@ -90,7 +94,7 @@ Sheet {
                        Sensitive { amounts: true } }
             }
             Text {
-                visible: sheet.sel !== null && sheet.rows.length > 0 && CashflowDetail.sum(sheet.rows) !== sheet.sel.expectedCents
+                visible: sheet.sel !== null && CashflowDetail.sum(sheet.rows) !== sheet.sel.expectedCents
                 text: qsTr("Die Cashflow-Summe hat sich seit dem Öffnen der Übersicht geändert.")
                 font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
