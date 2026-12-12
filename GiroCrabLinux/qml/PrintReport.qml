@@ -26,7 +26,9 @@ QtObject {
     function directionTitle(d) { const x = directions.find(o => o.id === d); return x ? x.title : "" }
     function includes(direction, cents) { return direction === "income" ? cents > 0 : direction === "expenses" ? cents < 0 : true }
 
-    /// PrintRow.init(_ b: Booking)
+    /// PrintRow.init(_ b: Booking). `b.kpi`: the booking's `BookingKpiShare` from the core
+    /// (ADR 0003) – what it adds to the income and expense tiles; the printout never splits a
+    /// booking by the sign of its amount.
     function rowFromBooking(b) {
         const name = b.merchant && b.merchant.name ? b.merchant.name : b.counterparty
         return { id: b.id, account_id: b.account_id, account_name: b.account_name, date: b.booking_date,
@@ -34,7 +36,8 @@ QtObject {
                  purpose: b.clean_purpose !== "" ? b.clean_purpose : b.purpose,
                  category: b.category_path, note: b.note,
                  // CSV only (#831): counterparty IBAN and tag names
-                 counterparty_iban: b.counterparty_iban || "", tag_names: (b.tags || []).map(t => t.name) }
+                 counterparty_iban: b.counterparty_iban || "", tag_names: (b.tags || []).map(t => t.name),
+                 income_cents: b.kpi ? b.kpi.income_cents : 0, expense_cents: b.kpi ? b.kpi.expense_cents : 0 }
     }
 
     /// Rows after the direction filter, in print order.
@@ -50,10 +53,14 @@ QtObject {
     /// print dialog and while the report is laid out, which takes about a minute at that size.
     function pageEstimate(n) { return Math.max(1, Math.ceil(n / 26)) }
 
-    function totals(list) {
-        let income = 0, expense = 0
-        for (const r of list) { if (r.amount_cents > 0) income += r.amount_cents; else expense += r.amount_cents }
-        return { income: income, expense: expense, net: income + expense }
+    /// Income and expenses of `list` in `currency` only (#569); "Summe" stays the movement of the account.
+    function totals(list, currency) {
+        let income = 0, expense = 0, net = 0
+        for (const r of list) {
+            if ((r.currency || "EUR") !== (currency || "EUR")) continue
+            income += r.income_cents || 0; expense += r.expense_cents || 0; net += r.amount_cents
+        }
+        return { income: income, expense: expense, net: net }
     }
 
     /// "Letzter Monat · Nur Ausgaben · 25 Buchungen": a filtered printout says what it leaves out.
@@ -181,10 +188,10 @@ QtObject {
             const balances = options.show_daily_balance ? (report.daily_balances[g.account === null ? 0 : g.account] || {}) : null
             h += table(g.rows, options, showAccountColumn, balances, showAccountColumn)
             if (options.show_totals && !options.statement_style && options.group_by_account && groups.length > 1)
-                h += totalsBlock(totals(g.rows), g.rows[0].currency, qsTr("Summe Konto"))
+                h += totalsBlock(totals(g.rows, g.rows[0].currency), g.rows[0].currency, qsTr("Summe Konto"), g.rows)
             h += "</section>"
         }
-        if (options.show_totals && !options.statement_style && printed.length) h += totalsBlock(totals(printed), currency, qsTr("Summe"))
+        if (options.show_totals && !options.statement_style && printed.length) h += totalsBlock(totals(printed, currency), currency, qsTr("Summe"), printed)
         h += "</div>"
         const footer = options.statement_style ? createdLine(report.generated_at, true) : report.title + " · " + report.period_label
         const footerMid = options.statement_style ? report.title + " · " + report.period_label : ""
@@ -281,10 +288,26 @@ QtObject {
         return h + "</tbody></table>"
     }
 
-    function totalsBlock(t, currency, label) {
+    /// The currencies of `list` other than `primary` (#569), by code: [{ currency, net }] with the
+    /// sum of their amounts (like the „Summe“ line); a currency summing to zero is left out.
+    function extraCurrencies(list, primary) {
+        const nets = {}
+        for (const r of list) {
+            const c = r.currency || "EUR"
+            if (c !== (primary || "EUR")) nets[c] = (nets[c] || 0) + r.amount_cents
+        }
+        return Object.keys(nets).filter(c => nets[c] !== 0).sort().map(c => ({ currency: c, net: nets[c] }))
+    }
+
+    /// `rows`: the bookings the totals sum, for their other currencies (PrintReport.swift).
+    function totalsBlock(t, currency, label, rows) {
+        let extra = ""
+        for (const c of PrintReport.extraCurrencies(rows, currency))
+            extra += "<tr><td>" + esc(qsTr("Zusätzlich: %1").arg(c.currency)) + "</td><td class=\"amount\">" + esc(Fmt.money(c.net, c.currency)) + "</td></tr>\n"
         return "\n<table class=\"totals\"><tbody>\n"
             + "<tr><td>" + esc(qsTr("Einnahmen")) + "</td><td class=\"amount\">" + esc(Fmt.money(t.income, currency)) + "</td></tr>\n"
             + "<tr><td>" + esc(qsTr("Ausgaben")) + "</td><td class=\"amount\">" + esc(Fmt.money(t.expense, currency)) + "</td></tr>\n"
+            + extra
             + "<tr class=\"net\"><td>" + esc(label) + "</td><td class=\"amount\">" + esc(Fmt.money(t.net, currency)) + "</td></tr>\n"
             + "</tbody></table>"
     }

@@ -773,9 +773,11 @@ extension Holding {
 
 /// The savings plans of a depot that match the search (name, ISIN or WKN); the totals follow.
 enum DepotPlans {
-    static func matching(_ dashboard: InvestmentDashboard, query: String) -> InvestmentDashboard {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return dashboard }
+    /// The plans that match the search; with `lastMonths`, only the last months of the grid.
+    static func matching(_ dashboard: InvestmentDashboard, query: String, lastMonths: Int? = nil) -> InvestmentDashboard {
         var d = dashboard
+        if let lastMonths { d.months = Array(d.months.suffix(lastMonths)) }
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return d }
         d.plans = dashboard.plans.filter {
             DepotMetrics.matches(query: query, name: $0.merchant.name, isin: $0.merchant.isin, wkn: $0.merchant.wkn)
         }

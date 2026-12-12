@@ -5,7 +5,7 @@ import QtQuick.Layouts
 // docs/ERSTATTUNGEN_UI.md
 Sheet {
     id: sheet
-    visible: AppModel.refundBooking !== null
+    visible: AppModel.refundBookingID !== null
     sheetWidth: 620
     padding: 22
     property var booking: null
@@ -25,11 +25,11 @@ Sheet {
     function same(a, b) { return a.transaction_id === b.transaction_id && a.part === b.part }
     function reasonLabel(reason) { return reason === "SameAmount" ? qsTr("Gleicher Betrag") : reason === "SameMerchant" ? qsTr("Gleicher Händler") : qsTr("Gleiche Referenz") }
     function reload() {
-        if (AppModel.refundBooking === null) return
+        if (AppModel.refundBookingID === null) return
         searchTimer.stop()
         loading = true; error = ""
         linked = []; top = []; candidates = []
-        const id = AppModel.refundBooking.id, part = ownPart, query = search
+        const id = AppModel.refundBookingID, part = ownPart, query = search
         AppModel.loadOffMain("refundSheet", () => [["refund_sheet", { transaction_id: id, own_part: part, query: query }]], results => {
             const data = results[0]
             booking = data.booking
@@ -59,7 +59,7 @@ Sheet {
         AppModel.changeRefundLink(pair, row.link ? "unlink" : "link")
     }
     onAboutToShow: reload()
-    onClosed: { searchTimer.stop(); AppModel.cancelLoad("refundSheet"); AppModel.refundBooking = null }
+    onClosed: { searchTimer.stop(); AppModel.cancelLoad("refundSheet"); AppModel.refundBookingID = null }
     property Timer searchTimer: Timer { interval: 200; onTriggered: sheet.reload() }
     onSearchChanged: {
         AppModel.cancelLoad("refundSheet")

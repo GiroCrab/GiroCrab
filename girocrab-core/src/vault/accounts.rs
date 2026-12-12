@@ -150,15 +150,18 @@ impl Vault {
             }
             return Ok((*id, false));
         }
+        let bank_code = bank_code.unwrap_or(&info.bank_code);
+        let sync_key = crate::sync_merge::new_connection_key(conn, key, &login_name, bank_code)?;
         conn.execute(
-            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, created_ms, sync_key, sync_origins) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, json_array(lower(hex(randomblob(16)))))",
             params![
                 key,
                 if display_name.trim().is_empty() { info.name.clone() } else { display_name },
                 login_name,
-                bank_code.map(str::to_string).unwrap_or(info.bank_code),
+                bank_code,
                 info.sf_symbol,
-                crate::dates::now_ms()
+                crate::dates::now_ms(),
+                sync_key
             ],
         )?;
         Ok((conn.last_insert_rowid(), true))
@@ -599,12 +602,8 @@ impl Vault {
             "SELECT a.id, a.connection_id, c.connector, a.group_id, a.name, a.bank_name, a.owner, a.iban, a.account_number,
                     a.currency, a.kind, a.balance_cents, a.balance_date, a.sf_symbol, a.sort_order,
                     (SELECT count(*) FROM transactions t WHERE t.account_id = a.id AND t.deleted_ms IS NULL),
-                    -- uncategorised, split-aware like `category_match_sql(\"IS NULL\")`
-                    (SELECT count(*) FROM transactions t WHERE t.account_id = a.id AND t.category_id IS NULL AND t.deleted_ms IS NULL
-                        AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id))
-                    + (SELECT count(DISTINCT sp.transaction_id) FROM transaction_splits sp
-                        JOIN transactions t ON t.id = sp.transaction_id
-                        WHERE t.account_id = a.id AND sp.category_id IS NULL AND t.deleted_ms IS NULL),
+                    -- uncategorised, split-aware (`planning::entry_sql`)
+                    {uncategorised},
                     (SELECT count(*) FROM transactions t WHERE t.account_id = a.id AND t.checked = 0 AND t.deleted_ms IS NULL),
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
@@ -618,7 +617,10 @@ impl Vault {
              ORDER BY a.sort_order, a.id",
             derived = crate::opening_balance::DERIVED_SQL,
             in_total = IN_TOTAL_SQL,
-            in_history = IN_HISTORY_SQL
+            in_history = IN_HISTORY_SQL,
+            uncategorised = crate::planning::entry_sql::uncategorised_count(
+                "t.account_id = a.id AND t.deleted_ms IS NULL",
+            )
         ))?;
         let mut color_hashes: HashMap<i64, u64> = HashMap::new();
         let rows = stmt.query_map([], |r| {
@@ -1739,6 +1741,67 @@ mod bank_code_tests {
         );
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod uncategorised_count_tests {
+    use super::*;
+
+    /// The account's number of uncategorised bookings counts a split booking once,
+    /// however many parts lack a category (#2885).
+    #[test]
+    fn list_accounts_counts_a_split_booking_once_as_uncategorised() {
+        let dir = crate::test_support::TempDir::new("uncategorised-split");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        let cash = v
+            .create_offline_account("Cash".into(), AccountKind::Cash, "EUR".into(), 0)
+            .unwrap();
+        let open = |v: &Vault| {
+            v.list_accounts()
+                .unwrap()
+                .iter()
+                .find(|a| a.id == cash)
+                .unwrap()
+                .uncategorized_count
+        };
+        assert_eq!(open(&v), 0);
+        let book = |v: &Vault| {
+            v.save_manual_booking(
+                cash,
+                None,
+                crate::offline::ManualBookingSetup {
+                    booking_date: "2024-03-05".into(),
+                    amount_cents: -50_00,
+                    counterparty: "Shop".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        let part = |category_id, amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id,
+            amount_cents,
+            note: String::new(),
+        };
+        // two parts without a category: one open booking
+        let split = book(&v);
+        v.set_transaction_splits(split, vec![part(None, -30_00), part(None, -20_00)])
+            .unwrap();
+        assert_eq!(open(&v), 1);
+        // every part categorised: nothing open
+        let groceries = v
+            .create_category("Lebensmittel".into(), None, String::new(), String::new())
+            .unwrap();
+        v.set_transaction_splits(
+            split,
+            vec![part(Some(groceries), -30_00), part(Some(groceries), -20_00)],
+        )
+        .unwrap();
+        assert_eq!(open(&v), 0);
     }
 }
 

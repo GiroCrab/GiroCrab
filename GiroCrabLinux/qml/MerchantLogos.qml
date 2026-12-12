@@ -107,7 +107,42 @@ QtObject {
         }
         pump()
     }
+    // MARK: institution logos (SidebarView.swift › InstitutionLogoIcon): a domain the core named
+    /// The logo of `domain` once loaded, else null (the same cache and fetch as merchants).
+    function domainLogo(domain) { return domain ? cachedLogo({ domain_candidates: [domain] }) : null }
+    function requestDomain(domain) { if (domain) request({ domain_candidates: [domain] }) }
+
+    /// AppModel.positionLogos (#2231): positions in the depot view show their logo: a provider
+    /// is set and Einstellungen › Logos › „Logos in der Depotansicht“ is on (the default).
+    readonly property bool positionLogos: onlineLogos && positionLogosSetting
+    /// The switch itself (`logos.positions`, missing = on).
+    readonly property bool positionLogosSetting: AppModel.settings.every(e => e.key !== "logos.positions" || e.value !== "0")
+    /// PositionLogoDomain: asked of the core once per position (the lookup scans the merchant
+    /// table, a depot redraws its rows often); never for an item the user named himself.
+    property var positionDomains: ({})
+    function positionDomain(p) {
+        if (!positionLogos || !p || p.isOwnItem) return null
+        const h = p.holding, k = [h.isin, h.wkn, h.name].join("|")
+        if (k in positionDomains) return positionDomains[k]
+        let d = null
+        try { d = AppModel.core("security_logo_domain", { isin: h.isin || "", wkn: h.wkn || "", name: h.name || "" }) } catch (e) {}
+        positionDomains[k] = d
+        return d
+    }
+    /// PositionLogoIcon.symbol(for:): the tile of a position without a logo, by its class.
+    function positionSymbol(c) {
+        if (!c) return "chart.pie.fill"
+        if (String(c.security_key || "").indexOf("asset:") === 0) return "cube.fill"
+        if (c.instrument === "etf" || c.instrument === "fund") return "chart.line.uptrend.xyaxis"
+        if (c.asset_class === "crypto") return "bitcoinsign.circle"
+        if (c.asset_class === "bond") return "percent"
+        if (c.asset_class === "equity") return "chart.bar.fill"
+        return "chart.pie.fill"
+    }
+
     function reset() {
+        // the merchant table (and with it a position's domain) belongs to the vault
+        positionDomains = ({})
         cache = ({}); inflight = ({}); queue = []
         epoch++
         version++

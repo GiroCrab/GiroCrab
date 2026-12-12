@@ -132,6 +132,9 @@
 //!   `transactions.restored_ms`: > 0 the deletion a booking came back from, -1 another `c…` row
 //!   deleted since step 50 shipped and before this step. In the iCloud merge a booking brought
 //!   back on any device outranks the deletions marked -1, never one made since.
+//! - 66: stable bank connection keys, login edit stamps and creation identities (#2864).
+//! - 67: account groups in different parents may share a name (#2627). Earlier builds
+//!   combine every pair of same-name groups on merge, so the schema version keeps them out.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -213,6 +216,8 @@ const STEPS: &[Step] = &[
     Step::Hook(income_roles), // 63 (#931)
     Step::Hook(account_card_balance_derived), // 64
     Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
+    Step::Hook(bank_connection_origins), // 66 (#2864)
+    Step::Sql(""), // 67: compatibility fence for same-name groups (#2627)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1266,6 +1271,56 @@ fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Keep each row's pre-upgrade key, including tombstones. An existing login is
+/// the baseline, so a later user edit on either device outranks it.
+fn bank_connection_keys(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "bank_connections", "login_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE bank_connections ADD COLUMN login_ms INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    if !has_column(conn, "main", "bank_connections", "sync_key")? {
+        conn.execute_batch("ALTER TABLE bank_connections ADD COLUMN sync_key TEXT")?;
+    }
+    // includes soft-deleted rows
+    let mut read = conn.prepare(
+        "SELECT id, connector, login_name, bank_code FROM bank_connections WHERE sync_key IS NULL",
+    )?;
+    let mut write = conn.prepare("UPDATE bank_connections SET sync_key = ?2 WHERE id = ?1")?;
+    let rows = read
+        .query_map([], |r| {
+            let key = crate::sync_merge::key_of_connection(
+                &r.get::<_, String>(1)?,
+                &r.get::<_, String>(2)?,
+                &r.get::<_, String>(3)?,
+            );
+            Ok((r.get::<_, i64>(0)?, key))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, key) in rows {
+        write.execute(rusqlite::params![id, key])?;
+    }
+    Ok(())
+}
+
+/// Freeze each pre-v66 row's key and creation stamp at upgrade. Copies agree,
+/// while separate creations with different stamps remain distinguishable.
+/// Identical legacy keys and stamps contain no evidence of independent creation.
+fn bank_connection_origins(conn: &Connection) -> CoreResult<()> {
+    bank_connection_keys(conn)?;
+    if !has_column(conn, "main", "bank_connections", "sync_origins")? {
+        conn.execute_batch(
+            "ALTER TABLE bank_connections ADD COLUMN sync_origins TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        // includes soft-deleted rows: stale snapshots must still match tombstones
+        conn.execute_batch(
+            "UPDATE bank_connections SET sync_origins =
+            json_array('v65:' || created_ms || ':' || sync_key)",
+        )?;
+    }
+    Ok(())
+}
+
 fn account_bank_label(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "bank_label")? {
         conn.execute_batch("ALTER TABLE accounts ADD COLUMN bank_label TEXT;")?;
@@ -1520,6 +1575,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn migration_keeps_distinct_creation_origins_for_live_and_deleted_connections() {
+        let mut conn = schema_at(65);
+        let login = r#"team"one\login"#;
+        for (created, deleted) in [(12_i64, None), (34, Some(56_i64))] {
+            conn.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, created_ms, deleted_ms)
+                 VALUES ('fints:12345678', 'Bank', ?1, '12345678', ?2, ?3)",
+                rusqlite::params![login, created, deleted],
+            ).unwrap();
+        }
+        migrate(&mut conn).unwrap();
+        let mut query = conn.prepare(
+            "SELECT sync_key, sync_origins, deleted_ms FROM bank_connections ORDER BY created_ms"
+        ).unwrap();
+        let mut rows = query.query([]).unwrap();
+        let expected_key = format!("fints:12345678|{login}|12345678");
+        for (created, deleted) in [(12, None), (34, Some(56_i64))] {
+            let row = rows.next().unwrap().unwrap();
+            assert_eq!(row.get::<_, String>(0).unwrap(), expected_key);
+            let json: String = row.get(1).unwrap();
+            let origins: Vec<String> = serde_json::from_str(&json).unwrap();
+            assert_eq!(origins, [format!("v65:{created}:{expected_key}")]);
+            assert_eq!(row.get::<_, Option<i64>>(2).unwrap(), deleted);
+        }
+        assert!(rows.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn v62_connection_keys_preserve_normalized_logins_and_tombstones() {
+        let mut conn = schema_at(62);
+        conn.execute_batch(
+            "INSERT INTO bank_connections(id, connector, display_name, login_name, bank_code, deleted_ms) VALUES
+                (11, 'traderepublic', 'Depot', '0171 1234567', '', NULL),
+                (15, 'fints:20041155', 'Bank', ' old ', '20041155', 50);",
+        ).unwrap();
+        migrate(&mut conn).unwrap();
+        let rows = conn.prepare(
+            "SELECT sync_key, login_name, login_ms, deleted_ms FROM bank_connections ORDER BY id",
+        ).unwrap().query_map([], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?,
+        ))).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "traderepublic|+491711234567|".into(),
+                    "0171 1234567".into(),
+                    0,
+                    None
+                ),
+                ("comdirect|old|".into(), " old ".into(), 0, Some(50)),
+            ]
+        );
+    }
+
+    #[test]
     fn schema_version_counts_the_steps() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
@@ -1527,7 +1638,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 65);
+        assert_eq!(SCHEMA_VERSION, 67);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

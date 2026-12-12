@@ -164,6 +164,7 @@ struct MoneyMoneyDatabaseImportView: View {
                     step = .banks
                     showCategoryTree = true
                 }
+                if model.options.demoSheetName == "moneymoney-db:done" { runImport() } // the summary
             }
         }
         .onDisappear {
@@ -177,7 +178,7 @@ struct MoneyMoneyDatabaseImportView: View {
     @ViewBuilder
     private var header: some View {
         if step == .done, let r = result {
-            let ok = r.accountChecks.allSatisfy(\.ok)
+            let ok = Self.summaryChecksOK(r.accountChecks, issues: r.bookingIssues)
             ImportAssistantHeader(title: stepTitle, subtitle: stepSubtitle,
                                   symbol: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
                                   tint: ok ? Theme.inflow : Theme.warning)
@@ -218,13 +219,22 @@ struct MoneyMoneyDatabaseImportView: View {
             let line = String(localized: "\(r.bookingsNew.formatted()) Buchungen aus \(accounts) Konten übernommen.")
             let checks = r.accountChecks
             let problems = checks.filter { !$0.ok }.count
-            if checks.isEmpty { return line }
+            let issues = r.bookingIssues.count
+            var parts = [line]
             if problems > 0 {
-                return line + " " + String(localized: "\(problems) von \(checks.count) Konten weichen von den importierten Daten ab.")
+                parts.append(String(localized: "\(problems) von \(checks.count) Konten weichen von den importierten Daten ab."))
+            } else if !checks.isEmpty {
+                parts.append(checks.count == 1
+                    ? String(localized: "Das Konto stimmt mit den importierten Daten überein.")
+                    : String(localized: "Alle \(checks.count) Konten stimmen mit den importierten Daten überein."))
             }
-            return line + " " + (checks.count == 1
-                ? String(localized: "Das Konto stimmt mit den importierten Daten überein.")
-                : String(localized: "Alle \(checks.count) Konten stimmen mit den importierten Daten überein."))
+            // the accounts can agree while single bookings came over otherwise
+            if issues > 0 {
+                parts.append(issues == 1
+                    ? String(localized: "Eine Buchung fehlt oder weicht von den importierten Daten ab.")
+                    : String(localized: "\(issues) Buchungen fehlen oder weichen von den importierten Daten ab."))
+            }
+            return parts.joined(separator: " ")
         }
     }
 
@@ -768,6 +778,7 @@ struct MoneyMoneyDatabaseImportView: View {
                 // what still needs the user comes first
                 if !r.psd2Connections.isEmpty { consentSection(r.psd2Connections) }
                 if !problems.isEmpty { checkSection(r.accountChecks, problems: problems) }
+                issuesSection(r.bookingIssues)
                 importedSection(r)
                 skippedSection(r)
                 if problems.isEmpty, !r.accountChecks.isEmpty { checkSection(r.accountChecks, problems: []) }
@@ -896,6 +907,90 @@ struct MoneyMoneyDatabaseImportView: View {
                     footerText("Für diese Banken hat GiroCrab noch keinen Zugang. Ihre Konten und Buchungen sind übernommen, werden aber nicht automatisch aktualisiert.")
                 }
             }
+        }
+    }
+
+    static func summaryChecksOK(_ checks: [MoneyMoneyDbAccountCheck], issues: [MoneyMoneyDbBookingIssue]) -> Bool {
+        checks.allSatisfy(\.ok) && issues.isEmpty
+    }
+
+    struct IssueGroup {
+        let key: String
+        let title: String
+        let issues: [MoneyMoneyDbBookingIssue]
+    }
+
+    static func issueGroups(_ issues: [MoneyMoneyDbBookingIssue]) -> [IssueGroup] {
+        let byKey = Dictionary(grouping: issues, by: \.mmAccountKey)
+        var seen = Set<String>()
+        let accounts = issues.filter { seen.insert($0.mmAccountKey).inserted }
+        let byName = Dictionary(grouping: accounts, by: \.account)
+        var occurrences: [String: Int] = [:]
+        return accounts.map { issue in
+            let name = issue.account
+            let index = occurrences[name, default: 0] + 1
+            occurrences[name] = index
+            let title = (byName[name]?.count ?? 0) > 1 ? "\(name) (\(index))" : name
+            return IssueGroup(key: issue.mmAccountKey, title: title, issues: byKey[issue.mmAccountKey] ?? [])
+        }
+    }
+
+    /// Bookings that did not come over as in the imported data, each with its reason;
+    /// grouped by account when there are several.
+    @ViewBuilder
+    private func issuesSection(_ issues: [MoneyMoneyDbBookingIssue]) -> some View {
+        if !issues.isEmpty {
+            let groups = Self.issueGroups(issues)
+            Section {
+                ForEach(groups, id: \.key) { group in
+                    if groups.count > 1 {
+                        Text(group.title).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).sensitive()
+                    }
+                    ForEach(Array(group.issues.enumerated()), id: \.offset) { _, i in
+                        Self.issueRow(i)
+                    }
+                }
+            } header: {
+                Text("Abweichend übernommen").appSectionHeader()
+            } footer: {
+                footerText("Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste.")
+            }
+        }
+    }
+
+    static func issueRow(_ i: MoneyMoneyDbBookingIssue) -> some View {
+        LabeledContent {
+            if let cents = i.amountCents {
+                Text(Money.format(cents, currency: i.currency)).monospacedDigit().sensitive(.amounts)
+            } else {
+                Text("Ohne Betrag")
+            }
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(i.name.isEmpty ? String(localized: "Ohne Namen") : i.name).lineLimit(1).sensitive()
+                    Text((i.bookingDate.isEmpty ? String(localized: "Ohne Datum") : DateText.medium(i.bookingDate))
+                         + " · " + Self.issueReason(i.kind))
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            }
+        }
+    }
+
+    static func issueReason(_ kind: MoneyMoneyDbIssueKind) -> String {
+        switch kind {
+        case .missingDateOrAmount: String(localized: "Ohne Datum oder Betrag, nicht übernommen")
+        case .splitSumDiffers: String(localized: "Teile ergeben nicht den Betrag")
+        case .splitCurrencyDiffers: String(localized: "Ein Teil in anderer Währung, einzeln übernommen")
+        case .splitWithoutBooking: String(localized: "Splitbuchung nicht gebucht, Teile einzeln übernommen")
+        case .oldPartsAmbiguous: String(localized: "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")
+        case .oldPartsChanged: String(localized: "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case .oldPartsLinked: String(localized: "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+        case .bookingChanged: String(localized: "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case .oldPartsTaken: String(localized: "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+        case .oldPartsIncomplete: String(localized: "Frühere Teilbuchungen nur zum Teil da, bitte prüfen")
         }
     }
 
@@ -1336,7 +1431,11 @@ struct MoneyMoneyDatabaseImportView: View {
                                          mmBalanceCents: a.computedBalanceCents, mmBalanceShown: true,
                                          girocrabBalanceCents: a.computedBalanceCents, balanceFromBank: false, ok: true)
             },
-            psd2Connections: psd2)
+            psd2Connections: psd2,
+            bookingIssues: [MoneyMoneyDbBookingIssue(mmAccountKey: p.accounts.first.map { String($0.mmId) } ?? "",
+                                                     account: p.accounts.first?.name ?? "", bookingDate: "2026-03-07",
+                                                     amountCents: -15_000, currency: "EUR", name: "Kaufhaus Muster",
+                                                     kind: .splitSumDiffers)])
     }
 }
 
