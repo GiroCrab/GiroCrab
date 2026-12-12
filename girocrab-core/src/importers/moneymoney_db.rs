@@ -500,6 +500,8 @@ pub enum MoneyMoneyDbIssueKind {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MoneyMoneyDbBookingIssue {
+    /// Source account identity as text, so JSON clients preserve all 64 bits.
+    pub mm_account_key: String,
     /// MoneyMoney's name of the account.
     pub account: String,
     /// "" when the booking has no readable date.
@@ -2407,6 +2409,7 @@ impl Source {
         let mut staged: Vec<(MmRow, Option<i64>)> = Vec::new();
         let mut parts_of: BTreeMap<i64, Vec<MmRow>> = BTreeMap::new();
         let issue_of = |t: &SrcTx, date: Option<String>, cents, kind| MoneyMoneyDbBookingIssue {
+            mm_account_key: String::new(),
             account: String::new(),
             booking_date: date.unwrap_or_default(),
             amount_cents: cents,
@@ -2652,6 +2655,7 @@ pub(crate) fn row_issue(
     kind: MoneyMoneyDbIssueKind,
 ) -> MoneyMoneyDbBookingIssue {
     MoneyMoneyDbBookingIssue {
+        mm_account_key: String::new(),
         account: String::new(),
         booking_date: row.booking_date.clone(),
         amount_cents,
@@ -4427,6 +4431,7 @@ impl ImportCtx<'_> {
             }
         }
         let at = self.res.booking_issues.len();
+        let mm_account_key = a.id.to_string();
         self.res
             .booking_issues
             .extend(
@@ -4435,6 +4440,7 @@ impl ImportCtx<'_> {
                     .cloned()
                     .chain(st.issues)
                     .map(|i| MoneyMoneyDbBookingIssue {
+                        mm_account_key: mm_account_key.clone(),
                         account: account.clone(),
                         ..i
                     }),
