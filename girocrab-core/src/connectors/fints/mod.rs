@@ -795,7 +795,11 @@ impl BankConnector for FinTsConnector {
                 ..Default::default()
             });
         }
-        let (accounts, list_error) = self.account_list(ctx).await;
+        let accounts::AccountList {
+            accounts,
+            error: list_error,
+            complete: inventory_complete,
+        } = self.account_list(ctx).await;
         if self.sparkasse_postfach_host().is_some() && !accounts.is_empty() {
             self.st.default_postfach_account = default_postfach_account(&accounts);
             self.st.postfach_accounts = to_login_accounts(&accounts);
@@ -884,6 +888,9 @@ impl BankConnector for FinTsConnector {
         // One account (#1124): ask the bank only for it.
         let labels: Vec<String> = accounts.iter().map(|(a, _)| account_label(a)).collect();
         let only = ctx.only_among(&labels);
+        if inventory_complete && !labels.is_empty() && ctx.only_account.is_none() {
+            result.account_inventory = Some(labels.iter().cloned().collect());
+        }
         for ((acc, upd), label) in accounts.iter().zip(&labels) {
             if only.is_some_and(|o| o != label) {
                 continue;

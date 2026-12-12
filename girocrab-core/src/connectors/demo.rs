@@ -324,6 +324,12 @@ impl BankConnector for DemoConnector {
     }
 
     async fn fetch(&mut self, _ctx: &ConnectContext) -> CoreResult<FetchResult> {
+        Ok(self.fetch_scenario(std::env::var_os("GIROCRAB_DEMO_MISSING_SAVINGS").is_some()))
+    }
+}
+
+impl DemoConnector {
+    fn fetch_scenario(&self, missing_savings: bool) -> FetchResult {
         let today = super::today();
         let stamp = jiff::Timestamp::now().as_second();
         let mut out = FetchResult::default();
@@ -335,6 +341,9 @@ impl BankConnector for DemoConnector {
             ConnectorKind::VolksbankKasselGoettingen
         };
         for spec in DEMO_ACCOUNTS.iter().filter(|s| s.connector == kind) {
+            if spec.external_ref == "demo-tagesgeld" && missing_savings {
+                continue;
+            }
             out.accounts.push(RemoteAccount {
                 external_ref: spec.external_ref.into(),
                 name: spec.name.into(),
@@ -383,7 +392,13 @@ impl BankConnector for DemoConnector {
         // the new bookings to the stored balances instead.
         out.adjust_balances = true;
         out.simulated = true;
-        Ok(out)
+        out.account_inventory = Some(
+            out.accounts
+                .iter()
+                .map(|a| a.external_ref.clone())
+                .collect(),
+        );
+        out
     }
 }
 
@@ -399,6 +414,29 @@ mod tests {
             secret: SecretString::new("pin".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn savings_scenario_matches_the_offered_account_inventory() {
+        let c = DemoConnector::new(ConnectorKind::VolksbankKasselGoettingen);
+        let full = c.fetch_scenario(false);
+        let missing = c.fetch_scenario(true);
+        let full = full.account_inventory.unwrap();
+        let inventory = missing.account_inventory.unwrap();
+        assert!(full.contains("demo-tagesgeld"));
+        assert!(!inventory.contains("demo-tagesgeld"));
+        assert_eq!(
+            full.difference(&inventory).collect::<Vec<_>>(),
+            vec!["demo-tagesgeld"]
+        );
+        assert_eq!(
+            inventory,
+            missing
+                .accounts
+                .iter()
+                .map(|a| a.external_ref.clone())
+                .collect()
+        );
     }
 
     fn job(name: &str) -> TransferJob {

@@ -982,15 +982,14 @@ mod tests {
     }
 
     fn row(date: &str, cents: i64, iban: &str, cat: &str) -> MmRow {
-        MmRow {
-            booking_date: date.into(),
-            amount_cents: cents,
-            iban: iban.into(),
-            name: "Shop".into(),
-            purpose: "Kauf".into(),
-            category: cat.into(),
-            ..Default::default()
-        }
+        let mut row = MmRow::default();
+        row.booking_date = date.into();
+        row.amount_cents = cents;
+        row.iban = iban.into();
+        row.name = "Shop".into();
+        row.purpose = "Kauf".into();
+        row.category = cat.into();
+        row
     }
 
     #[test]
@@ -1462,6 +1461,8 @@ mod tests {
             existing_account_name: None,
             target_needs_choice: needs_choice,
             booking_count: 0,
+            changed_booking_count: 0,
+            new_booking_count: 0,
             pending_count: 0,
             holding_count: 0,
             value_history_count: 0,

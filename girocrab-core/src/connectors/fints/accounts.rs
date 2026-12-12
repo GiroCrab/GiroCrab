@@ -167,14 +167,19 @@ pub(super) fn account_label(acc: &SepaAccount) -> String {
     }
 }
 
+pub(super) struct AccountList {
+    pub(super) accounts: Vec<(SepaAccount, Option<UpdAccount>)>,
+    pub(super) error: Option<String>,
+    /// A current list from both sources without continuation or warnings.
+    pub(super) complete: bool,
+}
+
 impl FinTsConnector {
     /// Accounts from UPD merged with HKSPA (BIC/IBAN) as (account, upd), and why
     /// HKSPA failed, if it did: whether that matters is the caller's to judge.
-    pub(super) async fn account_list(
-        &mut self,
-        ctx: &ConnectContext,
-    ) -> (Vec<(SepaAccount, Option<UpdAccount>)>, Option<String>) {
+    pub(super) async fn account_list(&mut self, ctx: &ConnectContext) -> AccountList {
         let mut error = None;
+        let mut complete = false;
         let mut sepa: Vec<SepaAccount> = Vec::new();
         if self.bank_supports("HKSPA") {
             let v = self.version("HKSPA");
@@ -183,6 +188,15 @@ impl FinTsConnector {
                 .await
             {
                 Ok(reply) => {
+                    // An UPD fallback is enough to fetch known accounts, but it
+                    // cannot confirm that an account has disappeared. A partial
+                    // HKSPA response can still contain usable HISPA entries.
+                    complete = !self.upd.is_empty()
+                        && reply.first("HISPA").is_some()
+                        && !reply
+                            .codes
+                            .iter()
+                            .any(|(code, ..)| code.starts_with(['3', '9']));
                     for hispa in reply.all("HISPA") {
                         for el in hispa.elements.iter().skip(1) {
                             let t = |i: usize| {
@@ -197,9 +211,12 @@ impl FinTsConnector {
                                     blz: t(6),
                                     full_kti: false,
                                 });
+                            } else {
+                                complete = false;
                             }
                         }
                     }
+                    complete &= !sepa.is_empty();
                 }
                 Err(e) => error = Some(trf("Kontenliste (HKSPA) – {0}", &[&e])),
             }
@@ -213,7 +230,11 @@ impl FinTsConnector {
                 acc.full_kti = true;
             }
         }
-        (accounts, error)
+        AccountList {
+            accounts,
+            error,
+            complete,
+        }
     }
 
     /// The order's source account from the bank's account list. `None` when the
@@ -224,14 +245,16 @@ impl FinTsConnector {
         iban: &str,
         seg_id: &str,
     ) -> CoreResult<Option<SepaAccount>> {
-        let (accounts, list_error) = self.account_list(ctx).await;
+        let AccountList {
+            accounts, error, ..
+        } = self.account_list(ctx).await;
         let want = normalize_iban(iban);
         let Some((acc, upd)) = accounts
             .into_iter()
             .find(|(a, _)| normalize_iban(&a.iban) == want)
         else {
             // A failed HKSPA is the likely reason the account is missing.
-            let reason = list_error.map(|e| format!(" ({e})")).unwrap_or_default();
+            let reason = error.map(|e| format!(" ({e})")).unwrap_or_default();
             return Err(CoreError::NotFound {
                 what: trf("Konto {0} bei der Bank{1}", &[&iban, &reason]),
             });

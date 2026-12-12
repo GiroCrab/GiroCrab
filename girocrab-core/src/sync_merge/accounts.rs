@@ -178,6 +178,7 @@ fn same_account_on_login(
     // live bank accounts only: tombstones and imported accounts follow the
     // twin rules (`twins`), a tombstone must never delete a live account here
     if deleted.is_some()
+        || retired_reference(&ext).is_some()
         || ext.starts_with("moneymoney-db:")
         || (iban.is_empty() && number.trim().is_empty())
     {
@@ -188,6 +189,7 @@ fn same_account_on_login(
             "SELECT id FROM main.accounts
               WHERE connection_id = ?1 AND deleted_ms IS NULL AND kind = ?4
                 AND external_ref NOT LIKE 'moneymoney-db:%'
+                AND external_ref NOT LIKE 'retired-account:%'
                 AND upper(IFNULL(currency, '')) = ?5
                 AND CASE WHEN ?2 <> '' AND iban_ms = 0 THEN upper(replace(IFNULL(iban, ''), ' ', '')) = ?2
                          ELSE trim(?3) <> '' AND trim(IFNULL(account_number, '')) = trim(?3) END
@@ -196,6 +198,13 @@ fn same_account_on_login(
             |r| r.get(0),
         )
         .optional()?)
+}
+
+fn retired_reference(reference: &str) -> Option<(i64, &str)> {
+    let (stamp, original) = reference
+        .strip_prefix("retired-account:")?
+        .split_once(':')?;
+    Some((stamp.parse().ok()?, super::unmarked(original)))
 }
 
 pub(crate) fn merge_accounts(
@@ -222,7 +231,8 @@ pub(crate) fn merge_accounts(
             // Bank accounts first: one may take over a local MoneyMoney account
             // (twins) before a tombstone for that MoneyMoney key reaches it.
             "SELECT id, connection_id, group_id, external_ref, created_ms, deleted_ms
-               FROM other.accounts ORDER BY external_ref LIKE 'moneymoney-db:%', id",
+               FROM other.accounts ORDER BY external_ref NOT LIKE 'retired-account:%',
+                   external_ref LIKE 'moneymoney-db:%', id",
         )?;
         #[allow(clippy::type_complexity)]
         let rows: Vec<(i64, Option<i64>, i64, String, i64, Option<i64>)> = st
@@ -237,8 +247,58 @@ pub(crate) fn merge_accounts(
                 ))
             })?
             .collect::<Result<_, _>>()?;
+        let mut retired = HashMap::<(Option<i64>, String), Vec<(i64, String)>>::new();
+        let mut stmt = conn.prepare(
+            "SELECT connection_id, external_ref FROM main.accounts
+              WHERE external_ref LIKE 'retired-account:%' AND deleted_ms IS NOT NULL",
+        )?;
+        let mut local_retired = stmt.query([])?;
+        while let Some(row) = local_retired.next()? {
+            let reference: String = row.get(1)?;
+            if let Some((stamp, original)) = retired_reference(&reference) {
+                retired
+                    .entry((row.get(0)?, original.to_owned()))
+                    .or_default()
+                    .push((stamp, reference));
+            }
+        }
+        drop(local_retired);
+        drop(stmt);
+
         for (oid, ocon, ogrp, ext, created, deleted) in rows {
             let con = ocon.and_then(|c| conn_map.get(&c).copied());
+            if let Some((stamp, original)) = retired_reference(&ext).filter(|_| deleted.is_some()) {
+                // A device that has not seen this deletion still has the old
+                // account under its original reference. Move that generation
+                // before importing any fresh account under that reference.
+                conn.execute(
+                    "UPDATE accounts SET external_ref = ?3
+                      WHERE id = (
+                        SELECT id FROM accounts
+                         WHERE connection_id IS ?1 AND external_ref IN (?2, ?5 || ?2)
+                           AND created_ms <= ?4 ORDER BY external_ref = ?2 DESC, id LIMIT 1
+                      ) AND NOT EXISTS (
+                        SELECT 1 FROM accounts WHERE connection_id IS ?1 AND external_ref = ?3
+                      )",
+                    params![
+                        con,
+                        original,
+                        ext,
+                        stamp,
+                        crate::vault::connections::SWITCH_MARK
+                    ],
+                )?;
+                retired
+                    .entry((con, original.to_owned()))
+                    .or_default()
+                    .push((stamp, ext.clone()));
+            }
+            // In the opposite merge direction, route old offline rows and
+            // their bookings to the retired account, never the fresh one.
+            let reference = retired
+                .get(&(con, super::unmarked(&ext).to_owned()))
+                .and_then(|versions| versions.iter().filter(|(stamp, _)| created <= *stamp).min())
+                .map_or(ext.as_str(), |(_, reference)| reference.as_str());
             let existing: Option<i64> = conn
                 .query_row(
                     // includes soft-deleted rows; a reference marked by
@@ -246,7 +306,7 @@ pub(crate) fn merge_accounts(
                     "SELECT id FROM accounts WHERE connection_id IS ?1
                        AND (external_ref = ?2 OR external_ref = ?3 || ?2 OR ?3 || external_ref = ?2)
                      ORDER BY external_ref = ?2 DESC, id LIMIT 1",
-                    params![con, ext, crate::vault::connections::SWITCH_MARK],
+                    params![con, reference, crate::vault::connections::SWITCH_MARK],
                     |r| r.get(0),
                 )
                 .optional()?;
