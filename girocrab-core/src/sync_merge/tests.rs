@@ -8322,6 +8322,126 @@ fn check_login_fold(already_folded: bool) {
 }
 
 #[test]
+fn login_fold_review_deleted_alias_does_not_block_the_live_access() {
+    for reverse in [false, true] {
+        let dir = temp_dir("fold-deleted-alias");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let first = add_login_with_booking(&a, "first", "A");
+        add_login_with_booking(&a, "second", "B");
+        merge(&b, &a);
+        let deleted = n(
+            &b,
+            "SELECT id FROM bank_connections WHERE login_name='second'",
+        );
+        b.delete_bank_connection(deleted).unwrap();
+        a.update_bank_connection(first, "Bank".into(), "second".into())
+            .unwrap();
+
+        let (into, from) = if reverse { (&a, &b) } else { (&b, &a) };
+        both_ways(into, from);
+        both_ways(from, into);
+        for vault in [&a, &b] {
+            assert_eq!(live_login_accounts(vault), ["second/A"]);
+        }
+        a.delete_bank_connection(first).unwrap();
+        both_ways(&b, &a);
+        assert!(live_login_accounts(&b).is_empty());
+    }
+}
+
+#[test]
+fn login_fold_review_rekey_preserves_local_pending_account_choices() {
+    let dir = temp_dir("fold-account-choices");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let edited = add_login_with_booking(&a, "old", "A");
+    a.update_bank_connection(edited, "Bank".into(), "new".into())
+        .unwrap();
+    let local = add_login_with_booking(&b, "new", "A");
+    let old_key = crate::connectors::account_selection::key(&b.db().unwrap(), local).unwrap();
+    let choices = r#"[{"account_ref":"held","name":"Held","number":"","owner":"","enabled":false,"pending":true,"existing_connection":""}]"#;
+    b.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO settings(key,value) VALUES (?1,?2)",
+            params![old_key, choices],
+        )
+        .unwrap();
+    merge(&b, &a);
+    assert_eq!(b.pending_account_selection_connections().unwrap(), [local]);
+    assert!(
+        b.connection_account_choices(local)
+            .unwrap()
+            .iter()
+            .any(|c| c.account_ref == "held" && c.pending && !c.enabled)
+    );
+    assert_ne!(
+        old_key,
+        crate::connectors::account_selection::key(&b.db().unwrap(), local).unwrap()
+    );
+    assert_eq!(
+        b.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key=?1",
+                [old_key],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    merge(&a, &b);
+    assert!(
+        a.pending_account_selection_connections()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn login_fold_review_keeps_newer_booking_edits_before_deleting_twins() {
+    let dir = temp_dir("fold-stamped-booking");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    add_login_with_booking(&a, "a", "shared");
+    let z = add_login_with_booking(&a, "z", "shared");
+    exec(
+        &a,
+        "UPDATE transactions SET note='old', note_ms=10, checked=1, checked_ms=10, purpose='old text', text_ms=10",
+    );
+    merge(&b, &a);
+    exec(&b, "UPDATE transactions SET note='new', note_ms=20, checked=0, checked_ms=21, purpose='new text', text_ms=22
+              WHERE account_id IN (SELECT a.id FROM accounts a JOIN bank_connections c ON c.id=a.connection_id WHERE c.login_name='a')");
+    a.update_bank_connection(z, "Bank".into(), "a".into())
+        .unwrap();
+    merge(&b, &a);
+    merge(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(
+            uuids(
+                v,
+                "SELECT note || '/' || note_ms || '/' || checked || '/' || checked_ms || '/' || purpose || '/' || text_ms FROM transactions"
+            ),
+            ["new/20/0/21/new text/22"]
+        );
+    }
+}
+
+#[test]
+fn login_fold_review_rename_into_older_row_survives_a_stale_peer() {
+    let dir = temp_dir("fold-login-stamp");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    add_login_with_booking(&a, "a", "A");
+    let renamed = add_login_with_booking(&a, "z", "Z");
+    merge(&b, &a);
+    a.update_bank_connection(renamed, "Bank".into(), "a".into())
+        .unwrap();
+    both_ways(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(live_login_accounts(v), ["a/A", "a/Z"]);
+        assert!(n(v, "SELECT login_ms FROM bank_connections") > 0);
+    }
+}
+
+#[test]
 fn sync_bank_code_change_keeps_accounts_and_bookings_in_their_bank() {
     for reverse in [false, true] {
         let dir = temp_dir("bank-code-change-with-preserved-key");

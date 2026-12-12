@@ -89,6 +89,8 @@ pub(super) struct Match {
     pub local_id: Option<i64>,
     pub key: String,
     pub origins: String,
+    pub partial_peer_deletion: bool,
+    pub partial_local_deletion: bool,
 }
 
 struct Group<'a> {
@@ -151,12 +153,20 @@ fn fold_shared_origins(
             .iter()
             .filter_map(|origin| by_origin.get(&(&remote.scope, origin)).copied())
             .collect();
-        matches.sort_by_key(|r| (Reverse(r.login_ms), Reverse(&r.current), &r.key, r.id));
+        matches.sort_by_key(|r| {
+            (
+                !r.live,
+                Reverse(r.login_ms),
+                Reverse(&r.current),
+                &r.key,
+                r.id,
+            )
+        });
         matches.dedup_by_key(|r| r.id);
-        if matches.len() > 1 && matches.iter().all(|r| r.live) {
+        if matches.len() > 1 {
             let keep = matches[0];
             for duplicate in &matches[1..] {
-                if duplicate.current != keep.current {
+                if !duplicate.live || duplicate.current != keep.current {
                     crate::vault::Vault::purge_connection_secrets(conn, duplicate.id)?;
                 }
                 crate::vault::connections::fold_duplicate_connection(conn, keep.id, duplicate.id)?;
@@ -299,6 +309,20 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         }
     }
 
+    let unchanged: HashSet<_> = groups
+        .iter()
+        .filter_map(|g| {
+            g.local
+                .filter(|l| l.live && l.key == g.key)
+                .map(|l| l.key.as_str())
+        })
+        .collect();
+    let moves = groups.iter().filter_map(|g| {
+        g.local
+            .filter(|l| l.live && l.key != g.key && !unchanged.contains(l.key.as_str()))
+            .map(|l| (l.key.as_str(), g.key.as_str()))
+    });
+    crate::connectors::account_selection::move_keys(conn, moves)?;
     let mut result = HashMap::new();
     for g in groups {
         let origins = serde_json::to_string(&g.origins)?;
@@ -310,6 +334,14 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
                 params![l.id, g.key, origins],
             )?;
         }
+        // Deleting just one former alias must not delete the whole folded
+        // access. A deletion covering every known origin still propagates.
+        let deleted_peer_origins: BTreeSet<_> = g
+            .peers
+            .iter()
+            .filter(|p| !p.live)
+            .flat_map(|p| p.origins.iter().cloned())
+            .collect();
         for p in g.peers {
             result.insert(
                 p.id,
@@ -317,6 +349,16 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
                     local_id: g.local.map(|l| l.id),
                     key: g.key.clone(),
                     origins: origins.clone(),
+                    partial_peer_deletion: !p.live
+                        && g.local.is_some_and(|l| {
+                            l.live
+                                && p.origins.is_subset(&l.origins)
+                                && !l.origins.is_subset(&deleted_peer_origins)
+                        }),
+                    partial_local_deletion: p.live
+                        && g.local.is_some_and(|l| {
+                            !l.live && l.origins != p.origins && l.origins.is_subset(&p.origins)
+                        }),
                 },
             );
         }

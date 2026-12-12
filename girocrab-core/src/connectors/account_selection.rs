@@ -26,12 +26,13 @@ pub(crate) fn key(db: &Connection, id: i64) -> CoreResult<String> {
     ))
 }
 fn load(db: &Connection, id: i64) -> CoreResult<Vec<ConnectionAccountChoice>> {
+    load_key(db, &key(db, id)?)
+}
+fn load_key(db: &Connection, key: &str) -> CoreResult<Vec<ConnectionAccountChoice>> {
     let raw: Option<String> = db
-        .query_row(
-            "SELECT value FROM settings WHERE key=?1",
-            [key(db, id)?],
-            |r| r.get(0),
-        )
+        .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+            r.get(0)
+        })
         .optional()?;
     raw.map(|s| {
         serde_json::from_str(&s).map_err(|_| CoreError::invalid("Invalid account selection"))
@@ -39,8 +40,38 @@ fn load(db: &Connection, id: i64) -> CoreResult<Vec<ConnectionAccountChoice>> {
     .unwrap_or_else(|| Ok(vec![]))
 }
 fn save(db: &Connection, id: i64, rows: &[ConnectionAccountChoice]) -> CoreResult<()> {
+    save_key(db, &key(db, id)?, rows)
+}
+fn save_key(db: &Connection, key: &str, rows: &[ConnectionAccountChoice]) -> CoreResult<()> {
     let raw = serde_json::to_string(rows).map_err(|e| CoreError::invalid(e.to_string()))?;
-    db.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key(db,id)?,raw])?;
+    db.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,raw])?;
+    Ok(())
+}
+/// Connection keys can change owners in a single merge. Read the choices
+/// before reusing any old key so they follow the original local access.
+pub(crate) fn move_keys<'a>(
+    db: &Connection,
+    moves: impl Iterator<Item = (&'a str, &'a str)>,
+) -> CoreResult<()> {
+    let mut pending = Vec::new();
+    for (from, to) in moves {
+        let from = format!("account_selection:{from}");
+        let choices = load_key(db, &from)?;
+        db.execute("DELETE FROM settings WHERE key=?1", [&from])?;
+        if !choices.is_empty() {
+            pending.push((format!("account_selection:{to}"), choices));
+        }
+    }
+    for (to, mut choices) in pending {
+        let existing = load_key(db, &to)?;
+        let moved_refs: HashSet<_> = choices.iter().map(|c| c.account_ref.clone()).collect();
+        choices.extend(
+            existing
+                .into_iter()
+                .filter(|c| !moved_refs.contains(&c.account_ref)),
+        );
+        save_key(db, &to, &choices)?;
+    }
     Ok(())
 }
 pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -> CoreResult<()> {

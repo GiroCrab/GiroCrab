@@ -87,7 +87,11 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
             let (lc, ld, local_login, local_ms): (i64, Option<i64>, String, i64) = conn
                 .prepare_cached("SELECT created_ms, deleted_ms, login_name, login_ms FROM bank_connections WHERE id = ?1")?
                 .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-            let life = join_life((lc, ld), (created, deleted), None);
+            let life = join_life(
+                (lc, ld.filter(|_| !planned.partial_local_deletion)),
+                (created, deleted.filter(|_| !planned.partial_peer_deletion)),
+                None,
+            );
             let mut merged_login = local_login.clone();
             let mut merged_ms = local_ms;
             super::take_newer(&mut merged_login, &mut merged_ms, login, login_ms);
