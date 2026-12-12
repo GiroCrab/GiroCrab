@@ -67,7 +67,7 @@ struct InspectorLayoutBar: View {
     let canReset: Bool
     let reset: () -> Void
 
-    var body: some View {
+    var controls: some View {
         HStack(spacing: 12) {
             if editing {
                 Text("Ziehen zum Verschieben")
@@ -94,6 +94,10 @@ struct InspectorLayoutBar: View {
             .buttonStyle(.borderless)
             .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
         }
+    }
+
+    var body: some View {
+        controls
         .padding(.horizontal, ViewLayout.sectionInset)
         .padding(.top, 6)
         .padding(.bottom, 3)
@@ -160,6 +164,9 @@ struct InspectorLayoutEditor: View {
                 .appFont(.caption, weight: .semibold)
                 .foregroundStyle(Theme.secondary)
                 .padding(.top, 8)
+                #if os(macOS)
+                .padding(.horizontal, ViewLayout.sectionInset)
+                #endif
             if layout.hiddenSections.isEmpty {
                 InspectorDropHint(text: "Bereiche hierher ziehen oder mit ⊖ ausblenden", highlighted: hiddenAreaTargeted)
             }

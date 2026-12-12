@@ -89,27 +89,21 @@ public enum WindowScreenshot {
         }
         // With a sheet open (e.g. --demo-sync), capture the sheet instead; the topmost one
         // when a sheet opened another (`--demo-sheet transfer-recipients`).
-        let target = window.attachedSheet?.attachedSheet ?? window.attachedSheet ?? window
+        let target = captureTarget(for: window)
         // GIROCRAB_SCREENSHOT_NATIVE=1: activate the app and let `screencapture`
         // grab the real window, so default buttons and focus look as on screen.
         if nativeCapture {
             // Compare native active/inactive frame decoration without changing saved settings.
-            let inactive = ProcessInfo.processInfo.environment["GIROCRAB_SCREENSHOT_INACTIVE"] == "1"
-            if inactive {
-                NSApp.deactivate()
-            } else {
-                NSApp.activate(ignoringOtherApps: true)
-                window.makeKeyAndOrderFront(nil)
-            }
+            let inactive = prepareNativeCapture(window: window)
             if let title = LaunchOptions.current.demoMenu {
                 captureMenu(title, over: window, to: path)
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                 // A sheet or alert may have appeared meanwhile: take the topmost one.
-                let target = window.attachedSheet?.attachedSheet ?? window.attachedSheet ?? window
+                let target = captureTarget(for: window)
                 if !inactive { window.makeKeyAndOrderFront(nil) }
-                print("screenshot window key=\(window.isKeyWindow), main=\(window.isMainWindow)")
+                print(captureState(target: target, parent: window))
                 // Alerts come out blank with `screencapture -l`: draw those in-process.
                 if target != window, target.className.contains("Alert") || target.contentViewController == nil {
                     render(target, to: path)
@@ -127,6 +121,31 @@ public enum WindowScreenshot {
         }
         _ = content
         render(target, to: path)
+    }
+
+    @MainActor
+    static func prepareNativeCapture(
+        window: NSWindow, environment: [String: String] = ProcessInfo.processInfo.environment,
+        activate: @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) },
+        deactivate: @MainActor () -> Void = { NSApp.deactivate() }
+    ) -> Bool {
+        let inactive = environment["GIROCRAB_SCREENSHOT_INACTIVE"] == "1"
+        if inactive { deactivate() }
+        else { activate(); window.makeKeyAndOrderFront(nil) }
+        return inactive
+    }
+
+    @MainActor
+    static func captureTarget(for window: NSWindow) -> NSWindow {
+        var target = window
+        while let sheet = target.attachedSheet { target = sheet }
+        return target
+    }
+
+    @MainActor
+    static func captureState(target: NSWindow, parent: NSWindow) -> String {
+        "screenshot target key=\(target.isKeyWindow), main=\(target.isMainWindow); "
+            + "parent key=\(parent.isKeyWindow), main=\(parent.isMainWindow)"
     }
 
     /// Draws `window` (title bar, toolbar and content) in-process. Also used by
