@@ -171,6 +171,43 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
+    /// The categorizer offers a new category only for a name no category has yet (#3053).
+    func testCategorizerOffersANewCategoryForAnUnknownName() throws {
+        let sub = try XCTUnwrap(model.categories.first { $0.parentId != nil })
+        let cats = model.categories
+        XCTAssertNil(CategorizerSheet.newCategoryName(for: "  ", among: cats))
+        XCTAssertNil(CategorizerSheet.newCategoryName(for: sub.editName.uppercased(), among: cats))
+        XCTAssertNil(CategorizerSheet.newCategoryName(for: sub.path, among: cats))
+        XCTAssertEqual(CategorizerSheet.newCategoryName(for: " Haustier ", among: cats), "Haustier")
+        XCTAssertEqual(CategorizerSheet.newCategoryName(for: String(sub.editName.dropLast()), among: cats),
+                       String(sub.editName.dropLast()), "a partial match is no existing category")
+    }
+
+    /// A category created from the categorizer under a chosen parent goes to every selected booking (#3053).
+    func testCategoryFromTheCategorizerIsAssignedToTheSelection() throws {
+        let rows = Array(model.bookings.filter { $0.splitCount == 0 }.prefix(2))
+        XCTAssertEqual(rows.count, 2)
+        let parent = try XCTUnwrap(model.categoryTree.first)
+        model.selectedBookingIDs = Set(rows.map(\.id))
+        let request = NewCategoryRequest(parent: nil, bookings: model.selectedBookings, name: "Haustier", choosesParent: true)
+        XCTAssertTrue(model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
+                                           assigning: request.bookings))
+        let new = try XCTUnwrap(model.categories.first { $0.editName == "Haustier" })
+        XCTAssertEqual(new.parentId, parent.id)
+        for b in rows { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, new.id) }
+        XCTAssertEqual(model.selectedBookingIDs, Set(rows.map(\.id)), "the selection stays")
+        XCTAssertNil(CategorizerSheet.newCategoryName(for: "haustier", among: model.categories))
+        XCTAssertNil(model.errorMessage)
+    }
+
+    /// A refused insert reports false, so the categorizer stays open (#3053), and assigns nothing.
+    func testFailedCategoryCreationReportsFalse() throws {
+        let row = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 })
+        XCTAssertFalse(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.bookings.first { $0.id == row.id }?.categoryId, row.categoryId)
+    }
+
     /// Bookings dropped onto a sidebar category get it; foreign drags change nothing.
     func testDroppedBookingsGetTheCategory() async throws {
         let (b, c) = try uncategorizedBooking()
