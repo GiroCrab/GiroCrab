@@ -216,7 +216,7 @@ ApplicationWindow {
                 Action { text: AppModel.intervalLabels.Yearly; checkable: true; checked: recurringMenu.series !== null && recurringMenu.series.interval === "Yearly"
                          onTriggered: AppModel.markRecurring(AppModel.selectedBooking, "Yearly") }
                 Action { text: qsTr("Individuell …"); checkable: true; checked: recurringMenu.series !== null && recurringMenu.series.interval === "Custom"
-                         onTriggered: { checked = Qt.binding(() => recurringMenu.series !== null && recurringMenu.series.interval === "Custom"); AppModel.customRecurringBooking = AppModel.selectedBooking } }
+                         onTriggered: { checked = Qt.binding(() => recurringMenu.series !== null && recurringMenu.series.interval === "Custom"); AppModel.openCustomRecurring(AppModel.selectedBooking) } }
                 AppMenuSeparator {}
                 Action { text: qsTr("Automatisch erkennen"); enabled: recurringMenu.series !== null && recurringMenu.series.source === "Manual"
                          onTriggered: AppModel.resetRecurring(recurringMenu.series.series_key) }
@@ -599,8 +599,8 @@ ApplicationWindow {
     // categorizing, rules, categories
     Loader { active: AppModel.showRuleEditor; sourceComponent: Component { RuleEditorView {} } }
     Loader { active: AppModel.showCategorizer; sourceComponent: Component { CategorizerSheet {} } }
-    Loader { active: AppModel.splitBooking !== null; sourceComponent: Component { SplitSheet {} } }
-    Loader { active: AppModel.isUnlocked && AppModel.refundBooking !== null; sourceComponent: Component { RefundSheet {} } }
+    Loader { active: AppModel.splitBookingID !== null; sourceComponent: Component { SplitSheet {} } }
+    Loader { active: AppModel.isUnlocked && AppModel.refundBookingID !== null; sourceComponent: Component { RefundSheet {} } }
     Loader { active: AppModel.newCategoryRequest !== null; sourceComponent: Component { NewCategoryDialog {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
     CategoryDialogs {}

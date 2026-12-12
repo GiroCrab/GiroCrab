@@ -28,6 +28,7 @@ import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
+import de.girocrab.app.ui.screens.SyncInteractionHost
 import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
@@ -44,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
@@ -57,6 +59,8 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -64,12 +68,14 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -404,7 +410,29 @@ fun GiroCrabRoot(
                             ),
                             onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
                             onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
+                            onSync = { vm.startAccountSync(it.id) },
                           )
+                          // Ergebnis des letzten Abrufs auch auf dem Konten-Reiter zeigen (#2809
+                          // review): Die Schaltflächen zum Abrufen leben hier — die Meldung darf
+                          // nicht nur im Mehr-Reiter stehen. Im Privatsphäre-Modus bleibt sie
+                          // ausgeblendet, wie in den Einstellungen.
+                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
+                            Card(
+                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (state.syncBusy) Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                state.syncWarnings.forEach { warning ->
+                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                if (!state.syncBusy) {
+                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Meldung schließen") }
+                                }
+                              }
+                            }
+                          }
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
                         MainTab.Payments -> if (locked) {
@@ -445,6 +473,9 @@ fun GiroCrabRoot(
                             onOpenCategories = { dialog = ManagementDialog.Categories },
                             onAddBank = { dialog = ManagementDialog.AddBank },
                             onDeleteBank = vm::deleteBankConnection,
+                            onTanChoice = vm::openTanChoice,
+                            onSaveTanChoice = vm::saveTanChoice,
+                            onCloseTanChoice = vm::closeTanChoice,
                             onSyncBank = vm::requestSync,
                             onStartSync = vm::startSync,
                             onSyncCode = vm::submitSyncCode,
@@ -458,6 +489,19 @@ fun GiroCrabRoot(
                         )
                     }
                 }
+                // Abruf-Interaktion (PIN, Code, Freigabe) auf jedem Reiter, nicht nur „Mehr":
+                // ein Abruf je Konto (#2809) fragt vom Kontenreiter aus.
+                SyncInteractionHost(
+                    state = state,
+                    onStartSync = vm::startSync,
+                    onSyncCode = vm::submitSyncCode,
+                    onSkipSyncOrder = vm::skipSyncOrder,
+                    onCancelSync = vm::cancelSync,
+                    onDismissSync = {
+                        vm.dismissSyncPrompt()
+                        vm.dismissSyncNotice()
+                    },
+                )
             }
         }
     }
@@ -544,6 +588,7 @@ fun GiroCrabRoot(
                         }
                     }
                 }
+
             },
             onBackToDemo = { if (lockPreview) lockPreview = false else vm.showDemo() },
             demoEscape = demoEscape,

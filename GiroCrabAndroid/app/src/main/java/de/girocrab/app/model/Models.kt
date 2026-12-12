@@ -38,6 +38,42 @@ data class BankConnection(
     val allAccountsArchived: Boolean = false,
 )
 
+/** Ein TAN-Verfahren der Bank für einen FinTS-Zugang (#2047): Code wie gespeichert und Name. */
+data class TanMethod(val code: String, val name: String)
+
+/**
+ * „TAN-Verfahren" eines FinTS-Zugangs (#2047, iOS `ConnectionEditSheet`): die Verfahren, die die
+ * Bank beim letzten Abruf erlaubt hat (`fints_tan_functions`), und die gespeicherte Wahl
+ * ("" = automatisch).
+ */
+data class TanChoice(
+    val connectionId: Long,
+    val displayName: String,
+    /** Der Zugang wurde schon abgerufen; ohne Liste kommt dann ein anderer Hinweis. */
+    val synced: Boolean,
+    val offered: List<TanMethod>,
+    val stored: String,
+    /** Anmeldung mit Schlüsseldatei (RAH-10): keine TAN, nichts zu wählen. */
+    val keyFile: Boolean = false,
+) {
+    /** Was unter der Auswahl steht: warum sie gesperrt ist, oder was eine Wahl bewirkt. */
+    val hint: String
+        get() = when {
+            offered.isNotEmpty() ->
+                "Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet."
+            synced -> "Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste."
+            else -> "Nach dem ersten Abruf wählbar."
+        }
+
+    companion object {
+        fun key(connectionId: Long) = "fints.tan_function.$connectionId"
+
+        /** Eine Wahl, die die Bank nicht mehr anbietet, gilt als automatisch: so wählt der Kern. */
+        fun shown(stored: String, offered: List<TanMethod>) =
+            if (offered.any { it.code == stored }) stored else ""
+    }
+}
+
 data class Account(
     val id: String,
     val groupId: String,
@@ -52,6 +88,20 @@ data class Account(
     val includeInTotal: Boolean = true,
     /** Account holder (#587). */
     val holder: String = "",
+)
+
+/** Eine Einstellung, wie der Kern sie führt (`SettingEntry`, `Vault::list_settings`). */
+data class VaultSetting(
+    val key: String,
+    val label: String,
+    val help: String,
+    /** Stabile (deutsche) Gruppen-Id; angezeigt wird [groupTitle]. */
+    val group: String,
+    val groupTitle: String,
+    /** Leer, wenn [isSecret] — dann liefert nur `getSetting` den Wert. */
+    val value: String,
+    val isSecret: Boolean,
+    val hasValue: Boolean,
 )
 
 data class SplitPart(
@@ -146,8 +196,8 @@ enum class CategoryRole { Consumption, Income, Salary, Investment, Loan, Neutral
 
 /**
  * Ein Eintrag der Rollenauswahl, so wie der Kern ihn beschriftet (`category_role_choices`, #931).
- * [label] wird unverändert angezeigt — auch „(noch ohne Wirkung)" und der Name der Rolle, von der
- * geerbt wird, stehen dort schon drin. Ein zweiter Textbau in Kotlin würde davon abweichen.
+ * [label] wird unverändert angezeigt — auch der Name der Rolle, von der geerbt wird, steht dort
+ * schon drin. Ein zweiter Textbau in Kotlin würde davon abweichen.
  */
 data class CategoryRoleChoice(
     val role: CategoryRole?,

@@ -114,6 +114,59 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(groups.count, 4)
     }
 
+    /// #2627: a new subgroup may take the name of a group elsewhere, not of a sibling.
+    func testSubgroupMayRepeatANameUsedElsewhere() throws {
+        let existing = try XCTUnwrap(groups.first { $0.parentUuid == nil }).name
+        let parent = try XCTUnwrap(model.createUserGroup(name: "Eltern (2627)"))
+        let sub = try XCTUnwrap(model.createUserGroup(name: existing, parent: parent))
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(try group(sub).parentUuid, parent)
+        XCTAssertNil(model.createUserGroup(name: existing.uppercased(), parent: parent))
+        XCTAssertNotNil(model.errorMessage, "siblings keep distinct names")
+        model.errorMessage = nil
+        // renaming: a name used only in another parent just renames, a sibling's asks to merge
+        let elsewhere = try XCTUnwrap(groups.first { $0.parentUuid == nil && $0.name != existing }).name
+        let kid = try XCTUnwrap(model.createUserGroup(name: "Kind (2627)", parent: parent))
+        XCTAssertNil(model.renameUserGroup(try group(kid), to: elsewhere))
+        XCTAssertEqual(try group(kid).name, elsewhere)
+        let ask = try XCTUnwrap(model.renameUserGroup(try group(kid), to: existing))
+        guard case .merge(let f, let i) = ask else { return XCTFail("expected .merge, got \(ask)") }
+        XCTAssertEqual([f.uuid, i.uuid], [kid, sub])
+        assertConsistent()
+    }
+
+    /// #2627 review: a rename dialog opened before the group moved checks the
+    /// siblings where the group is now, not where it was.
+    func testRenameChecksTheSiblingsOfTheCurrentParent() throws {
+        let parent = try XCTUnwrap(model.createUserGroup(name: "Eltern (2627b)"))
+        XCTAssertNotNil(model.createUserGroup(name: "Geschwister (2627b)", parent: parent))
+        let kid = try XCTUnwrap(model.createUserGroup(name: "Kind (2627b)", parent: parent))
+        let opened = try group(kid)
+        model.setUserGroupParent(opened, parent: nil)
+        XCTAssertNil(model.renameUserGroup(opened, to: "Geschwister (2627b)"), "no sibling of that name at the top level")
+        XCTAssertEqual(try group(kid).name, "Geschwister (2627b)")
+        XCTAssertNil(try group(kid).parentUuid)
+        assertConsistent()
+    }
+
+    /// #2627 review: a drop whose move is refused (a sibling there has the
+    /// name) changes nothing, not even the order among the old siblings.
+    func testRefusedDropKeepsTheGroupInPlace() throws {
+        let p = try XCTUnwrap(model.createUserGroup(name: "P (2627c)"))
+        let q = try XCTUnwrap(model.createUserGroup(name: "Q (2627c)"))
+        let x = try XCTUnwrap(model.createUserGroup(name: "X (2627c)", parent: p))
+        XCTAssertNotNil(model.createUserGroup(name: "Y (2627c)", parent: p))
+        XCTAssertNotNil(model.createUserGroup(name: "X (2627c)", parent: q))
+        let t = try XCTUnwrap(model.createUserGroup(name: "T (2627c)", parent: q))
+        let before = groups.map(\.uuid)
+        XCTAssertFalse(model.dropUserGroup(x, onto: try group(t), before: true))
+        XCTAssertNotNil(model.errorMessage)
+        model.errorMessage = nil
+        XCTAssertEqual(groups.map(\.uuid), before)
+        XCTAssertEqual(try group(x).parentUuid, p)
+        assertConsistent()
+    }
+
     func testRenameToExistingNameAsksToMerge() throws {
         let from = groups[2], into = groups[0], other = groups[1].uuid
         let untouched = groups.dropFirst(3).map(\.uuid)
