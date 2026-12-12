@@ -15,6 +15,8 @@ final class DirectionFilterTests: XCTestCase {
     override func tearDown() async throws { model = nil }
 
     func testListAndTotalsFollowTheFilter() throws {
+        // the demo has more bookings than one page of the list
+        model.loadAllBookings()
         let all = model.bookings.count
         model.directionFilter = .expense
         XCTAssertFalse(model.bookings.isEmpty)

@@ -1345,6 +1345,7 @@ mod tests {
         let (_dir, v) = open("ws-demo");
         v.seed_demo_data().unwrap();
         let accounts = v.list_accounts().unwrap();
+        let account = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
         let tangible: HashSet<i64> = v.list_tangible_account_ids().unwrap().into_iter().collect();
         let cash_ids: Vec<i64> = accounts
             .iter()
@@ -1375,12 +1376,12 @@ mod tests {
             .map(|a| a.id)
             .collect();
 
-        let cash_hist = v.balance_history(cash_ids.clone(), 200).unwrap();
-        let depot_hist = v.depot_value_history(depot_ids.clone(), 200).unwrap();
+        let cash_hist = v.balance_history(cash_ids.clone(), 1600).unwrap();
+        let depot_hist = v.depot_value_history(depot_ids.clone(), 1600).unwrap();
 
-        // Check multiple dates including before Einzeltitel-Depot starts (>120d ago)
-        // and before Welt-Depot sold its EM ETF (>60d ago).
-        for ago in [180, 90, 65, 30, 1] {
+        // Check multiple dates including before the Einzeltitel-Depot's first buy (about 1470
+        // days ago, the Welt-Depot's about 1680) and before Welt-Depot sold its EM ETF (>60d ago).
+        for ago in [1550, 180, 90, 65, 30, 1] {
             let target = day_ago(ago);
             let snap = v.wealth_snapshot_on(target.clone(), vec![]).unwrap();
 
@@ -1421,15 +1422,29 @@ mod tests {
                 .find(|a| tangible.contains(&a.account_id))
                 .unwrap();
             assert!(sachwerte.has_data && !sachwerte.positions_complete);
-            assert_eq!(
-                snap.partially_itemized_depot_ids,
-                vec![sachwerte.account_id],
-                "itemized demo depots must match their totals at -{ago}d"
-            );
+            // the totals cover everything held, so a day with an unreported holding is partial:
+            // the Einzeltitel-Depot's gold (bought 1000 days ago, never itemized) and the three
+            // weeks without the Welt-Depot's Vanguard ETF
+            let mut partial = vec![sachwerte.account_id];
+            for a in &snap.accounts {
+                let id = a.account_id;
+                let without_gold = id == account("Einzeltitel-Depot") && a.has_data && ago < 1000;
+                let in_gap = id == account("Welt-Depot ETF")
+                    && crate::dates::parse_iso(&a.valuation_date).is_some_and(|d| {
+                        (70..=90).contains(&crate::dates::days_between(d, crate::dates::today()))
+                    });
+                if without_gold || in_gap {
+                    partial.push(id);
+                }
+            }
+            let mut found = snap.partially_itemized_depot_ids.clone();
+            found.sort_unstable();
+            partial.sort_unstable();
+            assert_eq!(found, partial, "partially itemized at -{ago}d");
 
-            if ago == 180 {
-                // Einzeltitel-Depot started 120 days ago -> must be flagged missing!
-                assert_eq!(snap_depot_covered, 2);
+            if ago == 1550 {
+                // only the Welt-Depot holds anything yet -> the others must be flagged missing!
+                assert_eq!(snap_depot_covered, 1);
                 assert!(
                     snap.missing_account_ids
                         .iter()
