@@ -1513,18 +1513,37 @@ impl Vault {
     /// An id whose booking is gone is left out; empty ids read nothing.
     /// Apps use it for totals of bookings they hold (a selection, a printout).
     pub fn booking_kpi_shares(&self, ids: Vec<i64>) -> Result<Vec<BookingKpiShare>, CoreError> {
+        self.booking_kpi_shares_for_filter(ids, BookingFilter::default())
+    }
+
+    /// Like [`Self::booking_kpi_shares`], narrowing split parts by `filter`'s part filters
+    /// (`account_ids` for loan-linked parts, `category_id` / `include_subcategories`,
+    /// `uncategorized_only`, `scope`) so filtered printouts and exports match the displayed
+    /// shares (#1662).
+    pub fn booking_kpi_shares_for_filter(
+        &self,
+        ids: Vec<i64>,
+        filter: BookingFilter,
+    ) -> Result<Vec<BookingKpiShare>, CoreError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let db = self.db()?;
-        // no account or category filter: the share of a split booking is the sum of its
-        // parts, and refunds net over all accounts, like the list over all accounts
-        let filter = BookingFilter::default();
-        let mut f = self.filter_sql(&db, &filter)?;
+        // keep part-narrowing filters (including `account_ids` for loan-linked split parts #2345)
+        let narrowed = BookingFilter {
+            account_ids: filter.account_ids,
+            category_id: filter.category_id,
+            include_subcategories: filter.include_subcategories,
+            uncategorized_only: filter.uncategorized_only,
+            scope: filter.scope,
+            respect_in_total: false,
+            ..Default::default()
+        };
+        let mut f = self.filter_sql(&db, &narrowed)?;
         f.where_sql
             .push_str(&format!(" AND t.id IN ({})", sql_int_list(&ids)));
         let mut out = Vec::new();
-        self.visit_bookings_matching(&db, &filter, &f, None, |parts, t| {
+        self.visit_bookings_matching(&db, &narrowed, &f, None, |parts, t| {
             let mut sums = PageSums::default();
             for &(flow, share) in parts {
                 sums.add(flow, share);
@@ -3727,6 +3746,109 @@ mod own_transfer_tests {
         let page = v.list_transactions(BookingFilter::default()).unwrap();
         assert_eq!((page.income_cents, page.expense_cents), (800_00, 2930_00));
         assert!(v.booking_kpi_shares(vec![]).unwrap().is_empty());
+    }
+
+    /// #1662: filtered printouts narrow a split booking to the matching parts; `booking_kpi_shares_for_filter`
+    /// returns the income/expense shares of those parts only while preserving category roles.
+    #[test]
+    fn booking_kpi_shares_for_filter_narrows_split_parts() {
+        let (_d, v, ids) = vault_with(&[("Supermarkt", -150_00, "Einkauf", None)]);
+        let cat_a = v
+            .create_category("Lebensmittel".into(), None, String::new(), String::new())
+            .unwrap();
+        let cat_b = v
+            .create_category("Haushalt".into(), None, String::new(), String::new())
+            .unwrap();
+        v.set_transaction_splits(
+            ids[0],
+            vec![
+                TransactionSplitInput {
+                    uuid: None,
+                    category_id: Some(cat_a),
+                    amount_cents: -50_00,
+                    note: String::new(),
+                },
+                TransactionSplitInput {
+                    uuid: None,
+                    category_id: Some(cat_b),
+                    amount_cents: -100_00,
+                    note: String::new(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let whole = v.booking_kpi_shares(vec![ids[0]]).unwrap();
+        assert_eq!(whole.len(), 1);
+        assert_eq!(
+            (whole[0].income_cents, whole[0].expense_cents),
+            (0, -150_00)
+        );
+
+        let filtered_a = v
+            .booking_kpi_shares_for_filter(
+                vec![ids[0]],
+                BookingFilter {
+                    category_id: Some(cat_a),
+                    include_subcategories: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered_a.len(), 1);
+        assert_eq!(
+            (filtered_a[0].income_cents, filtered_a[0].expense_cents),
+            (0, -50_00)
+        );
+
+        let filtered_b = v
+            .booking_kpi_shares_for_filter(
+                vec![ids[0]],
+                BookingFilter {
+                    category_id: Some(cat_b),
+                    include_subcategories: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered_b.len(), 1);
+        assert_eq!(
+            (filtered_b[0].income_cents, filtered_b[0].expense_cents),
+            (0, -100_00)
+        );
+
+        // Loan view (#2345): linking part A to a manual loan narrows the loan account's
+        // KPI share to part A only (-50_00, not whole -150_00 including part B).
+        let loan_id = v
+            .create_manual_loan(crate::loans::LoanSetup {
+                name: "Testkredit".into(),
+                original_cents: Some(10_000_00),
+                anchor_date: "2024-01-01".into(),
+                anchor_balance_cents: 5_000_00,
+                interest_rate_ppm: None,
+                match_expr: String::new(),
+            })
+            .unwrap();
+        let parts = v.list_transaction_splits(ids[0]).unwrap();
+        v.set_split_part_loan(ids[0], parts[0].uuid.clone(), Some(loan_id))
+            .unwrap();
+        let filtered_loan = v
+            .booking_kpi_shares_for_filter(
+                vec![ids[0]],
+                BookingFilter {
+                    account_ids: vec![loan_id],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered_loan.len(), 1);
+        assert_eq!(
+            (
+                filtered_loan[0].income_cents,
+                filtered_loan[0].expense_cents
+            ),
+            (0, -50_00)
+        );
     }
 
     /// ADR 0003 rule 2: money out of an Income or Salary category lowers the income;

@@ -192,10 +192,7 @@ struct PrintSheet: View {
                         .appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(Money.format(r.amountCents, currency: r.currency))
-                    .monospacedDigit()
-                    .sensitive(.amounts)
-                    .foregroundStyle(r.amountCents > 0 ? Theme.inflow : .primary)
+                PrintSheetRowAmount(row: r)
             }
         }
         #if os(macOS)
@@ -244,6 +241,26 @@ struct PrintSheet: View {
         controller.printFormatter = UIMarkupTextPrintFormatter(markupText: html)
         controller.present(animated: true)
         #endif
+    }
+}
+
+/// Amount column of one `PrintSheet` selection row (both the displayed share and,
+/// when filtered, the full `"von <whole>"` amount are marked `.sensitive(.amounts)`).
+struct PrintSheetRowAmount: View {
+    let row: PrintRow
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(Money.format(row.displayAmountCents, currency: row.currency))
+                .monospacedDigit()
+                .sensitive(.amounts)
+                .foregroundStyle(row.displayAmountCents > 0 ? Theme.inflow : .primary)
+            if row.shownCents != nil {
+                Text("von \(Money.format(row.amountCents, currency: row.currency))")
+                    .appFont(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    .sensitive(.amounts)
+            }
+        }
     }
 }
 
