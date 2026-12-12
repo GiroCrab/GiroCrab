@@ -71,6 +71,8 @@ data class AppUiState(
      * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
      */
     val bankConnections: List<BankConnection> = emptyList(),
+    /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
+    val tanChoice: TanChoice? = null,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -89,6 +91,11 @@ data class AppUiState(
     val fintsProductId: String = "",
     /** Wahr, wenn dieser Bau die offizielle GiroCrab-Registrierung einbindet (CI-/Eigen-Bauten: falsch). */
     val fintsBuiltinAvailable: Boolean = false,
+    /**
+     * Die Einstellungen des Tresors (#1430), wie der Kern sie führt — leer im Demo und solange
+     * nichts gelesen wurde. Geheimnisse kommen ohne Wert an; den holt nur `getSetting`.
+     */
+    val settings: List<VaultSetting> = emptyList(),
     /**
      * The rule draft's matches as the core reports them (`preview_rule`, at most
      * [AppViewModel.PREVIEW_LIMIT]). Empty in demo, which has no core to ask (#1880).
@@ -176,10 +183,17 @@ class AppViewModel(
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
+
+    /** Das Lesen der Tresor-Einstellungen (#1430); die Tests warten darauf wie auf [demoLoad]. */
+    var settingsLoad: Job? = null
         private set
 
     /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
     var banksLoad: Job? = null
+        private set
+
+    /** Das Lesen von „TAN-Verfahren" (#2047); Tests warten darauf. */
+    var tanLoad: Job? = null
         private set
 
     /** Bookings after scope, search and filter, newest first. */
@@ -266,6 +280,8 @@ class AppViewModel(
             ownSnapshot = snapshot
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
+            // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
+            if (vault != null) reloadSettings(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -277,6 +293,7 @@ class AppViewModel(
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
+                    tanChoice = if (sameHandle) it.tanChoice else null,
                 )
             }
         }
@@ -350,9 +367,11 @@ class AppViewModel(
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
-                    bankConnections = emptyList(),
+                    bankConnections = emptyList(), tanChoice = null,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
+                    // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
+                    settings = emptyList(), useOwnFintsId = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -1563,6 +1582,88 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
+     * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
+     */
+    fun openTanChoice(conn: BankConnection) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        tanLoad = viewModelScope.launch {
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    val offered = vault.fintsTanFunctions(conn.id)
+                    val stored = vault.getSetting(TanChoice.key(conn.id)).orEmpty()
+                    Result.success(
+                        TanChoice(
+                            connectionId = conn.id,
+                            displayName = conn.displayName,
+                            synced = conn.lastSyncUnix != null,
+                            offered = offered,
+                            stored = TanChoice.shown(stored, offered),
+                            keyFile = vault.connectionKey(conn.id).endsWith(":rah10"),
+                        ),
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (cleared || ownVault !== vault) return@launch
+            read.fold(
+                // Eine alte Meldung gehört nicht in den neuen Dialog.
+                onSuccess = { choice -> _state.update { it.copy(tanChoice = choice, error = null) } },
+                onFailure = { e -> _state.update { it.copy(error = errorText("TAN-Verfahren lesen", e)) } },
+            )
+        }
+    }
+
+    /**
+     * Speichert die Wahl ("" = automatisch) als `fints.tan_function.<id>` und liest sie zurück.
+     * Erst dann schließt der Dialog; scheitert es, bleibt er mit der Meldung und dem Entwurf offen.
+     */
+    fun saveTanChoice(code: String) {
+        val choice = _state.value.tanChoice ?: return
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            writeLock.withLock {
+                _state.update { it.copy(saving = true, error = null) }
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        val key = TanChoice.key(choice.connectionId)
+                        vault.setSetting(key, code)
+                        check(vault.getSetting(key).orEmpty() == code) { "TAN-Verfahren nicht gespeichert." }
+                        Result.success(Unit)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                if (cleared || ownVault !== vault) {
+                    _state.update { it.copy(saving = false) }
+                    return@withLock
+                }
+                saved.fold(
+                    onSuccess = { _state.update { it.copy(saving = false, tanChoice = null) } },
+                    onFailure = { e ->
+                        _state.update { it.copy(saving = false, error = errorText("TAN-Verfahren speichern", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    fun closeTanChoice() = _state.update { it.copy(tanChoice = null, error = null) }
+
     /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
     private fun bankVault(): OwnVault? =
         ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
@@ -1735,7 +1836,164 @@ class AppViewModel(
      * Fährt den Abruf für einen Zugang. Eine leere [pin] heißt „die im Tresor gespeicherte PIN" —
      * der Kern nimmt sie aus `pin_key`; die App speichert keine PIN und zeigt sie nicht an.
      */
-    fun startSync(connectionId: Long, pin: String) {
+    fun startSync(connectionId: Long, pin: String) = launchSync {
+        it.beginSync(connectionId, pin, demo = false)
+    }
+
+    /**
+     * „<Konto> abrufen" (Stufe 3, `begin_account_sync` — der Weg des Apple-Clients): nur dieses
+     * Konto wird abgerufen, die übrigen des Logins bleiben wie sie sind. Die PIN kommt aus dem
+     * Tresor ([OwnVault.beginAccountSync], leerer `secret`); der Kern entscheidet selbst, ob das
+     * Konto der Bank unter seinem Merkzeichen bekannt ist — sonst wird das ganze Login abgerufen.
+     * Ein Demo-Konto hat keine Kern-Id und wird sichtbar abgelehnt, statt still nichts zu tun.
+     */
+    fun startAccountSync(accountId: String) = launchSync {
+        it.beginAccountSync(coreId(accountId), "", demo = false)
+    }
+
+    /** Stillabgleich über alle Zugänge: der Abruf des Hintergrundes, ohne Frage an den Nutzer. */
+    fun startQuietSyncAll() {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Ein Abruf braucht einen offenen Tresor.") }
+            return
+        }
+        if (activeSync != null || syncStarting) {
+            _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
+            return
+        }
+        val connections = _state.value.bankConnections
+        if (connections.isEmpty()) {
+            _state.update { it.copy(error = "Kein Bankzugang im Tresor.") }
+            return
+        }
+        // Alle Zugänge nacheinander mit der im Tresor gespeicherten PIN (leer = `pin_key` des Kerns).
+        // Ein Zugang, der ohne Frage nicht läuft (Code-TAN, keine gespeicherte PIN), erscheint unten
+        // als eigene Zeile mit Name — der Rest läuft weiter (wie im Apple-Client der Quiet-Sync).
+        syncStarting = true
+        _state.update {
+            it.copy(
+                syncBusy = true,
+                syncPinFor = null,
+                error = null,
+                syncChallenge = null,
+                syncFetching = false,
+                syncNotice = null,
+                syncWarnings = emptyList(),
+            )
+        }
+        val generation = ++syncGeneration
+        lastSync = viewModelScope.launch {
+            val lines = mutableListOf<String>()
+            val problems = mutableListOf<String>()
+            try {
+                for (connection in connections) {
+                    if (generation != syncGeneration || cleared) break
+                    try {
+                        // Das Handle schon im IO-Block festhalten: bricht die Coroutine
+                        // dazwischen ab (Tresor sperrt, retireSync()), wird die Übergabe
+                        // an activeSync nie erreicht und die Sitzung bliebe am Garbage
+                        // Collector hängen — deshalb hier schließen und weiterwerfen.
+                        var run: SyncRun? = null
+                        try {
+                            // Das Handle wird schon im IO-Block der Variablen zugewiesen: bricht die
+                            // Coroutine nach `beginQuietSync` ab (Tresor sperrt, retireSync()), ist
+                            // `run` trotzdem gesetzt und der Catch unten kann die Sitzung schließen.
+                            // Weist man erst nach der Rückkehr des `withContext` zu (wie in launchSync),
+                            // bleibt `run` null und die Banksitzung hängt am Garbage Collector.
+                            withContext(Dispatchers.IO) {
+                                run = vault.beginQuietSync(connection.id, "", demo = false)
+                            }
+                            if (generation != syncGeneration) {
+                                runCatching { run?.close() }
+                                break
+                            }
+                            activeSync = run
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            run?.let { runCatching { it.close() } }
+                            throw e
+                        }
+                        // Nach dem try/catch ist run gesetzt (Abbruch wirft oben).
+                        val started = run ?: error("Sync-Handle nach dem Start verloren")
+                        val summary = finishQuietRun(started, started.start(), generation)
+                        if (generation != syncGeneration) break
+                        summary.describe()?.let { lines += "${connection.displayName}: $it" }
+                        // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
+                        // stehen in warnings/hints des Zusammenfassungsberichts — sie dürfen im
+                        // Stillabgleich nicht unter den Tisch fallen (#2809 review).
+                        (summary.warnings + summary.hints).forEach {
+                            problems += "${connection.displayName}: $it"
+                        }
+                        // Der Lauf ist zu Ende: Handle schließen, bevor die Marke wechselt — sonst
+                        // hängt die Reinigung der letzten Sitzung am Garbage Collector (#2809 review).
+                        closeSync()
+                        // Auch die zwischengespeicherte Frage des Laufs weg: ein STILL wartender
+                        // Code gehört zur Bank, nicht zum nächsten Zugang (#2809 review).
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        // Der Lauf hat geschrieben: Speicherabzug und Bankliste je Zugang neu,
+                        // damit die Zahlen sichtbar ankommen, bevor der nächste Zugang drankommt.
+                        runBankWrite("Abruf laden", vault) { }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Der Lauf dieses Zugangs ist zu Ende, sein Handle nicht: schließen, bevor
+                        // der nächste Zugang übernimmt — sonst bliebe eine Banksitzung offen.
+                        closeSync()
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        // Auch ein Fehler kann nach dem Speichern kommen (persist.rs store_fetch):
+                        // die gespeicherten Zahlen trotzdem neu lesen (#2809 review).
+                        runBankWrite("Abruf laden", vault) { }
+                        problems += "${connection.displayName}: " +
+                            (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                    }
+                }
+            } finally {
+                syncStarting = false
+            }
+            if (generation != syncGeneration || cleared) return@launch
+            closeSync()
+            _state.update {
+                it.copy(
+                    syncBusy = false,
+                    syncChallenge = null,
+                    syncFetching = false,
+                    syncNotice = lines.joinToString("\n").ifBlank {
+                        "Stillabgleich beendet, ohne dass sich etwas geändert hat."
+                    },
+                    syncWarnings = problems,
+                )
+            }
+        }
+    }
+
+    /**
+     * Fährt einen Stillabgleich-Lauf bis zum Ende. Freigaben in der Bank-App und Downloads warten
+     * von selbst weiter; eine Frage mit Eingabe gibt es hier nicht — sie bricht den Lauf ab, statt
+     * still auf einen Code zu warten, den niemand sieht.
+     */
+    private suspend fun finishQuietRun(run: SyncRun, first: SyncStep, generation: Int): SyncSummary {
+        var step = first
+        while (true) {
+            if (generation != syncGeneration) return SyncSummary()
+            when (val current = step) {
+                is SyncStep.NeedsChallenge -> {
+                    if (current.challenge.kind != ChallengeKind.PUSH &&
+                        current.challenge.kind != ChallengeKind.PROGRESS
+                    ) {
+                        throw IllegalStateException(
+                            "Dieser Abruf braucht eine Eingabe — bitte manuell abrufen.",
+                        )
+                    }
+                    step = pollUntilAnswered(run, current.challenge)
+                }
+                is SyncStep.StillWaiting -> step = pollUntilAnswered(run, current.challenge)
+                is SyncStep.Finished -> return current.summary
+            }
+        }
+    }
+
+    /** Gemeinsamer Start: Zugangsprüfung, Aufräumen der Meldungen, Maschine des Kerns fahren. */
+    private fun launchSync(open: (OwnVault) -> SyncRun) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update {
@@ -1768,7 +2026,7 @@ class AppViewModel(
         lastSync = viewModelScope.launch {
             var opened: SyncRun? = null
             try {
-                opened = withContext(Dispatchers.IO) { vault.beginSync(connectionId, pin, demo = false) }
+                opened = withContext(Dispatchers.IO) { open(vault) }
                 // Zwischen Rückkehr des Kerns und der Übernahme kann gesperrt oder abgebrochen
                 // worden sein: dann gehört der offene Lauf geschlossen, sonst bleibt die
                 // Banksitzung offen, ohne dass jemand sie noch sieht (#2660 review).
@@ -1993,7 +2251,79 @@ class AppViewModel(
     }
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
+    /** Draft only — der eigentliche Schreibzugriff geschieht in `commitFintsProductId` (#1430). */
     fun setFintsProductId(id: String) = _state.update { it.copy(fintsProductId = id.trim()) }
+
+    /** Eine Einstellung aus dem Katalog des Kerns (`set_setting`); ein leerer Wert löscht sie. */
+    fun setVaultSetting(key: String, value: String) {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Einstellungen brauchen einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runSettingsWrite("Einstellung speichern", vault) { it.setSetting(key, value) }
+        }
+    }
+    /** Liest eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
+    suspend fun revealSetting(key: String): String = withContext(Dispatchers.IO) {
+        val vault = settingsVault() ?: throw IllegalStateException("Kein Tresor geöffnet")
+        vault.getSetting(key).orEmpty()
+    }
+    /** Der Tresor, in dem Einstellungen liegen können; `null` im Demo und auf dem Sperrbildschirm. */
+    private fun settingsVault(): OwnVault? =
+        ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+    /**
+     * Liest die Einstellungen des Tresors (#1430) — nach dem Öffnen und nach jedem Schreibzugriff.
+     * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
+     */
+    private fun reloadSettings(vault: OwnVault) {
+        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
+            val rows = try {
+                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault) {
+                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
+                }
+                return@launch
+            }
+            if (ownVault === vault) {
+                _state.update {
+                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
+                }
+            }
+        }
+    }
+    /**
+     * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
+     * Snapshot-Reload — Einstellungen stehen nicht im Speicherabzug, nur die Liste wird neu gelesen.
+     */
+    private suspend fun runSettingsWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
+        writeLock.withLock {
+            _state.update { it.copy(saving = true, error = null) }
+            withContext(Dispatchers.IO) {
+                try {
+                    write(vault)
+                    val settings = vault.listSettings().map(VaultSnapshotMapper::setting)
+                    val mode = vault.fintsProductIdMode()
+                    if (ownVault === vault) {
+                        _state.update {
+                            it.copy(
+                                saving = false,
+                                settings = settings,
+                                useOwnFintsId = mode == FINTS_MODE_OWN,
+                            )
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { it.copy(saving = false, error = errorText(what, e)) }
+                }
+            }
+        }
 
     /** Wahr, wenn dieser Bau GiroCrabs FinTS-Registrierung eingebettet hat (Kern-FFI). */
     val fintsBuiltinAvailable: Boolean =
@@ -2083,6 +2413,12 @@ class AppViewModel(
          * the count is what the user reads, and nobody scrolls 10 000 rows in a dialog (#1880).
          */
         const val PREVIEW_LIMIT = 200
+
+        /** Schlüssel der eigenen FinTS-Produkt-ID im Kern (`connectors::fints::product_id::OWN_KEY`). */
+        const val FINTS_PRODUCT_ID_KEY = "fints.product_id"
+
+        /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
+        private const val FINTS_MODE_OWN = "own"
 
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds

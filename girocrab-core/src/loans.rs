@@ -28,7 +28,9 @@ mod account_plan;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
-pub use plan::{LoanSchedule, LoanScheduleInput, LoanSchedulePeriod, loan_schedule_for};
+pub use plan::{
+    LoanExtraPayment, LoanSchedule, LoanScheduleInput, LoanSchedulePeriod, loan_schedule_for,
+};
 
 pub(crate) const LOAN_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS loan_terms (

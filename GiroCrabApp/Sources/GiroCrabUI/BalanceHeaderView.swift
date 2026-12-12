@@ -1300,6 +1300,9 @@ struct BalanceChart: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// On the list's slate header band the balance is drawn in white, like chalk on a board.
     @Environment(\.onHeaderBand) private var onBand
+    @Environment(\.headerBandTone) private var bandTone
+    @Environment(\.surfaceStyle) private var surfaceStyle
+    @AppStorage(HeaderBand.defaultsKey) private var bandHex = ""
     private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
     /// Currency of the points (the header chart: `AppModel.historyCurrency`).
@@ -1905,30 +1908,13 @@ struct BalanceChart: View {
     /// many times a second.
     @ViewBuilder private func barHighlight(in bars: [BalanceBucket], unit: BalanceBarUnit,
                                            proxy: ChartProxy, geo: GeometryProxy) -> some View {
-        // On the header band the bars stay white and only the one under the pointer turns dark grey.
-        if let b = onBand ? hover.bar : hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
+        if let b = hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
            let x0 = proxy.position(forX: b.start),
            let x1 = unit.end(after: b.start).flatMap({ proxy.position(forX: $0) }) {
             let frame = geo[plot]
-            if onBand, let yTop = proxy.position(forY: b.euros), let yZero = proxy.position(forY: 0.0) {
-                let width = (x1 - x0) * Self.bandBarRatio
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Theme.bandBarHover)
-                        .frame(width: width, height: abs(yZero - yTop))
-                        .offset(x: frame.minX + (x0 + x1 - width) / 2, y: frame.minY + min(yTop, yZero))
-                    if !showsReadoutAbovePlot {
-                        PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count,
-                                          constrainsWidth: usesLargerAxisLabels) {
-                            readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .allowsHitTesting(false)
-            } else {
-            // The chart sits on a `.card()`: a bar at 0.85 under this shows at about 0.35.
-            let veil = Theme.card.opacity(0.59)
+            // In the colour the chart sits on, so only the bars fade and the plot stays invisible:
+            // a bar at 0.85 under this shows at about 0.35 (white ones on a dark band at about 0.4).
+            let veil = HeaderBand.chartSurface(tone: bandTone, hex: bandHex, style: surfaceStyle).opacity(0.59)
             let gapStart = min(max(0, x0), frame.width)
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
@@ -1947,11 +1933,10 @@ struct BalanceChart: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
-            }
         }
     }
 
-    /// Share of its day/month a bar takes on the header band (the hover bar is drawn to match).
+    /// Share of its day/month a bar takes on the header band.
     private static let bandBarRatio = 0.7
 
     private func followedBar(in bars: [BalanceBucket], unit: BalanceBarUnit) -> BalanceBucket? {

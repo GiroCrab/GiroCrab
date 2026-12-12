@@ -1251,6 +1251,13 @@ impl Vault {
             return crate::document_links::delete(&db, row);
         }
         let tx = db.transaction()?;
+        let source: Option<String> = tx
+            .query_row(
+                "SELECT source_url FROM booking_documents WHERE id = ?1",
+                [doc_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         tx.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         tx.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2)",
@@ -1259,6 +1266,14 @@ impl Vault {
                 format!("doc.match_days.{doc_id}")
             ],
         )?;
+        // the login remembers the statements it fetched: this one must come again
+        if let Some(source) = source {
+            if source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX) {
+                crate::connectors::volkswagen_bank::forget_missing_for_logins(&tx)?;
+            } else if source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX) {
+                crate::connectors::sparkasse_postfach::forget_missing_for_logins(&tx)?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }

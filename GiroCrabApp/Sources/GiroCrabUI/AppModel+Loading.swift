@@ -1457,7 +1457,7 @@ extension AppModel {
         guard let id = selectedBookingID else { return nil }
         let row = booking(withID: id)
         guard row != nil || stickyBookingID == id else { return nil }
-        return heldBookings[id] ?? row
+        return goneBookingIDs.contains(id) ? row : heldBookings[id] ?? row
     }
 
     /// The booking kept in the inspector after it left the list; setting it holds its id (#2710).
@@ -1473,11 +1473,70 @@ extension AppModel {
     /// the write stays; without one (the read failed), `b` stands in until the next read.
     func keepSticky(_ b: Booking) {
         stickyBookingID = b.id
+        holdBooking(b)
+    }
+
+    /// `b` (a row, the inspector's booking) stands in for a booking held from now on until it is read.
+    func holdBooking(_ b: Booking) {
         if heldBookings[b.id] == nil { heldBookings[b.id] = b }
     }
 
-    /// The bookings read again by their id (#2710): the selected one; the sticky one is always selected too.
-    var heldBookingIDs: [Booking.ID] { selectedBookingID.map { [$0] } ?? [] }
+    /// A held booking: its latest read, else its row in the list (#2710).
+    func heldBooking(_ id: Booking.ID) -> Booking? { heldBookings[id] ?? booking(withID: id) }
+
+    /// The booking of the open SplitSheet; setting it opens or closes the sheet and holds the id (#2710).
+    var splitBooking: Booking? {
+        get { splitBookingID.flatMap { heldBooking($0) } }
+        set {
+            splitBookingID = newValue?.id
+            if let b = newValue { holdBooking(b) }
+        }
+    }
+
+    /// The booking whose custom recurrence dates are being edited, held by its id (#2710).
+    var customRecurringBooking: Booking? {
+        get { customRecurringBookingID.flatMap { heldBooking($0) } }
+        set {
+            customRecurringBookingID = newValue?.id
+            if let b = newValue { holdBooking(b) }
+        }
+    }
+
+    /// The booking of the open refund picker, held by its id (#2710).
+    var refundPickerBooking: Booking? {
+        get { refundPickerBookingID.flatMap { heldBooking($0) } }
+        set {
+            refundPickerBookingID = newValue?.id
+            if let b = newValue { holdBooking(b) }
+        }
+    }
+
+    /// Split and Custom Dates can defer adoption of the synced vault until the sheet closes.
+    func bookingWindowDismissed() {
+        adoptPopulatedOwnVaultIfDeferred()
+    }
+
+    /// The bookings of the open windows (#2710).
+    var windowBookingIDs: Set<Booking.ID> {
+        Set([splitBookingID, customRecurringBookingID, refundPickerBookingID].compactMap { $0 })
+    }
+
+    /// The bookings read again by their id (#2710): the selected one (the sticky one is always
+    /// selected too) and those of the open windows.
+    var heldBookingIDs: [Booking.ID] {
+        var ids: [Booking.ID] = []
+        for id in [selectedBookingID, splitBookingID, customRecurringBookingID, refundPickerBookingID] {
+            if let id, !ids.contains(id) { ids.append(id) }
+        }
+        return ids
+    }
+
+    /// Drops the reads and „gone“ marks of bookings no longer held (selection changed, window closed).
+    func pruneHeldBookings() {
+        let ids = Set(heldBookingIDs)
+        if heldBookings.keys.contains(where: { !ids.contains($0) }) { heldBookings = heldBookings.filter { ids.contains($0.key) } }
+        if goneBookingIDs.contains(where: { !ids.contains($0) }) { goneBookingIDs = goneBookingIDs.filter { ids.contains($0) } }
+    }
 
     /// What a list load reads of the held bookings, taken on the main thread when it starts.
     var heldReadRequest: HeldRead { HeldRead(ids: heldBookingIDs, generation: heldReadGeneration) }
@@ -1532,14 +1591,28 @@ extension AppModel {
         if selectedBooking?.merchant.key != merchant { loadMerchantStats(keepShown: true) }
     }
 
-    /// Takes a read of the held bookings `ids`. One it did not find (deleted, merged on sync) is no
-    /// longer held, and no longer kept in the inspector; held bookings it did not ask for keep their read.
+    /// Takes a read of the held bookings `ids`; held bookings it did not ask for keep their read. One it
+    /// did not find (deleted, merged on sync) is marked gone: a window keeps its last read and saves
+    /// nothing, the inspector lets it go (no longer kept; the list decides).
     func applyHeldBookings(ids: [Booking.ID], found: [Booking]) {
         let heldIDs = Set(heldBookingIDs)
-        var held = heldBookings.filter { heldIDs.contains($0.key) && !ids.contains($0.key) }
-        for b in found where heldIDs.contains(b.id) { held[b.id] = b }
+        let windows = windowBookingIDs
+        var held = heldBookings.filter { heldIDs.contains($0.key) }
+        var gone = goneBookingIDs.filter { heldIDs.contains($0) }
+        for id in ids where heldIDs.contains(id) {
+            if let b = found.first(where: { $0.id == id }) {
+                held[id] = b
+                gone.remove(id)
+            } else {
+                gone.insert(id)
+                if !windows.contains(id) { held[id] = nil }
+            }
+        }
         heldBookings = held
-        if let id = stickyBookingID, held[id] == nil { stickyBookingID = nil }
+        if gone != goneBookingIDs { goneBookingIDs = gone }
+        if let id = stickyBookingID, held[id] == nil || gone.contains(id) { stickyBookingID = nil }
+        // the refund picker closes when its booking is gone, as when its own read misses it
+        if let id = refundPickerBookingID, gone.contains(id) { refundPickerBookingID = nil }
     }
 
     var allAccounts: [Account] { groups.flatMap(\.accounts) }

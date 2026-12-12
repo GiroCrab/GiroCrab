@@ -471,15 +471,18 @@ extension AppModel {
         return true
     }
 
-    /// Makes `g` a subgroup of `parent` (`nil` = top level).
-    func setUserGroupParent(_ g: UserGroup, parent: String?) {
-        guard let vault, !g.isUngrouped else { return }
+    /// Makes `g` a subgroup of `parent` (`nil` = top level). Returns whether it moved.
+    @discardableResult
+    func setUserGroupParent(_ g: UserGroup, parent: String?) -> Bool {
+        guard let vault, !g.isUngrouped else { return false }
         do {
             try vault.setUserGroupParent(uuid: g.uuid, parentUuid: parent)
             if let parent { collapsedUserGroups.remove(parent) }
             afterGroupChange()
+            return true
         } catch {
             errorMessage = describe(error)
+            return false
         }
     }
 
@@ -487,17 +490,20 @@ extension AppModel {
         account.userGroupUuid.flatMap { u in userGroups.first { $0.uuid == u } }
     }
 
-    /// Another group with this name (case-insensitive), if any.
-    func userGroup(named name: String, except uuid: String) -> UserGroup? {
+    /// A sibling of `g` with this name (case-insensitive), if any. Groups in
+    /// other parents may share it (#2627).
+    func userGroup(named name: String, siblingOf g: UserGroup) -> UserGroup? {
         let key = name.trimmingCharacters(in: .whitespaces).lowercased()
-        return namedUserGroups.first { $0.uuid != uuid && $0.name.lowercased() == key }
+        return namedUserGroups.first { $0.uuid != g.uuid && $0.parentUuid == g.parentUuid && $0.name.lowercased() == key }
     }
 
-    /// Renames a group. If another group already has that name, nothing is
+    /// Renames a group. If a sibling already has that name, nothing is
     /// changed and the merge question is returned instead.
     func renameUserGroup(_ g: UserGroup, to name: String) -> GroupDialog? {
-        if let other = userGroup(named: name, except: g.uuid) { return .merge(from: g, into: other) }
-        updateUserGroup(g, name: name)
+        // the dialog keeps the group as it was opened; a sync may have moved it since
+        let current = userGroups.first { $0.uuid == g.uuid } ?? g
+        if let other = userGroup(named: name, siblingOf: current) { return .merge(from: current, into: other) }
+        updateUserGroup(current, name: name)
         return nil
     }
 
@@ -532,11 +538,9 @@ extension AppModel {
     func createUserGroup(name: String, symbol: String = "folder", moving accountID: Int64? = nil, parent: String? = nil) -> String? {
         guard let vault else { return nil }
         do {
-            let uuid = try vault.createUserGroup(name: name, sfSymbol: symbol)
-            if let parent {
-                try vault.setUserGroupParent(uuid: uuid, parentUuid: parent)
-                collapsedUserGroups.remove(parent)
-            }
+            // created right in its parent: only its siblings must not use the name (#2627)
+            let uuid = try vault.createUserGroupIn(name: name, sfSymbol: symbol, parentUuid: parent)
+            if let parent { collapsedUserGroups.remove(parent) }
             if let accountID { try vault.moveAccountToGroup(accountId: accountID, groupUuid: uuid, index: nil) }
             accountView = .byGroup
             collapsedUserGroups.remove(uuid)
@@ -747,7 +751,8 @@ extension AppModel {
               !userGroupSubtree(uuid).contains(where: { $0.uuid == target.uuid })
         else { return false }
         let parent: String? = target.isUngrouped ? nil : (before ? target.parentUuid : target.uuid)
-        if moving.parentUuid != parent { setUserGroupParent(moving, parent: parent) }
+        // a refused move (a sibling there has the name, #2627) changes nothing, not even the order
+        if moving.parentUuid != parent, !setUserGroupParent(moving, parent: parent) { return false }
         if target.isUngrouped || before {
             var order = namedUserGroups.map(\.uuid).filter { $0 != uuid }
             let at = target.isUngrouped ? order.count : (order.firstIndex(of: target.uuid) ?? order.count)

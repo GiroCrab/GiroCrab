@@ -535,7 +535,7 @@ pub(crate) fn connection_key(conn: &Connection, id: i64) -> CoreResult<String> {
     Ok(key_of_connection(&connector, &login, &bank))
 }
 
-fn key_of_connection(connector: &str, login: &str, bank: &str) -> String {
+pub(crate) fn key_of_connection(connector: &str, login: &str, bank: &str) -> String {
     // comdirect via its own API or via FinTS: „Abrufweg umstellen“ (#486)
     // moves a login between the two, so every device must see one login (#537)
     if is_comdirect_route(connector) {
@@ -547,6 +547,25 @@ fn key_of_connection(connector: &str, login: &str, bank: &str) -> String {
         None => login.trim().to_string(),
     };
     format!("{connector}|{login}|{bank}")
+}
+
+/// Reusing an edited connection's original login creates a separate access.
+pub(crate) fn new_connection_key(
+    conn: &Connection,
+    connector: &str,
+    login: &str,
+    bank: &str,
+) -> CoreResult<String> {
+    let mut key = key_of_connection(connector, login, bank);
+    // includes soft-deleted rows: their identities also travel with snapshots
+    let mut occupied = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE sync_key = ?1 AND login_ms > 0 AND login_name <> ?2)",
+    )?;
+    while occupied.query_row(params![key, login], |r| r.get::<_, bool>(0))? {
+        key =
+            Uuid::new_v5(&NAMESPACE, format!("connection-reuse{SEP}{key}").as_bytes()).to_string();
+    }
+    Ok(key)
 }
 
 fn is_comdirect_route(connector: &str) -> bool {
