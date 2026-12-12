@@ -1733,7 +1733,7 @@ class AppViewModel(
     var lastSync: Job? = null
 
     /** Öffnet die PIN-Abfrage für einen Zugang. Die PIN geht je Lauf an die Bank, nicht in den Tresor. */
-    fun requestSync(connection: BankConnection, clearError: Boolean = true) {
+    fun requestSync(connection: BankConnection, clearError: Boolean = false) {
         if (activeSync != null || syncStarting) {
             _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
             return
