@@ -11,6 +11,7 @@ use crate::models::{AccountKind, ConnectorKind};
 use crate::vault::Vault;
 
 mod depots;
+mod distributions;
 
 /// Documents across three accounts, with origin and booking link varied independently.
 fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
@@ -2190,9 +2191,7 @@ impl Vault {
             );
             const SIEMENS: (&str, &str, &str) = ("DE0007236101", "723610", "Siemens AG");
             const APPLE: (&str, &str, &str) = ("US0378331005", "865985", "Apple Inc.");
-            const SAP: (&str, &str, &str) = ("DE0007164600", "716460", "SAP SE");
             const MICROSOFT: (&str, &str, &str) = ("US5949181045", "870747", "Microsoft Corp.");
-            const ALLIANZ: (&str, &str, &str) = ("DE0008404005", "840400", "Allianz SE");
             struct Row {
                 account: &'static str,
                 days_ago: i64,
@@ -2236,7 +2235,7 @@ impl Vault {
             };
             let w = "demo-depot";
             let e = "demo-einzeltitel";
-            let mut rows = vec![
+            let rows = vec![
                 row(
                     w,
                     120,
@@ -2281,48 +2280,6 @@ impl Vault {
                 ),
                 row(
                     e,
-                    255,
-                    0,
-                    D::Dividend,
-                    SIEMENS,
-                    15.0,
-                    4_70,
-                    70_50,
-                    0,
-                    18_59,
-                    0,
-                    "Dividende",
-                ),
-                row(
-                    e,
-                    190,
-                    0,
-                    D::Dividend,
-                    SAP,
-                    10.0,
-                    2_35,
-                    23_50,
-                    0,
-                    6_20,
-                    0,
-                    "Dividende",
-                ),
-                row(
-                    e,
-                    175,
-                    0,
-                    D::Dividend,
-                    ALLIANZ,
-                    8.0,
-                    13_80,
-                    110_40,
-                    0,
-                    29_12,
-                    0,
-                    "Dividende",
-                ),
-                row(
-                    e,
                     60,
                     0,
                     D::Fee,
@@ -2350,23 +2307,6 @@ impl Vault {
                     "Kapitalmaßnahme",
                 ),
             ];
-            // a foreign-currency distribution: shown, but never summed into the euro figures
-            let mut usd = row(
-                e,
-                70,
-                0,
-                D::Dividend,
-                MICROSOFT,
-                6.0,
-                83,
-                4_98,
-                0,
-                0,
-                0,
-                "Dividende",
-            );
-            usd.currency = "USD";
-            rows.push(usd);
             let mut n = 1000;
             for r in rows {
                 n += 1;
@@ -2428,6 +2368,7 @@ impl Vault {
                 )?;
             }
         }
+        distributions::seed(&tx, &acc_ids, today, &trades)?;
         // Valuation history of the three depots (`depot_observations`, derived into
         // `depot_values`), deterministic: each position is worth the shares it held on the day
         // (its buys and sales above) at the day's price, from its first buy; the depot total is
@@ -2707,7 +2648,7 @@ impl Vault {
                     let cents = match t.direction {
                         D::Buy => -(t.value_cents + t.fees_cents + t.accrued_interest_cents),
                         D::Sell => t.value_cents - t.fees_cents - t.taxes_cents,
-                        D::Dividend => eur(t.value_cents) - t.taxes_cents,
+                        D::Dividend => eur(t.value_cents - t.taxes_cents),
                         D::Fee => -(t.value_cents + t.fees_cents),
                         D::Tax => -(t.value_cents + t.taxes_cents),
                         _ => 0,
@@ -2920,6 +2861,7 @@ fn demo_depot_levels(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::ToSpan;
 
     fn today_iso(d: Date) -> String {
         crate::dates::iso(d)
@@ -3284,11 +3226,9 @@ mod tests {
         let singles = v
             .list_security_transactions(id("Einzeltitel-Depot"))
             .unwrap();
-        // the world ETFs accumulate: no distributions there (yet), the stocks pay dividends
-        for d in [D::Buy, D::Sell, D::Fee, D::Tax] {
+        for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
             assert!(world.iter().any(|t| t.direction == d), "{d:?}");
         }
-        assert!(world.iter().all(|t| t.direction != D::Dividend));
         for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
             assert!(singles.iter().any(|t| t.direction == d), "{d:?}");
         }
@@ -3360,7 +3300,7 @@ mod tests {
                 let expected = match t.direction {
                     D::Buy => -(t.value_cents + t.fees_cents),
                     D::Sell => t.value_cents - t.fees_cents - t.taxes_cents,
-                    D::Dividend => fx(t.value_cents) - t.taxes_cents,
+                    D::Dividend => fx(t.value_cents - t.taxes_cents),
                     D::Fee => -(t.value_cents + t.fees_cents),
                     D::Tax => -(t.value_cents + t.taxes_cents),
                     _ => 0,
@@ -3413,6 +3353,85 @@ mod tests {
             )
             .unwrap();
         assert_eq!(all as usize, linked.len());
+    }
+
+    /// Every distributing security pays in each of its months of every year it was held, on the
+    /// shares held that day; accumulating ETFs, the bond, gold and crypto pay nothing.
+    #[test]
+    fn demo_distributions_cover_every_year_the_security_was_held() {
+        use crate::models::SecurityDirection as D;
+        let dir = crate::test_support::TempDir::new("demo-distributions");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let today = crate::dates::today();
+        let list: Vec<_> = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.name.ends_with("Depot") || a.name.ends_with("Depot ETF"))
+            .flat_map(|a| v.list_security_transactions(a.id).unwrap())
+            .collect();
+        let schedule: [(&str, &[i8]); 6] = [
+            ("IE00B3RBWM25", &[3, 6, 9, 12]),
+            ("DE0007236101", &[2]),
+            ("DE0007164600", &[5]),
+            ("DE0008404005", &[5]),
+            ("US5949181045", &[3, 6, 9, 12]),
+            ("US0378331005", &[2, 5, 8, 11]),
+        ];
+        assert!(
+            list.iter()
+                .filter(|t| t.direction == D::Dividend)
+                .all(|t| schedule.iter().any(|s| s.0 == t.isin))
+        );
+        for (isin, months) in schedule {
+            let mine: Vec<_> = list.iter().filter(|t| t.isin == isin).collect();
+            let paid: Vec<_> = mine.iter().filter(|t| t.direction == D::Dividend).collect();
+            let first = mine
+                .iter()
+                .filter(|t| t.direction == D::Buy)
+                .map(|t| crate::dates::parse_iso(&t.booking_date).unwrap())
+                .min()
+                .unwrap();
+            // every scheduled month between the month of the first buy and this month
+            let mut month = first.first_of_month();
+            let mut expected = 0;
+            loop {
+                month = month.checked_add(1.month()).unwrap();
+                if month >= today.first_of_month() {
+                    break;
+                }
+                if !months.contains(&month.month()) {
+                    continue;
+                }
+                expected += 1;
+                let prefix = &crate::dates::iso(month)[..7];
+                let found = paid.iter().filter(|t| t.booking_date.starts_with(prefix));
+                assert_eq!(found.count(), 1, "{isin} {prefix}");
+            }
+            assert!(expected > 0 && paid.len() >= expected, "{isin}");
+            for t in paid {
+                let held: f64 = mine
+                    .iter()
+                    .filter(|u| u.booking_date <= t.booking_date)
+                    .map(|u| match u.direction {
+                        D::Buy => u.quantity,
+                        D::Sell => -u.quantity,
+                        _ => 0.0,
+                    })
+                    .sum();
+                assert!(held > 0.0, "{isin} {}", t.booking_date);
+                assert!(
+                    (t.quantity - held).abs() < 1e-3,
+                    "{isin} {}",
+                    t.booking_date
+                );
+                let gross = (t.quantity * t.price_cents as f64).round() as i64;
+                assert_eq!(t.value_cents, gross, "{isin} {}", t.booking_date);
+                assert_eq!(t.currency == "USD", isin.starts_with("US"), "{isin}");
+                assert!(t.booking_date <= crate::dates::iso(today));
+            }
+        }
     }
 
     #[test]

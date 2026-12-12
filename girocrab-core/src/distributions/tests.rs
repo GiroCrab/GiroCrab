@@ -227,3 +227,37 @@ fn a_bound_that_is_no_date_is_rejected_and_an_open_one_is_not() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_demo_shows_rhythms_and_a_second_currency() {
+    let dir = crate::test_support::TempDir::new("girocrab-distributions-demo");
+    let v = Vault::open(
+        dir.join("d.db").to_string_lossy().to_string(),
+        vec![7u8; 32],
+    )
+    .unwrap();
+    v.seed_demo_data().unwrap();
+    let out = v
+        .distribution_summary(vec![], String::new(), String::new())
+        .unwrap();
+    let currencies: Vec<&str> = out.iter().map(|c| c.currency.as_str()).collect();
+    assert_eq!(currencies, ["EUR", "USD"]);
+    let rhythm_of = |c: &DistributionCurrency, key: &str| {
+        c.securities.iter().find(|s| s.key == key).unwrap().rhythm
+    };
+    assert_eq!(
+        rhythm_of(&out[0], "IE00B3RBWM25"),
+        DistributionRhythm::Quarterly
+    );
+    assert_eq!(
+        rhythm_of(&out[0], "DE0008404005"),
+        DistributionRhythm::Annual
+    );
+    assert_eq!(
+        rhythm_of(&out[1], "US5949181045"),
+        DistributionRhythm::Quarterly
+    );
+    // two years and more of months, taxes withheld
+    assert!(out[0].months.len() >= 15);
+    assert!(out[0].amounts.taxes_cents > 0);
+}
