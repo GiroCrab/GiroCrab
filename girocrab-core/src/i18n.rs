@@ -1839,6 +1839,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Uberspace: Unvollständige oder ungültige Dashboard-Antwort. Es wurden keine Daten übernommen." => {
             "Uberspace: Incomplete or invalid dashboard response. No data was imported."
         }
+        "Uberspace: Kein Kontostand für Asteroid „{0}“ gefunden; er wurde übersprungen, sein bisheriger Stand bleibt." => {
+            "Uberspace: No balance found for Asteroid \"{0}\"; it was skipped and its previous state is kept."
+        }
         "Uberspace: Anmeldung fehlgeschlagen. Bitte E-Mail-Adresse und Passwort prüfen." => {
             "Uberspace: Login failed. Please check email address and password."
         }

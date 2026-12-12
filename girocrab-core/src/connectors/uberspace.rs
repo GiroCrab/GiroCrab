@@ -30,7 +30,7 @@ use super::{
     RemoteAccount, RemoteTransaction, http_client_same_host,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::models::AccountKind;
 
 const HOST: &str = "dashboard.uberspace.de";
@@ -284,6 +284,40 @@ fn parse_accounting(
     Ok(Some((account, transactions)))
 }
 
+/// Accounting page of one Asteroid, as read by [`parse_accounting`].
+type Accounting = Option<(RemoteAccount, Vec<RemoteTransaction>)>;
+
+/// Joins the parsed pages of all Asteroids into one fetch result. A left-out
+/// Asteroid (no balance, no bookings) is reported as a warning and keeps the
+/// result incomplete, so its stored account is neither updated nor marked as
+/// revoked. Not one readable page: rather the dashboard changed than every
+/// Asteroid being new.
+fn assemble(pages: Vec<(String, Accounting)>) -> CoreResult<FetchResult> {
+    let mut out = FetchResult {
+        accounts_complete: true,
+        ..Default::default()
+    };
+    for (asteroid, page) in pages {
+        match page {
+            Some((account, transactions)) => {
+                out.accounts.push(account);
+                out.transactions.extend(transactions);
+            }
+            None => {
+                out.accounts_complete = false;
+                out.warnings.push(trf(
+                    "Uberspace: Kein Kontostand für Asteroid „{0}“ gefunden; er wurde übersprungen, sein bisheriger Stand bleibt.",
+                    &[&asteroid],
+                ));
+            }
+        }
+    }
+    if out.accounts.is_empty() {
+        return Err(invalid());
+    }
+    Ok(out)
+}
+
 // ------------------------------------------------------------------ connector
 
 #[derive(Default)]
@@ -365,32 +399,20 @@ impl BankConnector for UberspaceConnector {
                 "Uberspace: Keine Asteroids gefunden (Dashboard geändert?).",
             )));
         }
-        let mut out = FetchResult::default();
-        let mut skipped = 0usize;
-        for asteroid in &asteroids {
+        let mut pages = Vec::with_capacity(asteroids.len());
+        for asteroid in asteroids {
             let query: String = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("show_all_transactions", "1")
-                .append_pair("asteroid", asteroid)
+                .append_pair("asteroid", &asteroid)
                 .finish();
             let html = self.page(&format!("/dashboard/accounting?{query}")).await?;
             let since = ctx
                 .since_for(&format!("{REF_PREFIX}{asteroid}"))
                 .to_string();
-            let Some((account, transactions)) = parse_accounting(&html, asteroid, &since)? else {
-                skipped += 1;
-                continue;
-            };
-            out.accounts.push(account);
-            out.transactions.extend(transactions);
+            let page = parse_accounting(&html, &asteroid, &since)?;
+            pages.push((asteroid, page));
         }
-        // Not one page readable: rather the dashboard changed than every
-        // Asteroid being new.
-        if out.accounts.is_empty() {
-            return Err(invalid());
-        }
-        // A left-out Asteroid must not mark an existing account as revoked.
-        out.accounts_complete = skipped == 0;
-        Ok(out)
+        assemble(pages)
     }
 
     async fn finish(&mut self, _ctx: &ConnectContext) {
@@ -592,6 +614,46 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    fn page(asteroid: &str, html: &str) -> (String, Accounting) {
+        (
+            asteroid.to_string(),
+            parse_accounting(html, asteroid, "2000-01-01").unwrap(),
+        )
+    }
+
+    const UNREADABLE: &str = r#"<h2>Dein Kontostand</h2><p>unbekannt</p>"#;
+
+    #[test]
+    fn fetch_result_with_all_pages_readable_is_complete() {
+        let out = assemble(vec![
+            page("isabell", ACCOUNTING),
+            page("neu", r#"<b id="total">0,00 €</b>"#),
+        ])
+        .unwrap();
+        assert!(out.accounts_complete);
+        assert!(out.warnings.is_empty());
+        assert_eq!(out.accounts.len(), 2);
+        assert_eq!(out.transactions.len(), 4);
+    }
+
+    #[test]
+    fn skipped_asteroid_is_reported_and_keeps_the_result_incomplete() {
+        let out = assemble(vec![page("isabell", ACCOUNTING), page("maxi", UNREADABLE)]).unwrap();
+        assert!(
+            !out.accounts_complete,
+            "a skipped Asteroid must not mark its account as revoked"
+        );
+        assert_eq!(out.accounts.len(), 1);
+        assert_eq!(out.accounts[0].external_ref, "uberspace:isabell");
+        assert_eq!(out.warnings.len(), 1);
+        assert!(out.warnings[0].contains("maxi"), "{}", out.warnings[0]);
+    }
+
+    #[test]
+    fn all_asteroids_skipped_is_an_error() {
+        assert!(assemble(vec![page("maxi", UNREADABLE), page("neu", UNREADABLE)]).is_err());
     }
 
     #[test]
