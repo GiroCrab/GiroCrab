@@ -512,6 +512,11 @@ struct MainSplitView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
+    /// Booking column while the inspector splitter is dragged: it keeps its width (cut off at the
+    /// edge) and lays out once on release; laying it out at every mouse step took ~190 ms (#2914).
+    @State private var bookingHold = SplitDragGate()
+    /// Its width as a reference: it changes with every window resize, which must not run `body`.
+    @State private var bookingWidth = ColumnWidth()
     @State private var splitterHovered = false
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
@@ -525,6 +530,10 @@ struct MainSplitView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var span = WindowSpan()
+    #endif
+
+    #if os(macOS)
+    private final class ColumnWidth { var value: CGFloat = 0 }
     #endif
 
     private var sidebar: some View {
@@ -570,6 +579,7 @@ struct MainSplitView: View {
         } detail: {
             HStack(spacing: 0) {
                 bookingColumn
+                    .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {
@@ -581,6 +591,8 @@ struct MainSplitView: View {
                 }
             }
             .frame(minHeight: 0, maxHeight: .infinity)
+            // while the sidebar divider is dragged the columns keep their width until release (#2914)
+            .freezesWidthWhileDraggingDivider()
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
@@ -610,6 +622,7 @@ struct MainSplitView: View {
             .onDisappear {
                 splitterHovered = false
                 inspectorDragStart = nil
+                bookingHold.release()
                 updateSplitterCursor()
             }
             .gesture(
@@ -618,13 +631,17 @@ struct MainSplitView: View {
                 // Window coordinates stay put.
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        if inspectorDragStart == nil { inspectorDragStart = inspectorWidth }
+                        if inspectorDragStart == nil {
+                            inspectorDragStart = inspectorWidth
+                            bookingHold.hold(liveWidth: bookingWidth.value)
+                        }
                         inspectorWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
                                                                 translation: value.translation.width,
                                                                 textScale: textScale)
                         updateSplitterCursor()
                     }
                     .onEnded { _ in
+                        bookingHold.release()
                         inspectorDragStart = nil
                         updateSplitterCursor()
                     }
@@ -880,8 +897,9 @@ struct MainSplitView: View {
             DuplicatesSheet()
                 .environment(model)
         }
-        .capturableSheet(item: $model.customRecurringBooking) { b in
-            CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? []) { dates in
+        .capturableSheet(item: $model.customRecurringBooking, onDismiss: { model.bookingWindowDismissed() }) { b in
+            CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? [],
+                             gone: model.goneBookingIDs.contains(b.id)) { dates in
                 model.markRecurring(b, .custom, customDates: dates)
             }
             .environment(model)
@@ -910,7 +928,10 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled(model.transferBusy)
         }
-        .capturableSheet(isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } })) {
+        .capturableSheet(
+            isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } }),
+            onDismiss: { model.bookingWindowDismissed() }
+        ) {
             if let b = model.splitBooking { SplitSheet(booking: b, presetPercent: model.splitPresetPercent).environment(model) }
         }
         .capturableSheet(isPresented: Binding(get: { model.refundPickerBooking != nil }, set: { if !$0 { model.refundPickerBooking = nil } })) {

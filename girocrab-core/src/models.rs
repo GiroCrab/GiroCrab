@@ -482,6 +482,12 @@ pub struct Account {
     /// Counts towards the overall total: the own switch is on AND its user
     /// group (or a group that one is in) is included AND it is not archived.
     pub in_total: bool,
+    /// Counts towards historical charts (#2781): the own switch is on AND its
+    /// user group (or a group that one is in) is included — archived accounts
+    /// keep `true` here while `in_total` becomes `false`.
+    #[uniffi(default = true)]
+    #[cfg_attr(feature = "serde", serde(default = "default_true"))]
+    pub in_history: bool,
     /// Marker colour (`#RRGGBB`): the user's choice or a default derived
     /// from the account's sync identity (same on every device).
     pub color_hex: String,
@@ -633,12 +639,6 @@ impl CategoryRole {
             Self::Neutral => tr("Neutral"),
         }
     }
-
-    /// Whether choosing the role changes how bookings count. `Income` and `Salary`
-    /// are stored and inherited but have no effect yet (ADR 0003, #931).
-    pub fn has_effect(self) -> bool {
-        !matches!(self, Self::Income | Self::Salary)
-    }
 }
 
 /// One entry of the role picker of a category (#931).
@@ -653,9 +653,8 @@ pub struct CategoryRoleChoice {
 }
 
 /// The entries of the role picker for a category with `role` (`Category.role`) and
-/// `inherited_role` (`Category.inherited_role`): "inherit" first, then every role. A role
-/// without effect yet (`Income`, `Salary`) says so in its label (ADR 0003). Every front end
-/// shows this list as it is.
+/// `inherited_role` (`Category.inherited_role`): "inherit" first, then every role. Every front
+/// end shows this list as it is.
 ///
 /// "Inherit" names where the role comes from: the parent category (`has_parent`, i.e.
 /// `Category.parent_id` is set), else the default. Not "Erben": in German that reads as
@@ -680,11 +679,7 @@ pub fn category_role_choices(
         .into_iter()
         .map(|r| CategoryRoleChoice {
             role: Some(r),
-            label: if r.has_effect() {
-                r.label().to_string()
-            } else {
-                crate::i18n::trf("{0} (noch ohne Wirkung)", &[&r.label()])
-            },
+            label: r.label().to_string(),
             selected: role == Some(r),
         });
     std::iter::once(inherit).chain(roles).collect()
@@ -1150,7 +1145,8 @@ pub struct DailyBalance {
 
 /// One day of the value history of securities depots (`Vault::depot_value_history`): the sum of
 /// the depots that had a value that day. `covered_depots` of `total_depots` says how complete
-/// the sum is; a depot adds nothing before its first known value (it is not counted as 0).
+/// the sum is on that day (`total_depots` varies by day as archived depots leave on their archive
+/// date, #2781); a depot adds nothing before its first known value (it is not counted as 0).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DepotValuePoint {
@@ -1158,6 +1154,13 @@ pub struct DepotValuePoint {
     pub value_cents: i64,
     pub covered_depots: u32,
     pub total_depots: u32,
+    /// Other depots stand behind this sum than behind the point before it, and one of the two
+    /// is a partial sum: the difference between them is no change in value, also when both
+    /// count the same number of depots (one lost its value, another got its first). The chart
+    /// breaks the line here. Not set where an archived depot leaves a fully covered sum (#2781).
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub coverage_changed: bool,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
@@ -1185,6 +1188,22 @@ pub struct CurrencyFlow {
     pub consumption_cents: i64,
     pub invested_cents: i64,
     pub income_cents: i64,
+}
+
+/// What one booking adds to the income and expense KPI tiles (`BookingPage::income_cents`,
+/// `BookingPage::expense_cents`), by the core's classification (ADR 0003): the role of its
+/// category, the flow of each split part and the netting of linked refunds. `expense_cents`
+/// is negative for spending and positive for a refund (the page sum counts spending as a
+/// negative figure). Apps add these per currency and never split a booking by the sign of its
+/// amount (#569).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingKpiShare {
+    pub booking_id: i64,
+    /// The booking's currency, upper case (`EUR` for an empty one).
+    pub currency: String,
+    pub income_cents: i64,
+    pub expense_cents: i64,
 }
 
 /// Sum of one category (with subcategories) over one calendar day, month or year (`period` = `yyyy-MM-dd`, `yyyy-MM` or `yyyy`).

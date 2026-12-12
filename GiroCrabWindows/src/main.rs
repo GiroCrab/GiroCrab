@@ -309,7 +309,8 @@ fn load_rows(
     };
     amount.apply(&mut filter);
     let page = vault.list_transactions(filter).map_err(|e| e.to_string())?;
-    let rows: Vec<Row> = page.transactions.iter().map(Row::from).collect();
+    let mut rows: Vec<Row> = page.transactions.iter().map(Row::from).collect();
+    daily::attach_kpi(vault, &mut rows)?;
     let running = page
         .running_balances
         .iter()
@@ -646,11 +647,8 @@ fn render_booking_rows(win: &MainWindow) {
                 let (mut inc, mut exp) = (0i64, 0i64);
                 if show_month {
                     for r in shown.iter().filter(|r| r.booking_date.starts_with(&ym)) {
-                        if r.amount_cents >= 0 {
-                            inc += r.amount_cents;
-                        } else {
-                            exp += r.amount_cents;
-                        }
+                        inc += r.kpi_income_cents;
+                        exp += r.kpi_expense_cents;
                     }
                     last_month = ym;
                 }

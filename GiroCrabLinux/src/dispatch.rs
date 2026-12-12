@@ -60,12 +60,28 @@ fn set_active_vault(v: Option<Arc<Vault>>) {
 /// Whether `identity` (from `pin_refund_target`) still names `v`: every activation of a vault
 /// ends the token (`set_active_vault`), so a request issued before a lock or switch fails.
 pub(crate) fn is_pinned_vault(v: &Vault, identity: &str) -> bool {
-    REFUND_TARGET
-        .lock()
-        .unwrap()
+    names_vault(&REFUND_TARGET.lock().unwrap(), v, identity)
+}
+
+fn names_vault(
+    target: &Option<(String, std::sync::Weak<Vault>)>,
+    v: &Vault,
+    identity: &str,
+) -> bool {
+    target
         .as_ref()
         .and_then(|(token, vault)| (token == identity).then(|| vault.upgrade()).flatten())
         .is_some_and(|target| std::ptr::eq(target.as_ref(), v))
+}
+
+/// Runs `write` only while `identity` names `v`, holding the pin throughout: a restore on another
+/// thread (which ends the pin) waits until the write is done instead of slipping in between.
+fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
+    let target = REFUND_TARGET.lock().unwrap();
+    if !names_vault(&target, v, identity) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    write()
 }
 
 fn pin_refund_target(v: &Arc<Vault>) -> String {
@@ -327,27 +343,24 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
 /// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
 fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
-    if !is_pinned_vault(v, &identity) {
-        return Err(crate::i18n::tr("Tresor ist gesperrt"));
-    }
-    v.merge_possible_duplicate(
-        arg(a, "bank_booking_id")?,
-        arg(a, "imported_booking_id")?,
-        arg(a, "keep_bank")?,
-    )
-    .map_err(|e| e.to_string())?;
-    ok(())
+    let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
+    let keep_bank: bool = arg(a, "keep_bank")?;
+    with_pinned_vault(v, &identity, || {
+        v.merge_possible_duplicate(bank, imported, keep_bank)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
 }
 
 /// „Kein Doppel“: the pair is no longer offered; bound to its vault like the merge.
 fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
-    if !is_pinned_vault(v, &identity) {
-        return Err(crate::i18n::tr("Tresor ist gesperrt"));
-    }
-    v.dismiss_possible_duplicate(arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?)
-        .map_err(|e| e.to_string())?;
-    ok(())
+    let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
+    with_pinned_vault(v, &identity, || {
+        v.dismiss_possible_duplicate(bank, imported)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
 }
 
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
@@ -1198,6 +1211,12 @@ fn call(method: &str, a: &Value) -> R {
                 .block_on(v.refresh_asset_prices(force))
                 .map_err(|e| e.to_string())?)
         }
+        // PositionLogoDomain (#2231): ETF issuer or company of a depot position, None = no logo
+        "security_logo_domain" => ok(girocrab_core::institutions::security_logo_domain(
+            arg(a, "isin")?,
+            arg(a, "wkn")?,
+            arg(a, "name")?,
+        )),
         // --- Händler-Logos (AppModel+Logos.swift, #33) --- network: called with Core.callAsync
         "merchant_logo" => merchant_logo(&*vault()?, a),
         // --- portal logins --- (src/web_login.rs: browser cookies, Amex/Amazon/FNZ/quirion/Schwäbisch Hall/EquatePlus imports)
@@ -2148,6 +2167,7 @@ vault_methods! {
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
+    balance_history_aggregate(account_ids, days)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
@@ -2205,6 +2225,8 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
+    booking_kpi_shares(ids)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -2296,8 +2318,10 @@ vault_methods! {
     // --- Anlageklassen (AssetClassificationUI, DepotMetrics) ---
     classified_assets(account_id)
     // --- Depot-Wertverlauf (DepotValueHistory.swift, PositionHistorySheet.swift, #578/#761) ---
-    depot_value_history(account_ids, days) depot_value_positions(account_id)
+    depot_value_history(account_ids, days) depot_value_history_aggregate(account_ids, days)
+    depot_value_positions(account_id)
     position_value_history(account_id, position)
+    wealth_snapshot_on(date, account_ids)
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
     // --- Händler-Logos (AppModel+Logos, MerchantLogoSettingsSection); logos: `merchant_logo` ---
     online_logo_provider() clear_logo_cache() set_merchant_domain(merchant_key, domain)
@@ -4920,6 +4944,20 @@ mod tests {
         let back: Vec<girocrab_core::DepotValuePoint> =
             serde_json::from_value(all.clone()).expect("points round trip");
         assert_eq!(serde_json::to_value(&back).unwrap(), all);
+        // Historical Stichtag snapshot (#2782) round-trips cleanly over JSON
+        let first_date = all.as_array().unwrap()[0]["date"].as_str().unwrap();
+        let snap = call(
+            "wealth_snapshot_on",
+            json!({ "date": first_date, "account_ids": [] }),
+        );
+        assert_eq!(snap["date"], json!(first_date));
+        assert!(snap["accounts"].is_array());
+        assert!(snap["missing_account_ids"].is_array());
+        assert!(snap["unitemized_depot_ids"].is_array());
+        assert!(snap["partially_itemized_depot_ids"].is_array());
+        let snap_rt: girocrab_core::wealth_snapshot::WealthSnapshot =
+            serde_json::from_value(snap.clone()).expect("snapshot round trip");
+        assert_eq!(snap_rt.date, first_date);
         let mut matched = 0;
         for depot in &depots {
             for p in call(
@@ -6118,6 +6156,35 @@ mod tests {
         assert!(pairs(&account).is_empty(), "merged into one booking");
     }
 
+    /// `with_pinned_vault` keeps the pin locked while the write runs, so a restore (which takes the
+    /// pin first and then ends it) waits for the write; after another activation the old identity
+    /// is refused (CodeRabbit #2891).
+    #[test]
+    fn pinned_write_holds_the_pin() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let identity = identity.as_str().unwrap();
+        let v = vault().unwrap();
+        let mut ran = false;
+        with_pinned_vault(&v, identity, || {
+            assert!(
+                REFUND_TARGET.try_lock().is_err(),
+                "a restore cannot end the pin while the write runs"
+            );
+            ran = true;
+            ok(())
+        })
+        .unwrap();
+        assert!(ran);
+        assert!(REFUND_TARGET.try_lock().is_ok(), "released after the write");
+        call_ok("open_demo", json!({}));
+        let refused = with_pinned_vault(&vault().unwrap(), identity, || {
+            panic!("a write with the old identity must not run")
+        });
+        assert!(refused.is_err());
+    }
+
     /// Einstellungen › Analyse (#136, AppModel+LocalApi.swift): the socket starts only for the
     /// own vault while it is shown, switched on and with a key; it answers with that key in
     /// `$XDG_RUNTIME_DIR` (folder 0700, socket 0600) and closes for the demo, when switched
@@ -6273,6 +6340,23 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
 
         drop(v);
+    }
+
+    /// Depot logos (#2231): the core's issuer or company domain reaches QML, none is guessed.
+    #[test]
+    fn security_logo_domain_names_issuer_or_nothing() {
+        let domain = |isin: &str, wkn: &str, name: &str| {
+            call_ok(
+                "security_logo_domain",
+                json!({"isin": isin, "wkn": wkn, "name": name}),
+            )
+        };
+        assert_eq!(
+            domain("IE00B4L5Y983", "", "Fondsname der Bank"),
+            json!("ishares.com")
+        );
+        assert_eq!(domain("", "716460", "716460"), json!("sap.com"));
+        assert_eq!(domain("", "", "Eigenes Gemälde"), json!(null));
     }
 }
 

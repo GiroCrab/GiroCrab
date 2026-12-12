@@ -2064,3 +2064,152 @@ fn switching_to_camt_pairs_two_equal_rows_one_edited() {
     ids.sort();
     assert_eq!(ids, ["camt:REF1", "camt:REF2"]);
 }
+
+/// An entry of an ING camt document on 18 Nov: the bank gives one reference to
+/// a whole statement period (#445), so only the first entry keeps it as id.
+fn period_entry(value_day: u8, end_to_end_id: &str) -> String {
+    format!(
+        "<Ntry><Amt Ccy=\"EUR\">7.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>\
+         <BookgDt><Dt>2026-11-18</Dt></BookgDt><ValDt><Dt>2026-11-{value_day}</Dt></ValDt>\
+         <AcctSvcrRef>PERIODE-11</AcctSvcrRef><NtryDtls><TxDtls>\
+         <Refs><EndToEndId>{end_to_end_id}</EndToEndId></Refs>\
+         <RltdPties><Cdtr><Nm>Muster Verein</Nm></Cdtr></RltdPties>\
+         <RmtInf><Ustrd>Beitrag</Ustrd></RmtInf></TxDtls></NtryDtls></Ntry>"
+    )
+}
+
+/// Stores the entries of one camt document, as a fetch does.
+fn fetch_period(entries: &[(u8, &str)]) -> Arc<Vault> {
+    let (v, conn) = setup();
+    let entries: String = entries.iter().map(|(d, r)| period_entry(*d, r)).collect();
+    let xml =
+        format!("<Document><BkToCstmrAcctRpt><Rpt>{entries}</Rpt></BkToCstmrAcctRpt></Document>");
+    let (txs, _) = crate::connectors::fints::camt::parse(&xml, "ACC");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(txs)).unwrap();
+    v
+}
+
+/// (value date, end-to-end id, note) of the live rows, sorted.
+fn live_bookings(v: &Vault) -> Vec<(String, String, String)> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT value_date, end_to_end_id, note FROM transactions
+              WHERE deleted_ms IS NULL ORDER BY 1, 2, 3",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Identical bookings of one camt document are no MT940 copies of each other
+/// (#2404): the switch repair (schema step 50, #2114) leaves every one of
+/// them, though all but the first carry a content id as MT940 rows do. The
+/// parser counts them over all value dates, and per end-to-end id.
+#[test]
+fn identical_camt_bookings_survive_the_switch_repair() {
+    let np = "NOTPROVIDED";
+    let cases: [&[(u8, &str)]; 8] = [
+        &[(18, np), (18, np), (18, np)],
+        &[(18, "E-1"), (18, "E-1")],
+        &[(18, "E-A"), (18, "E-B")],
+        &[(18, "LOS-A"), (18, "LOS-A"), (18, "LOS-B")],
+        &[(18, "LOS-A"), (18, np), (18, np)],
+        &[(18, "E-A"), (17, np), (18, np)],
+        &[(18, np), (17, np), (18, np)],
+        &[(18, np); 65],
+    ];
+    for entries in cases {
+        let v = fetch_period(entries);
+        merge_switched_duplicates(&v.db().unwrap()).unwrap();
+        let mut expected: Vec<(String, String, String)> = entries
+            .iter()
+            .map(|(d, r)| {
+                let r = if *r == np { "" } else { r };
+                (format!("2026-11-{d}"), r.to_string(), String::new())
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(live_bookings(&v), expected, "{entries:?}");
+    }
+}
+
+/// Bookings A and B of one camt document under one reference, and an MT940
+/// copy of A an older version stored (#2404). The copy goes; B, whose content
+/// id sorts before the copy's, stays with its note.
+#[test]
+fn mt940_copy_goes_and_a_booking_with_its_own_reference_stays() {
+    let v = fetch_period(&[(18, "E-A"), (18, "E-B")]);
+    let (copy, _) = crate::connectors::fints::mt940::parse(
+        ":20:X\r\n:25:52090000/1\r\n:61:2611181118DR7,50NDDTNONREF\r\n\
+         :86:105?00LASTSCHRIFT?20SVWZ+Beitrag?32Muster Verein\r\n:62F:C261118EUR0,00\r\n-\r\n",
+        "ACC",
+        "EUR",
+    );
+    let db = v.db().unwrap();
+    let b: String = db
+        .query_row(
+            "SELECT external_id FROM transactions WHERE end_to_end_id = 'E-B'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(b < copy[0].external_id, "B is found first");
+    db.execute_batch(&format!(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+             amount_cents, counterparty, purpose)
+         SELECT account_id, '{}', booking_date, value_date, amount_cents, counterparty, 'Beitrag'
+           FROM transactions WHERE end_to_end_id = 'E-A';
+         UPDATE transactions SET note = 'Beleg B' WHERE end_to_end_id = 'E-B';",
+        copy[0].external_id
+    ))
+    .unwrap();
+    merge_switched_duplicates(&db).unwrap();
+    drop(db);
+    let day = "2026-11-18".to_string();
+    assert_eq!(
+        live_bookings(&v),
+        [
+            (day.clone(), "E-A".into(), String::new()),
+            (day, "E-B".into(), "Beleg B".into())
+        ]
+    );
+}
+
+/// Two real, identical bookings stored via camt (two bank references), then
+/// both again via MT940 (#2549): each MT940 booking pairs with one camt row,
+/// so neither is lost nor stored twice.
+fn two_camt_then_mt940(mt940_count: usize) -> (Arc<Vault>, u32) {
+    let (v, conn) = setup();
+    let purpose = "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026";
+    let camt = ["camt:REF1", "camt:REF2"].map(|id| loan_payment(purpose, "OTHR", id));
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(camt.to_vec())).unwrap();
+    let mut ids = ContentIds::default();
+    let mt940 = (0..mt940_count)
+        .map(|_| {
+            let mut t = loan_payment("OTHR Baufinanzierung, Leistungen zum 30.11.2026", "", "");
+            t.external_id = ids.next(&t);
+            t
+        })
+        .collect();
+    let mut f = fetch(mt940);
+    f.mt940_accounts = vec!["ACC".into()];
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, f).unwrap();
+    (v, s.transactions_imported)
+}
+
+#[test]
+fn mt940_after_camt_keeps_two_identical_bookings_two_rows() {
+    let (v, imported) = two_camt_then_mt940(2);
+    assert_eq!(imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:REF1", "camt:REF2"]);
+}
+
+#[test]
+fn mt940_after_camt_adds_a_third_identical_booking() {
+    let (v, imported) = two_camt_then_mt940(3);
+    assert_eq!(imported, 1);
+    assert_eq!(ext_ids(&v).len(), 3);
+}

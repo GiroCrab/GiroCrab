@@ -73,7 +73,8 @@ Schlüsselprüfung beantwortet.
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
 für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
-Verwendungszweck und Kontonummern geteilt sind, weil sie auch diese Felder durchsucht.
+Verwendungszweck, Kontonummern und Notizen geteilt sind, weil sie auch diese Felder durchsucht (Notizen
+auch die der Teile einer Splitbuchung).
 
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
@@ -89,7 +90,9 @@ Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-ro
 `null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne
 Rolle bis zur obersten Ebene `consumption`). Die Werte sind nicht dieselben wie `flow` einer Buchung
 (Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`), und `flow` richtet sich auch nach
-Händler, Kontoart und Buchungstext.
+Händler, Kontoart und Buchungstext. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
+`consumption` mit positivem Betrag, Geld aus einer `income`- oder `salary`-Kategorie `income` mit negativem
+Betrag.
 
 ## Änderungen
 

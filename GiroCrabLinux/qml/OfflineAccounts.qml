@@ -61,8 +61,14 @@ QtObject {
 
     function openBalanceCorrection(accountId) { correctionRequest = { accountId: accountId } }
 
+    /// OfflineStore.changeRevision: counts saved, deleted and mirrored manual bookings and balance
+    /// corrections. A booking moved to another day changes neither a balance nor a count: views
+    /// that show a past day reload on it.
+    property int changeRevision: 0
+
     /// Everything a changed booking or balance shows up in.
     function reloadAfterManualChange() {
+        changeRevision++
         AppModel.reloadAccounts(); AppModel.reloadBookings(); AppModel.reloadHistory(); AppModel.reloadCategories()
         // a manual booking can start or end a recurring payment and changes the planning (#1514)
         AppModel.refreshRecurring(); AppModel.reloadPlanning()

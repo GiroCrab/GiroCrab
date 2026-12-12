@@ -1805,7 +1805,11 @@ pub(crate) fn classify_with_reason(
     if has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS) {
         return (FlowKind::Perk, None);
     }
-    if category_role == Some(CategoryRole::Investment)
+    // A perk keyword left here is only the rate note on the payment that earned
+    // the perk (#2561): the starter rule "Saveback|Round up" still files that
+    // payment into an investment category, whose role does not decide (#2583).
+    let perk_note = contains_any(&t, TR_PERK_WORDS);
+    if (category_role == Some(CategoryRole::Investment) && !perk_note)
         || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
         || contains_any(
             &t,
@@ -1849,10 +1853,23 @@ pub(crate) fn classify_with_reason(
     ) {
         return (FlowKind::Transfer, Some(TransferReason::TextHint));
     }
-    if amount_cents > 0 {
-        (FlowKind::Income, None)
-    } else {
-        (FlowKind::Consumption, None)
+    (flow_by_role(category_role, amount_cents), None)
+}
+
+/// Income or consumption for a booking no other signal claimed (ADR 0003, #931): money into
+/// a `Consumption` category is a refund (consumption with a positive amount), money out of an
+/// `Income` or `Salary` category is income with a negative amount. Without a category, or
+/// with any other role, the direction of the money decides.
+pub(crate) fn flow_by_role(
+    category_role: Option<crate::models::CategoryRole>,
+    amount_cents: i64,
+) -> FlowKind {
+    use crate::models::CategoryRole;
+    match category_role {
+        Some(CategoryRole::Income | CategoryRole::Salary) => FlowKind::Income,
+        Some(CategoryRole::Consumption) => FlowKind::Consumption,
+        _ if amount_cents > 0 => FlowKind::Income,
+        _ => FlowKind::Consumption,
     }
 }
 

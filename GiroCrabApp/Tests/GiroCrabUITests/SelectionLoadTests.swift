@@ -65,6 +65,27 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertTrue(model.selectionSettled)
     }
 
+    /// #2781: the chart's currency changes with its points, not with the click. While another
+    /// selection loads, the dollar series still on screen keeps its dollar label.
+    func testChartCurrencyChangesWithTheShownHistoryNotWithTheRequestedSelection() async throws {
+        model.selectionPlaceholderDelay = .seconds(60)
+        let usd = try XCTUnwrap(model.vault).createOfflineAccount(name: "Dollar (2781)", kind: .cash, currency: "USD", openingCents: 0)
+        model.offlineStore.accountIDs.insert(usd)
+        model.reloadAccounts()
+        model.sidebarSelection = .account(usd)
+        XCTAssertEqual(model.historyCurrency, "USD")
+        let dollars = model.history
+
+        model.interactiveSidebarSelection = .allAccounts
+        XCTAssertFalse(model.selectionSettled, "the load is running")
+        XCTAssertEqual(model.history, dollars)
+        XCTAssertEqual(model.historyCurrency, "USD", "the dollar series is still shown")
+        for _ in 0..<1500 where !model.selectionSettled { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(model.selectionSettled)
+        XCTAssertNotEqual(model.history, dollars)
+        XCTAssertEqual(model.historyCurrency, "EUR")
+    }
+
     func testCategoryFilterCanExcludeSubcategoriesAcrossSelections() async throws {
         let child = try XCTUnwrap(model.categories.first { $0.sfSymbol == "cart" && $0.parentId != nil })
         let parentID = try XCTUnwrap(child.parentId)
@@ -599,18 +620,271 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.recurringMonth?.openExpenseCents, allOpen)
     }
 
-    /// #2710: `freshBooking` reads the booking by its id at the vault's current state, also when
-    /// the held copy's date and account are out of date; a booking that is gone reads as nil.
-    func testFreshBookingFindsTheBookingByIdWhenTheCopyIsOutdated() throws {
+    /// #2710: after a write through `runCore` the inspector shows the booking as the core has it,
+    /// before any list load; the list row follows with the next load. A read through `runCore`
+    /// does not read the booking again.
+    func testInspectorShowsAWriteByTheBookingsIDAfterAReadOffTheMainThread() async throws {
         let vault = try XCTUnwrap(model.vault)
-        var held = try XCTUnwrap(vault.listTransactions(filter: model.currentFilter).transactions.first)
-        try vault.updateTransactionNote(transactionId: held.id, note: "neu")
-        held.bookingDate = "1999-01-01"
-        held.accountId = -1
-        let fresh = try XCTUnwrap(model.freshBooking(held))
-        XCTAssertEqual(fresh.id, held.id)
-        XCTAssertEqual(fresh.note, "neu")
-        held.id = -1
-        XCTAssertNil(model.freshBooking(held))
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        let generation = model.heldReadGeneration
+        model.runCore { _ = try vault.listTags() }
+        XCTAssertEqual(model.heldReadGeneration, generation, "a read is not a write")
+
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        // Nothing yielded the main actor since the write: a read on it would have shown already.
+        XCTAssertNotEqual(model.selectedBooking?.note, "neu", "the read runs off the main thread")
+        XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, b.note, "the row waits for the list")
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+        XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, b.note, "the row waits for the list")
+        model.reloadBookings()
+        XCTAssertEqual(model.bookings.first { $0.id == b.id }?.note, "neu")
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+    }
+
+    /// #2710: a read of the held bookings that a later write's read superseded, or that a vault
+    /// left meanwhile, is dropped: the inspector keeps the newer state and never the old vault's.
+    func testStaleReadOfTheHeldBookingIsDropped() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        let older = AppModel.readHeld(model.heldReadRequest, in: vault)
+
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+        model.publishHeldRead(older)
+        XCTAssertEqual(model.selectedBooking?.note, "neu", "an older generation does not put its read back")
+
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "noch neuer") }
+        model.releaseVaultState()
+        await model.heldReadTask?.value
+        XCTAssertTrue(model.heldBookings.isEmpty, "a read of the vault left meanwhile shows nothing")
+        XCTAssertNil(model.selectedBooking)
+    }
+
+    /// #2710: a booking kept in the inspector after it left the list follows writes by its id, also
+    /// when the copy it was kept with is out of date; once it is gone, it is no longer kept.
+    func testKeptBookingFollowsWritesUntilItIsGone() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+        let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: ""))
+        var copy = try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first)
+        model.selectedBookingID = id
+        copy.bookingDate = "1999-01-01"
+        model.keepSticky(copy)
+        model.runCore { try vault.updateTransactionNote(transactionId: id, note: "neu") }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+        XCTAssertEqual(model.selectedBooking?.bookingDate, "2026-01-15")
+        XCTAssertEqual(model.stickyBookingID, id)
+
+        model.runCore { try vault.deleteManualBooking(bookingId: id) }
+        await model.heldReadTask?.value
+        XCTAssertNil(model.stickyBookingID)
+        XCTAssertNil(model.selectedBooking)
+    }
+
+    /// #2710: locking drops the held bookings; a vault opened next with a booking of the same id
+    /// shows its own booking in the inspector, never the copy read from the previous vault.
+    func testHeldBookingDoesNotOutliveItsVault() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = try Vault.open(path: folder.appendingPathComponent("other.girocrab").path,
+                                   key: Data(repeating: 0x54, count: 32))
+        _ = try other.seedDemoData()
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first { (try? other.listBookingsByIds(ids: [$0.id]))?.isEmpty == false })
+        model.selectedBookingID = b.id
+        model.keepSticky(b)
+        XCTAssertNotNil(model.heldBookings[b.id])
+
+        model.releaseVaultState()
+        XCTAssertTrue(model.heldBookings.isEmpty)
+        XCTAssertNil(model.stickyBookingID)
+        XCTAssertNil(model.selectedBooking)
+
+        try other.updateTransactionNote(transactionId: b.id, note: "anderer Tresor")
+        defer { model.releaseVaultState() }
+        model.useVault(other, demo: true)
+        model.reloadBookings()
+        model.selectedBookingID = b.id
+        XCTAssertEqual(model.selectedBooking?.note, "anderer Tresor")
+    }
+
+    /// #2710: a list load that started before a write does not put its older read of the
+    /// selected booking back.
+    func testOlderListLoadKeepsTheNewerReadOfTheSelectedBooking() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        let filter = model.listFilter
+        let older = AppModel.readHeld(model.heldReadRequest, in: vault)
+        let page = try vault.listTransactions(filter: filter)
+        model.runCore { try vault.updateTransactionNote(transactionId: b.id, note: "neu") }
+        model.publish(page, filter: filter, held: older)
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.selectedBooking?.note, "neu")
+    }
+
+    /// #2710: „Geprüft“ for a multiple selection writes off the main thread. The rows and the
+    /// inspector's booking (the state the Buchung menu's „Geprüft“ shows) change at once, not only
+    /// when the write ended; the read after the write shows the stored state.
+    func testInspectorShowsAnOptimisticPatchWhileItsWriteRuns() async throws {
+        model.reloadBookings()
+        let list = Array(model.bookings.prefix(3))
+        XCTAssertEqual(list.count, 3)
+        for b in list where b.checked { model.setChecked(false, for: b) }
+        let ids = list.map(\.id)
+        model.selectedBookingIDs = Set(ids)
+        model.selectedBookingID = list[0].id
+        model.reloadBookings()
+        XCTAssertNotNil(model.heldBookings[list[0].id], "the list load read the selected booking")
+        XCTAssertEqual(model.selectedBooking?.checked, false)
+
+        model.setChecked(true, for: list[1])
+        XCTAssertTrue(model.isMultiSelection, "the write runs off the main thread")
+        XCTAssertEqual(model.booking(withID: list[0].id)?.checked, true, "the row changes at once")
+        XCTAssertEqual(model.selectedBooking?.checked, true, "and the inspector's booking with it")
+
+        await model.checkedWriteTask?.value
+        await model.heldReadTask?.value
+        let stored = try XCTUnwrap(model.vault).listBookingsByIds(ids: ids)
+        XCTAssertEqual(stored.count, 3)
+        XCTAssertTrue(stored.allSatisfy(\.checked))
+        XCTAssertEqual(model.selectedBooking?.checked, true)
+    }
+
+    /// #2710: the held copy stands in for a row or for a booking kept in the inspector
+    /// (`keepSticky`). While a new selection loads, the list is empty: nothing of the previous
+    /// selection shows, so its selected booking is not shown either.
+    func testHeldBookingIsNotShownWhileTheNewSelectionLoads() throws {
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        model.reloadBookings()
+        XCTAssertNotNil(model.heldBookings[b.id], "the list load read the selected booking")
+        XCTAssertEqual(model.selectedBooking?.id, b.id)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+
+        model.interactiveSidebarSelection = .account(account.id)
+        XCTAssertTrue(model.isLoadingSelection)
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertEqual(model.selectedBookingID, b.id, "the load decides over the selection")
+        XCTAssertNil(model.selectedBooking, "nothing of the previous selection shows while loading")
+    }
+
+    /// #2710: the same after a failed period change: the list shows nothing of the previous
+    /// period, and the inspector not its selected booking.
+    func testFailedPeriodChangeShowsNoHeldBooking() throws {
+        model.reloadBookings()
+        let b = try XCTUnwrap(model.bookings.first)
+        model.selectedBookingID = b.id
+        model.reloadBookings()
+        XCTAssertNotNil(model.heldBookings[b.id], "the list load read the selected booking")
+
+        model.interactivePeriod = .days(30)
+        model.failSelectionLoad(LoadFailure())
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertEqual(model.selectedBookingID, b.id, "a period change keeps the id")
+        XCTAssertNil(model.selectedBooking)
+    }
+
+    /// #2710: a window holds its booking by its id next to the selection: a write shows in the window
+    /// at once, the booking stays held when the selection moves and is let go when the window closes.
+    func testWindowHoldsItsBookingByItsID() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.reloadBookings()
+        let rows = model.bookings.filter { !$0.isPending }
+        let selected = try XCTUnwrap(rows.first), other = try XCTUnwrap(rows.dropFirst().first)
+        model.selectedBookingID = selected.id
+        model.openSplit(other)
+        XCTAssertEqual(Set(model.heldBookingIDs), [selected.id, other.id])
+
+        model.runCore { try vault.updateTransactionNote(transactionId: other.id, note: "neu") }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.splitBooking?.note, "neu")
+        XCTAssertEqual(model.bookings.first { $0.id == other.id }?.note, other.note, "the row waits for the list")
+
+        model.selectedBookingID = try XCTUnwrap(rows.dropFirst(2).first).id
+        XCTAssertNotNil(model.heldBookings[other.id])
+        XCTAssertNil(model.heldBookings[selected.id])
+        model.splitBooking = nil
+        XCTAssertNil(model.heldBookings[other.id])
+    }
+
+    /// #2710: when a window's booking is deleted while the window is open, the window stays open with
+    /// its last read and the booking is marked gone; closing it drops the mark.
+    func testWindowKeepsAGoneBookingAndMarksIt() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+        let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: ""))
+        model.customRecurringBooking = try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first)
+        model.runCore { try vault.deleteManualBooking(bookingId: id) }
+        await model.heldReadTask?.value
+        XCTAssertEqual(model.customRecurringBooking?.id, id)
+        XCTAssertTrue(model.goneBookingIDs.contains(id))
+        model.customRecurringBooking = nil
+        XCTAssertTrue(model.goneBookingIDs.isEmpty)
+        XCTAssertNil(model.heldBookings[id])
+    }
+
+    /// #2710: split and custom dates are scoped to their vault, including when a
+    /// new vault reuses the id of a booking deleted while the sheets were open.
+    func testBookingWindowsClearOnVaultSwitchAndRelease() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        func makeVault(_ file: String, note: String) throws -> (Vault, Booking) {
+            let vault = try Vault.open(path: folder.appendingPathComponent(file).path,
+                                       key: Data(repeating: 0x54, count: 32))
+            let account = try vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0)
+            let id = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+                bookingDate: "2026-01-15", amountCents: -500, counterparty: "Bäckerei", purpose: "", categoryId: nil, note: note))
+            return (vault, try XCTUnwrap(vault.listBookingsByIds(ids: [id]).first))
+        }
+
+        func openWindowsAndDelete(_ booking: Booking, in vault: Vault) async {
+            model.splitBooking = booking
+            model.customRecurringBooking = booking
+            XCTAssertEqual(model.splitBooking?.note, booking.note)
+            XCTAssertEqual(model.customRecurringBooking?.note, booking.note)
+            model.runCore { try vault.deleteManualBooking(bookingId: booking.id) }
+            await model.heldReadTask?.value
+            XCTAssertEqual(model.heldBookings[booking.id]?.note, booking.note)
+            XCTAssertEqual(model.goneBookingIDs, [booking.id])
+        }
+
+        func assertWindowsCleared(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertNil(model.splitBookingID, file: file, line: line)
+            XCTAssertNil(model.customRecurringBookingID, file: file, line: line)
+            XCTAssertNil(model.splitBooking, file: file, line: line)
+            XCTAssertNil(model.customRecurringBooking, file: file, line: line)
+            XCTAssertTrue(model.heldBookings.isEmpty, file: file, line: line)
+            XCTAssertTrue(model.goneBookingIDs.isEmpty, file: file, line: line)
+        }
+
+        let (first, original) = try makeVault("first.girocrab", note: "Erster Tresor")
+        let (second, replacement) = try makeVault("second.girocrab", note: "Zweiter Tresor")
+        XCTAssertEqual(original.id, replacement.id)
+        defer { model.releaseVaultState() }
+
+        model.useVault(first, demo: true)
+        await openWindowsAndDelete(original, in: first)
+
+        model.useVault(second, demo: true)
+        assertWindowsCleared()
+        await openWindowsAndDelete(replacement, in: second)
+
+        model.releaseVaultState()
+        assertWindowsCleared()
     }
 }

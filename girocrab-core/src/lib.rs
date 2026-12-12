@@ -36,6 +36,7 @@ mod dates;
 pub mod demo;
 pub mod depot_debug;
 pub mod depot_values;
+pub mod distributions;
 pub mod document_links;
 pub mod documents;
 pub mod ebon;
@@ -89,6 +90,7 @@ pub mod user_groups;
 pub mod vault;
 pub mod vault_manager;
 pub mod wealth_optimizer;
+pub mod wealth_snapshot;
 
 #[cfg(test)]
 pub(crate) mod test_support;

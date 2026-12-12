@@ -189,7 +189,7 @@ fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
 /// Order evidence mirrors the existing Amazon card payments. Only the card
 /// settlement enters totals; the separate order account starts excluded.
 fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
-    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox')", [])?;
+    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol,sync_key,sync_origins) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox',?1,json_array(lower(hex(randomblob(16)))))", [crate::sync_merge::key_of_connection("amazon-orders", "demo-amazon-orders", "")])?;
     let cid = conn.last_insert_rowid();
     let (name, symbol, order) = group_for(AccountKind::Order);
     let group = Vault::ensure_group(conn, name, symbol, order)?;
@@ -1806,9 +1806,9 @@ impl Vault {
         for (kind, login) in logins {
             let d = descriptor(kind);
             tx.execute(
-                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600)",
-                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol],
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key, sync_origins)
+                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600, ?6, json_array(lower(hex(randomblob(16)))))",
+                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol, crate::sync_merge::key_of_connection(kind.as_str(), login, &d.bank_code)],
             )?;
             conn_ids.insert(kind, tx.last_insert_rowid());
         }
@@ -2878,9 +2878,13 @@ impl Vault {
                         imported.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
                         continue;
                     }
-                    fetched.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
-                    if key != "demo-krypto" {
-                        // the positions move with the depot, each a little on its own
+                    if key == "demo-krypto" {
+                        fetched.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
+                    } else {
+                        // the positions move with the depot, each a little on its own;
+                        // the depot total on each historical day is their exact sum (including
+                        // the sold ETF while held), keeping `ago == 0` equal to `end`.
+                        let mut day_sum = 0_i64;
                         for (k, (isin, name, cents)) in positions.iter().enumerate() {
                             // coverage view: one position of the Welt-Depot is not reported for
                             // three weeks, the last holding of the Einzeltitel-Depot never
@@ -2892,23 +2896,27 @@ impl Vault {
                             let wobble = 1.0
                                 + 0.015 * ((ago as f64 * 0.4 + k as f64).sin() - (k as f64).sin());
                             let v = (*cents as f64 * levels[ago as usize] * wobble).round() as i64;
+                            day_sum += v;
                             fetched.push(value(KIND_POSITION, isin, name, day(ago), v));
                         }
-                    }
-                    if key == "demo-depot" && ago >= 60 {
-                        // a position sold 60 days ago: its history ends with a 0
-                        let v = if ago == 60 {
-                            0
-                        } else {
-                            (180_000.0 * levels[ago as usize]).round() as i64
-                        };
-                        fetched.push(value(
-                            KIND_POSITION,
-                            "IE00BKM4GZ66",
-                            "iShares Core MSCI EM IMI UCITS ETF",
-                            day(ago),
-                            v,
-                        ));
+                        if key == "demo-depot" && ago >= 60 {
+                            // a position sold 60 days ago: its history ends with a 0
+                            let v = if ago == 60 {
+                                0
+                            } else {
+                                (180_000.0 * levels[ago as usize]).round() as i64
+                            };
+                            day_sum += v;
+                            fetched.push(value(
+                                KIND_POSITION,
+                                "IE00BKM4GZ66",
+                                "iShares Core MSCI EM IMI UCITS ETF",
+                                day(ago),
+                                v,
+                            ));
+                        }
+                        let total = if ago == 0 { end } else { day_sum };
+                        fetched.push(value(KIND_TOTAL, "", "", day(ago), total));
                     }
                 }
                 if key == "demo-depot" {

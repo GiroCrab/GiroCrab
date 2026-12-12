@@ -16,11 +16,15 @@ struct DepotData {
     let soldPositions: [ValuePosition]
     /// Savings plans recognised in the activities (nil: not loaded).
     var plans: InvestmentDashboard?
+    /// The period `plans` were worked out for (`DepotPlans.key`): plans of another period are never shown.
+    var plansKey = ""
     var holdings: [Holding] { assets.map(\.holding) }
 
     init(accountId: Int64, revision: Int, assets: [ClassifiedAsset], transactions: [SecurityTransaction],
-         valuePoints: [DepotValuePoint], valuePositions: [ValuePosition], plans: InvestmentDashboard? = nil) {
+         valuePoints: [DepotValuePoint], valuePositions: [ValuePosition], plans: InvestmentDashboard? = nil,
+         plansKey: String = "") {
         self.plans = plans
+        self.plansKey = plansKey
         self.accountId = accountId
         self.revision = revision
         self.assets = assets
@@ -93,13 +97,13 @@ struct DepotDetailView: View {
     @State private var sort = DepotSort()
     @State private var activityFilter = DepotActivityFilter.all
     @State private var activityYear: Int?
-    /// The savings plans grid page: 0 = up to now, each step back is one page of months earlier.
-    @State private var planPage = 0
+    /// The plans grid page: how many months before the period's last month it ends (0: the newest).
+    @State private var planGridBack = 0
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    private var planPageSize: Int { sizeClass == .compact ? 4 : 6 }
+    private var planGridSizes: [Int] { sizeClass == .compact ? [4] : [12, 9, 6] }
     #else
-    private var planPageSize: Int { 6 }
+    private var planGridSizes: [Int] { [12, 9, 6] }
     #endif
     @State private var compositionMode = DepotCompositionMode.position
     /// Positions behind the slice clicked in the composition card (nil: all).
@@ -128,7 +132,7 @@ struct DepotDetailView: View {
     /// Anything that can change what the depot shows reloads it: the account's value, a sync, a
     /// classification, the vault itself.
     private var loadKey: String {
-        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)"
+        "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(account.archivedUnix ?? 0)-\(model.assetClassificationVersion)-\(syncStamp)-\(model.vaultRevision)-\(reloadToken)-\(model.cryptoStore.revision)"
     }
 
     var body: some View {
@@ -139,7 +143,8 @@ struct DepotDetailView: View {
             top: { tabPicker },
             header: { header },
             metrics: { wide in
-                if let data { metrics(data, wide: wide) }
+                // the plans tab has its figures in the header line
+                if let data, model.depotTab != .plans { metrics(data, wide: wide) }
             },
             analysis: {
                 if let data, model.depotTab == .positions, !data.assets.isEmpty { analysisSection(data) }
@@ -155,14 +160,12 @@ struct DepotDetailView: View {
         // the request names a position of this vault: another vault (demo / own) closes the sheet
         .onChange(of: model.vaultRevision) { purchaseRequest = nil }
         .task(id: loadKey) { await reload() }
-        .onChange(of: account.id) { activityYear = nil; planPage = 0 }
+        .onChange(of: account.id) { activityYear = nil; planGridBack = 0 }
         // the year menu offers only the years of the period: a new period drops a year it no longer holds
         .onChange(of: model.depotPeriodTitle) { activityYear = nil }
-        .onChange(of: planPage) { _, _ in Task { await reloadPlans() } }
-        // another width, another page size (iPad split, rotation): start again at the newest page, so no
-        // months fall between two pages
-        .onChange(of: planPageSize) { _, _ in
-            planPage = 0
+        // the plans follow the period (the chart chips)
+        .onChange(of: model.depotPeriodTitle) { _, _ in
+            planGridBack = 0
             Task { await reloadPlans() }
         }
         .fileExporter(isPresented: $showCSVExporter, document: csvDocument, contentType: .commaSeparatedText,
@@ -256,24 +259,26 @@ extension DepotDetailView {
     }
 
     private func reload() async {
-        let id = account.id, revision = model.vaultRevision, months = planPageSize, page = planPage
+        let id = account.id, revision = model.vaultRevision, period = model.depotPeriodRange
         if case .loaded(let d) = load, d.accountId == id, d.revision == revision {} else { load = .loading }
         do {
             let result = try await model.vaultOffMain { vault in
-                (try vault.classifiedAssets(accountId: id), try vault.listSecurityTransactions(accountId: id),
-                 try vault.depotValueHistory(accountIds: [id], days: DepotValueHistory.lookbackDays),
-                 try vault.depotValuePositions(accountId: id),
-                 try vault.depotSavingsPlans(accountId: id, months: UInt32(months), endOffsetMonths: UInt32(page * months)))
+                let transactions = try vault.listSecurityTransactions(accountId: id)
+                return (try vault.classifiedAssets(accountId: id), transactions,
+                        try vault.depotValueHistory(accountIds: [id], days: DepotValueHistory.lookbackDays),
+                        try vault.depotValuePositions(accountId: id),
+                        try Self.plans(vault, accountId: id, period: period, transactions: transactions))
             }
             // nil: locked or swapped meanwhile; a cancelled load never replaces newer data
             guard !Task.isCancelled, let result else { return }
             let data = DepotData(accountId: id, revision: revision, assets: result.0, transactions: result.1,
-                                 valuePoints: result.2, valuePositions: result.3, plans: result.4)
+                                 valuePoints: result.2, valuePositions: result.3, plans: result.4,
+                                 plansKey: DepotPlans.key(period))
             load = .loaded(data)
-            // paged or resized while this load ran: its plans are of the page it started with
-            if page != planPage || months != planPageSize { Task { await reloadPlans() } }
+            // the period changed while this load ran: its plans are of the period it started with
+            if period != model.depotPeriodRange { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if model.options.demoSheetName == "datenlage", !demoSheetShown {
+            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }
@@ -289,17 +294,41 @@ extension DepotDetailView {
         }
     }
 
+    /// The plans of the period's months (`DepotPlans.window`).
+    nonisolated private static func plans(_ vault: Vault, accountId: Int64, period: (String?, String?),
+                                          transactions: [SecurityTransaction]) throws -> InvestmentDashboard {
+        let earliest = transactions.map(\.bookingDate).filter { $0.count >= 7 }.min()
+        let w = DepotPlans.window(from: period.0, to: period.1, earliest: earliest)
+        return try vault.depotSavingsPlans(accountId: accountId, months: UInt32(w.months), endOffsetMonths: UInt32(w.endOffset))
+    }
+
+    /// The plans for the period shown now (nil while they are being worked out for it).
+    private func currentPlans(_ data: DepotData?) -> InvestmentDashboard? {
+        guard let data, data.plansKey == DepotPlans.key(model.depotPeriodRange) else { return nil }
+        return data.plans
+    }
+
     /// Only the savings plans again, after the period changed: the rest of the depot stays as loaded.
     private func reloadPlans() async {
-        let id = account.id, revision = model.vaultRevision, page = planPage, months = planPageSize
+        let id = account.id, revision = model.vaultRevision, period = model.depotPeriodRange
         guard case .loaded(let d) = load, d.accountId == id, d.revision == revision else { return }
-        let plans = try? await model.vaultOffMain {
-            try $0.depotSavingsPlans(accountId: id, months: UInt32(months), endOffsetMonths: UInt32(page * months))
+        let transactions = d.transactions
+        let plans: InvestmentDashboard?
+        do {
+            plans = try await model.vaultOffMain {
+                try Self.plans($0, accountId: id, period: period, transactions: transactions)
+            }
+        } catch {
+            guard !Task.isCancelled, period == model.depotPeriodRange else { return }
+            load = .failed(describe(error))
+            return
         }
-        // nil: locked or swapped meanwhile; the depot or the page changed again: this answer is stale
-        guard !Task.isCancelled, let plans, page == planPage, months == planPageSize,
-              case .loaded(var current) = load, current.accountId == id, current.revision == revision else { return }
+        // nil: locked or swapped meanwhile; the depot, its activities or the period changed again: this answer is stale
+        guard !Task.isCancelled, let plans, period == model.depotPeriodRange,
+              case .loaded(var current) = load, current.accountId == id, current.revision == revision,
+              current.transactions.count == transactions.count else { return }
         current.plans = plans
+        current.plansKey = DepotPlans.key(period)
         load = .loaded(current)
     }
 
@@ -354,7 +383,7 @@ extension DepotDetailView {
                     Text(account.bankName).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
                 statusLine
-                if !positionCountText.isEmpty {
+                if !positionCountText.isEmpty, model.depotTab != .plans {
                     Text(positionCountText).appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
                 }
             },
@@ -368,20 +397,31 @@ extension DepotDetailView {
                 }
             },
             accessory: {
-                AssetValueChart(content: valuationHistory, currency: currency,
-                                footnote: DepotValueHistory.footnote)
+                if model.depotTab == .plans {
+                    DepotPlansChart(dashboard: currentPlans(data), currency: currency)
+                } else {
+                    AssetValueChart(content: valuationHistory, currency: currency,
+                                    footnote: DepotValueHistory.footnote, periodControl: .depot)
+                }
             },
             actions: {
                 #if os(macOS)
-                Button { coverageShown = true } label: {
-                    Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(.borderless)
-                .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
+                // the coverage of the value history: not on the plans tab, which shows no value history
+                if model.depotTab != .plans { coverageButton }
                 #endif
             }
         )
     }
+
+    #if os(macOS)
+    private var coverageButton: some View {
+        Button { coverageShown = true } label: {
+            Label("Datenlage …", systemImage: "calendar.badge.checkmark").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.borderless)
+        .help("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind")
+    }
+    #endif
 
     private var positionCountText: String {
         guard let data else { return "" }
@@ -452,7 +492,7 @@ extension DepotDetailView {
             } else {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
-                                    copyAll: { copyToPasteboard(positions.map { HoldingFigures.clipboardLine($0.holding) }.joined(separator: "\n")) })
+                                    copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
                     .valueHistory(available: { data.valuePosition($0) != nil },
                                   open: { p in
                                       guard let v = data.valuePosition(p) else { return }
@@ -499,56 +539,66 @@ extension DepotDetailView {
 
     // MARK: activities
 
-    /// Pages back through the months of the plans grid: always one page is shown, the arrows move it.
-    private func planPager(_ data: DepotData) -> some View {
-        let months = data.plans?.months ?? []
-        let earliest = data.transactions.compactMap { $0.bookingDate.count >= 7 ? String($0.bookingDate.prefix(7)) : nil }.min()
-        let canGoBack = (months.first ?? "") > (earliest ?? "")
-        return HStack(spacing: 6) {
-            Spacer()
-            Button { planPage += 1 } label: { Image(systemName: "chevron.left") }
-                .disabled(!canGoBack)
-                .help("Frühere Monate")
-                .accessibilityLabel(Text("Frühere Monate"))
-            if let first = months.first, let last = months.last {
-                Text("\(DateText.monthLabel(first)) – \(DateText.monthLabel(last))")
-                    .appFont(.caption, monospacedDigit: true).foregroundStyle(BandText.secondary)
-            }
-            Button { planPage -= 1 } label: { Image(systemName: "chevron.right") }
-                .disabled(planPage == 0)
-                .help("Spätere Monate")
-                .accessibilityLabel(Text("Spätere Monate"))
-        }
-        .buttonStyle(.borderless)
-    }
-
-    /// The savings plans of this depot, in the same grid as "Sparpläne & Perks".
+    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Perks", beside how
+    /// the monthly rate splits over the plans. The grid shows as many months of the period as fit (12, 9 or
+    /// 6; iPhone 4), the newest first; the arrows page through the rest of the period.
     @ViewBuilder
     private func plansTab(_ data: DepotData) -> some View {
-        let plans = data.plans.map { DepotPlans.matching($0, query: query) }
-        return VStack(alignment: .leading, spacing: 14) {
-            planPager(data)
-            if let plans, !plans.plans.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    KPI(title: "Monatlich investiert", subtitle: "\(plans.plans.filter(\.active).count) aktive Sparpläne · Rate des letzten Monats",
-                        value: Money.format(plans.totalMonthlyCents, currency: currency), tint: Theme.invest)
-                    // what the months of this page add up to (the plans' executions in the grid)
-                    KPI(title: "Investiert im Zeitraum",
-                        subtitle: "\(DateText.monthLabel(plans.months.first ?? "")) – \(DateText.monthLabel(plans.months.last ?? ""))",
-                        value: Money.format(plans.plans.flatMap(\.executions).reduce(0) { $0 + $1.amountCents }, currency: currency),
-                        tint: Theme.invest)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                PlanGrid(dashboard: plans, currency: currency)
-            } else if !query.isEmpty, data.plans?.plans.isEmpty == false {
+        if data.plansKey != DepotPlans.key(model.depotPeriodRange) {
+            DelayedLoadingIndicator().frame(maxWidth: .infinity).padding(.top, 30)
+        } else if let all = data.plans, !all.plans.isEmpty {
+            if DepotPlans.matching(all, query: query).plans.isEmpty {
                 ContentUnavailableView("Keine Treffer", systemImage: "magnifyingglass",
                                        description: Text("Kein Sparplan passt zu „\(redaction.masking(query))“."))
                     .padding(.top, 30)
             } else {
-                ContentUnavailableView("Keine Sparpläne erkannt", systemImage: "calendar.badge.clock",
-                                       description: Text("In diesem Zeitraum wurden keine wiederkehrenden Sparplan-Käufe erkannt. Sparplan-Ausführungen erscheinen hier, sobald das Depot sie liefert."))
-                    .padding(.top, 30)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(planGridSizes, id: \.self) { size in
+                        HStack(alignment: .top, spacing: 14) {
+                            planGrid(all, size: size).fixedSize(horizontal: true, vertical: false)
+                            DepotPlanShareCard(dashboard: all, currency: currency).frame(minWidth: 260)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 14) {
+                        planGrid(all, size: planGridSizes.last ?? 6)
+                        DepotPlanShareCard(dashboard: all, currency: currency)
+                    }
+                }
             }
+        } else {
+            ContentUnavailableView("Keine Sparpläne erkannt", systemImage: "calendar.badge.clock",
+                                   description: Text("In diesem Zeitraum wurden keine wiederkehrenden Sparplan-Käufe erkannt. Sparplan-Ausführungen erscheinen hier, sobald das Depot sie liefert."))
+                .padding(.top, 30)
+        }
+    }
+
+    /// One page of the grid with the months it shows ("Juli 26 – Dez. 26 von Jan. 25 – Dez. 26") and the arrows.
+    private func planGrid(_ all: InvestmentDashboard, size: Int) -> some View {
+        let page = DepotPlans.page(all.months, size: size, back: planGridBack)
+        var shown = DepotPlans.matching(all, query: query)
+        shown.months = page.shown
+        func range(_ m: [String]) -> String {
+            "\(DateText.monthLabel(m.first ?? "")) – \(DateText.monthLabel(m.last ?? ""))"
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(page.shown.count < all.months.count
+                     ? String(localized: "\(range(page.shown)) von \(range(all.months))") : range(all.months))
+                    .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                Spacer(minLength: 8)
+                if page.earlier || page.later {
+                    Button { planGridBack = page.back + page.shown.count } label: { Image(systemName: "chevron.left") }
+                        .disabled(!page.earlier)
+                        .help("Frühere Monate")
+                        .accessibilityLabel(Text("Frühere Monate"))
+                    Button { planGridBack = max(page.back - page.shown.count, 0) } label: { Image(systemName: "chevron.right") }
+                        .disabled(!page.later)
+                        .help("Spätere Monate")
+                        .accessibilityLabel(Text("Spätere Monate"))
+                }
+            }
+            .buttonStyle(.borderless)
+            PlanGrid(dashboard: shown, currency: currency, showsCaption: false)
         }
     }
 

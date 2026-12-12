@@ -82,7 +82,9 @@ Rectangle {
         if (trade !== null && DepotMetrics.has(p.holding.native_price_cents)) return Fmt.money(p.holding.native_price_cents, trade)
         return Fmt.money(p.holding.current_price_cents, currency)
     }
+    /// "–" where the shown day has no valuation: unknown, not 0.
     function valueText(p) {
+        if (p.hidesValue) return "–"
         const trade = DepotMetrics.nativeCurrency(p.holding, currency)
         if (trade !== null && DepotMetrics.has(p.holding.native_value_cents)) return Fmt.money(p.holding.native_value_cents, trade)
         return Fmt.money(p.holding.value_cents, currency)
@@ -94,7 +96,7 @@ Rectangle {
     /// "160 Stk. · 104,25 € · Aktien · ETF"
     function narrowSubline(p) {
         const c = AssetClassification.compactTitle(p.asset.classification)
-        return [quantityText(p) + " " + unitShort(p), p.hidesPrice ? null : priceText(p), c === "" ? null : c].filter(x => x).join(" · ")
+        return [p.hidesQuantity ? null : quantityText(p) + " " + unitShort(p), p.hidesPrice ? null : priceText(p), c === "" ? null : c].filter(x => x).join(" · ")
     }
     function classify(p) { AssetClassification.edit(p.holding.name, p.asset.classification) }
     /// DepotPositionsTable.purchasePrice(edit:) (#1987): set by a single depot; called with a
@@ -103,6 +105,11 @@ Rectangle {
     /// Only securities with an ISIN or WKN, never a Sachwert (it has its own purchase data).
     function editsPurchasePrice(p) { return table.purchasePriceEdit !== null && !!p && !p.isOwnItem && !!p.identifier }
     function toggle(id) { const e = Object.assign({}, expanded); if (e[id]) delete e[id]; else e[id] = true; expanded = e }
+
+    // column header and totals in the day band, alternating row tints between them (#2477)
+    TableBand { height: headLine.y }
+    TableStripes { rows: positionRows }
+    TableBand { atTop: false; y: footLine.y + 1; height: col.height - y }
 
     ColumnLayout {
         id: col
@@ -160,10 +167,11 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: headLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: rows
         Repeater {
+            id: positionRows
             model: table.positions
             ColumnLayout {
                 id: rowBox
@@ -210,16 +218,21 @@ Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: 14; anchors.rightMargin: 14
                         spacing: 10
+                        PositionLogo { p: rowBox.p }
                         NameBlock { p: rowBox.p; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                         ColumnLayout { spacing: 1; Layout.preferredWidth: table.qtyW
-                            Text { Layout.alignment: Qt.AlignRight; text: table.quantityText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
+                            Text { Layout.alignment: Qt.AlignRight; visible: !!rowBox.p.hidesQuantity; text: "–"; font.pixelSize: Theme.callout; color: Theme.tertiary }
+                            Text { Layout.alignment: Qt.AlignRight; visible: !rowBox.p.hidesQuantity; text: table.quantityText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
                                    Sensitive { amounts: true } }
-                            Text { Layout.alignment: Qt.AlignRight; text: table.unitText(rowBox.p); font.pixelSize: Theme.caption2; color: Theme.tertiary } }
+                            Text { Layout.alignment: Qt.AlignRight; visible: !rowBox.p.hidesQuantity; text: table.unitText(rowBox.p); font.pixelSize: Theme.caption2; color: Theme.tertiary } }
                         Text { Layout.preferredWidth: table.priceW; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
                                text: table.priceText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
                                Sensitive { amounts: true } }
                         Text { Layout.preferredWidth: table.valueW; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
-                               text: table.valueText(rowBox.p); font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }; color: Theme.text
+                               text: table.valueText(rowBox.p); font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }
+                               color: rowBox.p.hidesValue ? Theme.tertiary : Theme.text
+                               HoverHandler { id: valueHover; enabled: !!rowBox.p.hidesValue }
+                               ToolTip.visible: valueHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Keine historischen Daten")
                                Sensitive { amounts: true } }
                         Text { Layout.preferredWidth: table.shareW; horizontalAlignment: Text.AlignRight
                                text: table.shareText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.secondary
@@ -237,6 +250,7 @@ Rectangle {
                             id: narrowRow
                             Layout.fillWidth: true; Layout.minimumHeight: 44
                             spacing: 10
+                            PositionLogo { p: rowBox.p; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
                             ColumnLayout { spacing: 2; Layout.fillWidth: true
                                 Text { text: rowBox.p.displayName; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: rowBox.open ? Text.WordWrap : Text.NoWrap
                                        maximumLineCount: rowBox.open ? 3 : 1; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text
@@ -250,8 +264,12 @@ Rectangle {
                                        font.pixelSize: Theme.caption; color: Theme.tertiary; Sensitive {} } }
                             ColumnLayout { spacing: 2
                                 Text { Layout.alignment: Qt.AlignRight; text: table.valueText(rowBox.p)
-                                       font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }; color: Theme.text; Sensitive { amounts: true } }
-                                Text { Layout.alignment: Qt.AlignRight; text: [table.gainText(rowBox.p), table.shareText(rowBox.p)].filter(x => x).join(" · ")
+                                       font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }
+                                       color: rowBox.p.hidesValue ? Theme.tertiary : Theme.text; Sensitive { amounts: true } }
+                                Text { Layout.alignment: Qt.AlignRight; visible: !!rowBox.p.hidesValue; text: qsTr("Keine historischen Daten")
+                                       font.pixelSize: Theme.caption; color: Theme.warning }
+                                Text { Layout.alignment: Qt.AlignRight; visible: !rowBox.p.hidesValue
+                                       text: [table.gainText(rowBox.p), table.shareText(rowBox.p)].filter(x => x).join(" · ")
                                        font.pixelSize: Theme.caption; font.features: { "tnum": 1 }
                                        color: rowBox.p.gain ? DepotMetrics.tint(rowBox.p.gain.cents) : Theme.secondary; Sensitive { amounts: true } } }
                             // a narrow window keeps the pencil at hand
@@ -280,9 +298,9 @@ Rectangle {
                             visible: rowBox.open
                             Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 8; Layout.leftMargin: 2
                             spacing: 6
-                            DetailLine { title: qsTr("Menge / Einheit"); value: table.quantityText(rowBox.p) + " " + table.unitText(rowBox.p) }
+                            DetailLine { visible: !rowBox.p.hidesQuantity; title: qsTr("Menge / Einheit"); value: table.quantityText(rowBox.p) + " " + table.unitText(rowBox.p) }
                             DetailLine { visible: !rowBox.p.hidesPrice; title: qsTr("Kurs"); value: table.priceText(rowBox.p) }
-                            DetailLine { title: qsTr("Marktwert"); value: Fmt.money(rowBox.p.holding.value_cents, table.currency) }
+                            DetailLine { title: qsTr("Marktwert"); value: rowBox.p.hidesValue ? qsTr("Keine historischen Daten") : Fmt.money(rowBox.p.holding.value_cents, table.currency) }
                             DetailLine {
                                 readonly property string tradeCurrency: DepotMetrics.nativeCurrency(rowBox.p.holding, table.currency) || ""
                                 visible: tradeCurrency !== "" && DepotMetrics.has(rowBox.p.holding.native_value_cents)
@@ -296,11 +314,9 @@ Rectangle {
                         }
                     }
                 }
-                Rectangle { visible: rowBox.index < table.positions.length - 1; Layout.fillWidth: true; Layout.leftMargin: 14; implicitHeight: 1
-                            color: Theme.withAlpha(Theme.border, 0.7) }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: footLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: footer – totals under their columns
         ColumnLayout {
@@ -375,9 +391,11 @@ Rectangle {
         AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
                       visible: table.editsPurchasePrice(rowMenu.position); height: visible ? implicitHeight : 0
                       onTriggered: table.purchasePriceEdit(rowMenu.position) }
-        AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc")
-                      onTriggered: AppModel.copyToClipboard(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency)) }
-        AppMenuItem { text: qsTr("Alle Positionen kopieren"); icon.name: SF.icon("doc.on.doc"); onTriggered: table.copyAll() }
+        // figures leave the app only while privacy mode is off and the vault is open (AppModel.exportAllowed)
+        AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.exportAllowed
+                      onTriggered: AppModel.copyHoldings(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency, rowMenu.position)) }
+        AppMenuItem { text: qsTr("Alle Positionen kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.exportAllowed
+                      onTriggered: if (AppModel.exportAllowed) table.copyAll() }
     }
 
     // MARK: parts
@@ -415,6 +433,16 @@ Rectangle {
         Accessible.role: Accessible.ColumnHeader
         Accessible.name: title
         Accessible.description: active ? (table.sort.ascending ? qsTr("aufsteigend sortiert") : qsTr("absteigend sortiert")) : ""
+    }
+    /// PositionLogoIcon (#2231): the logo of the ETF issuer or company, else the symbol of the
+    /// class, so the rows keep their grid while a logo loads. With logos off no tile at all.
+    component PositionLogo: InstitutionLogo {
+        property var p
+        visible: MerchantLogos.positionLogos
+        domain: visible ? (MerchantLogos.positionDomain(p) || "") : ""
+        symbol: MerchantLogos.positionSymbol(p.asset.classification)
+        // like the name next to it: hidden when labels are requested
+        Sensitive { labels: true }
     }
     component NameBlock: ColumnLayout {
         id: nb

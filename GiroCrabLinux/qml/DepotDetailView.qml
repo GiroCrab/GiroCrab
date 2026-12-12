@@ -41,7 +41,7 @@ AssetAccountFrame {
         return c && c.last_sync_unix ? c.last_sync_unix : 0
     }
     /// Anything that can change what the depot shows reloads it: its value, a sync, a classification, the vault.
-    readonly property string loadKey: account ? [account.id, account.balance_cents, account.balance_date, AssetClassification.version,
+    readonly property string loadKey: account ? [account.id, account.balance_cents, account.balance_date, account.archived_unix || 0, AssetClassification.version,
                                                  syncStamp, AppModel.vaultGeneration].join("-") : ""
     onLoadKeyChanged: Qt.callLater(reload)
     property int generation: 0
@@ -221,7 +221,7 @@ AssetAccountFrame {
         wide: dv.wide
         currency: dv.currency
         onSortRequested: s => dv.sort = s
-        onCopyAll: AppModel.copyToClipboard(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
+        onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
         // DepotDetailView.swift: the single depot lets the purchase price be set (#1987)

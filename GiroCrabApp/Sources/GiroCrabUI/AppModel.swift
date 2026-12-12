@@ -24,7 +24,9 @@ public final class AppModel {
         didSet {
             vaultRevision &+= 1
             if vault !== oldValue { dropVaultUndoSteps() }
-            refundPickerBooking = nil
+            // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
+            refundPickerBookingID = nil; splitBookingID = nil; customRecurringBookingID = nil
+            heldBookings = [:]; goneBookingIDs = []
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
             showRuleEditor = false
@@ -152,6 +154,9 @@ public final class AppModel {
     var listSuggestions: [Booking.ID: CategorySuggestion] = [:]
     var rules: [Rule] = []
     var history: [DailyBalance] = []
+    /// Currency of `history`, set with it (`publishHistory`): the chart's accounts are not always
+    /// the list's, a group with one active dollar account and an archived euro one plots dollars.
+    var historyCurrency = "EUR"
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
     var categoryHistory: [CategoryPeriodSum] = []
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
@@ -425,8 +430,8 @@ public final class AppModel {
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
-    /// Booking whose custom recurrence dates are being edited.
-    var customRecurringBooking: Booking?
+    /// Booking whose custom recurrence dates are being edited (its id; `customRecurringBooking`, #2710).
+    var customRecurringBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
     /// New / checked only; filtered in the core like the direction filter, so
     /// the count, the pages and the printout follow.
     var statusFilter: StatusFilter = .all {
@@ -558,7 +563,8 @@ public final class AppModel {
     var sidebarAccountSearch: String = ""
     var selectedBookingID: Booking.ID? {
         didSet {
-            if stickyBooking?.id != selectedBookingID { stickyBooking = nil }
+            if stickyBookingID != selectedBookingID { stickyBookingID = nil }
+            pruneHeldBookings()
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
             if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
             if let id = lingeringBookingID, id != selectedBookingID {
@@ -615,7 +621,18 @@ public final class AppModel {
     /// A booking that left the filtered list because the user just edited it
     /// (e.g. "kein Gehalt" in the salary period). It stays selected and visible
     /// in the inspector until the user selects something else, like in Mail.
-    var stickyBooking: Booking?
+    /// Only its id: the booking comes from `heldBookings` (`stickyBooking`, #2710).
+    var stickyBookingID: Booking.ID?
+    /// The held bookings (the selected one, those of open windows) as read again by their id (#2710):
+    /// after a write in `runCore` and with every list load. They count before the list row.
+    var heldBookings: [Booking.ID: Booking] = [:]
+    /// Held bookings the last read did not find (deleted, merged on sync): a window shows that and saves nothing.
+    var goneBookingIDs: Set<Booking.ID> = []
+    /// Bumped by every read of the held bookings: a list load that started before one
+    /// does not put its older read back (`publish`).
+    @ObservationIgnored var heldReadGeneration = 0
+    /// The last read of the held bookings, off the main thread (`refreshHeldBookings`); awaited by tests.
+    @ObservationIgnored var heldReadTask: Task<Void, Never>?
     /// The sticky booking was checked while selected in a list of new
     /// bookings: its row stays in place (shown as checked) until the user
     /// selects something else, instead of vanishing under the cursor.
@@ -1037,11 +1054,17 @@ public final class AppModel {
     var transferCancelNotice: UnconfirmedTransferCancel?
     /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
     var splitCategoryRequest: SplitCategoryRequest?
-    /// The booking whose SplitSheet is open; closing it drops the preset share.
-    var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
+    /// The booking whose SplitSheet is open (its id; `splitBooking`, #2710); closing it drops the preset share.
+    var splitBookingID: Booking.ID? {
+        didSet {
+            if splitBookingID == nil { splitPresetPercent = nil }
+            pruneHeldBookings()
+        }
+    }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
     var splitPresetPercent: Int64?
-    var refundPickerBooking: Booking?
+    /// The booking whose refund picker is open (its id; `refundPickerBooking`, #2710).
+    var refundPickerBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
     var refundUndo: RefundUndo?
     weak var refundUndoHistoryStep: RefundHistoryStep?
     var refundBusy = false
@@ -1458,7 +1481,7 @@ public final class AppModel {
                 args.firstIndex(of: "--demo-sheet").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? n)
             demoAddBank = String(raw.dropFirst("add-bank".count)).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
             showAddBank = true
-        case "moneymoney-db", "moneymoney-db:categories":
+        case "moneymoney-db", "moneymoney-db:categories", "moneymoney-db:done":
             #if os(macOS)
             demoDbPreview = Self.demoMoneyMoneyDbPreview(existingGiro: allAccounts.first { $0.kind == .checking })
             #endif
@@ -2064,7 +2087,8 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBooking != nil
+            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil
+            || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
             || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
@@ -2327,6 +2351,7 @@ public final class AppModel {
         resetSubscriptionState()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        stickyBookingID = nil; heldBookings = [:]
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 
@@ -2430,8 +2455,9 @@ public final class AppModel {
     // MARK: - Core-call helper
 
     /// Runs a synchronous core call on the main actor and shows its error, if any.
+    /// When it wrote, the held bookings are read again (`rereadingHeld`, #2710).
     func runCore(_ body: () throws -> Void) {
-        do { try body() } catch { errorMessage = describe(error) }
+        do { try rereadingHeld(body) } catch { errorMessage = describe(error) }
     }
 }
 

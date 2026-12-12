@@ -35,6 +35,15 @@ pub struct ConnectionStatus {
     pub revoked_account_count: u32,
 }
 
+/// A TAN method the user can choose for a FinTS login (#2047): its code as stored in
+/// `fints.tan_function.<connection id>` and the bank's name for it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FinTsTanFunction {
+    pub code: String,
+    pub name: String,
+}
+
 /// Login names are compared normalised (phone numbers in E.164).
 pub(crate) fn normalize_login(kind: ConnectorKind, login: &str) -> String {
     match kind {
@@ -142,7 +151,7 @@ pub(crate) fn deduplicate(conn: &Connection) -> CoreResult<u32> {
 /// Moves the user data of the duplicate account `dup` onto `keep` (same
 /// connection + external_ref) before `dup` is deleted: bookings that exist in
 /// both keep `keep`'s values and only gain what is missing there (category,
-/// note, checked, salary flag, splits, loan link, documents).
+/// note, checked, salary flag, splits, loan link, documents, tags).
 fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
     // bookings present in both accounts (same bank id)
     #[allow(clippy::type_complexity)]
@@ -198,16 +207,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
             params![k, checked, cat, src, rule, note, salary],
         )?;
         // splits only onto a booking without own splits and with the same amount
-        let keep_has_splits: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-            [k],
-            |r| r.get(0),
-        )?;
-        let source_had_splits: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-            [o],
-            |r| r.get(0),
-        )?;
+        let keep_has_splits = crate::planning::is_split(conn, k)?;
+        let source_had_splits = crate::planning::is_split(conn, o)?;
         let splits_moved = same_amount && !keep_has_splits;
         if splits_moved {
             conn.execute(
@@ -238,6 +239,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // Unlike those they are merged between devices: the move is stamped,
         // or another device would bring the old booking back.
         crate::document_links::hand_over(conn, o, k)?;
+        // the duplicate's tags go to the kept booking too, stamped for sync (#2559)
+        crate::tags::hand_over_tags(conn, o, k)?;
         // the kept booking may now hold a category or loan link next to parts (#1662)
         crate::planning::enforce_split_rules_for(conn, k)?;
     }
@@ -440,16 +443,18 @@ impl Vault {
         login_name: String,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let (kind, old_name, old_login): (String, String, String) = db
+        let tx = db.unchecked_transaction()?;
+        let (kind, old_name, old_login, bank_code): (String, String, String, String) = tx
             .query_row(
-                "SELECT connector, display_name, login_name FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                "SELECT connector, display_name, login_name, bank_code FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
+        let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
         let generic = crate::connectors::descriptor(kind).name;
@@ -458,23 +463,30 @@ impl Vault {
         } else {
             display_name.trim().to_string()
         };
-        db.execute(
-            "UPDATE bank_connections SET display_name = ?1, login_name = ?2 WHERE id = ?3",
-            params![name, login, connection_id],
+        tx.execute(
+            "UPDATE bank_connections SET display_name = ?1, login_name = ?2,
+                 sync_key = COALESCE(sync_key, ?4),
+                 sync_origins = CASE WHEN sync_origins = '[]' THEN
+                     json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?4))
+                     ELSE sync_origins END,
+                 login_ms = CASE WHEN login_name <> ?2 THEN MAX(?5, login_ms + 1)
+                     ELSE login_ms END WHERE id = ?3",
+            params![name, login, connection_id, baseline, crate::dates::now_ms()],
         )?;
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.
         if login != old_login {
-            clear_session_inner(&db, connection_id)?;
+            clear_session_inner(&tx, connection_id)?;
         }
         // The sidebar shows `accounts.bank_name`: follow the rename where it
         // still carries the old or generic name (never a name the bank sent).
-        db.execute(
+        tx.execute(
             "UPDATE accounts SET bank_name = ?1
              WHERE connection_id = ?2 AND bank_name IN (?3, ?4, '') AND bank_name <> ?1",
             params![name, connection_id, old_name, generic],
         )?;
-        deduplicate(&db)?;
+        deduplicate(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -611,6 +623,21 @@ impl Vault {
             consent_valid_until,
             revoked_account_count: revoked as u32,
         })
+    }
+
+    /// The TAN methods the bank allowed a FinTS login at its last sync, for the choice stored
+    /// as `fints.tan_function.<id>` (empty = automatic, #2047). Methods GiroCrab cannot show
+    /// (chipTAN optical, USB) are left out. Empty before the first sync and for other connectors.
+    pub fn fints_tan_functions(
+        &self,
+        connection_id: i64,
+    ) -> Result<Vec<FinTsTanFunction>, CoreError> {
+        let db = self.db()?;
+        let state = connection_state(&db, connection_id)?;
+        Ok(crate::connectors::fints::offered_tan_functions(&state)
+            .into_iter()
+            .map(|(code, name)| FinTsTanFunction { code, name })
+            .collect())
     }
 
     /// Merges duplicate logins; returns how many were merged.
@@ -1798,6 +1825,98 @@ mod tests {
             )
             .unwrap();
         assert_eq!((parts, category), (2, None));
+    }
+
+    /// A duplicate login: a booking present in both accounts keeps its own tags and
+    /// gains the duplicate's (that copy goes with its account), stamped for sync; a
+    /// booking only in the duplicate's account keeps its tags.
+    #[test]
+    fn dedup_hands_the_tags_of_the_twin_booking_over() {
+        let dir = crate::test_support::TempDir::new("dedup-tags");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![4u8; 32],
+        )
+        .unwrap();
+        let (kept_account, kept, twin, only_twin) = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut accounts = Vec::new();
+            for _ in 0..2 {
+                db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+                let c = db.last_insert_rowid();
+                db.execute("INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', 'Giro')", params![c, g]).unwrap();
+                accounts.push(db.last_insert_rowid());
+            }
+            let booking = |acc: i64, ext: &str| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents) VALUES (?1, ?2, '2026-11-01', -100)",
+                    params![acc, ext],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            (
+                accounts[0],
+                booking(accounts[0], "x1"),
+                booking(accounts[1], "x1"),
+                booking(accounts[1], "x2"),
+            )
+        };
+        let tag = |name: &str| v.create_tag(name.into(), String::new()).unwrap().id;
+        let (urlaub, steuer, sohn) = (tag("Urlaub"), tag("Steuer"), tag("Sohn"));
+        v.set_booking_tags(kept, vec![urlaub]).unwrap();
+        v.set_booking_tags(twin, vec![steuer, urlaub]).unwrap();
+        v.set_booking_tags(only_twin, vec![sohn]).unwrap();
+        // the stamps of edits that synced earlier
+        v.db()
+            .unwrap()
+            .execute("UPDATE transactions SET tags_ms = 1", [])
+            .unwrap();
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let names = |id: i64| {
+            let mut names: Vec<String> = v
+                .list_transactions(BookingFilter::default())
+                .unwrap()
+                .transactions
+                .into_iter()
+                .find(|b| b.id == id)
+                .unwrap()
+                .tags
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(kept), ["Steuer", "Urlaub"]);
+        let stamp: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT tags_ms FROM transactions WHERE id = ?1",
+                [kept],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            stamp > 1,
+            "the merged tag set is not stamped: tags_ms = {stamp}"
+        );
+        // a booking only in the duplicate's account moves over whole
+        let account: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT account_id FROM transactions WHERE id = ?1",
+                [only_twin],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(account, kept_account);
+        assert_eq!(names(only_twin), ["Sohn"]);
     }
 
     #[test]
