@@ -98,6 +98,25 @@ struct PrintOptions: Codable, Equatable {
     }
 }
 
+/// One part of a split booking as the printout lists it (#1662).
+struct PrintSplitPart: Equatable {
+    let category: String
+    let amountCents: Int64
+    let note: String
+
+    init(category: String = "", amountCents: Int64, note: String = "") {
+        self.category = category
+        self.amountCents = amountCents
+        self.note = note
+    }
+
+    init(_ p: BookingPart) {
+        self.category = p.categoryPath.isEmpty ? p.categoryName : p.categoryPath
+        self.amountCents = p.amountCents
+        self.note = p.note
+    }
+}
+
 /// One booking as the printout needs it (decoupled from the UniFFI record).
 struct PrintRow: Identifiable, Equatable {
     let id: Int64
@@ -118,16 +137,27 @@ struct PrintRow: Identifiable, Equatable {
     /// `expenseCents` is negative for spending and positive for a refund.
     let incomeCents: Int64
     let expenseCents: Int64
+    /// Filtered share of a split booking when a category or scope filter narrows it (#1662);
+    /// `nil` for whole bookings and unfiltered splits.
+    let shownCents: Int64?
+    /// Split parts in their stored order (#1662); empty for ordinary bookings.
+    let parts: [PrintSplitPart]
+
+    /// Amount counted and printed for this row: the filtered share when narrowed,
+    /// otherwise the booking's full amount.
+    var displayAmountCents: Int64 { shownCents ?? amountCents }
 
     init(id: Int64, accountId: Int64, accountName: String, date: String, amountCents: Int64,
          currency: String = "EUR", counterparty: String, purpose: String, category: String = "", note: String = "",
          counterpartyIban: String = "", tagNames: [String] = [],
-         incomeCents: Int64 = 0, expenseCents: Int64 = 0) {
+         incomeCents: Int64 = 0, expenseCents: Int64 = 0,
+         shownCents: Int64? = nil, parts: [PrintSplitPart] = []) {
         self.id = id; self.accountId = accountId; self.accountName = accountName; self.date = date
         self.amountCents = amountCents; self.currency = currency; self.counterparty = counterparty
         self.purpose = purpose; self.category = category; self.note = note
         self.counterpartyIban = counterpartyIban; self.tagNames = tagNames
         self.incomeCents = incomeCents; self.expenseCents = expenseCents
+        self.shownCents = shownCents; self.parts = parts
     }
 
     /// `kpi`: the booking's `BookingKpiShare` from the core (`Vault.bookingKpiShares`).
@@ -141,7 +171,8 @@ struct PrintRow: Identifiable, Equatable {
                   amountCents: b.amountCents, currency: b.currency, counterparty: name,
                   purpose: b.cleanPurpose.isEmpty ? b.purpose : b.cleanPurpose,
                   category: b.categoryPath, note: b.note, counterpartyIban: b.counterpartyIban,
-                  tagNames: b.tags.map(\.name), incomeCents: incomeCents, expenseCents: expenseCents)
+                  tagNames: b.tags.map(\.name), incomeCents: incomeCents, expenseCents: expenseCents,
+                  shownCents: b.shownCents, parts: b.parts.map(PrintSplitPart.init))
     }
 }
 
@@ -179,7 +210,7 @@ struct PrintReport {
 enum PrintReportBuilder {
     /// Rows after the direction filter, in print order.
     static func rows(_ rows: [PrintRow], options: PrintOptions) -> [PrintRow] {
-        rows.filter { options.direction.includes($0.amountCents) }
+        rows.filter { options.direction.includes($0.displayAmountCents) }
             .sorted { a, b in
                 if a.date != b.date { return options.newestFirst ? a.date > b.date : a.date < b.date }
                 return options.newestFirst ? a.id > b.id : a.id < b.id
@@ -202,7 +233,7 @@ enum PrintReportBuilder {
         for r in rows where Self.code(r) == currency {
             t.incomeCents += r.incomeCents
             t.expenseCents += r.expenseCents
-            t.netCents += r.amountCents
+            t.netCents += r.displayAmountCents
         }
         return t
     }
@@ -213,7 +244,7 @@ enum PrintReportBuilder {
     static func extraCurrencies(_ rows: [PrintRow], primary: String) -> [(currency: String, netCents: Int64)] {
         var nets: [String: Int64] = [:]
         for r in rows where Self.code(r) != primary {
-            nets[Self.code(r), default: 0] += r.amountCents
+            nets[Self.code(r), default: 0] += r.displayAmountCents
         }
         return nets.filter { $0.value != 0 }
             .map { (currency: $0.key, netCents: $0.value) }
@@ -485,18 +516,24 @@ enum PrintReportBuilder {
         function fits(){return body.scrollHeight<=body.clientHeight+1;}
         function place(el){body.appendChild(el);if(!fits()&&body.childNodes.length>1){body.removeChild(el);newPage();body.appendChild(el);}}
         function emptyTable(t){var c=t.cloneNode(false);if(t.tHead)c.appendChild(t.tHead.cloneNode(true));c.appendChild(document.createElement('tbody'));return c;}
+        function rowGroups(rows){var gs=[];for(var i=0;i<rows.length;i++){var g=[rows[i]];while(i+1<rows.length&&rows[i+1].className.indexOf('split-part')!==-1)g.push(rows[++i]);gs.push(g);}return gs;}
         newPage();
         blocks.forEach(function(b){
           if(b.el){place(b.el);return;}
-          var t=emptyTable(b.table),lead=[];
+          var t=emptyTable(b.table),lead=[],gs=rowGroups(b.rows);
+          function placeRows(g){for(var j=0;j<g.length;j++){var r=g[j];t.tBodies[0].appendChild(r);if(!fits()&&t.tBodies[0].rows.length>1){t.tBodies[0].removeChild(r);newPage();t=emptyTable(b.table);body.appendChild(t);t.tBodies[0].appendChild(r);}}}
           if(b.h2){body.appendChild(b.h2);lead.push(b.h2);}
           if(b.bal){body.appendChild(b.bal);lead.push(b.bal);}
           body.appendChild(t);lead.push(t);
-          if(b.rows.length)t.tBodies[0].appendChild(b.rows[0]);
-          if(!fits()&&body.childNodes.length>lead.length){lead.forEach(function(n){body.removeChild(n);});newPage();lead.forEach(function(n){body.appendChild(n);});}
-          for(var i=1;i<b.rows.length;i++){
-            var r=b.rows[i];t.tBodies[0].appendChild(r);
-            if(!fits()){t.tBodies[0].removeChild(r);newPage();t=emptyTable(b.table);body.appendChild(t);t.tBodies[0].appendChild(r);}
+          if(gs.length){
+            gs[0].forEach(function(r){t.tBodies[0].appendChild(r);});
+            if(!fits()&&body.childNodes.length>lead.length){lead.forEach(function(n){body.removeChild(n);});newPage();lead.forEach(function(n){body.appendChild(n);});}
+            if(!fits()&&gs[0].length>1){gs[0].forEach(function(r){t.tBodies[0].removeChild(r);});placeRows(gs[0]);}
+          }
+          for(var i=1;i<gs.length;i++){
+            var g=gs[i];g.forEach(function(r){t.tBodies[0].appendChild(r);});
+            if(!fits()&&t.tBodies[0].rows.length>g.length){g.forEach(function(r){t.tBodies[0].removeChild(r);});newPage();t=emptyTable(b.table);body.appendChild(t);g.forEach(function(r){t.tBodies[0].appendChild(r);});}
+            if(!fits()&&g.length>1){g.forEach(function(r){t.tBodies[0].removeChild(r);});placeRows(g);}
           }
           b.after.forEach(place);
         });
@@ -559,7 +596,8 @@ enum PrintReportBuilder {
         }
         h += "</tr></thead><tbody>"
         for (i, r) in rows.enumerated() {
-            h += "<tr>"
+            let showParts = r.shownCents == nil && !r.parts.isEmpty && (options.showCategory || options.showNote)
+            h += showParts ? "<tr class=\"split-booking\">" : "<tr>"
             h += "<td class=\"date\">\(esc(day(r.date)))</td>"
             if showAccount { h += "<td>\(esc(r.accountName))</td>" }
             let purpose = displayPurpose(r, firstLineOnly: options.firstLineOnly)
@@ -568,7 +606,12 @@ enum PrintReportBuilder {
             if options.showNote && !r.note.isEmpty { h += "<div class=\"note\">\(esc(r.note))</div>" }
             h += "</td>"
             if options.showCategory { h += "<td class=\"category\">\(esc(r.category))</td>" }
-            h += "<td class=\"amount\">\(esc(money(r.amountCents, currency: r.currency)))</td>"
+            h += "<td class=\"amount\">\(esc(money(r.displayAmountCents, currency: r.currency)))"
+            if r.shownCents != nil {
+                let whole = money(r.amountCents, currency: r.currency)
+                h += "<div class=\"split-of\">\(esc(String(localized: "von \(whole)")))</div>"
+            }
+            h += "</td>"
             if let balances {
                 // End-of-day balance on the day's row closest to the end of that day.
                 let next = i + 1 < rows.count ? rows[i + 1].date : nil
@@ -578,6 +621,26 @@ enum PrintReportBuilder {
                 h += "<td class=\"amount balance\">\(esc(value))</td>"
             }
             h += "</tr>"
+            if showParts {
+                for (pi, p) in r.parts.enumerated() {
+                    let cls = pi + 1 == r.parts.count ? "split-part split-part-last" : "split-part"
+                    h += "<tr class=\"\(cls)\"><td class=\"date\"></td>"
+                    if showAccount { h += "<td></td>" }
+                    let partNote = options.showNote ? p.note.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    h += "<td class=\"split-detail\">"
+                    if !partNote.isEmpty {
+                        h += "<div class=\"note\">\(esc(partNote).replacingOccurrences(of: "\n", with: "<br>"))</div>"
+                    }
+                    h += "</td>"
+                    if options.showCategory {
+                        let cat = p.category.isEmpty ? String(localized: "Ohne Kategorie") : p.category
+                        h += "<td class=\"category\">\(esc(cat))</td>"
+                    }
+                    h += "<td class=\"amount\">\(esc(money(p.amountCents, currency: r.currency)))</td>"
+                    if balances != nil { h += "<td class=\"amount balance\"></td>" }
+                    h += "</tr>"
+                }
+            }
         }
         h += "</tbody></table>"
         return h
@@ -659,6 +722,12 @@ enum PrintReportBuilder {
     body.statement .purpose, body.statement .category { color: #555; font-size: 8.5pt; }
     .note { color: #444; font-style: italic; }
     .balance { color: #444; }
+    tr.split-booking td { border-bottom: none; padding-bottom: 1.5pt; }
+    tr.split-part td { border-bottom: none; padding-top: 1pt; padding-bottom: 1.5pt; font-size: 8.5pt; color: #555; }
+    tr.split-part-last td { border-bottom: 0.5pt solid #ddd; padding-bottom: 3pt; }
+    body.statement tr.split-part-last td { border-bottom: 0.4pt solid #e2e2e2; padding-bottom: 4pt; }
+    tr.split-part td.split-detail { padding-left: 10pt; }
+    .split-of { font-size: 8pt; color: #666; font-weight: normal; }
     .balances { list-style: none; margin: 0 0 6pt; padding: 0; }
     .balances li { margin: 1pt 0; }
     .balances .name { font-weight: 500; }

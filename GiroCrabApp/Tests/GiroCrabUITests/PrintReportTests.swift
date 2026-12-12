@@ -259,4 +259,123 @@ final class PrintReportTests: XCTestCase {
         XCTAssertEqual(archivedToday, toArchive.balanceCents)
         XCTAssertEqual(combinedToday, activeToday + archivedToday)
     }
+
+    /// #1662: an unfiltered split booking keeps one row for the bank booking and lists its
+    /// parts as indented sub-rows underneath, honouring `showCategory` and `showNote`.
+    func testSplitBookingRendersPartSubRowsAndHonoursOptions() {
+        let split = PrintRow(
+            id: 42, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: -15_000,
+            counterparty: "Supermarkt", purpose: "Kartenzahlung", category: "Lebensmittel",
+            expenseCents: -5_000,
+            parts: [
+                PrintSplitPart(category: "Alltag › Lebensmittel", amountCents: -5_000, note: "Obst <frisch>"),
+                PrintSplitPart(category: "", amountCents: -10_000, note: "Bargeld"),
+            ]
+        )
+        var o = PrintOptions()
+        let html = PrintReportBuilder.html(report([split]), options: o)
+        XCTAssertTrue(html.contains("<tr class=\"split-booking\">"))
+        XCTAssertTrue(html.contains("<tr class=\"split-part\">"))
+        XCTAssertTrue(html.contains("<tr class=\"split-part split-part-last\">"))
+        XCTAssertTrue(html.contains("Alltag › Lebensmittel"))
+        XCTAssertTrue(html.contains(String(localized: "Ohne Kategorie")))
+        XCTAssertTrue(html.contains("Obst &lt;frisch&gt;"))
+        XCTAssertFalse(html.contains("<frisch>"))
+        XCTAssertTrue(html.contains("Bargeld"))
+        XCTAssertTrue(html.contains(Money.format(-15_000)))
+        XCTAssertTrue(html.contains(Money.format(-5_000)))
+        XCTAssertTrue(html.contains(Money.format(-10_000)))
+        // Booking count counts bank bookings, not split parts.
+        XCTAssertTrue(html.contains(String(localized: "\(1) Buchungen")))
+        // Paginator keeps split parts attached to their booking row.
+        XCTAssertTrue(html.contains("rowGroups"))
+
+        o.showCategory = false
+        o.showNote = true
+        let notesOnly = PrintReportBuilder.html(report([split]), options: o)
+        XCTAssertFalse(notesOnly.contains("Alltag › Lebensmittel"))
+        XCTAssertTrue(notesOnly.contains("Obst &lt;frisch&gt;"))
+        XCTAssertTrue(notesOnly.contains("Bargeld"))
+        XCTAssertTrue(notesOnly.contains("class=\"split-part\""))
+
+        o.showNote = false
+        let minimal = PrintReportBuilder.html(report([split]), options: o)
+        XCTAssertFalse(minimal.contains("Alltag › Lebensmittel"))
+        XCTAssertFalse(minimal.contains("Obst &lt;frisch&gt;"))
+        XCTAssertFalse(minimal.contains("Bargeld"))
+        XCTAssertFalse(minimal.contains("class=\"split-part\""))
+    }
+
+    /// #1662: when a category or scope filter narrows a split booking (`shownCents`), the
+    /// printout shows `"<share> von <whole>"`, sums the share in `totals`, and omits the
+    /// unfiltered full-booking part sub-rows.
+    func testFilteredSplitBookingShowsShareAndSumsShare() {
+        let filtered = PrintRow(
+            id: 43, accountId: 10, accountName: "Giro", date: "2025-03-06", amountCents: -15_000,
+            counterparty: "Supermarkt", purpose: "Kartenzahlung", category: "Lebensmittel",
+            expenseCents: -5_000, shownCents: -5_000,
+            parts: [
+                PrintSplitPart(category: "Lebensmittel", amountCents: -5_000, note: ""),
+                PrintSplitPart(category: "Bargeld", amountCents: -10_000, note: "Kasse"),
+            ]
+        )
+        let totals = PrintReportBuilder.totals([filtered], currency: "EUR")
+        XCTAssertEqual(totals.expenseCents, -5_000)
+        XCTAssertEqual(totals.netCents, -5_000)
+
+        let html = PrintReportBuilder.html(report([filtered]), options: PrintOptions())
+        XCTAssertTrue(html.contains(Money.format(-5_000)))
+        XCTAssertTrue(html.contains("class=\"split-of\""))
+        XCTAssertTrue(html.contains(String(localized: "von \(Money.format(-15_000))")))
+        XCTAssertFalse(html.contains("class=\"split-part\""))
+        XCTAssertFalse(html.contains("Kasse"))
+
+        // Direction filter follows the displayed share, not the full booking amount.
+        let positiveShare = PrintRow(
+            id: 44, accountId: 10, accountName: "Giro", date: "2025-03-07", amountCents: -5_000,
+            counterparty: "Shop", purpose: "Teilerstattung", shownCents: 2_000
+        )
+        var incomeOnly = PrintOptions()
+        incomeOnly.direction = .income
+        XCTAssertEqual(PrintReportBuilder.rows([filtered, positiveShare], options: incomeOnly).map(\.id), [44])
+    }
+
+    /// #1662: statement-style formatting, extraCurrencies with `shownCents`, and column
+    /// alignment across multi-account tables with daily balances.
+    func testSplitBookingStatementStyleExtraCurrenciesAndColumns() {
+        let split = PrintRow(
+            id: 50, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: -15_000,
+            counterparty: "Supermarkt", purpose: "Kartenzahlung", category: "Lebensmittel",
+            expenseCents: -5_000,
+            parts: [
+                PrintSplitPart(category: "Lebensmittel", amountCents: -5_000, note: "Obst"),
+                PrintSplitPart(category: "Bargeld", amountCents: -10_000, note: ""),
+            ]
+        )
+        let filteredUsd = PrintRow(
+            id: 51, accountId: 20, accountName: "Kreditkarte", date: "2025-03-05", amountCents: -2_000,
+            currency: "USD", counterparty: "Store", purpose: "Purchase", category: "Shopping",
+            expenseCents: -700, shownCents: -700
+        )
+        XCTAssertEqual(
+            PrintReportBuilder.extraCurrencies([split, filteredUsd], primary: "EUR").map(\.netCents),
+            [-700]
+        )
+
+        var o = PrintOptions()
+        o.statementStyle = true
+        o.showDailyBalance = true
+        var r = report([split, filteredUsd])
+        r.dailyBalances = [0: ["2025-03-05": 500_000]]
+        let html = PrintReportBuilder.html(r, options: o)
+        XCTAssertTrue(html.contains(PrintReportBuilder.statementMoney(-5_000, currency: "EUR")))
+        XCTAssertTrue(html.contains(PrintReportBuilder.statementMoney(-10_000, currency: "EUR")))
+        XCTAssertTrue(html.contains(String(localized: "von \(PrintReportBuilder.statementMoney(-2_000, currency: "USD"))")))
+        XCTAssertTrue(html.contains("tr.split-part td.split-detail"))
+        // Multi-account + category + daily balance = 6 columns; each split-part row must match.
+        let partStart = html.range(of: "<tr class=\"split-part\">")!
+        let partEnd = html.range(of: "</tr>", range: partStart.upperBound..<html.endIndex)!
+        let partRow = String(html[partStart.lowerBound..<partEnd.upperBound])
+        XCTAssertEqual(partRow.components(separatedBy: "<td").count - 1, 6)
+    }
 }

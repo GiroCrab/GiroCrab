@@ -192,10 +192,17 @@ struct PrintSheet: View {
                         .appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(Money.format(r.amountCents, currency: r.currency))
-                    .monospacedDigit()
-                    .sensitive(.amounts)
-                    .foregroundStyle(r.amountCents > 0 ? Theme.inflow : .primary)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(Money.format(r.displayAmountCents, currency: r.currency))
+                        .monospacedDigit()
+                        .sensitive(.amounts)
+                        .foregroundStyle(r.displayAmountCents > 0 ? Theme.inflow : .primary)
+                    if r.shownCents != nil {
+                        Text("von \(Money.format(r.amountCents, currency: r.currency))")
+                            .appFont(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                            .sensitive(.amounts)
+                    }
+                }
             }
         }
         #if os(macOS)
