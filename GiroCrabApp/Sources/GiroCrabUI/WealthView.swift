@@ -987,7 +987,7 @@ struct WealthView: View {
         let depots = distributionDepots(d)
         return DistributionsView(depots: depots, stamp: DistributionData.revision(of: securityTransactions),
                                  until: activeSnapshot?.date, assets: depots.flatMap { effectiveClassified[$0.id] ?? [] },
-                                 state: distributionState, listsSilent: true, wide: wide, year: $distributionYear)
+                                 state: distributionState, listsSilent: true, wide: wide, yearPick: $distributionYear)
     }
 
     // MARK: owner filter

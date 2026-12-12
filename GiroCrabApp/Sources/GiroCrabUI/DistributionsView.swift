@@ -39,8 +39,14 @@ struct DistributionsView: View {
     /// Name the depots without a single distribution (wealth view only).
     var listsSilent = false
     let wide: Bool
-    /// The calendar year shown; nil: every year.
-    @Binding var year: Int?
+    /// The calendar year the user picked; nil: every year. Read it as `year`.
+    @Binding var yearPick: Int?
+    /// The year shown: never one after the day shown (a later pick shows that day's year). Derived, not set
+    /// by a task: a change made while the load was starting left the page waiting for a load that never ran.
+    private var year: Int? {
+        get { yearPick.map { min($0, currentYear) } }
+        nonmutating set { yearPick = newValue }
+    }
 
     /// Years shown in the months chart; nil: the newest three.
     @State private var shownPick: Set<Int>?
@@ -96,8 +102,6 @@ struct DistributionsView: View {
         }
         // the chart part loads (it is shown first); the details only read
         .task(id: part == .details ? "" : "\(loadKey)|\(state.retries)") { if part != .details { await load() } }
-        // a year after the Stichtag has nothing to show: the Stichtag's year instead
-        .task(id: until ?? "") { if let y = year, y > currentYear { year = currentYear } }
         // a picked month stays only while it belongs to the chosen year (the grid picks month and year at once)
         .onChange(of: year) { _, y in
             if let m = pickedMonth, let y, m.hasPrefix("\(y)-") { return }
@@ -450,7 +454,7 @@ struct DistributionsView: View {
     private var olderYears: [Int] { Array(data.years.dropLast(DistributionYears.maxShown)).filter { $0 != year } }
 
     private var yearPicker: some View {
-        Picker("Zeitraum", selection: $year) {
+        Picker("Zeitraum", selection: Binding(get: { year }, set: { year = $0 })) {
             ForEach(chipYears, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
             Text("Alle").tag(Int?.none).accessibilityLabel(Text("Alle Jahre"))
         }
