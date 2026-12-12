@@ -66,7 +66,7 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
      zusammen), nur die lange Rendite darf umbrechen: Brutto · Steuern · (Gebühren) · Zahlungen (bei zweiter Währung „… in Euro“) · Ø je
      Monat mit Zahl der Monate (netto ÷ begonnene Monate des Zeitraums, `DistributionData.monthsCovered`). Darunter in
      eigener Zeile „Gesamtrendite (12 M)“ (Brutto der letzten zwölf Monate ÷ Wert aller Positionen, „auf den Einstand“
-     dahinter; nur wenn alle Depots die Währung der Zahlungen haben und für jedes mit Wert Positionen vorliegen, auf den
+     dahinter; nur wenn alle Depots die Währung der Zahlungen haben und für jedes mit Wert vollständige Positionen vorliegen, auf den
      Einstand nur, wenn jede Position einen kennt). Darunter je anderer Währung „Zusätzlich in ‹Währung›: ‹Betrag des Zeitraums›. Nicht umgerechnet …“, auch
      mit 0, damit die Karte ihre Höhe behält. In beiden Darstellungen folgen Legende, Diagramm und ein kurzer Hinweis;
      Legende und Hinweis der anderen Darstellung liegen unsichtbar darunter (`evenHeight`), so bleibt die Kartenhöhe

@@ -258,7 +258,10 @@ struct DistributionYield: Equatable {
     /// some of them would be too high. A depot without positions passes only when it holds nothing; at a
     /// Stichtag it also must not have paid in the twelve months before, its value then being unknown.
     static func positionsCover(_ depots: [(id: Int64, balanceCents: Int64)], positions: [Int64: [ClassifiedAsset]],
-                               transactions: [SecurityTransaction], stichtag: String?) -> Bool {
+                               transactions: [SecurityTransaction], stichtag: String?,
+                               incomplete: Set<Int64> = []) -> Bool {
+        // the Stichtag knows which depots' positions do not add up to their total
+        guard !depots.contains(where: { incomplete.contains($0.id) }) else { return false }
         let window = stichtag.flatMap(DateText.date).map { DistributionRange.lastTwelveMonths(today: $0) }
         return depots.allSatisfy { d in
             if !(positions[d.id] ?? []).isEmpty { return true }

@@ -994,7 +994,8 @@ struct WealthView: View {
     private func distributionsPage(_ d: Derived) -> some View {
         let depots = distributionDepots(d)
         let complete = DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
-                                                        transactions: securityTransactions, stichtag: activeSnapshot?.date)
+                                                        transactions: securityTransactions, stichtag: activeSnapshot?.date,
+                                                        incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
         return DistributionsView(depots: depots, stamp: DistributionData.revision(of: securityTransactions),
                                  until: activeSnapshot?.date,
                                  assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],

@@ -179,6 +179,9 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertTrue(cover(0, nil))              // sold out: nothing of its value is missing
         XCTAssertFalse(cover(0, "2026-06-30"))    // it paid before the Stichtag, its value then is unknown
         XCTAssertTrue(cover(0, "2028-06-30"))
+        // a Stichtag whose positions do not add up to the depot's total
+        XCTAssertFalse(DistributionYield.positionsCover([(1, 0)], positions: [:], transactions: [], stichtag: "2028-06-30",
+                                                        incomplete: [1]))
     }
 
     func testTheSearchFindsPaymentsByNameAndIsin() {

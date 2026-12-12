@@ -1004,7 +1004,7 @@ struct DistributionsView: View {
             Divider()
             if data.period.isEmpty {
                 Text("Für diesen Zeitraum sind keine Ausschüttungen gespeichert.").appFont(.callout).foregroundStyle(Theme.secondary)
-            } else if groups.isEmpty {
+            } else if searching && groups.isEmpty {
                 Text("Kein Wertpapier passt zur Suche.").appFont(.callout).foregroundStyle(Theme.secondary)
             }
             ForEach(groups, id: \.currency) { c in
