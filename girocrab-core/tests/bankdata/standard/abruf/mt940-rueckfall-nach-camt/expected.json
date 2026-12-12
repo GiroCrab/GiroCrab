@@ -1,0 +1,101 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 250000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "counterparty": "Deutsche Bank",
+          "purpose": "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "OTHR",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:REF2",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "counterparty": "Deutsche Bank",
+          "purpose": "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "OTHR",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 130000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "counterparty": "Deutsche Bank",
+          "purpose": "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "OTHR",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:REF2",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "counterparty": "Deutsche Bank",
+          "purpose": "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "OTHR",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "ce1945aca0106402d",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "counterparty": "Deutsche Bank",
+          "purpose": "OTHR Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

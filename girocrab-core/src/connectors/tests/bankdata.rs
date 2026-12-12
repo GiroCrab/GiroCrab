@@ -1,0 +1,301 @@
+//! Bank data fixtures (ADR 0009): standard cases and anonymised booking patterns
+//! of real banks, replayed through `store_fetch` into an empty vault and compared with a
+//! golden file. One folder per case under `tests/bankdata/` (`<bank>/<case>/`
+//! or `standard/<area>/<case>/`):
+//! `case.json` (connector and the fetches in order) and `expected.json`.
+//!
+//! The fixture format is its own, not `FetchResult`: internal types may change
+//! without invalidating every fixture. `BANKDATA_UPDATE=1` rewrites the golden
+//! files; a changed `expected.json` is reviewed by a reviewer of that bank.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::connectors::*;
+use crate::models::{AccountKind, BookingFilter, ConnectorKind};
+use crate::vault::Vault;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    /// `ConnectorKind::as_str`, e.g. "fints", "comdirect", "ayvens".
+    connector: String,
+    /// What the case shows and where it comes from (issue, bank, access path).
+    #[allow(dead_code)]
+    description: String,
+    fetches: Vec<Fetch>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Fetch {
+    accounts: Vec<Account>,
+    transactions: Vec<Tx>,
+    /// Accounts whose bookings came via MT940 instead of camt in this fetch.
+    mt940_accounts: Vec<String>,
+    balances_unknown: Vec<String>,
+    accounts_complete: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Account {
+    external_ref: String,
+    name: String,
+    owner: String,
+    iban: String,
+    account_number: String,
+    currency: String,
+    /// `AccountKind::as_str`, e.g. "checking".
+    kind: String,
+    balance_cents: i64,
+    balance_date: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Tx {
+    account_ref: String,
+    /// Bank id; empty = the core derives a content id (ADR 0001).
+    external_id: String,
+    booking_date: String,
+    value_date: String,
+    amount_cents: i64,
+    currency: String,
+    counterparty: String,
+    counterparty_iban: String,
+    purpose: String,
+    booking_text: String,
+    purpose_code: String,
+    gvc: String,
+    end_to_end_id: String,
+    mandate_id: String,
+    creditor_id: String,
+}
+
+impl Fetch {
+    fn into_result(self) -> FetchResult {
+        FetchResult {
+            accounts: self
+                .accounts
+                .into_iter()
+                .map(|a| RemoteAccount {
+                    external_ref: a.external_ref,
+                    name: a.name,
+                    owner: a.owner,
+                    iban: a.iban,
+                    account_number: a.account_number,
+                    currency: a.currency,
+                    kind: AccountKind::from_str(&a.kind),
+                    balance_cents: a.balance_cents,
+                    balance_date: a.balance_date,
+                })
+                .collect(),
+            transactions: self
+                .transactions
+                .into_iter()
+                .map(|t| RemoteTransaction {
+                    account_ref: t.account_ref,
+                    external_id: t.external_id,
+                    booking_date: t.booking_date,
+                    value_date: t.value_date,
+                    amount_cents: t.amount_cents,
+                    currency: t.currency,
+                    counterparty: t.counterparty,
+                    counterparty_iban: t.counterparty_iban,
+                    purpose: t.purpose,
+                    booking_text: t.booking_text,
+                    purpose_code: t.purpose_code,
+                    gvc: t.gvc,
+                    end_to_end_id: t.end_to_end_id,
+                    mandate_id: t.mandate_id,
+                    creditor_id: t.creditor_id,
+                    ..Default::default()
+                })
+                .collect(),
+            mt940_accounts: self.mt940_accounts,
+            balances_unknown: self.balances_unknown,
+            accounts_complete: self.accounts_complete,
+            ..Default::default()
+        }
+    }
+}
+
+/// The golden file: the vault after each fetch, so a changed intermediate
+/// result (e.g. a hold that disappears before it is booked) is visible too.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct Expected {
+    after_fetch: Vec<State>,
+}
+
+/// The vault restricted to fields with a business meaning: no row ids, no
+/// timestamps, sorted.
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct State {
+    accounts: Vec<ExpectedAccount>,
+    bookings: Vec<ExpectedBooking>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct ExpectedAccount {
+    name: String,
+    kind: String,
+    balance_cents: i64,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct ExpectedBooking {
+    account: String,
+    external_id: String,
+    booking_date: String,
+    value_date: String,
+    amount_cents: i64,
+    counterparty: String,
+    purpose: String,
+    purpose_code: String,
+    category: String,
+    flow: String,
+    transfer_reason: String,
+    is_salary: bool,
+    is_pending: bool,
+    // SEPA references and the transaction code: shown only when set, so a
+    // case without them keeps a short golden file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    gvc: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    end_to_end_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mandate_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    creditor_id: String,
+}
+
+fn run(case: Case) -> Expected {
+    let kind = ConnectorKind::from_str(&case.connector)
+        .unwrap_or_else(|| panic!("unknown connector {:?}", case.connector));
+    let dir = crate::test_support::TempDir::new("girocrab-bankdata");
+    let path = dir.join("v.db");
+    let v = Vault::open(path.to_string_lossy().to_string(), vec![5u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(kind, String::new(), "login".into())
+        .unwrap();
+    let after_fetch = case
+        .fetches
+        .into_iter()
+        .map(|fetch| {
+            store_fetch(&v, kind, conn, fetch.into_result()).unwrap();
+            state(&v)
+        })
+        .collect();
+    Expected { after_fetch }
+}
+
+fn state(v: &Vault) -> State {
+    let mut accounts: Vec<_> = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .map(|a| ExpectedAccount {
+            name: a.name,
+            kind: a.kind.as_str().into(),
+            balance_cents: a.balance_cents,
+        })
+        .collect();
+    accounts.sort_by(|a, b| a.name.cmp(&b.name));
+    let page = v.list_transactions(BookingFilter::default()).unwrap();
+    let mut bookings: Vec<_> = page
+        .transactions
+        .into_iter()
+        .map(|b| ExpectedBooking {
+            account: b.account_name,
+            external_id: b.external_id,
+            booking_date: b.booking_date,
+            value_date: b.value_date,
+            amount_cents: b.amount_cents,
+            counterparty: b.counterparty,
+            purpose: b.purpose,
+            purpose_code: b.purpose_code,
+            category: b.category_path,
+            flow: format!("{:?}", b.flow),
+            transfer_reason: b
+                .transfer_reason
+                .map(|r| format!("{r:?}"))
+                .unwrap_or_default(),
+            is_salary: b.is_salary,
+            is_pending: b.is_pending,
+            gvc: b.gvc,
+            end_to_end_id: b.end_to_end_id,
+            mandate_id: b.mandate_id,
+            creditor_id: b.creditor_id,
+        })
+        .collect();
+    bookings.sort_by(|a, b| {
+        (&a.account, &a.booking_date, a.amount_cents, &a.external_id).cmp(&(
+            &b.account,
+            &b.booking_date,
+            b.amount_cents,
+            &b.external_id,
+        ))
+    });
+    State { accounts, bookings }
+}
+
+/// Every folder below `root` that holds a `case.json`, at any depth
+/// (`<bank>/<case>/`, `standard/<area>/<case>/`).
+fn case_dirs(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if dir.join("case.json").is_file() {
+            out.push(dir.to_path_buf());
+            return;
+        }
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            if entry.path().is_dir() {
+                walk(&entry.path(), out);
+            }
+        }
+    }
+    let mut dirs = Vec::new();
+    walk(root, &mut dirs);
+    dirs.sort();
+    dirs
+}
+
+#[test]
+fn bank_data_fixtures_match_their_golden_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bankdata");
+    let update = std::env::var_os("BANKDATA_UPDATE").is_some();
+    let dirs = case_dirs(&root);
+    assert!(!dirs.is_empty(), "no fixtures under {}", root.display());
+    let mut failed = Vec::new();
+    for dir in dirs {
+        let name = dir.strip_prefix(&root).unwrap().display().to_string();
+        let case: Case =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("case.json")).unwrap())
+                .unwrap_or_else(|e| panic!("{name}/case.json: {e}"));
+        let actual = run(case);
+        let golden = dir.join("expected.json");
+        if update {
+            let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+            std::fs::write(&golden, text).unwrap();
+            continue;
+        }
+        let expected: Expected = std::fs::read_to_string(&golden)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| {
+                panic!("{name}/expected.json missing or unreadable; run with BANKDATA_UPDATE=1")
+            });
+        if actual != expected {
+            eprintln!(
+                "--- {name}/expected.json\n+++ actual\n{}",
+                serde_json::to_string_pretty(&actual).unwrap()
+            );
+            failed.push(name);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "bank data fixtures differ from expected.json: {failed:?}; if intended, run with BANKDATA_UPDATE=1 and have a reviewer of the bank check the diff"
+    );
+}
