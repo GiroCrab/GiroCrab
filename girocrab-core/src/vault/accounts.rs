@@ -20,6 +20,10 @@ pub(crate) const IN_HISTORY_SQL: &str = "(a.include_in_total AND IFNULL(g.includ
 pub(crate) const IN_TOTAL_SQL: &str =
     "(a.include_in_total AND IFNULL(g.include_in_total, 1) AND a.archived_unix IS NULL)";
 
+/// Setting with the browser data stores of deleted logins (one identifier per line,
+/// #3001): the app removes them and takes them off the list.
+pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
+
 impl Vault {
     /// Fills `initial_balance_cents` from the largest historical absolute
     /// balance, reconstructed backwards from the current balance over the
@@ -191,16 +195,24 @@ impl Vault {
                 format!("fints.rah10.bank_keys.{connection_id}")
             ],
         )?;
-        // portal session cookies the Linux front end keeps per login, and the identifier of
-        // the login's own browser data store on Apple platforms (#3001); dropped here so
-        // cleanup does not depend on which UI path deleted the login
+        // portal session cookies the Linux front end keeps per login; dropped here
+        // so cleanup does not depend on which UI path deleted the login
         db.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2)",
-            [
-                format!("web.secret_cookies.{connection_id}"),
-                format!("web.portal_store.{connection_id}"),
-            ],
+            "DELETE FROM settings WHERE key = ?1",
+            [format!("web.secret_cookies.{connection_id}")],
         )?;
+        // the login's own browser data store on Apple platforms (#3001): its identifier
+        // moves to the list of stores the app still has to remove
+        let store_key = format!("web.portal_store.{connection_id}");
+        if let Some(store) = Self::setting_inner(db, &store_key)? {
+            let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+            if !removed.lines().any(|l| l == store) {
+                removed.push('\n');
+                removed.push_str(&store);
+            }
+            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+            db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
+        }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
         // the soft delete blanked the session (state_json)
         db.execute(

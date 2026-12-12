@@ -8,6 +8,8 @@ import GiroCrabCore
 @MainActor
 final class PortalSessionStoreTests: XCTestCase {
     private var model: AppModel!
+    /// Stores a test made: the stores live on disk, none is left behind.
+    private var made: [UUID] = []
 
     override func setUp() async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -15,17 +17,26 @@ final class PortalSessionStoreTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        // the stores live on disk: leave none behind
-        for c in model.connections { if let id = UUID(uuidString: storedID(c)) { await removePortalDataStore(id) } }
-        for id in removed { await removePortalDataStore(id) }
+        for id in made { await removePortalDataStore(id) }
         model = nil
     }
 
-    /// Stores of logins a test removed (`removeConnection` drops them in the background).
-    private var removed: [UUID] = []
+    private func store(_ c: BankConnection) async throws -> WKWebsiteDataStore {
+        let store = await model.portalDataStore(c)
+        made.append(try XCTUnwrap(store.identifier))
+        return store
+    }
 
     private func storedID(_ c: BankConnection) -> String {
         model.revealSetting(AppModel.portalStoreKey(c.id))
+    }
+
+    private func signIn(_ store: WKWebsiteDataStore) async throws {
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "global.americanexpress.com", .path: "/", .name: "session", .value: "x",
+            .secure: "TRUE", .expires: Date().addingTimeInterval(3600),
+        ]))
+        await store.httpCookieStore.setCookie(cookie)
     }
 
     func testEveryLoginGetsItsOwnStoreAndKeepsIt() async throws {
@@ -33,26 +44,78 @@ final class PortalSessionStoreTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(logins.count, 2)
         let a = logins[0], b = logins[1]
 
-        let first = await model.portalDataStore(a)
-        let other = await model.portalDataStore(b)
+        let first = try await store(a)
+        let other = try await store(b)
         let again = await model.portalDataStore(a)
 
         XCTAssertTrue(first.isPersistent, "a login's session survives restarts")
-        XCTAssertNotNil(first.identifier)
         XCTAssertNotEqual(first.identifier, other.identifier, "two logins, two sessions")
         XCTAssertEqual(first.identifier, again.identifier, "the next sync reuses the session")
         XCTAssertEqual(first.identifier?.uuidString, storedID(a))
-        XCTAssertNotEqual(WKWebsiteDataStore.default().identifier, first.identifier)
     }
 
-    func testRemovingALoginDropsItsStore() async throws {
+    func testSignedInLoginDoesNotSignInTheOther() async throws {
         let a = model.connections[0], b = model.connections[1]
-        if let id = await model.portalDataStore(a).identifier { removed.append(id) }
-        _ = await model.portalDataStore(b)
+        try await signIn(try await store(a))
+        let cookies = await (try await store(b)).httpCookieStore.allCookies()
+        XCTAssertTrue(cookies.isEmpty, "the second login opens signed out")
+    }
+
+    func testClearingASessionClearsOnlyThatLogin() async throws {
+        let a = model.connections[0], b = model.connections[1]
+        let storeA = try await store(a), storeB = try await store(b)
+        try await signIn(storeA)
+        try await signIn(storeB)
+
+        await model.forgetPortalSession(a)
+
+        let leftA = await storeA.httpCookieStore.allCookies()
+        let leftB = await storeB.httpCookieStore.allCookies()
+        XCTAssertTrue(leftA.isEmpty)
+        XCTAssertEqual(leftB.map(\.name), ["session"], "the other login stays signed in")
+    }
+
+    func testRemovingALoginRemovesItsStore() async throws {
+        let a = model.connections[0], b = model.connections[1]
+        let id: UUID
+        do {
+            // signed in, then closed: WebKit removes no store that is still in use
+            let storeA = try await store(a)
+            try await signIn(storeA)
+            id = try XCTUnwrap(storeA.identifier)
+        }
+        _ = try await store(b)
+        let before = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertTrue(before.contains(id))
 
         model.removeConnection(a.id)
-
         XCTAssertEqual(storedID(a), "", "a later login never reuses the removed one's session")
+        await model.removeDeletedPortalStores()
+
+        let after = await WKWebsiteDataStore.allDataStoreIdentifiers
+        XCTAssertFalse(after.contains(id))
+        XCTAssertEqual(model.revealSetting(AppModel.removedPortalStoresKey), "", "nothing left to remove")
         XCTAssertFalse(storedID(b).isEmpty)
+    }
+
+    func testAStoreStillInUseStaysListedForLater() async throws {
+        let a = model.connections[0]
+        let storeA = try await store(a)
+        try await signIn(storeA)
+
+        model.removeConnection(a.id)
+        await model.removeDeletedPortalStores()
+
+        XCTAssertEqual(model.revealSetting(AppModel.removedPortalStoresKey), storeA.identifier?.uuidString,
+                       "removed on a later try, not forgotten")
+        withExtendedLifetime(storeA) {}
+    }
+
+    func testLockedVaultGetsAStoreThatKeepsNothing() async {
+        let a = model.connections[0]
+        model.releaseVaultState()
+        let store = await model.portalDataStore(a)
+        XCTAssertFalse(store.isPersistent, "never the shared store")
+        XCTAssertNil(store.identifier)
     }
 }

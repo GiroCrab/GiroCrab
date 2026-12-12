@@ -2239,6 +2239,8 @@ public final class AppModel {
         if demo { stopAutoSync() } else { startAutoSync() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
+        // portal sessions of logins deleted while closed (iCloud merge) or not yet removed (#3001)
+        if !demo { Task { await removeDeletedPortalStores() } }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).

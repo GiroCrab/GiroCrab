@@ -247,10 +247,17 @@ func clearPortalSession(_ kind: ConnectorKind) async {
     await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { r in hosts.contains { r.displayName.contains($0) } })
 }
 
-/// Deletes the data store of a removed login (`AppModel.portalStoreKey`).
+/// Deletes the data store of a removed login (`AppModel.removeDeletedPortalStores`).
+/// false: WebKit kept it (still in use), try again later.
 @MainActor
-func removePortalDataStore(_ id: UUID) async {
-    try? await WKWebsiteDataStore.remove(forIdentifier: id)
+@discardableResult
+func removePortalDataStore(_ id: UUID) async -> Bool {
+    do {
+        try await WKWebsiteDataStore.remove(forIdentifier: id)
+        return true
+    } catch {
+        return !(await WKWebsiteDataStore.allDataStoreIdentifiers).contains(id)
+    }
 }
 
 // MARK: - Own session per login (#3001)
@@ -278,15 +285,38 @@ extension AppModel {
     }
 
     /// "Web-Sitzung löschen" of one login: its own store, and the portal's leftovers in
-    /// the shared one.
+    /// the shared one. The store is looked up first: a vault locked meanwhile must not
+    /// leave the session in place.
     func forgetPortalSession(_ c: BankConnection) async {
-        await clearPortalSession(c.connector)
         let key = Self.portalStoreKey(c.id)
-        guard let s = try? await vaultOffMain({ try $0.getSetting(key: key) }), let s,
-              let id = UUID(uuidString: s) else { return }
+        let stored = try? await vaultOffMain { try $0.getSetting(key: key) }
+        await clearPortalSession(c.connector)
+        guard let s = stored ?? nil, let id = UUID(uuidString: s) else { return }
         let store = WKWebsiteDataStore(forIdentifier: id)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         await store.removeData(ofTypes: types, for: await store.dataRecords(ofTypes: types))
+    }
+
+    /// Setting the core lists the stores of deleted logins in, whichever path deleted
+    /// them (the login, its last account, an iCloud merge): one identifier per line.
+    nonisolated static let removedPortalStoresKey = "web.portal_store.removed"
+
+    /// Removes the stores of deleted logins and takes them off the list. A store WebKit
+    /// still uses, and identifiers listed meanwhile, stay for the next time (after a
+    /// deletion and when a vault opens).
+    func removeDeletedPortalStores() async {
+        let key = Self.removedPortalStoresKey
+        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
+        var done: [String] = []
+        for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
+            if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
+            done.append(id)
+        }
+        guard !done.isEmpty else { return }
+        _ = try? await vaultOffMain { [done] v in
+            let now = (try v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+            try v.setSetting(key: key, value: now.filter { !done.contains($0) }.joined(separator: "\n"))
+        }
     }
 }
 
