@@ -444,6 +444,19 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
     // Resolve format-specific columns once, rather than normalising and
     // searching the same headers again for every booking.
     let headers: Vec<String> = rows[hi].iter().map(|h| norm(h)).collect();
+    // „Buchung“ is ING's date column; next to another date column it may hold
+    // something else, so the explicit one keeps the date.
+    if headers
+        .iter()
+        .zip(&cols)
+        .any(|(h, f)| *f == Some(Field::Date) && h != "buchung")
+    {
+        for (header, field) in headers.iter().zip(cols.iter_mut()) {
+            if header == "buchung" {
+                *field = None;
+            }
+        }
+    }
     let has_subcategory = cols.contains(&Some(Field::Subcategory));
     let is_c24 = has_subcategory && headers.iter().any(|h| h == "transaktionstyp");
     if is_c24 {
@@ -3023,6 +3036,15 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(rows[1].amount_cents, 150_000);
         assert_eq!(rows[1].name, "Max Mustermann");
         assert_eq!(rows[1].currency, "EUR");
+    }
+
+    #[test]
+    fn csv_buchung_column_yields_to_explicit_date() {
+        // „Buchung“ vor „Datum“ darf das Datum nicht übernehmen.
+        let text = "Buchung;Datum;Betrag\nLastschrift;03.02.2023;-5,00\n";
+        let rows = parse_export(text.as_bytes()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].booking_date, "2023-02-03");
     }
 
     #[test]
