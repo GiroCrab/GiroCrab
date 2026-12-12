@@ -2,6 +2,7 @@ package de.girocrab.app
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 
 /**
  * Application entry point. Registers the JNI hook that hands the Android
@@ -11,21 +12,33 @@ import android.content.Context
  * Without this initialization every HTTPS call fails with
  * "Expect rustls-platform-verifier to be initialized" (girocrab-core
  * `connectors/http.rs` uses `.with_platform_verifier()`).
+ *
+ * The app deliberately also builds and runs without the native library
+ * (`NativeVaultOpener` reports "no core" by reflection instead of failing at
+ * class load time). A missing `libgirocrab_core.so` therefore must not turn
+ * into a boot crash: skip the hook, demo mode keeps working, and any
+ * connector dialing out would fail for the "no core" reason anyway.
  */
 class GiroCrabApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        initTlsPlatform(applicationContext)
+        if (loadCore()) {
+            initTlsPlatform(applicationContext)
+        }
+    }
+
+    private fun loadCore(): Boolean = try {
+        System.loadLibrary("girocrab_core")
+        true
+    } catch (e: UnsatisfiedLinkError) {
+        Log.w(TAG, "native core not available; skipping TLS platform initialization", e)
+        false
     }
 
     private external fun initTlsPlatform(context: Context)
 
     companion object {
-        init {
-            // Same cdylib the UniFFI bindings use; loading it early lets the
-            // JNI hook above resolve before any network connector dials out.
-            System.loadLibrary("girocrab_core")
-        }
+        private const val TAG = "GiroCrabApplication"
     }
 }
