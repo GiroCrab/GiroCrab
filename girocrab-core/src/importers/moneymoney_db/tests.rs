@@ -10693,7 +10693,6 @@ fn revived_card_keeps_its_reference_even_without_connections() {
     assert_eq!(bookings(&v, cards[0].id).len(), 1, "one booking, not two");
 }
 
-
 #[test]
 fn restoring_an_import_reference_rejects_an_existing_owner() {
     let v = vault();
