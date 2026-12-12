@@ -1,0 +1,331 @@
+use super::*;
+use crate::{Vault, models::ConnectorKind};
+
+const TRADE: &str = r#"{
+    "transactionId":"fictional-trade","executedAt":"2026-01-05T12:00:00Z",
+    "type":"buy","sentCurrency":"EUR","sentAmount":"100.00",
+    "receivedCurrency":"BTC","receivedAmount":"0.001",
+    "feesCurrency":"EUR","feesAmount":"0.24500000"
+}"#;
+
+#[test]
+fn signs_the_exact_request_path_including_query() {
+    let sig = signature(
+        b"invented-secret",
+        "1740000000000",
+        "/v2/account/history?page=2&maxItems=100",
+    )
+    .unwrap();
+    assert!(sig.is_sensitive());
+    assert_eq!(
+        sig.to_str().unwrap(),
+        "0246b3a391ad01341972f7dcf1ae5cfeb0a57f64ccf40ebec6bd924c6919e4ad"
+    );
+}
+
+#[test]
+fn duplicate_fetch_and_missing_market_use_existing_storage_rules() {
+    let dir = crate::test_support::TempDir::new("bitvavo");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let kind = ConnectorKind::Bitvavo;
+    let id = vault
+        .add_bank_connection(kind, "Bitvavo".into(), "fixture".into())
+        .unwrap();
+    let asset: Balance =
+        serde_json::from_str(r#"{"symbol":"BTC","available":"0.10","inOrder":"0.02"}"#).unwrap();
+    let fetch = |priced| {
+        let trade: Event = serde_json::from_str(TRADE).unwrap();
+        let booking = i18n::with_language(Lang::De, || trade.booking().unwrap().unwrap());
+        assert_eq!(booking.counterparty, "Kauf BTC");
+        assert_eq!(
+            booking.purpose,
+            "0,001 BTC · Kurs: 100000,00 EUR · Gebühr: 0,25 EUR"
+        );
+        assert_eq!(booking.amount_cents, -10_025);
+        assert_eq!(booking.external_id, "fictional-trade");
+        let mut out = FetchResult {
+            accounts: vec![account(CASH, "Bitvavo EUR", AccountKind::Checking, 13_456)],
+            balances_reported: vec![CASH.into()],
+            transactions: vec![booking],
+            ..Default::default()
+        };
+        let prices = if priced {
+            vec![Ticker {
+                market: "BTC-EUR".into(),
+                price: Some("60000.123".into()),
+            }]
+        } else {
+            vec![Ticker {
+                market: "BTC-USD".into(),
+                price: Some("65000".into()),
+            }]
+        };
+        add_depot(
+            &mut out,
+            inventory(std::slice::from_ref(&asset), vec![]).unwrap(),
+            prices,
+        )
+        .unwrap();
+        out
+    };
+
+    super::super::persist::store_fetch(&vault, kind, id, fetch(true)).unwrap();
+    let unavailable = fetch(false);
+    assert_eq!(unavailable.holdings[0].holding.quantity, 0.12);
+    assert_eq!(unavailable.holdings[0].holding.current_price_cents, 0);
+    assert_eq!(unavailable.balances_unknown, [DEPOT]);
+    super::super::persist::store_fetch(&vault, kind, id, unavailable).unwrap();
+
+    let accounts = vault.list_accounts().unwrap();
+    let depot = accounts
+        .iter()
+        .find(|row| row.kind == AccountKind::Brokerage)
+        .unwrap();
+    assert_eq!(depot.balance_cents, 720_001);
+    assert_eq!(vault.list_holdings(depot.id).unwrap()[0].quantity, 0.12);
+    assert_eq!(
+        vault
+            .list_transactions(Default::default())
+            .unwrap()
+            .transactions
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn invalid_amount_cannot_replace_the_inventory() {
+    let valid: Balance =
+        serde_json::from_str(r#"{"symbol":"BTC","available":"0.10","inOrder":"0"}"#).unwrap();
+    let invalid: Balance =
+        serde_json::from_str(r#"{"symbol":"ETH","available":"broken","inOrder":"0"}"#).unwrap();
+    let mut out = FetchResult::default();
+    assert!(
+        inventory(&[valid, invalid], vec![])
+            .and_then(|assets| add_depot(&mut out, assets, vec![]))
+            .is_err()
+    );
+    assert!(out.holdings_fetched.is_empty());
+    assert!(out.holdings.is_empty());
+    assert!(out.accounts.is_empty());
+}
+
+#[test]
+fn null_tickers_do_not_block_the_depot() {
+    let balances: Vec<Balance> = serde_json::from_str(
+        r#"[
+        {"symbol":"BTC","available":"0.001","inOrder":"0"},
+        {"symbol":"ETH","available":"1.75","inOrder":"0.25"},
+        {"symbol":"SOL","available":"3","inOrder":"0"}
+    ]"#,
+    )
+    .unwrap();
+    let tickers: Vec<Ticker> = serde_json::from_str(
+        r#"[
+        {"market":"UNHELD-EUR","price":null},
+        {"market":"BTC-EUR","price":"50000"},
+        {"market":"ETH-EUR","price":"2500"},
+        {"market":"SOL-EUR","price":null}
+    ]"#,
+    )
+    .unwrap();
+    let mut result = FetchResult::default();
+    add_depot(&mut result, inventory(&balances, vec![]).unwrap(), tickers).unwrap();
+    assert_eq!(result.holdings_fetched, [DEPOT]);
+    let positions: Vec<_> = result
+        .holdings
+        .iter()
+        .map(|position| {
+            assert!(position.direct_crypto);
+            let holding = &position.holding;
+            (&*holding.name, holding.quantity, holding.value_cents)
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            ("BTC", 0.001, 5_000),
+            ("ETH", 2.0, 500_000),
+            ("SOL", 3.0, 0)
+        ]
+    );
+    assert_eq!(result.balances_unknown, [DEPOT]);
+}
+
+#[test]
+fn sell_shows_the_actual_asset_price_and_fee_currency() {
+    let sale = crate::i18n::with_language(Lang::De, || {
+        serde_json::from_str::<Event>(
+            r#"{
+            "transactionId":"fictional-sale","executedAt":"2026-01-05T12:00:00Z",
+            "type":"sell","sentCurrency":"ETH","sentAmount":"0.5",
+            "receivedCurrency":"EUR","receivedAmount":"1250",
+            "priceCurrency":"EUR","priceAmount":"2500",
+            "feesCurrency":"ETH","feesAmount":"0.001"
+        }"#,
+        )
+        .unwrap()
+        .booking()
+        .unwrap()
+        .unwrap()
+    });
+    assert_eq!(sale.counterparty, "Verkauf ETH");
+    assert_eq!(
+        sale.purpose,
+        "0,5 ETH · Kurs: 2500,00 EUR · Gebühr: 0,001 ETH"
+    );
+    assert_eq!(sale.amount_cents, 125_000);
+}
+
+fn fixture(responses: &[(&str, Option<&str>)]) -> BitvavoConnector {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let responses: Vec<_> = responses
+        .iter()
+        .map(|(path, body)| (path.to_string(), body.map(str::to_owned)))
+        .collect();
+    std::thread::spawn(move || {
+        for (path, body) in responses {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let target = line.strip_prefix("GET ").unwrap().trim_start_matches('/');
+            assert!(target.starts_with(&format!("v2/{path}")), "{line}");
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let status = if body.is_some() {
+                "200 OK"
+            } else {
+                "503 Unavailable"
+            };
+            let body = body.unwrap_or_default();
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    BitvavoConnector { host }
+}
+
+#[tokio::test]
+async fn complete_and_failed_staking_fetches_preserve_the_inventory() {
+    let dir = crate::test_support::TempDir::new("bitvavo-staking");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let kind = ConnectorKind::Bitvavo;
+    let id = vault
+        .add_bank_connection(kind, "Demo".into(), "fixture-key".into())
+        .unwrap();
+    let ctx = ConnectContext {
+        login_name: "fixture-key".into(),
+        secret: "invented-secret".into(),
+        only_account: Some(DEPOT.into()),
+        ..Default::default()
+    };
+    let balance = r#"[{"symbol":"BTC","available":"1","inOrder":"0.5"}]"#;
+    let staked = r#"[{"symbol":"ETH","amount":"2"},{"symbol":"BTC","amount":"0.5"}]"#;
+    let prices = r#"[{"market":"BTC-EUR","price":"10"},{"market":"ETH-EUR","price":"5"}]"#;
+    let mut complete = fixture(&[
+        ("balance ", Some(balance)),
+        ("stakingBalance ", Some(staked)),
+        ("ticker/price ", Some(prices)),
+    ]);
+    let result = complete.fetch(&ctx).await.unwrap();
+    assert_eq!(result.holdings_fetched, [DEPOT]);
+    assert_eq!(result.holdings.len(), 2);
+    for (row, symbol) in result.holdings.iter().zip(["BTC", "ETH"]) {
+        assert_eq!(row.holding.wkn, symbol);
+        assert_eq!(row.holding.quantity, 2.0);
+    }
+    super::super::persist::store_fetch(&vault, kind, id, result).unwrap();
+    let mut failed = fixture(&[("balance ", Some("[]")), ("stakingBalance ", None)]);
+    let partial = failed.fetch(&ctx).await.unwrap();
+    assert_eq!(partial.balances_unknown, [DEPOT]);
+    assert!(partial.holdings_fetched.is_empty());
+    assert!(!partial.warnings.is_empty());
+    super::super::persist::store_fetch(&vault, kind, id, partial).unwrap();
+    let depot = vault.list_accounts().unwrap().pop().unwrap();
+    assert_eq!(depot.balance_cents, 3_000);
+    assert_eq!(vault.list_holdings(depot.id).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
+    use crate::connectors::{HistoryRange, SyncSession, SyncStep};
+    let dir = crate::test_support::TempDir::new("bitvavo-history");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let kind = ConnectorKind::Bitvavo;
+    let id = vault
+        .add_bank_connection(kind, "Demo".into(), "fixture-key".into())
+        .unwrap();
+    let known = FetchResult {
+        accounts: vec![account(CASH, "Bitvavo EUR", AccountKind::Checking, 2_500)],
+        balances_reported: vec![CASH.into()],
+        ..Default::default()
+    };
+    super::super::persist::store_fetch(&vault, kind, id, known).unwrap();
+    vault
+        .request_full_history(id, HistoryRange::Maximum)
+        .unwrap();
+    let first = format!(r#"{{"currentPage":1,"totalPages":2,"items":[{TRADE}]}}"#);
+    let balances = r#"[{"symbol":"EUR","available":null,"inOrder":"0"},{"symbol":"BTC","available":"1","inOrder":"0"}]"#;
+    let prices = r#"[{"market":"BTC-EUR","price":"25"}]"#;
+    let last = r#"{"currentPage":2,"totalPages":2,"items":[]}"#;
+    for page_two in [None, Some(last)] {
+        let api = fixture(&[
+            ("balance ", Some(balances)),
+            ("stakingBalance ", Some("[]")),
+            ("ticker/price ", Some(prices)),
+            ("account/history?", Some(&first)),
+            ("account/history?", page_two),
+        ]);
+        let ctx = vault
+            .clone()
+            .begin_sync(id, "invented-secret".into(), true)
+            .unwrap()
+            .clone_context()
+            .unwrap();
+        let session = SyncSession::new(vault.clone(), kind, Box::new(api), ctx, Some("max".into()));
+        let SyncStep::Finished { summary } = session.start().await.unwrap() else {
+            panic!("unexpected challenge")
+        };
+        assert_eq!(summary.history_incomplete, page_two.is_none());
+        assert_eq!(
+            summary.warnings.len(),
+            if page_two.is_none() { 2 } else { 1 }
+        );
+        assert_eq!(
+            vault.pending_full_history(id).unwrap().is_some(),
+            page_two.is_none()
+        );
+        assert_eq!(
+            vault
+                .list_transactions(Default::default())
+                .unwrap()
+                .transactions
+                .len(),
+            usize::from(page_two.is_some())
+        );
+        let accounts = vault.list_accounts().unwrap();
+        let cash = accounts
+            .iter()
+            .find(|row| row.kind == AccountKind::Checking)
+            .unwrap();
+        assert_eq!(cash.balance_cents, 2_500);
+        let depot = accounts
+            .iter()
+            .find(|row| row.kind == AccountKind::Brokerage)
+            .unwrap();
+        assert_eq!(depot.balance_cents, 2_500);
+        assert_eq!(vault.list_holdings(depot.id).unwrap()[0].quantity, 1.0);
+    }
+}

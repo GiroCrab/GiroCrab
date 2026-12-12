@@ -2598,7 +2598,9 @@ QtObject {
     /// comdirect: switch the login between FinTS and comdirect's own API (keeps accounts, categories, notes).
     function switchComdirectAccess(id) { run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll() }
     function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
-    function setConnectionPin(id, pin) { run(() => core("set_connection_pin", { connection_id: id, pin: pin })) }
+    function setConnectionPin(id, pin) {
+        return !!run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true })
+    }
     /// Enable Banking application of one login (#824): its own, else the default one.
     function connectionEnableBankingApp(id) { try { return core("connection_enable_banking_app", { connection_id: id }) || null } catch (e) { return null } }
     function connectionEnableBankingKey(id) { try { return core("connection_enable_banking_key", { connection_id: id }) || "" } catch (e) { return "" } }

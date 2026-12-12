@@ -2644,6 +2644,32 @@ fn english(de: &str) -> Option<&'static str> {
         // ------------------------------------------------------------ bunq
         "bunq Public API (eigener API-Schlüssel)" => "bunq public API (your own API key)",
         "API-Schlüssel" => "API key",
+        "API-Geheimnis" => "API secret",
+        "Erstelle bei Bitvavo einen API-Schlüssel mit Leserechten für Salden und Transaktionen. Der Abruf lädt EUR-Buchungen und Krypto-Bestände mit verfügbaren EUR-Kursen." => {
+            "Create a Bitvavo API key with read access to balances and transactions. Sync retrieves EUR transactions and crypto holdings with available EUR prices."
+        }
+        "Bitvavo benötigt API-Schlüssel und API-Secret." => {
+            "Bitvavo requires an API key and API secret."
+        }
+        "Bitvavo hat den Abruf abgelehnt." => "Bitvavo rejected the request.",
+        "Kurs: {0}" => "Price: {0}",
+        "Gebühr: {0}" => "Fee: {0}",
+        "Stornierte Auszahlung" => "Cancelled withdrawal",
+        "Rückvergütung" => "Rebate",
+        "Staking-Ertrag" => "Staking reward",
+        "Bitvavo-Transaktion" => "Bitvavo transaction",
+        "Bitvavo: Der EUR-Saldo konnte nicht gelesen werden." => {
+            "Bitvavo: Could not read the EUR balance."
+        }
+        "Bitvavo: Die EUR-Buchungen konnten nicht vollständig abgerufen werden." => {
+            "Bitvavo: Could not retrieve the complete EUR transaction history."
+        }
+        "Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten." => {
+            "Bitvavo: Could not retrieve the portfolio valuation. The previous portfolio is retained."
+        }
+        "Bitvavo: Für einzelne Krypto-Bestände fehlt ein EUR-Kurs." => {
+            "Bitvavo: Some crypto holdings have no EUR price."
+        }
         "API-Schlüssel in der bunq-App unter Profil → Einstellungen → Entwickler → API-Schlüssel erstellen und „Alle IP-Adressen erlauben“ aktivieren. Keine PSD2-Registrierung nötig." => {
             "Create an API key in the bunq app under Profile → Settings → Developers → API keys and enable “Allow all IP addresses”. No PSD2 registration needed."
         }

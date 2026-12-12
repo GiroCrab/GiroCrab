@@ -3503,6 +3503,17 @@
         }
       }
     },
+    "API-Geheimnis im Tresor speichern" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Store API secret in the vault"
+          }
+        }
+      }
+    },
     "API-Schlüssel (wird nicht gespeichert)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11441,6 +11452,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Style"
+          }
+        }
+      }
+    },
+    "Das API-Geheimnis wird nur für diesen Abruf verwendet. Der API-Schlüssel bleibt beim Zugang gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The API secret is used only for this sync. The API key remains stored with the connection."
+          }
+        }
+      }
+    },
+    "Das API-Geheimnis wird verschlüsselt im Tresor gespeichert. Der API-Schlüssel bleibt beim Zugang gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The API secret is stored encrypted in the vault. The API key remains stored with the connection."
           }
         }
       }
