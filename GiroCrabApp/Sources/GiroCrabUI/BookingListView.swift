@@ -642,6 +642,21 @@ private extension View {
     func trackScrollDay(_ day: String) -> some View { modifier(StreamDayTracker(day: day)) }
 }
 
+#if os(macOS)
+final class BookingVisibilityObserver {
+    let update: (Booking.ID, Bool) -> Void
+
+    init(update: @escaping (Booking.ID, Bool) -> Void) {
+        self.update = update
+    }
+}
+
+extension EnvironmentValues {
+    /// Optional viewport observation for the native scroll regression tests.
+    @Entry var bookingVisibilityObserver: BookingVisibilityObserver? = nil
+}
+#endif
+
 /// One booking row of a flat day section; the last one ends the day's dividers.
 struct DayCardRow: View {
     @Environment(\.textScale) private var textScale
@@ -657,10 +672,26 @@ struct DayCardRow: View {
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
     @State private var compactDetailsCollapsed = false
+    #if os(macOS)
+    @Environment(\.bookingVisibilityObserver) private var visibilityObserver
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        if let visibilityObserver {
+            row.onScrollVisibilityChange(threshold: 0.1) { visibilityObserver.update(booking.id, $0) }
+                .onDisappear { visibilityObserver.update(booking.id, false) }
+        } else {
+            row
+        }
+        #else
+        row
+        #endif
+    }
+
+    private var row: some View {
         let b = booking
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
                 BookingRow(booking: b, compactDetailsCollapsed: compactDetailsCollapsed, balance: balance,
                            striped: striped, hasDatedDayHeader: hasDatedDayHeader,
                            hasRunningBalanceColumn: hasRunningBalanceColumn) {
