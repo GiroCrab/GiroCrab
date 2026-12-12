@@ -189,7 +189,7 @@ fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
 /// Order evidence mirrors the existing Amazon card payments. Only the card
 /// settlement enters totals; the separate order account starts excluded.
 fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
-    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox')", [])?;
+    conn.execute("INSERT INTO bank_connections(connector,display_name,login_name,sf_symbol,sync_key,sync_origins) VALUES ('amazon-orders','Amazon','demo-amazon-orders','shippingbox',?1,json_array(lower(hex(randomblob(16)))))", [crate::sync_merge::key_of_connection("amazon-orders", "demo-amazon-orders", "")])?;
     let cid = conn.last_insert_rowid();
     let (name, symbol, order) = group_for(AccountKind::Order);
     let group = Vault::ensure_group(conn, name, symbol, order)?;
@@ -197,7 +197,7 @@ fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
         VALUES (?1,?2,?3,'Amazon Bestellungen (Demo)','Amazon','EUR','order','shippingbox',0,0,1,?4)",
         params![cid,group,format!("amazon-orders-{cid}"),crate::dates::iso(today)])?;
     let account = conn.last_insert_rowid();
-    let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox")?;
+    let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox", None)?;
     crate::user_groups::assign(conn, account, Some(&uuid), 0)?;
     for (days, code, cents, item) in [
         (3, "302-1234567-8901234", -3999, "USB-Kabel"),
@@ -1806,9 +1806,9 @@ impl Vault {
         for (kind, login) in logins {
             let d = descriptor(kind);
             tx.execute(
-                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600)",
-                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol],
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key, sync_origins)
+                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600, ?6, json_array(lower(hex(randomblob(16)))))",
+                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol, crate::sync_merge::key_of_connection(kind.as_str(), login, &d.bank_code)],
             )?;
             conn_ids.insert(kind, tx.last_insert_rowid());
         }
@@ -2989,7 +2989,8 @@ impl Vault {
             ),
             ("Haus", "house", &["demo-darlehen"][..]),
         ] {
-            let (uuid, _) = crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym)?;
+            let (uuid, _) =
+                crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym, None)?;
             for r in refs {
                 crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), 0)?;
             }
@@ -3100,7 +3101,7 @@ impl Vault {
         }
         crate::opening_balance::refresh(&tx, cash)?;
         let (everyday, _) =
-            crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person")?;
+            crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person", None)?;
         crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;

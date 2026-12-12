@@ -33,6 +33,11 @@ enum HeaderBand {
         hex.isEmpty ? Theme.surfaces(style).headerBandFill
             : Color(hex: ReadableColor.bandFill(hex: hex, darkBand: isDark(hex: hex, scheme: .light)))
     }
+
+    /// What a chart is drawn on: the band's fill on the band, the card elsewhere.
+    static func chartSurface(tone: HeaderBandTone?, hex: String, style: AppSurfaceStyle) -> Color {
+        tone == nil ? Theme.card : color(hex: hex, style: style)
+    }
 }
 
 #if os(macOS)

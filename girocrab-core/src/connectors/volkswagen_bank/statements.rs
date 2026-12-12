@@ -18,7 +18,11 @@ use crate::{
     documents::RemoteDocument,
     error::{CoreError, CoreResult},
     i18n::{tr, trf},
+    secret::SecretJson,
 };
+
+/// `source_url` of a stored statement: this prefix and the archive id.
+pub(crate) const SOURCE_PREFIX: &str = "volkswagenbank:archive:";
 
 /// How far "Kontoauszüge abrufen" goes back, in one-year requests.
 pub(super) const ALL_YEARS: u32 = 10;
@@ -211,9 +215,65 @@ fn document(e: &Entry, bytes: Vec<u8>) -> RemoteDocument {
         mime_type: "application/pdf".into(),
         file_name: format!("Kontoauszug-{safe}.pdf"),
         bytes,
-        source_url: format!("volkswagenbank:archive:{}", e.id),
+        source_url: format!("{SOURCE_PREFIX}{}", e.id),
         date: e.date.to_string(),
     }
+}
+
+/// Archive id of a remembered key (`"{account number}:{id}"`, see [`fetch`]).
+fn archive_id(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(_, id)| id)
+}
+
+/// `state` without the remembered statements that have no document in the vault (the user
+/// deleted it): the list of [`fetch`] must match the archive, or a deleted statement is
+/// never fetched again. `None` when nothing had to go. Other keys of the state stay.
+pub(crate) fn forget_missing(
+    db: &rusqlite::Connection,
+    state: &SecretJson,
+) -> CoreResult<Option<SecretJson>> {
+    state.with_value(|v| {
+        let Some(known) = v.get_mut("documents").and_then(Value::as_array_mut) else {
+            return Ok(None);
+        };
+        let before = known.len();
+        let mut kept = Vec::with_capacity(before);
+        for key in known.drain(..) {
+            let stored = match key.as_str() {
+                Some(k) => crate::documents::source_known(
+                    db,
+                    &format!("{SOURCE_PREFIX}{}", archive_id(k)),
+                )?,
+                None => true,
+            };
+            if stored {
+                kept.push(key);
+            }
+        }
+        let changed = kept.len() != before;
+        *known = kept;
+        Ok(if changed {
+            Some(SecretJson::encode(v)?)
+        } else {
+            None
+        })
+    })
+}
+
+/// [`forget_missing`] for every Volkswagen Bank login, stored: after a statement was deleted.
+pub(crate) fn forget_missing_for_logins(db: &rusqlite::Connection) -> CoreResult<()> {
+    let logins: Vec<(i64, SecretJson)> = db
+        .prepare("SELECT id, state_json FROM bank_connections WHERE connector = ?1 AND deleted_ms IS NULL")?
+        .query_map([crate::models::ConnectorKind::VolkswagenBank.as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (id, state) in logins {
+        if let Some(pruned) = forget_missing(db, &state)? {
+            crate::vault::connections::store_state(db, id, &pruned)?;
+        }
+    }
+    Ok(())
 }
 
 /// Statements of the accounts in `wanted` that are not in `known`, going back
@@ -338,3 +398,8 @@ pub(super) async fn fetch(
 
 #[cfg(test)]
 mod tests;
+
+/// Direct unit test of [`forget_missing`]; the delete-driven end-to-end proof lives in
+/// `tests.rs` over the pre-fix interface (`Vault::delete_document`).
+#[cfg(test)]
+mod forget_direct;
