@@ -74,6 +74,8 @@ libc = "0.2"
 # the bundled copy "today" would silently be the UTC date there.
 [target.'cfg(target_os = "android")'.dependencies]
 jiff = { version = "1.0.1", features = ["tzdb-bundle-always"] }
+# JNI entry point that initializes rustls-platform-verifier (android_jni.rs).
+jni = "0.22"
 
 [dev-dependencies]
 # Independent XML parser for the payment invariant tests (#947); tests only.

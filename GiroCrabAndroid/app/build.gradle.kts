@@ -1,3 +1,38 @@
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+
+// Version of the Kotlin component (rustls-platform-verifier-android) is
+// pinned to the version resolved in the root Cargo.lock, so the Kotlin and
+// Rust parts of rustls-platform-verifier can never drift apart.
+abstract class RustlsPlatformVerifierVersion : ValueSource<String, RustlsPlatformVerifierVersion.Params> {
+    interface Params : ValueSourceParameters {
+        val lockFile: RegularFileProperty
+    }
+
+    override fun obtain(): String {
+        val lines = parameters.lockFile.get().asFile.readLines()
+        val nameIdx = lines.indexOfFirst { it.trim() == "name = \"rustls-platform-verifier-android\"" }
+        val version = if (nameIdx < 0) {
+            null
+        } else {
+            lines.drop(nameIdx + 1)
+                .firstOrNull { it.trimStart().startsWith("version = ") }
+                ?.substringAfter('"', "")
+                ?.substringBefore('"', "")
+                ?.takeIf { it.isNotEmpty() }
+        }
+        return version ?: error("rustls-platform-verifier-android not found in Cargo.lock")
+    }
+}
+
+// Read the rustls-platform-verifier-android version from the root
+// Cargo.lock so the Kotlin component always matches the Rust crate.
+val rustlsPlatformVerifierVersion =
+    providers.of(RustlsPlatformVerifierVersion::class) {
+        parameters { lockFile.set(layout.projectDirectory.file("../../Cargo.lock")) }
+    }
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -61,6 +96,11 @@ dependencies {
 
     // UniFFI Kotlin bindings load the native library through JNA (AAR ships libjnidispatch).
     implementation("net.java.dev.jna:jna:5.15.0@aar")
+
+    // Kotlin component of the Rust TLS verifier (rustls-platform-verifier).
+    // The version is read from the root Cargo.lock so the Kotlin part always
+    // matches the Rust crate (rustls-platform-verifier-android = 0.2.0).
+    implementation("org.rustls:rustls-platform-verifier:${rustlsPlatformVerifierVersion.get()}")
 
     testImplementation("junit:junit:4.13.2")
 
