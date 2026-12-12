@@ -1,0 +1,53 @@
+name: Dependabot Cargo patch auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  automerge:
+    if: github.repository == 'GiroCrab/GiroCrab' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # pull_request_target has a write token. Read verified metadata without checking out PR code.
+      - name: Read verified Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Enable auto-merge with strict CI requirements
+        if: steps.metadata.outputs.package-ecosystem == 'cargo' && steps.metadata.outputs.dependency-group == 'cargo-patch' && steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          set -euo pipefail
+
+          # Every recorded dependency must be a patch, even on a grouped PR.
+          if ! jq -e 'length > 0 and all(.[]; .updateType == "version-update:semver-patch")' <<<"$DEPENDENCIES" >/dev/null; then
+            exit 0
+          fi
+
+          # Require a branch ruleset that checks the latest base. GitHub accepts skipped
+          # matrix jobs for platforms that CI determines are unaffected by the PR.
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main")
+          if ! jq -e '
+            ["audit", "deny", "rust", "swift", "windows-core", "windows-app (windows-latest)",
+             "windows-app (ubuntu-latest)", "Qt 6.6 (Mindestversion, x86_64)", "Debian 13 (amd64)"] as $required
+            | any(.[]; .type == "required_status_checks"
+                and .parameters.strict_required_status_checks_policy == true
+                and ($required - [.parameters.required_status_checks[].context] | length == 0))
+          ' <<<"$rules" >/dev/null; then
+            echo "::warning::Cargo auto-merge requires an active strict main ruleset covering the audit, policy, and platform CI checks."
+            exit 0
+          fi
+
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"
