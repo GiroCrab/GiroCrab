@@ -1208,6 +1208,7 @@ private fun SettingEditDialog(
     var text by rememberSaveable(setting.key) { mutableStateOf(if (setting.isSecret) "" else setting.value) }
     var revealed by rememberSaveable(setting.key) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    if (setting.isSecret) excludeWindowFromAutofill()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
