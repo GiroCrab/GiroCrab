@@ -100,3 +100,29 @@ test("other connectors store no TAN method", () => {
     assert.equal(s.saveTanChoiceIfChanged(), true);
     assert.deepEqual(m.store, {});
 });
+
+test("a failed TAN write leaves the period of the next fetch unchanged", () => {
+    const m = model({});
+    const periods = [];
+    m.setFullHistory = (id, value) => { periods.push(value); return true };
+    m.failing = true;
+    const s = {
+        isFinTs: true, tanChoice: "910", initialTanChoice: "", fullHistory: "max", initialFullHistory: "",
+        connection: { id: 7 }, AppModel: m, closed: 0, close() { s.closed++ },
+    };
+    vm.createContext(s);
+    vm.runInContext([
+        fn("saveFullHistoryIfChanged(force)", sheet),
+        fn("saveTanChoiceIfChanged()", sheet),
+        fn("save()", sheet),
+        fn("saveAll(thenSync)", sheet),
+        fn("saveThen(action, fetches)", sheet),
+    ].join("\n"), s);
+
+    assert.equal(s.save(), false);
+    s.saveAll(true);
+    s.saveThen(() => assert.fail("no action"), true);
+    assert.deepEqual(periods, [], "nothing stored before the TAN method");
+    assert.equal(s.initialFullHistory, "");
+    assert.equal(s.closed, 0, "the sheet stays open with the draft");
+});

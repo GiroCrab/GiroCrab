@@ -176,7 +176,8 @@ Sheet {
         return true
     }
     /// ConnectionsUI.swift › saveTanChoiceIfChanged (#2047): if the TAN method is not stored, the
-    /// draft stays and „Speichern & abrufen“ does not fetch with the previous one.
+    /// draft stays and „Speichern & abrufen“ does not fetch with the previous one. It goes before
+    /// everything else, so a failed write leaves the rest (also the period) unchanged.
     function saveTanChoiceIfChanged() {
         if (!isFinTs || tanChoice === initialTanChoice) return true
         if (!AppModel.setFinTsTanChoice(connection.id, tanChoice)) return false
@@ -187,8 +188,8 @@ Sheet {
     /// stored (the error is shown, nothing else saved): „Speichern & abrufen“ must not fetch with
     /// the previous switch.
     function save() {
-        if (!saveFullHistoryIfChanged(false)) return false
         if (!saveTanChoiceIfChanged()) return false
+        if (!saveFullHistoryIfChanged(false)) return false
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
             if (!AppModel.setDocumentsFetch(connection.id, documentsFetch)) return false
             initialDocumentsFetch = documentsFetch
@@ -237,6 +238,7 @@ Sheet {
     /// saved together; a fetch only starts after the selection is stored (a switched-off
     /// account must not be fetched).
     function saveAll(thenSync) {
+        if (!saveTanChoiceIfChanged()) return
         if (thenSync && !saveFullHistoryIfChanged(true)) return
         if (!save()) return
         const id = connection.id
@@ -257,6 +259,7 @@ Sheet {
     /// `fetches`: the action starts a fetch, so the shown period is stored even when unchanged
     /// (like `saveAll(true)`); the statement import fetches nothing and passes false.
     function saveThen(action, fetches) {
+        if (!saveTanChoiceIfChanged()) return
         if (fetches && !saveFullHistoryIfChanged(true)) return
         if (!save()) return
         const id = connection.id
