@@ -99,12 +99,6 @@ class AppViewModelWriteTest {
             File(destPath).writeText("Test-Sicherung")
         }
 
-        override fun setSetting(key: String, value: String) =
-            write("setSetting($key, $value)")
-
-        override fun setFintsProductIdMode(mode: String) =
-            write("setFintsProductIdMode($mode)")
-
         override fun restoreBackup(backupPath: String, password: String) {
             if (failOn == "restoreBackup") throw IllegalArgumentException("falsches Passwort")
             restorePath = backupPath
@@ -220,12 +214,6 @@ class AppViewModelWriteTest {
             return banks.toList()
         }
 
-        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
-            throw UnsupportedOperationException("Stillabgleich läuft hier nicht über den Kern")
-
-        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
-            throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
-
         /** Fails the next `beginSync` once — a retry that the bank refuses before it succeeds. */
         var failNextBeginSync = false
 
@@ -263,6 +251,103 @@ class AppViewModelWriteTest {
 
                 override fun close() {
                     syncClosed = true
+                }
+            }
+        }
+        // Einstellungen (#1430): der Katalog ist im Test klein und wird vorgegeben.
+        var settings: List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        var fintsMode = ""
+
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = settings
+        override fun getSetting(key: String): String? = tanStored[key] ?: "geheim:$key"
+        override fun setSetting(key: String, value: String) {
+            write("setSetting($key, $value)")
+            if (key.startsWith("fints.tan_function.")) tanStored[key] = value
+        }
+
+        // „TAN-Verfahren" (#2047): die Verfahren des letzten Abrufs, die gespeicherte Wahl, der Schlüssel.
+        var tanMethods: List<TanMethod> = emptyList()
+        val tanStored = mutableMapOf<String, String>()
+        var connectionKeys: Map<Long, String> = emptyMap()
+
+        override fun fintsTanFunctions(connectionId: Long): List<TanMethod> = tanMethods
+        override fun connectionKey(connectionId: Long): String = connectionKeys[connectionId] ?: "fints:12345678"
+        override fun fintsProductIdMode(): String = fintsMode
+        override fun setFintsProductIdMode(mode: String) {
+            fintsMode = mode
+            write("setFintsProductIdMode($mode)")
+        }
+        override fun fintsProductIdSource(): String = if (fintsMode == "own") "own" else ""
+
+        /**
+         * Stufe 3, Rest: Stillabgleich und Konto-Abruf. Die Schritte stehen je Lauf in
+         * [quietSteps] / [accountSteps]; der gemeinsame `SyncRun`-Nachbau wie oben.
+         */
+        val quietSteps = mutableListOf<SyncStep>()
+        val quietSecrets = mutableListOf<String>()
+        /** Geteilter Zeiger: der zweite Zugang läuft in [quietSteps] hinter dem ersten weiter. */
+        private var quietIndex = 0
+        val accountSteps = mutableListOf<SyncStep>()
+        val accountCalls = mutableListOf<String>()
+
+        override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            if (failOn != null && failOn.startsWith("beginQuietSync")) throw IllegalStateException("Schreibfehler im Test")
+            quietSecrets += secret
+            // Sichtbarkeits-Marke statt gepolltem Feld (Review #2809): der Test wartet auf dieses
+            // Latch, bevor er die Sperre auslöst — der Schreibzugriff auf [quietSecrets] ist damit
+            // unter dem happens-before des Latches sicher angekommen.
+            quietSyncEntered.countDown()
+            // Der Test kann den Kernaufruf hier anhalten: der Zeitraum, in dem ein Abbruch
+            // (Sperre, Abriss) zwischen Kernaufruf und Übergabe an [activeSync] liegt.
+            beginQuietSyncGate?.await()
+            return quietRun()
+        }
+
+        /** Blockiert [beginQuietSync], bis der Test die Sperre öffnet — für den Abbruch-Wettlauf. */
+        var beginQuietSyncGate: java.util.concurrent.CountDownLatch? = null
+
+        /** Bestätigt: der Kernaufruf ist da (happens-before statt Überkreuz-Poll). */
+        var quietSyncEntered: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
+
+        /** Bestätigt: der Lauf ist geschlossen — [close] zählt es runter, Überkreuz-Poll fällt weg. */
+        var syncClosedSignal: java.util.concurrent.CountDownLatch = java.util.concurrent.CountDownLatch(1)
+
+        override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            accountCalls += "beginAccountSync($accountId, $secret, $demo)"
+            return quietRun(fresh = true, steps = accountSteps)
+        }
+
+        /** Baut denselben Schrittmotor nach wie [beginSync] — die Tests fahren ihn ohne Bank. */
+        private fun quietRun(
+            fresh: Boolean = false,
+            steps: MutableList<SyncStep> = quietSteps,
+        ): SyncRun {
+            var index = if (fresh) 0 else quietIndex
+            return object : SyncRun {
+                private fun next(): SyncStep {
+                    val step = steps.getOrElse(index) { SyncStep.Finished(SyncSummary()) }
+                    if (!fresh) quietIndex = index + 1
+                    index++
+                    return step
+                }
+
+                override fun isFetching(): Boolean = syncFetching
+                override suspend fun start(): SyncStep = next()
+                override suspend fun submitCode(code: String): SyncStep {
+                    syncCodes += code
+                    return next()
+                }
+                override suspend fun poll(): SyncStep = next()
+                override suspend fun skip(): SyncStep {
+                    syncSkipped = true
+                    return next()
+                }
+                override suspend fun cancel() {
+                    syncCancelled = true
+                }
+                override fun close() {
+                    syncClosed = true
+                    syncClosedSignal.countDown()
                 }
             }
         }
@@ -379,7 +464,7 @@ class AppViewModelWriteTest {
         val vault = RecordingVault()
         val choices = listOf(
             CategoryRoleChoice(role = null, label = "Standard (Konsum)", selected = true),
-            CategoryRoleChoice(role = CategoryRole.Income, label = "Einkommen (noch ohne Wirkung)", selected = false),
+            CategoryRoleChoice(role = CategoryRole.Income, label = "Einkommen", selected = false),
         )
         vault.roleChoices = choices
         val category = Category(id = "7", name = "Wohnen", inheritedRole = CategoryRole.Consumption)
@@ -485,7 +570,22 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-    /**
+/** #1430: eine Einstellung liegt im Tresor, nicht im Zustand der App. */
+    @Test
+    fun aVaultSettingGoesToTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.setVaultSetting("comdirect.client_id", "kunden-id")
+        await(vm)
+
+        assertEquals(listOf("setSetting(comdirect.client_id, kunden-id)"), vault.calls)
+        assertNull(vm.state.value.error)
+        assertFalse("nichts bleibt in Arbeit", vm.state.value.saving)
+    }
+
+/**
      * iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
      * `addConnectionStored` → `requestSync`): die Oberfläche fragt dann frisch nach der PIN.
      * Android durfte den Zugang nicht still stehen lassen — „hinzugefügt, aber nichts passiert".
@@ -505,11 +605,6 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
-    /**
-     * Zwei FinTS-Banken mit demselben Login würden im Kern zu einem Zugang verschmelzen
-     * (`add_bank_connection` unterscheidet nur am Anmeldenamen). Die App lehnt das sichtbar ab,
-     * statt den ersten Zugang still umzubenennen.
-     */
     @Test
     fun aSecondBankWithTheSameLoginIsRefused() {
         val vm = AppViewModel()
@@ -613,6 +708,65 @@ class AppViewModelWriteTest {
         assertEquals("ein Zugang", 1, vm.state.value.bankConnections.size)
     }
 
+    /** Die FinTS-Wahl ist ein Kern-Schluessel (`fints_product_id_mode`), kein App-Feld: der
+     *  Commit schreibt Nummer und Modus zusammen (`commitFintsProductId`, #1430). */
+    @Test
+    fun theFintsChoiceGoesToTheCoreAsMode() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        // Der Reload aus dem Annehmen liest den Fake VOR dem Commit (Modus "") und würde
+        // `useOwnFintsId` sonst nach dem Commit wieder auf false ziehen — erst auswarten.
+        runBlocking { vm.settingsLoad?.join() }
+
+        vm.setOwnFintsId(true)
+        vm.setFintsProductId("0987654321")
+        vm.commitFintsProductId()
+        await(vm)
+
+        assertEquals(
+            listOf("setSetting(fints.product_id, 0987654321)", "setFintsProductIdMode(own)"),
+            vault.calls,
+        )
+        assertEquals("own", vault.fintsMode)
+        assertTrue(vm.state.value.useOwnFintsId)
+    }
+
+/** Beim Oeffnen kommen die Einstellungen aus dem Tresor - Geheimnisse ohne Wert. */
+    @Test
+    fun openingTheVaultReadsTheSettingsFromIt() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            fintsMode = "own"
+            settings = listOf(
+                setting(key = "fints.product_id", secret = true, hasValue = true),
+                setting(key = "comdirect.client_id", secret = false, hasValue = false),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        runBlocking { vm.settingsLoad?.join() }
+
+        assertEquals("beide Eintraege", 2, vm.state.value.settings.size)
+        val secret = vm.state.value.settings.single { it.key == "fints.product_id" }
+        assertTrue("als Geheimnis gekennzeichnet", secret.isSecret)
+        assertEquals("ohne Wert in der Liste", "", secret.value)
+        assertTrue("gesetzt", secret.hasValue)
+        assertTrue("die Registrierung kommt aus dem Tresor", vm.state.value.useOwnFintsId)
+    }
+
+    private fun setting(key: String, secret: Boolean, hasValue: Boolean) =
+        uniffi.girocrab_core.SettingEntry(
+            key = key,
+            label = key,
+            help = "",
+            group = "Test",
+            groupTitle = "Test",
+            value = if (secret) "" else "wert",
+            isSecret = secret,
+            hasValue = hasValue,
+        )
+
     /**
      * Die Bankleitzahl gehört zum Zugang (#2660 review): der Kern schlüsselt FinTS-Zugänge als
      * `fints:<blz>` und findet darüber die FinTS-URL des Instituts. Ohne sie fielen zwei Banken
@@ -667,6 +821,80 @@ class AppViewModelWriteTest {
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
     }
 
+    /**
+     * „TAN-Verfahren" (#2047): eine Wahl, die die Bank nicht mehr anbietet, zeigt der Dialog als
+     * „Automatisch" — so wählt auch der Kern beim nächsten Abruf.
+     */
+    @Test
+    fun aTanChoiceTheBankNoLongerOffersShowsAsAutomatic() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            tanMethods = listOf(TanMethod("921", "pushTAN"))
+            tanStored[TanChoice.key(7)] = "942"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.openTanChoice(finTsLogin(lastSyncUnix = 1))
+        runBlocking { vm.tanLoad?.join() }
+
+        val choice = vm.state.value.tanChoice
+        assertNotNull("der Dialog ist offen", choice)
+        assertEquals("", choice!!.stored)
+        assertEquals(listOf(TanMethod("921", "pushTAN")), choice.offered)
+        assertFalse(choice.keyFile)
+    }
+
+    /** Speichern schreibt `fints.tan_function.<id>` und schließt den Dialog erst danach. */
+    @Test
+    fun savingATanChoiceWritesTheSettingAndCloses() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { tanMethods = listOf(TanMethod("921", "pushTAN")) }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        vm.openTanChoice(finTsLogin())
+        runBlocking { vm.tanLoad?.join() }
+
+        vm.saveTanChoice("921")
+        await(vm)
+
+        assertEquals(listOf("setSetting(fints.tan_function.7, 921)"), vault.calls)
+        assertNull("der Dialog ist zu", vm.state.value.tanChoice)
+        assertNull(vm.state.value.error)
+    }
+
+    /** Scheitert das Schreiben, bleibt der Dialog mit der Meldung offen. */
+    @Test
+    fun aFailedTanChoiceKeepsTheDialogOpen() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "setSetting").apply { tanMethods = listOf(TanMethod("921", "pushTAN")) }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        vm.openTanChoice(finTsLogin())
+        runBlocking { vm.tanLoad?.join() }
+
+        vm.saveTanChoice("921")
+        await(vm)
+
+        assertNotNull("der Dialog bleibt offen", vm.state.value.tanChoice)
+        assertNotNull("mit einer Meldung", vm.state.value.error)
+        assertFalse(vm.state.value.saving)
+    }
+
+    /** Ein Zugang mit Schlüsseldatei (RAH-10) braucht keine TAN; der Dialog sagt das. */
+    @Test
+    fun aKeyFileLoginHasNoTanChoice() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { connectionKeys = mapOf(7L to "fints:12345678:rah10") }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.openTanChoice(finTsLogin())
+        runBlocking { vm.tanLoad?.join() }
+
+        assertTrue(vm.state.value.tanChoice!!.keyFile)
+    }
+
+    private fun finTsLogin(lastSyncUnix: Long? = null) = BankConnection(
+        id = 7, connector = ConnectorKind.FinTS, connectorLabel = "FinTS", displayName = "Testbank",
+        loginName = "demo", lastSyncUnix = lastSyncUnix,
+    )
 
     /** A demo id must not be coerced into a number: it would write to a different row. */
     @Test
@@ -1046,5 +1274,212 @@ class AppViewModelWriteTest {
         )
         val error = vm.state.value.error.orEmpty()
         assertTrue("die Meldung sagt, warum: $error", error.contains("bereits ein Abruf"))
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Stufe 3, Rest: Stillabgleich (begin_quiet_sync) und „<Konto> abrufen" (begin_account_sync).
+    // ------------------------------------------------------------------------------------------
+
+    /** Ein Konto-Abruf geht mit leerer PIN (Tresor-PIN) an den Kern und lädt die Zahlen. */
+    @Test
+    fun anAccountFetchCallsTheCoreWithTheAccountAndReloads() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            accountSteps += SyncStep.Finished(SyncSummary(accountsUpdated = 1, transactionsImported = 4))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("5")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(listOf("beginAccountSync(5, , false)"), vault.accountCalls)
+        assertEquals(
+            "die Meldung sind die Zahlen des Kerns",
+            "1 Konto aktualisiert, 4 neue Buchungen",
+            vm.state.value.syncNotice,
+        )
+        assertNull(vm.state.value.error)
+        assertTrue("der Lauf ist geschlossen", vault.syncClosed)
+    }
+
+    /** Ein Konto ohne Kern-Id (Demo) erreicht den Kern nicht — es wird sichtbar abgelehnt. */
+    @Test
+    fun anAccountFetchWithADemoIdIsRefusedLoudly() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("b_demo_1")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("nichts an den Kern", 0, vault.accountCalls.size)
+        assertTrue(
+            "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
+            vm.state.value.error.orEmpty().contains("keine Kern-Id"),
+        )
+    }
+
+    /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */
+    @Test
+    fun aQuietSyncRunsEveryConnectionWithTheStoredPin() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Erste Bank"))
+            banks.add(coreBank(6, "demo", "Zweite Bank"))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 3))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 4))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("mit leerer PIN: der Kern nimmt die gespeicherte", listOf("", ""), vault.quietSecrets)
+        val notice = vm.state.value.syncNotice.orEmpty()
+        assertTrue("die Meldung nennt beide Zugänge: $notice", notice.contains("Erste Bank"))
+        assertTrue(notice.contains("Zweite Bank"))
+        assertTrue(notice.contains("3 neue Buchungen"))
+        assertTrue(notice.contains("4 neue Buchungen"))
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.syncBusy)
+    }
+
+    /**
+     * Der Stillabgleich fragt niemanden: eine Bank, die trotzdem einen Code will, bricht ihren
+     * Lauf sichtbar ab — als eigene Zeile mit Namen — und der Rest läuft weiter.
+     */
+    @Test
+    fun aQuietSyncThatNeedsACodeIsReportedPerConnection() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Zickige Bank"))
+            banks.add(coreBank(6, "demo", "Ruhige Bank"))
+            quietSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 2))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        val notice = vm.state.value.syncNotice.orEmpty()
+        assertTrue("die ruhige Bank lief: $notice", notice.contains("Ruhige Bank"))
+        assertFalse("die zickige Bank lief nicht", notice.contains("Zickige Bank: "))
+        val problems = vm.state.value.syncWarnings
+        assertTrue(
+            "der Grund steht in einer eigenen Zeile: $problems",
+            problems.any { it.contains("Zickige Bank") && it.contains("manuell abrufen") },
+        )
+        assertNull("keine offene Frage im Stillabgleich", vm.state.value.syncChallenge)
+        assertFalse(vm.state.value.syncBusy)
+        assertTrue("der Lauf der zickigen Bank ist geschlossen", vault.syncClosed)
+    }
+
+    /** Solange ein manueller Abruf offen ist, startet kein Stillabgleich — sonst wäre der erste unerreichbar. */
+    @Test
+    fun aQuietSyncIsRefusedWhileAManualFetchIsOpen() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Erste Bank"))
+            banks.add(coreBank(6, "demo", "Zweite Bank"))
+            syncSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(5, "")
+        runBlocking { vm.lastSync?.join() }
+        assertNotNull("der manuelle Lauf wartet auf einen Code", vm.state.value.syncChallenge)
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue(
+            "nichts gestartet, solange der andere offen ist",
+            vault.quietSecrets.isEmpty(),
+        )
+        assertTrue(
+            "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
+            vm.state.value.error.orEmpty().contains("bereits ein Abruf"),
+        )
+    }
+
+    /**
+     * Der Abbruch-Wettlauf (Review #2809): der Tresor geht verloren, während `beginQuietSync`
+     * noch läuft — also zwischen Kernaufruf und Übergabe an den offenen Lauf. Egal, ob die
+     * Coroutine dann über die Abbruch-Marke oder die Generitätsprüfung läuft: die Bank-Sitzung
+     * muss geschlossen werden, nicht am Garbage Collector hängen.
+     */
+    @Test
+    fun aVaultGoneWhileBeginQuietSyncRunsStillClosesTheSession() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(5, "demo", "Testbank"))
+            beginQuietSyncGate = java.util.concurrent.CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        assertTrue(
+            "der Kernaufruf ist angekommen (Latch, kein Überkreuz-Poll)",
+            vault.quietSyncEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+        )
+
+        try {
+            // Der Tresor geht verloren (Sperre), während der Kernaufruf noch nicht zurück ist.
+            // `lock()` ersetzt [lastSync] durch null (retireSync), also nicht darauf warten —
+            // das Ende sieht man am Abschluss-Latch des Fakes.
+            vm.lock()
+            vault.beginQuietSyncGate!!.countDown()
+            assertTrue(
+                "die Bank-Sitzung ist geschlossen (Latch, kein Überkreuz-Poll)",
+                vault.syncClosedSignal.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+        } finally {
+            // Immer freigeben, auch wenn eine Assertion früher fiel: sonst läuft der gestoppte
+            // Kernaufruf in den Waiter weiter und der Test hängt am Gate statt sauber zu enden.
+            vault.beginQuietSyncGate?.countDown()
+        }
+        assertTrue(vault.syncClosed)
+        assertFalse("kein Abruf hängt mehr", vm.state.value.syncBusy)
+        assertNull("keine Frage des verlorenen Laufs", vm.state.value.syncChallenge)
+    }
+
+    /**
+     * Der Konto-Abruf fährt dieselbe Code-Frage wie der Zugang-Abruf (Review #2809): die Bank
+     * fragt, die Oberfläche wartet auf den Nutzer, der Code geht an denselben Lauf zurück und
+     * die Zahlen des Kerns sind die Meldung.
+     */
+    @Test
+    fun anAccountFetchAnswersItsCodeChallengeAndShowsTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            accountSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            accountSteps += SyncStep.Finished(SyncSummary(accountsUpdated = 1, transactionsImported = 9))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.startAccountSync("5")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("die Bank fragt nach dem Code", ChallengeKind.CODE, vm.state.value.syncChallenge?.kind)
+        assertFalse("auf den Nutzer wartet die App, sie arbeitet nicht", vm.state.value.syncBusy)
+        assertNull("ohne Code noch keine Meldung", vm.state.value.syncNotice)
+
+        vm.submitSyncCode("112233")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(listOf("112233"), vault.syncCodes)
+        assertNull("die Frage ist beantwortet", vm.state.value.syncChallenge)
+        assertEquals(
+            "die Meldung sind die Zahlen des Kerns",
+            "1 Konto aktualisiert, 9 neue Buchungen",
+            vm.state.value.syncNotice,
+        )
+        assertTrue("der Lauf ist geschlossen", vault.syncClosed)
+        assertNull(vm.state.value.error)
     }
 }

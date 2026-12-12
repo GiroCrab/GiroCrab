@@ -270,7 +270,7 @@ test("missing counterpart clears the new account and amount filters", () => {
 test("a missing selected split retains the picker until explicit replacement", () => {
     const sheet = readFileSync(new URL("../qml/RefundSheet.qml", import.meta.url), "utf8");
     let failed;
-    const s = { AppModel: { refundBooking: {id: 42}, loadOffMain(channel, req, apply, error) { failed = error; } },
+    const s = { AppModel: { refundBookingID: 42, loadOffMain(channel, req, apply, error) { failed = error; } },
         searchTimer: {stop() {}}, ownPart: "deleted", search: "", ownParts: [{part: "remaining"}], booking: {id: 42} };
     vm.createContext(s);
     vm.runInContext(`(function() {${bodyAfter("function reload()", sheet)}})()`, s);
@@ -313,7 +313,7 @@ test("failed backup restore refreshes the refund card", () => {
     const restore = backup.slice(backup.indexOf('AppModel.coreAsync("restore_backup"'));
     const failure = restore.slice(restore.indexOf("err => {"));
     const handler = failure.slice(0, failure.indexOf("})"));
-    assert.match(handler, /AppModel\.refundBooking = null/);
+    assert.match(handler, /AppModel\.refundBookingID = null/);
     assert.match(handler, /AppModel\.refundLinksRevision\+\+/);
 });
 

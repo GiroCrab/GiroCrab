@@ -51,6 +51,7 @@ use crate::{
 };
 
 mod statements;
+pub(crate) use statements::{SOURCE_PREFIX, forget_missing, forget_missing_for_logins};
 
 const BASE: &str = "https://banking.volkswagenbank.de";
 const API: &str = "https://services.banking.volkswagenbank.de";

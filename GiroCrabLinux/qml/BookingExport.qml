@@ -232,7 +232,8 @@ QtObject {
     /// Bookings for an export, read on a worker thread (`list_transactions` enriches every row).
     /// `withBalances` (loadExportPage, #577): also the balance after each booking for the CSV „Saldo“
     /// column, only for a selection of accounts, as in the list; `done(rows, { bookingID: cents }, tagNote)`.
-    function loadExportBookings(accountIDs, preset, bookingIDs, o, ignoreListFilters, done, failed, withBalances) {
+    /// `withKpi`: the KPI shares, a second core pass (ADR 0003); a mere count needs none.
+    function loadExportBookings(accountIDs, preset, bookingIDs, o, ignoreListFilters, done, failed, withBalances, withKpi) {
         const filter = exportFilter(accountIDs, preset, o, ignoreListFilters)
         filter.with_balances = !!withBalances
         // the tag note of exactly this query, taken when it starts (`exportReport`)
@@ -246,7 +247,8 @@ QtObject {
             if (bookingIDs) rows = rows.filter(b => bookingIDs.indexOf(b.id) >= 0)
             const balances = {}
             for (const b of page.running_balances || []) balances[b.booking_id] = b.balance_cents
-            done(rows, balances, tagNote)
+            if (withKpi) AppModel.withKpi(rows, generation, withKpi => done(withKpi, balances, tagNote), failed)
+            else done(rows, balances, tagNote)
         }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
@@ -319,7 +321,7 @@ QtObject {
             } catch (e) {
                 failed(e.message)
             }
-        }, failed, o.format === "csv" && o.showRunningBalance)
+        }, failed, o.format === "csv" && o.showRunningBalance, true)
     }
 
     /// ExportSheet.swift › camtRange: period the core states for a CAMT.053 export (`null` for

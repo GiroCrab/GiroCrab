@@ -14,6 +14,18 @@ Card {
     /// The selected item's value instead of the account's.
     /// AppModel+Loading.swift › headerBalance (#1981): an offline loan shows its remaining debt as a positive "Restschuld".
     readonly property bool isOfflineLoan: account !== null && account.kind === "Loan" && OfflineAccounts.isOffline(account.id) && account.balance_cents <= 0
+    /// BalanceHeaderView.swift (#1143): "Verfügbar X von Y" of a card whose issuer reports its credit
+    /// line. The bank's own available figure wins (#2626): it also deducts pending payments.
+    function creditLine(a) {
+        if (!a) return ""
+        const has = v => v !== null && v !== undefined
+        const limit = has(a.credit_limit_cents) ? a.credit_limit_cents : null
+        const available = has(a.available_credit_cents) ? a.available_credit_cents
+                        : limit !== null ? Math.max(0, limit + a.balance_cents) : null
+        if (available === null) return ""
+        return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
+                              : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
+    }
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
         : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
@@ -163,6 +175,15 @@ Card {
                     Sensitive { amounts: true }
                 }
                 Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+                // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
+                Text {
+                    readonly property string line: card.compact || card.selectedItem ? "" : card.creditLine(card.account)
+                    visible: line !== ""
+                    Layout.alignment: Qt.AlignRight
+                    text: line
+                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
+                    Sensitive { amounts: true }
+                }
                 // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)
                 Text {
                     readonly property var fetch: LastFetch.shown && !card.compact && !card.selectedItem ? LastFetch.text(card.account) : null

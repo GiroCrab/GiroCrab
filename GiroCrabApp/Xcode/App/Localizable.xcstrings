@@ -201,6 +201,17 @@
         }
       }
     },
+    "%@ eingezahlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ paid in"
+          }
+        }
+      }
+    },
     "%@ einrichten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -267,6 +278,17 @@
         }
       }
     },
+    "%@ monatlich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ monthly"
+          }
+        }
+      }
+    },
     "%@ neue Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -285,6 +307,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ matching transactions"
+          }
+        }
+      }
+    },
+    "%@ von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ of %@"
           }
         }
       }
@@ -931,6 +964,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld transactions missing"
+          }
+        }
+      }
+    },
+    "%lld Buchungen fehlen oder weichen von den importierten Daten ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld bookings are missing or differ from the imported data."
           }
         }
       }
@@ -1768,6 +1812,47 @@
         }
       }
     },
+    "%lld aktive Pläne" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld aktiver Plan"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld aktive Pläne"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld active plan"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld active plans"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld aktive Sparpläne" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2152,6 +2237,17 @@
         }
       }
     },
+    "%lld von %lld Monaten mit Ausführung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of %lld months with a run"
+          }
+        }
+      }
+    },
     "%lld von %lld Positionen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2187,6 +2283,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld of %lld selected"
+          }
+        }
+      }
+    },
+    "%lld von 1 Monat mit Ausführung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of 1 month with a run"
           }
         }
       }
@@ -2276,6 +2383,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "%lld× ausgesetzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld× skipped"
           }
         }
       }
@@ -3896,6 +4014,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Segment"
+          }
+        }
+      }
+    },
+    "Abweichend übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imported with Differences"
           }
         }
       }
@@ -6322,6 +6451,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Share of total tangible assets"
+          }
+        }
+      }
+    },
+    "Anteil an der Sparrate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share of the savings rate"
           }
         }
       }
@@ -10418,6 +10558,17 @@
         }
       }
     },
+    "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank's booking was deleted or split, parts kept separate"
+          }
+        }
+      }
+    },
     "Buchung gelöscht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13356,6 +13507,17 @@
         }
       }
     },
+    "Die Buchung ist nicht mehr vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This booking no longer exists."
+          }
+        }
+      }
+    },
     "Die Buchung ist schon aufgeteilt, deshalb wurde „%@“ nicht eingetragen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14188,6 +14350,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This bank code isn’t in the directory. Enter your bank’s FinTS address yourself."
+          }
+        }
+      }
+    },
+    "Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These bookings are missing in GiroCrab or differ there from the imported data. Check them in the booking list."
           }
         }
       }
@@ -15594,6 +15767,17 @@
         }
       }
     },
+    "Ein Teil in anderer Währung, einzeln übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A part in another currency, imported separately"
+          }
+        }
+      }
+    },
     "Ein Update ist in Vorbereitung." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15689,6 +15873,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show"
+          }
+        }
+      }
+    },
+    "Eine Buchung fehlt oder weicht von den importierten Daten ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One booking is missing or differs from the imported data."
           }
         }
       }
@@ -15898,6 +16093,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collapsed"
+          }
+        }
+      }
+    },
+    "Eingezahlt je Monat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paid in per month"
           }
         }
       }
@@ -18262,6 +18468,61 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Earlier months"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier part booking belongs to another booking, parts kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier part booking was deleted or split, parts kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier part booking has a receipt or loan, parts kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier part bookings ambiguous, kept separate"
+          }
+        }
+      }
+    },
+    "Frühere Teilbuchungen nur zum Teil da, bitte prüfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier part bookings only partly there, please check"
           }
         }
       }
@@ -30546,6 +30807,39 @@
         }
       }
     },
+    "Ohne Betrag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No amount"
+          }
+        }
+      }
+    },
+    "Ohne Datum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No date"
+          }
+        }
+      }
+    },
+    "Ohne Datum oder Betrag, nicht übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No date or amount, not imported"
+          }
+        }
+      }
+    },
     "Ohne Depots in anderer Währung (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34860,6 +35154,17 @@
         }
       }
     },
+    "Splitbuchung nicht gebucht, Teile einzeln übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split booking not posted, parts imported separately"
+          }
+        }
+      }
+    },
     "Sport" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36723,6 +37028,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parts are amounts like “43.71” or shares like “50%”."
+          }
+        }
+      }
+    },
+    "Teile ergeben nicht den Betrag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parts don't add up to the amount"
           }
         }
       }
@@ -43274,6 +43590,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens the overview of recurring transactions"
+          }
+        }
+      }
+    },
+    "Ø %@ je Monat im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "avg. %@ per month in the period"
           }
         }
       }
