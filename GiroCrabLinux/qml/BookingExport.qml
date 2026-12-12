@@ -75,8 +75,8 @@ QtObject {
         return { format: "pdf", scope: "filtered", periodPreset: "current", customFrom: "", customTo: "",
                  selectedAccountIDs: [], accountOutput: "combined", showCategory: true, showNote: false,
                  showTotals: false, groupByAccount: true, showCurrentBalance: false, showDailyBalance: false,
-                 showRunningBalance: false, showIban: false, showTags: false, firstLineOnly: true, direction: "all",
-                 newestFirst: false }
+                 showRunningBalance: false, showIban: false, showTags: false, showValueDate: false, showBank: false,
+                 firstLineOnly: true, direction: "all", newestFirst: false }
     }
     property Settings store: Settings {
         category: "export"
@@ -97,10 +97,12 @@ QtObject {
     }
     function save(o) { store.options = JSON.stringify(o) }
     /// True when content toggles differ from a fresh default (opens „Optionen“).
+    /// `showNote` no longer counts (#2400): its toggle sits in the visible area, not „Optionen“.
     function hasNonDefaultContent(o) {
         const d = defaults()
-        return o.showCategory !== d.showCategory || o.showNote !== d.showNote || o.showDailyBalance !== d.showDailyBalance
+        return o.showCategory !== d.showCategory || o.showDailyBalance !== d.showDailyBalance
             || o.showRunningBalance !== d.showRunningBalance || o.showIban !== d.showIban || o.showTags !== d.showTags
+            || o.showValueDate !== d.showValueDate || o.showBank !== d.showBank
             || o.groupByAccount !== d.groupByAccount || o.firstLineOnly !== d.firstLineOnly || o.newestFirst !== d.newestFirst
     }
     /// Print options used for the PDF HTML (always white-label Umsatzliste).
@@ -190,7 +192,8 @@ QtObject {
             booking_ids: bookingIDs,
             direction: o.direction === "income" ? "Income" : o.direction === "expenses" ? "Expense" : "All",
             columns: { category: o.showCategory, note: o.showNote, daily_balance: o.showDailyBalance,
-                       running_balance: o.showRunningBalance, iban: o.showIban, tags: o.showTags },
+                       running_balance: o.showRunningBalance, iban: o.showIban, tags: o.showTags,
+                       value_date: o.showValueDate, bank: o.showBank },
             current_balance: o.showCurrentBalance,
             first_line_only: o.firstLineOnly,
             newest_first: o.newestFirst
