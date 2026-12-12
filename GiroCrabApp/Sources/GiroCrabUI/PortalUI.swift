@@ -236,13 +236,76 @@ extension ConnectorKind {
     }
 }
 
-/// Removes the persisted web-portal cookies/session for this connector.
+/// Removes the persisted web-portal cookies/session for this connector from the shared
+/// (default) data store: portals with a sheet of their own, and what `PortalWebSheet`
+/// logins kept there before #3001.
 @MainActor
 func clearPortalSession(_ kind: ConnectorKind) async {
     let store = WKWebsiteDataStore.default()
     let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
     let hosts = kind.portalHosts
     await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { r in hosts.contains { r.displayName.contains($0) } })
+}
+
+/// Deletes the data store of a removed login (`AppModel.portalStoreKey`).
+@MainActor
+func removePortalDataStore(_ id: UUID) async {
+    try? await WKWebsiteDataStore.remove(forIdentifier: id)
+}
+
+// MARK: - Own session per login (#3001)
+
+extension AppModel {
+    /// Vault setting naming the browser data store a `PortalWebSheet` login keeps its
+    /// session in (the core drops it with the login). All logins shared the default store
+    /// before: with two Amex logins the second sheet opened in the first login's session.
+    nonisolated static func portalStoreKey(_ id: Int64) -> String { "web.portal_store.\(id)" }
+
+    /// The login's own data store, made on first use. The session the portal kept in the
+    /// shared store before is dropped then: it may belong to another login. Locked vault:
+    /// a store that keeps nothing, never the shared one.
+    func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
+        let key = Self.portalStoreKey(c.id)
+        let found = try? await vaultOffMain { v -> (String, Bool) in
+            if let s = try v.getSetting(key: key), UUID(uuidString: s) != nil { return (s, false) }
+            let s = UUID().uuidString
+            try v.setSetting(key: key, value: s)
+            return (s, true)
+        }
+        guard let found, let id = UUID(uuidString: found.0) else { return .nonPersistent() }
+        if found.1 { await clearPortalSession(c.connector) }
+        return WKWebsiteDataStore(forIdentifier: id)
+    }
+
+    /// "Web-Sitzung löschen" of one login: its own store, and the portal's leftovers in
+    /// the shared one.
+    func forgetPortalSession(_ c: BankConnection) async {
+        await clearPortalSession(c.connector)
+        let key = Self.portalStoreKey(c.id)
+        guard let s = try? await vaultOffMain({ try $0.getSetting(key: key) }), let s,
+              let id = UUID(uuidString: s) else { return }
+        let store = WKWebsiteDataStore(forIdentifier: id)
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        await store.removeData(ofTypes: types, for: await store.dataRecords(ofTypes: types))
+    }
+}
+
+/// `PortalWebSheet` in the login's own data store, once that is known (#3001).
+struct PortalLoginSheet: View {
+    @Environment(AppModel.self) private var model
+    let connection: BankConnection
+    @State private var store: WKWebsiteDataStore?
+
+    var body: some View {
+        if let store {
+            PortalWebSheet(connection: connection, dataStore: store)
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .macFrame(minWidth: 760, minHeight: 520)
+                .task { store = await model.portalDataStore(connection) }
+        }
+    }
 }
 
 // MARK: - Embedded browser
@@ -1244,10 +1307,12 @@ struct PortalWebSheet: View {
     /// The older history (SMS code) is offered once per connection; later syncs close on their own.
     private var historyOfferedKey: String { "portal.historyOffered.\(connection.id)" }
 
-    init(connection: BankConnection) {
+    /// `dataStore`: the login's own (`AppModel.portalDataStore`, #3001).
+    init(connection: BankConnection, dataStore: WKWebsiteDataStore) {
         self.connection = connection
         _browser = State(initialValue: PortalBrowser(url: connection.connector.portalURL ?? URL(string: "about:blank")!,
-                                                     domains: PortalDomains(kind: connection.connector)))
+                                                     domains: PortalDomains(kind: connection.connector),
+                                                     websiteDataStore: dataStore))
     }
 
     private var info: String {

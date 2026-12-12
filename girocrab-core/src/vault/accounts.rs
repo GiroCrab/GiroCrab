@@ -191,11 +191,15 @@ impl Vault {
                 format!("fints.rah10.bank_keys.{connection_id}")
             ],
         )?;
-        // portal session cookies the Linux front end keeps per login; dropped here
-        // so cleanup does not depend on which UI path deleted the login
+        // portal session cookies the Linux front end keeps per login, and the identifier of
+        // the login's own browser data store on Apple platforms (#3001); dropped here so
+        // cleanup does not depend on which UI path deleted the login
         db.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [format!("web.secret_cookies.{connection_id}")],
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            [
+                format!("web.secret_cookies.{connection_id}"),
+                format!("web.portal_store.{connection_id}"),
+            ],
         )?;
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
         // the soft delete blanked the session (state_json)

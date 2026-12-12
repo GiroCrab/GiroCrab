@@ -475,7 +475,10 @@ extension AppModel {
         if connections.first(where: { $0.id == id })?.connector == .tradeRepublic {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
+        // its own portal session (#3001); the core drops the setting with the login
+        let portalStore = ((try? vault.getSetting(key: Self.portalStoreKey(id))) ?? nil).flatMap(UUID.init(uuidString:))
         runCore { try vault.deleteBankConnection(connectionId: id) }
+        if let portalStore { Task { await removePortalDataStore(portalStore) } }
         reloadAll()
     }
 

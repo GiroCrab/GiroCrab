@@ -748,7 +748,7 @@ struct ConnectionEditSheet: View {
                             titleVisibility: .visible, presenting: confirmClear) { kind in
             Button("Sitzung löschen", role: .destructive) {
                 switch kind {
-                case .portal: Task { await clearPortalSession(connection.connector) }
+                case .portal: Task { await model.forgetPortalSession(connection) }
                 case .tradeRepublic:
                     model.clearSession(connection.id)
                     Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
