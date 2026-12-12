@@ -18,6 +18,25 @@ Run: `cargo test -p girocrab-core --lib bankdata`.
 After an intended change: `BANKDATA_UPDATE=1 cargo test -p girocrab-core --lib bankdata`,
 then a reviewer of that bank checks the diff of `expected.json`.
 
+## Starting state and environment
+
+`case.json` holds only the input. The rest is fixed by the runner (`run()` in
+`bankdata.rs`) and is the same for every case:
+
+- **Vault:** a new, empty vault with the current schema and one bank
+  connection of the case's `connector` (empty name, login `login`).
+- **Built-in defaults:** whatever a new vault brings, e.g. the bundled merchant
+  table and default settings. A change to them shows up as a diff in
+  `expected.json`; the reviewer checks whether it is intended.
+- **Clock:** not fixed. `store_fetch` reads the real date and time
+  (`dates::today()`, `dates::now_ms()`) and the system time zone.
+  `expected.json` leaves out timestamps, so the current cases do not depend on
+  the clock. Cases whose result depends on today's date (bookings dated in the
+  future, the open balance of a card, holds across the date) cannot be added
+  yet.
+- **Not supported yet:** a vault prepared before the first fetch (own rules,
+  settings, bookings from an earlier import).
+
 ## Adding a case
 
 1. Create `<bank>/<case>/case.json`. `connector` is the connector id
