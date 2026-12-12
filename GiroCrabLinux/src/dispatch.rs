@@ -1211,6 +1211,17 @@ fn call(method: &str, a: &Value) -> R {
                 .block_on(v.refresh_asset_prices(force))
                 .map_err(|e| e.to_string())?)
         }
+        // --- Crypto-Kurse (#1836) --- network: called with Core.callAsync. An unknown ticker is an
+        // `InvalidInput` (`{kind, message}`), a network problem any other kind (CryptoPositionSheet.save).
+        "refresh_crypto_prices" => ok(crate::sessions::RUNTIME
+            .block_on(vault()?.refresh_crypto_prices())
+            .map_err(|e| e.to_string())?),
+        "fetch_crypto_price" => {
+            let v = vault()?;
+            ok(crate::sessions::RUNTIME
+                .block_on(v.fetch_crypto_price(arg(a, "symbol")?))
+                .map_err(|e| core_error_json(&e))?)
+        }
         // PositionLogoDomain (#2231): ETF issuer or company of a depot position, None = no logo
         "security_logo_domain" => ok(girocrab_core::institutions::security_logo_domain(
             arg(a, "isin")?,
@@ -2172,6 +2183,10 @@ vault_methods! {
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
     set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
+    // Crypto-Bestände (CryptoHoldingsUI.swift, #1836): a depot without a bank, positions kept by hand
+    create_crypto_account(name) list_crypto_account_ids() list_crypto_positions(account_id)
+    save_crypto_position(account_id, previous_symbol, symbol, quantity, purchase_price_eur)
+    delete_crypto_position(account_id, symbol)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
@@ -6340,6 +6355,47 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
 
         drop(v);
+    }
+
+    /// Crypto holdings (#1836) through the dispatch, without the network: a new holding is a
+    /// crypto account, a position keeps its ticker, quantity and unrounded purchase price, a changed
+    /// ticker replaces the old one, and a deleted position is gone.
+    #[test]
+    fn crypto_positions_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok("create_crypto_account", json!({"name": "Wallet"}));
+        assert!(
+            call_ok("list_crypto_account_ids", json!({}))
+                .as_array()
+                .unwrap()
+                .contains(&id)
+        );
+        call_ok(
+            "save_crypto_position",
+            json!({"account_id": id, "previous_symbol": null, "symbol": "btc",
+                   "quantity": 0.25, "purchase_price_eur": 30000.123}),
+        );
+        let listed = call_ok("list_crypto_positions", json!({"account_id": id}));
+        assert_eq!(listed[0]["symbol"], json!("BTC"));
+        assert_eq!(listed[0]["quantity"], json!(0.25));
+        assert_eq!(listed[0]["purchase_price_eur"], json!(30000.123));
+        call_ok(
+            "save_crypto_position",
+            json!({"account_id": id, "previous_symbol": "BTC", "symbol": "ETH",
+                   "quantity": 2.0, "purchase_price_eur": null}),
+        );
+        let listed = call_ok("list_crypto_positions", json!({"account_id": id}));
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["symbol"], json!("ETH"));
+        call_ok(
+            "delete_crypto_position",
+            json!({"account_id": id, "symbol": "ETH"}),
+        );
+        assert_eq!(
+            call_ok("list_crypto_positions", json!({"account_id": id})),
+            json!([])
+        );
     }
 
     /// Depot logos (#2231): the core's issuer or company domain reaches QML, none is guessed.

@@ -42,7 +42,7 @@ AssetAccountFrame {
     }
     /// Anything that can change what the depot shows reloads it: its value, a sync, a classification, the vault.
     readonly property string loadKey: account ? [account.id, account.balance_cents, account.balance_date, account.archived_unix || 0, AssetClassification.version,
-                                                 syncStamp, AppModel.vaultGeneration].join("-") : ""
+                                                 syncStamp, AppModel.vaultGeneration, Crypto.revision].join("-") : ""
     onLoadKeyChanged: Qt.callLater(reload)
     property int generation: 0
     function reload() {
@@ -198,11 +198,28 @@ AssetAccountFrame {
                     implicitWidth: 20; implicitHeight: 20; padding: 0 }
 
     // positions
+    /// A crypto holding (#1836): positions kept by hand, prices fetched on request.
+    readonly property bool crypto: !!account && Crypto.isCrypto(account.id)
+    // CryptoHoldingBar
+    RowLayout {
+        visible: dv.loaded && DepotState.depotTab === "positions" && dv.crypto
+        Layout.fillWidth: true; Layout.leftMargin: 4; Layout.rightMargin: 4
+        spacing: 12
+        Button { text: qsTr("Position hinzufügen …"); icon.name: SF.icon("plus"); flat: true
+                 onClicked: Crypto.addPosition(dv.account.id) }
+        Button { text: qsTr("Kurse aktualisieren"); icon.name: SF.icon("arrow.clockwise"); flat: true
+                 enabled: !Crypto.refreshing; onClicked: Crypto.refreshPrices() }
+        BusyIndicator { visible: Crypto.refreshing; running: visible; implicitWidth: 18; implicitHeight: 18; padding: 0 }
+        Item { Layout.fillWidth: true }
+        Text { text: qsTr("Kurse in Euro, nur auf Anforderung abgerufen"); font.pixelSize: Theme.caption; color: Theme.secondary
+               elide: Text.ElideRight; Layout.maximumWidth: implicitWidth; Layout.fillWidth: true }
+    }
     Unavailable {
         visible: dv.loaded && DepotState.depotTab === "positions" && dv.assets.length === 0
         Layout.topMargin: 30
-        symbol: "chart.line.uptrend.xyaxis"; title: qsTr("Keine Positionen")
-        message: qsTr("Positionen kommen mit dem nächsten Abruf. Wertpapiergeschäfte stehen unter „Aktivitäten“, Geldbewegungen als Buchungen im Verrechnungskonto.")
+        symbol: dv.crypto ? "bitcoinsign" : "chart.line.uptrend.xyaxis"; title: qsTr("Keine Positionen")
+        message: dv.crypto ? qsTr("„Position hinzufügen …“ trägt Kürzel und Stückzahl ein.")
+                           : qsTr("Positionen kommen mit dem nächsten Abruf. Wertpapiergeschäfte stehen unter „Aktivitäten“, Geldbewegungen als Buchungen im Verrechnungskonto.")
     }
     readonly property var positions: loaded ? DepotMetrics.makePositions(assets) : []
     readonly property var shownPositions: DepotMetrics.sortedPositions(
@@ -224,8 +241,11 @@ AssetAccountFrame {
         onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
+        // a crypto holding keeps its positions by hand: the purchase price is part of the position
+        ownPositionEdit: dv.crypto ? { edit: p => { Crypto.editor = Crypto.request(dv.account.id, p) },
+                                       remove: p => { Crypto.deleting = Crypto.request(dv.account.id, p) } } : null
         // DepotDetailView.swift: the single depot lets the purchase price be set (#1987)
-        purchasePriceEdit: p => purchaseSheet.show({ accountId: dv.account.id, isin: p.holding.isin, wkn: p.holding.wkn,
+        purchasePriceEdit: dv.crypto ? null : p => purchaseSheet.show({ accountId: dv.account.id, isin: p.holding.isin, wkn: p.holding.wkn,
                                                      name: p.displayName, currency: dv.currency,
                                                      currentCents: p.holding.purchase_price_cents })
     }

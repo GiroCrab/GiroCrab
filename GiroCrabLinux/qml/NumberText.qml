@@ -26,4 +26,21 @@ QtObject {
         if (s.indexOf(loc.decimalPoint) >= 0) s = s.replace(/0+$/, "").replace(new RegExp("\\" + loc.decimalPoint + "$"), "")
         return s
     }
+
+    /// NumberText.price: a price per unit with many decimals ("0,000012"). "30.000" in a German
+    /// locale ("30,000" in an English one) is grouped, so thirty thousand; otherwise like parseNumber.
+    function price(input) {
+        let t = String(input).replace(/[\s€]/g, "")
+        const grouping = Fmt.locale.decimalPoint === "," ? "\\." : ","
+        if (new RegExp("^[1-9][0-9]{0,2}(" + grouping + "[0-9]{3})+$").test(t)) t = t.replace(/[.,]/g, "")
+        return parseNumber(t)
+    }
+
+    /// NumberText.formatPrice, the counterpart of `price`: every significant digit (up to 15),
+    /// never grouped or in exponent form.
+    function formatPrice(value) {
+        let s = String(Number(Number(value).toPrecision(15)))
+        if (s.indexOf("e") >= 0) s = Number(value).toFixed(20).replace(/0+$/, "").replace(/\.$/, "")
+        return s.replace(".", Fmt.locale.decimalPoint)
+    }
 }

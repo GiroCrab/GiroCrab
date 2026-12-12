@@ -333,6 +333,7 @@
   "Buchungen werden geladen …": "Loading transactions…",
   "noch ca. %1 von %2 Trades": "about %1 of %2 trades left",
   "Verlängerung": "Renewal",
+  "Die Position konnte nicht gelesen werden.": "The position could not be read.",
   "12 Monate bis %1, aus den Wertpapierumsätzen der Depots.": "12 months up to %1, from the depots' securities transactions.",
   "Die Ansicht zeigt bis dahin den heutigen Stand.": "Until then, the view shows today's figures.",
   "Für %1 Depots liegen am %2 nur Gesamtwerte ohne Einzelpositionen vor:": "For %1 depots, only total values without individual positions are available on %2:",

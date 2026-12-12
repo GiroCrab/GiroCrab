@@ -57,6 +57,7 @@ Sheet {
         add(qsTr("Neues Darlehen"), action, "car", () => m.openLoanEditor("create"))
         add(qsTr("Neues Sachwerte-Konto"), action, "diamond", () => m.createTangibleAccount())
         add(qsTr("Neues Offline-Konto"), action, "banknote", () => OfflineAccounts.openNewAccount())
+        add(qsTr("Neuer Crypto-Bestand"), action, "bitcoinsign", () => Crypto.openNewAccount())
         if (OfflineAccounts.canAddManualBooking)
             add(qsTr("Neue Buchung"), action + " · " + Fmt.keys("Strg+Alt+N"), "plus", () => OfflineAccounts.openManualBooking())
         if (m.sidebarSelection.startsWith("account:")) {
