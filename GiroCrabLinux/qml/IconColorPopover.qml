@@ -11,8 +11,10 @@ Popup {
     // ReportDialogs.swift › capturablePopover (#384): drawn into the bug report picture
     onOpened: ReportDialogs.track(pop)
     Component.onDestruction: ReportDialogs.untrack(pop)
-    readonly property var category: host === "sidebar" ? AppModel.categoryByID(AppModel.iconColorCategoryID) : null
-    /// Which instance shows an account/group target: "sidebar" or "manager" (`iconColorTarget.host`).
+    readonly property var category: host === "sidebar" ? AppModel.categoryByID(AppModel.iconColorCategoryID)
+        : target && target.type === "category" ? AppModel.categoryByID(target.id) : null
+    /// Which instance shows an account/group/category target: "sidebar", "manager" (groups) or
+    /// "categories" (CategoryManagerSheet) (`iconColorTarget.host`).
     property string host: "sidebar"
     readonly property var target: AppModel.iconColorTarget && (AppModel.iconColorTarget.host || "sidebar") === host ? AppModel.iconColorTarget : null
     readonly property var account: target && target.type === "account" ? AppModel.account(target.id) : null
