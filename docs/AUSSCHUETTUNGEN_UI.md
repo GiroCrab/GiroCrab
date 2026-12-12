@@ -66,8 +66,8 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
      zusammen), nur die lange Rendite darf umbrechen: Brutto · Steuern · (Gebühren) · Zahlungen (bei zweiter Währung „… in Euro“) · Ø je
      Monat mit Zahl der Monate (netto ÷ begonnene Monate des Zeitraums, `DistributionData.monthsCovered`). Darunter in
      eigener Zeile „Gesamtrendite (12 M)“ (Brutto der letzten zwölf Monate ÷ Wert aller Positionen, „auf den Einstand“
-     dahinter; nur wenn alle Depots die Währung der Zahlungen haben, auf den Einstand nur, wenn jede Position einen
-     kennt). Darunter je anderer Währung „Zusätzlich in ‹Währung›: ‹Betrag des Zeitraums›. Nicht umgerechnet …“, auch
+     dahinter; nur wenn alle Depots die Währung der Zahlungen haben und für jedes mit Wert Positionen vorliegen, auf den
+     Einstand nur, wenn jede Position einen kennt). Darunter je anderer Währung „Zusätzlich in ‹Währung›: ‹Betrag des Zeitraums›. Nicht umgerechnet …“, auch
      mit 0, damit die Karte ihre Höhe behält. In beiden Darstellungen folgen Legende, Diagramm und ein kurzer Hinweis;
      Legende und Hinweis der anderen Darstellung liegen unsichtbar darunter (`evenHeight`), so bleibt die Kartenhöhe
      beim Umschalten gleich.
@@ -113,6 +113,9 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    auf Wert und Einstand (nur diese, die Kopfzeile rechnet mit allen Positionen).
 Auf dem iPhone zeigen die Inhaber-Chips der Vermögensseite hier keine Beträge (das sind Depotwerte).
 5. **Datenlage**: Depots ohne gespeicherte Ausschüttung werden genannt.
+
+Die **Suche** des Depots (Wertpapier, ISIN, WKN) filtert die Zahlungen der Monate und „Nach Wertpapier“;
+Kennzahlen, Diagramm und Tabelle zählen weiter alle, ein Hinweis darüber sagt das.
 
 ## Regeln
 

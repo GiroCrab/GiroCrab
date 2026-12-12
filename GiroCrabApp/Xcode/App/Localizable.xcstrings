@@ -14202,6 +14202,17 @@
         }
       }
     },
+    "Die Suche filtert die Zahlungen der Monate und die Liste je Wertpapier. Kennzahlen, Diagramm und Tabelle zählen alle." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The search filters the payments of the months and the list by security. Figures, chart and table count all of them."
+          }
+        }
+      }
+    },
     "Die Summe aller Konten steht darunter." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19130,6 +19141,17 @@
         }
       }
     },
+    "Für diesen Monat sind keine Ausschüttungen gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No distributions are recorded for this month."
+          }
+        }
+      }
+    },
     "Für diesen Tag hat die Kurs-API keinen Kurs (die Daten reichen etwa bis 2000 zurück). Ihr Wert gilt bis zum ersten verfügbaren Kurs und wird nie überschrieben." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19137,6 +19159,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The price API has no price for this day (its data goes back to about 2000). Your value applies until the first available price and is never overwritten."
+          }
+        }
+      }
+    },
+    "Für diesen Zeitraum sind keine Ausschüttungen gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No distributions are recorded for this period."
           }
         }
       }
@@ -22520,28 +22553,6 @@
         }
       }
     },
-    "In diesem Monat wurde nichts ausgeschüttet." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nothing was paid out this month."
-          }
-        }
-      }
-    },
-    "In diesem Zeitraum wurde nichts ausgeschüttet." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nothing was paid out in this period."
-          }
-        }
-      }
-    },
     "In diesem Zeitraum wurden keine wiederkehrenden Sparplan-Käufe erkannt. Sparplan-Ausführungen erscheinen hier, sobald das Depot sie liefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23906,6 +23917,17 @@
         }
       }
     },
+    "Kein Wertpapier passt zur Suche." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No security matches the search."
+          }
+        }
+      }
+    },
     "Kein Zugriff mehr: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24584,6 +24606,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Payment Selected"
+          }
+        }
+      }
+    },
+    "Keine Zahlung passt zur Suche." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No payment matches the search."
           }
         }
       }
@@ -44580,13 +44613,13 @@
         }
       }
     },
-    "Ø: netto geteilt durch die begonnenen Monate des Zeitraums. Rendite: Brutto-Ausschüttungen der letzten zwölf Monate geteilt durch den heutigen Wert bzw. den Einstandswert der Positionen." : {
+    "Ø: netto geteilt durch die begonnenen Monate des Zeitraums. Rendite: Brutto-Ausschüttungen der letzten zwölf Monate geteilt durch den Wert zum Bezugstag (heute oder Stichtag) bzw. den Einstandswert der Positionen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ø: net divided by the months begun in the period. Yield: gross distributions of the last twelve months divided by today's value or the cost of the positions."
+            "value" : "Ø: net divided by the months begun in the period. Yield: gross distributions of the last twelve months divided by the value at the reference date (today or the date shown) or the cost of the positions."
           }
         }
       }

@@ -59,6 +59,7 @@ struct DistributionData: Equatable {
         for t in transactions {
             h.combine(t.id); h.combine(t.bookingDate); h.combine(t.currency); h.combine(t.quantity)
             h.combine(t.valueCents); h.combine(t.taxesCents); h.combine(t.feesCents); h.combine(t.name)
+            h.combine(t.priceCents)
         }
         return h.finalize()
     }
@@ -67,6 +68,11 @@ struct DistributionData: Equatable {
     func name(_ key: String) -> String {
         for c in all { if let s = c.securities.first(where: { $0.key == key }) { return s.name.isEmpty ? key : s.name } }
         return key
+    }
+
+    /// The payments whose security matches the search by name, ISIN or WKN; all of them without a search.
+    static func matching(_ transactions: [SecurityTransaction], query: String) -> [SecurityTransaction] {
+        transactions.filter { DepotMetrics.matches(query: query, name: $0.name, isin: $0.isin, wkn: $0.wkn) }
     }
 
     /// Net per month (`YYYY-MM`) in `currency`.
@@ -197,6 +203,15 @@ enum DistributionYears {
     /// Shown in the months chart until the user picks others: the newest three.
     static func defaultShown(_ span: [Int]) -> Set<Int> { Set(span.suffix(3)) }
 
+    /// The years drawn in the months chart: the picked ones that `span` holds, else the default ones,
+    /// and a chosen year always.
+    static func shown(pick: Set<Int>?, span: [Int], chosen: Int?) -> Set<Int> {
+        var shown = (pick ?? defaultShown(span)).intersection(span)
+        if shown.isEmpty { shown = defaultShown(span) }
+        if let chosen, span.contains(chosen) { shown.insert(chosen) }
+        return shown
+    }
+
     /// Cool hues of the app palette, newest year first; a year keeps its colour while others are switched on or off.
     static func color(_ year: Int, newest: Int) -> Color {
         hues[max(0, newest - year) % hues.count]
@@ -239,6 +254,22 @@ struct DistributionYield: Equatable {
                           onCost: costCents > 0 && grossCents > 0 ? Double(grossCents) / Double(costCents) * 100 : nil)
     }
 
+    /// Whether the positions stand for every depot whose payments are counted: a yield on the value of only
+    /// some of them would be too high. A depot without positions passes only when it holds nothing; at a
+    /// Stichtag it also must not have paid in the twelve months before, its value then being unknown.
+    static func positionsCover(_ depots: [(id: Int64, balanceCents: Int64)], positions: [Int64: [ClassifiedAsset]],
+                               transactions: [SecurityTransaction], stichtag: String?) -> Bool {
+        let window = stichtag.flatMap(DateText.date).map { DistributionRange.lastTwelveMonths(today: $0) }
+        return depots.allSatisfy { d in
+            if !(positions[d.id] ?? []).isEmpty { return true }
+            guard d.balanceCents == 0 else { return false }
+            guard let window else { return true }
+            return !transactions.contains {
+                $0.accountId == d.id && $0.direction == .dividend && $0.bookingDate >= window.from && $0.bookingDate <= window.to
+            }
+        }
+    }
+
     /// Value and cost per security key (ISIN, else WKN, else name: the core's key). The cost is nil as
     /// soon as one of its positions has none: a yield on part of the cost would be too high.
     static func positions(_ assets: [ClassifiedAsset]) -> [String: (value: Int64, cost: Int64?)] {
@@ -269,9 +300,9 @@ struct DistributionPayment: Identifiable, Equatable {
     var title: String { transaction.name.isEmpty ? Self.key(transaction) : transaction.name }
 
     static func perShare(_ t: SecurityTransaction) -> Int64? {
-        if t.priceCents > 0 { return t.priceCents }
-        guard t.quantity > 0 else { return nil }
-        return Int64((Double(t.valueCents) / t.quantity).rounded())
+        // gross by quantity first: a stored price may stem from the net amount and would not compare
+        if t.quantity > 0 { return Int64((Double(t.valueCents) / t.quantity).rounded()) }
+        return t.priceCents > 0 ? t.priceCents : nil
     }
 
     /// The payments of `year` by month (1…12), every currency, largest net first; months without one are missing.

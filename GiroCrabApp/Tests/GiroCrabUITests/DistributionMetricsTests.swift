@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -153,6 +154,52 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertEqual(DistributionRhythm.paymentsLine(4, rhythm: .quarterly, running: false), "4 Zahlungen (quartalsweise)")
         XCTAssertEqual(DistributionRhythm.paymentsLine(1, rhythm: .unknown, running: false), "1 Zahlung")
         XCTAssertEqual(DistributionRhythm.paymentsLine(2, rhythm: nil, running: false), "2 Zahlungen")
+    }
+
+    func testAStoredPriceDoesNotReplaceGrossByQuantity() {
+        var t = dividend(1, "2026-05-02", value: 1000)
+        t.priceCents = 80   // derived from the net amount
+        XCTAssertEqual(DistributionPayment.perShare(t), 100)
+        var changed = t
+        changed.priceCents = 90
+        XCTAssertNotEqual(DistributionData.revision(of: [t]), DistributionData.revision(of: [changed]))
+    }
+
+    func testSavedYearsOutsideTheSpanFallBackToTheNewestOnes() {
+        XCTAssertEqual(DistributionYears.shown(pick: [2026], span: [2017, 2018, 2019], chosen: nil), [2017, 2018, 2019])
+        XCTAssertEqual(DistributionYears.shown(pick: [2018, 2026], span: [2017, 2018, 2019], chosen: nil), [2018])
+    }
+
+    func testNoYieldWhileADepotsPositionsAreUnknown() {
+        let paid = [dividend(1, "2026-05-02", value: 1000)]   // of depot 1
+        func cover(_ balance: Int64, _ stichtag: String?) -> Bool {
+            DistributionYield.positionsCover([(1, balance)], positions: [:], transactions: paid, stichtag: stichtag)
+        }
+        XCTAssertFalse(cover(500, nil))
+        XCTAssertTrue(cover(0, nil))              // sold out: nothing of its value is missing
+        XCTAssertFalse(cover(0, "2026-06-30"))    // it paid before the Stichtag, its value then is unknown
+        XCTAssertTrue(cover(0, "2028-06-30"))
+    }
+
+    func testTheSearchFindsPaymentsByNameAndIsin() {
+        let list = [dividend(1, "2026-05-02", isin: "DE1", value: 1000), dividend(2, "2026-05-03", isin: "US2", value: 500)]
+        XCTAssertEqual(DistributionData.matching(list, query: "us2").map(\.id), [2])
+        XCTAssertEqual(DistributionData.matching(list, query: "Aktie DE").map(\.id), [1])
+        XCTAssertEqual(DistributionData.matching(list, query: " ").map(\.id), [1, 2])
+    }
+
+    /// With amounts hidden the badge must not tell by its colour whether the figure rose or fell.
+    @MainActor
+    func testTheRedactedGrowthBadgeLooksTheSameForARiseAndAFall() throws {
+        func pixels(_ percent: Double, _ redaction: ReportRedaction) throws -> Data {
+            let badge = DistributionGrowthBadge(percent: percent, toDate: false)
+                .environment(\.reportRedaction, redaction).frame(width: 260, height: 60).background(Color.white)
+            let renderer = ImageRenderer(content: badge)
+            renderer.scale = 1
+            return try XCTUnwrap(XCTUnwrap(renderer.cgImage).dataProvider?.data as Data?)
+        }
+        XCTAssertEqual(try pixels(10, .amounts), try pixels(-10, .amounts))
+        XCTAssertNotEqual(try pixels(10, []), try pixels(-10, []))
     }
 
     func testOnlyTheDistributionsTileOpensTheDistributions() {

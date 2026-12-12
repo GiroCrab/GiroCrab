@@ -22,4 +22,12 @@ final class InstitutionLogoTests: XCTestCase {
         XCTAssertNil(image, "no request while off")
         XCTAssertNil(model.cachedInstitutionLogo(domain: "paypal.com"))
     }
+
+    func testALocalOnlyLogoNeverAsksTheProvider() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.logoProvider = "duckduckgo"
+        let image = await model.institutionLogo(domain: "nothing-cached.example", localOnly: true)
+        XCTAssertNil(image)
+        XCTAssertTrue(model.institutionLogoInflight.isEmpty, "no request was started")
+    }
 }

@@ -288,7 +288,7 @@ extension DepotDetailView {
 
     private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
         DistributionsView(depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
-                          state: distributionState, part: part, wide: wide, yearPick: $distributionYear)
+                          state: distributionState, part: part, wide: wide, query: query, yearPick: $distributionYear)
     }
 
     private func reload() async {

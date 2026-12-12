@@ -330,7 +330,12 @@ enum DateText {
     private static let full = make(template: "EEEEdMMMMyyyy")
     private static let monthShort = make(template: "MMMyy")
     private static let monthOnly = make(template: "MMM")
-    private static let monthAndYear = make(template: "MMMMyyyy")
+    private static let monthAndYear: DateFormatter = {
+        let f = make(template: "MMMMyyyy")
+        // the buckets it names are Gregorian months
+        f.calendar = Calendar(identifier: .gregorian)
+        return f
+    }()
 
     /// Parsed ISO days. `DateFormatter` needs ~50 µs per string, and the balance
     /// chart parses every day of up to 15 years on each render.
