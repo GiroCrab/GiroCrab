@@ -91,7 +91,7 @@ The Flatpak runs on the KDE runtime (`org.kde.Platform`, Qt 6 and Kirigami, see 
 
 ## Windows Direct Dependencies (`GiroCrabWindows`)
 
-Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `zeroize`, `ed25519-dalek` and `tokio` with the lists above.
+Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `jiff`, `zeroize`, `ed25519-dalek` and `tokio` with the lists above.
 
 | Crate | Version | License | Repository |
 |---|---|---|---|
