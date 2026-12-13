@@ -4725,76 +4725,76 @@ impl ImportCtx<'_> {
                 // #1691), not from another one merged into it. MoneyMoney may keep
                 // several accounts with one IBAN (a closed and an open one, #94):
                 // then the IBAN names no source and the state stays as it is.
-            let iban_source = if src.accounts.iter().filter(|x| x.iban == a.iban).count() == 1 {
-                a.iban.as_str()
-            } else {
-                ""
-            };
-            let (own, wrongly_archived, marked): (bool, bool, bool) = conn.query_row(
-                "SELECT external_ref = ?2
+                let iban_source = if src.accounts.iter().filter(|x| x.iban == a.iban).count() == 1 {
+                    a.iban.as_str()
+                } else {
+                    ""
+                };
+                let (own, wrongly_archived, marked): (bool, bool, bool) = conn.query_row(
+                    "SELECT external_ref = ?2
                         OR (?3 <> '' AND external_ref NOT LIKE 'moneymoney-db:%'
                             AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?3
                             AND upper(IFNULL(currency, '')) IN ('', ?5)),
                         archived_unix IS NOT NULL AND archived_unix * 1000 < archived_ms - ?4,
                         archive_unknown != 0
                    FROM accounts WHERE id = ?1",
-                params![
-                    id,
-                    ext,
-                    iban_source,
-                    crate::schema::ARCHIVE_STAMP_GAP_MS,
-                    a.currency.trim().to_uppercase()
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-            let chosen = self
-                .options
-                .bank_choices
-                .iter()
-                .filter(|_| self.options.create_connections)
-                .find(|c| Some(c.mm_bank_id) == a.bank_key)
-                .and_then(|c| c.connection.as_ref());
-            let own = own || card_taken_over_from(conn, src, chosen, a, id)?;
-            let unknown = own && marked;
-            if a.closed && unknown {
-                // closed in its own MoneyMoney account: archived, stamped just after the
-                // repair like the repair itself, so a choice made since on any device still
-                // wins and two devices that settle it alike agree
-                conn.execute(
-                    "UPDATE accounts SET archived_unix = (archived_ms + 1) / 1000,
+                    params![
+                        id,
+                        ext,
+                        iban_source,
+                        crate::schema::ARCHIVE_STAMP_GAP_MS,
+                        a.currency.trim().to_uppercase()
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                let chosen = self
+                    .options
+                    .bank_choices
+                    .iter()
+                    .filter(|_| self.options.create_connections)
+                    .find(|c| Some(c.mm_bank_id) == a.bank_key)
+                    .and_then(|c| c.connection.as_ref());
+                let own = own || card_taken_over_from(conn, src, chosen, a, id)?;
+                let unknown = own && marked;
+                if a.closed && unknown {
+                    // closed in its own MoneyMoney account: archived, stamped just after the
+                    // repair like the repair itself, so a choice made since on any device still
+                    // wins and two devices that settle it alike agree
+                    conn.execute(
+                        "UPDATE accounts SET archived_unix = (archived_ms + 1) / 1000,
                                          archived_ms = archived_ms + 1, archive_unknown = 0
                       WHERE id = ?1",
-                    [id],
-                )?;
-            } else if a.closed && own && wrongly_archived {
-                // closed in its own MoneyMoney account and still archived by the import of
-                // v0.8.5 (step 38 could not tell, or a repair from another device has not
-                // arrived yet): recorded as that repair and this import would leave it, so
-                // the repair does not bring it back
-                conn.execute(
-                    "UPDATE accounts SET archived_unix = (archived_ms + 2) / 1000,
+                        [id],
+                    )?;
+                } else if a.closed && own && wrongly_archived {
+                    // closed in its own MoneyMoney account and still archived by the import of
+                    // v0.8.5 (step 38 could not tell, or a repair from another device has not
+                    // arrived yet): recorded as that repair and this import would leave it, so
+                    // the repair does not bring it back
+                    conn.execute(
+                        "UPDATE accounts SET archived_unix = (archived_ms + 2) / 1000,
                                          archived_ms = archived_ms + 2, archive_unknown = 0
                       WHERE id = ?1",
-                    [id],
-                )?;
-            } else if own && wrongly_archived && !a.closed && a.closed_known {
-                // still archived by the import of v0.8.5 and taken over by a fetch
-                // without imported bookings, so step 38 could not tell: its own
-                // MoneyMoney account says it is in use (stamped like step 38)
-                conn.execute(
+                        [id],
+                    )?;
+                } else if own && wrongly_archived && !a.closed && a.closed_known {
+                    // still archived by the import of v0.8.5 and taken over by a fetch
+                    // without imported bookings, so step 38 could not tell: its own
+                    // MoneyMoney account says it is in use (stamped like step 38)
+                    conn.execute(
                     "UPDATE accounts SET archived_unix = NULL, archived_ms = archived_ms + 1, archive_unknown = 0
                       WHERE id = ?1",
                     [id],
                 )?;
-            } else if unknown && a.closed_known {
-                // in use according to its own MoneyMoney account: known from now on. The stamp
-                // stays, so a choice made since on another device still wins; with equal stamps
-                // the merge takes the known state
-                conn.execute(
-                    "UPDATE accounts SET archive_unknown = 0 WHERE id = ?1",
-                    [id],
-                )?;
-            }
+                } else if unknown && a.closed_known {
+                    // in use according to its own MoneyMoney account: known from now on. The stamp
+                    // stays, so a choice made since on another device still wins; with equal stamps
+                    // the merge takes the known state
+                    conn.execute(
+                        "UPDATE accounts SET archive_unknown = 0 WHERE id = ?1",
+                        [id],
+                    )?;
+                }
             }
             self.res.accounts_merged += 1;
             return Ok((id, cur, taken_over));

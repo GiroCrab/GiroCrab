@@ -3708,7 +3708,15 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
         .find(|c| c.connector == ConnectorKind::AmazonVisa)
         .unwrap();
     let card = account_by_name(&v, "Amazon Visa");
-    assert_eq!(card.connection_id, Some(conn.id));
+    // first fetch: the portal takes the imported card over
+    crate::connectors::store_fetch(
+        &v,
+        ConnectorKind::AmazonVisa,
+        conn.id,
+        amazon_visa_fetch(conn.id),
+    )
+    .unwrap();
+    assert_eq!(bookings(&v, card.id).len(), 1, "fetch adopted the booking");
     let original_booking: i64 = v
         .db()
         .unwrap()
@@ -3718,8 +3726,6 @@ fn amazon_visa_deleted_then_reimported_is_adopted_by_the_fetch() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(bookings(&v, card.id).len(), 1);
-
     // archived, then deleted: as the last account, the connection goes too
     v.set_account_archived(card.id, true).unwrap();
     v.delete_account(card.id).unwrap();

@@ -522,7 +522,6 @@ pub(crate) fn retire_deleted_account(conn: &Connection, id: i64) -> CoreResult<b
 /// A deleted account the bank (or an import) delivers again comes back with a
 /// new `created_ms`, together with the bookings deleted in the same cascade;
 /// individually deleted bookings stay deleted. `true` if it was deleted.
-#[cfg(test)]
 pub(crate) fn revive_account_if_deleted(conn: &Connection, id: i64) -> CoreResult<bool> {
     let stamp: Option<i64> = conn
         // includes soft-deleted rows
