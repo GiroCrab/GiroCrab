@@ -1,5 +1,6 @@
 package de.girocrab.app.model
 
+import android.os.Looper
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.SyncRun
@@ -36,6 +37,28 @@ import uniffi.girocrab_core.Rule as CoreRule
  * must never look like a success (SEPA Instant declined, outcome unknown).
  */
 class AppViewModelTransferTest {
+
+    /** Der Brücken-Schritt läuft fern vom Main-Thread: der Verifier holt CRLs über HTTP (#3075). */
+    @Test
+    fun transferBridgeStepsRunOffTheMainThread() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC1234", recordError = null)),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft(), pin = "1234")
+        await(vm)
+
+        assertEquals("der Fake hat den Schritt gefahren", 1, vault.stepLoopers.size)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+        assertEquals("die Überweisung endete sauber", "Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
+    }
 
     @Test
     fun aTransferRunsThroughTheBankAndReloadsTheBooking() {
@@ -398,6 +421,9 @@ class AppViewModelTransferTest {
         var polls = 0
         var confirms = 0
         var cancelCalls = 0
+
+        /** The Looper every fake bridge step ran on — the dispatcher rule is part of the contract (#3075). */
+        var stepLoopers = mutableListOf<Looper?>()
         var closes = 0
         private var index = 0
 
@@ -441,8 +467,10 @@ class AppViewModelTransferTest {
         override fun fintsProductIdSource(): String = ""
 
         private inner class Run : TransferRun {
-            private fun next(): TransferStep =
-                steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
+            private fun next(): TransferStep {
+                stepLoopers.add(Looper.myLooper())
+                return steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
+            }
 
             override fun awaitsOrderApproval(): Boolean = false
             override suspend fun start(): TransferStep = next()
