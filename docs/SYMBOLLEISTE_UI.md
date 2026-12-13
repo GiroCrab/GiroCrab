@@ -23,6 +23,16 @@ Vor macOS 26 gibt es keinen flexiblen Zwischenraum in der Leiste. Die Liste zeig
 
 Ansicht › „Symbolleiste ausblenden/einblenden“ (⌥⌘T) blendet die Leiste aus und ein. Der Zustand wird mit der Anordnung gespeichert und gilt auch nach einem Neustart. Bearbeiten im Sheet und „Standard wiederherstellen“ ändern ihn nicht.
 
+## Vor, Zurück und Kopfbereich
+
+Links in der Symbolleiste stehen ‹ › und daneben der Schalter „Kopfbereich“. Beide gehören nicht zur anpassbaren Anordnung: Sie haben feste Plätze und erscheinen nicht im Sheet. Mit „Symbolleiste ausblenden“ verschwinden sie mit der Leiste; Menü und Kurzbefehle bleiben.
+
+**‹ ›** (Ansicht › „Zurück“ ⌘[ und „Vor“ ⌘], auf deutscher Tastatur setzt macOS die passenden Tasten ein) wechseln zwischen besuchten Ansichten: Einträge der Seitenleiste (Konten, Gruppen, Kategorien, „Neue Umsätze“, Geplant, Lastschriften, Abos, Belege, Vermögen), dazu die Reiter eines Depots und von „Vermögen“. Filter, Suche, Zeitraum und Scrollposition werden nicht gemerkt. Ohne Ziel ist der Knopf deaktiviert. Ansichten, die es nicht mehr gibt (gelöschtes Konto, Kategorie oder Gruppe), werden übersprungen. Der Verlauf liegt nur im Speicher (höchstens 100 Schritte) und beginnt nach Sperren oder Tresorwechsel neu.
+
+**Kopfbereich** ist dieselbe Einstellung wie Ansicht › „Kopfbereich minimieren“: an zeigt den Kopfbereich ganz auf dem farbigen Kopfband, aus die einzeilige Fassung: Name und Wert in einer Zeile, ohne Kopfband auf dem neutralen Seitengrund (hell wie dunkel). Filterzeile und Analysekarten der Buchungsliste gehören nicht zum Band und sehen in beiden Stellungen gleich aus (`BUCHUNGSLISTE_UI.md`). Aktiv ist der Schalter nur, wo die Ansicht einen solchen Kopfbereich hat: Buchungsliste, Depot (nicht im Reiter „Ausschüttungen“) und Sachwerte.
+
+Auf dem iPad stehen dieselben Knöpfe links in der Leiste der Hauptspalte, wenn diese Spalte mindestens 520 pt breit ist (mal Schriftgröße), etwa im Querformat oder ohne Infospalte; schmaler würden sie „Abrufen“ und „Mehr“ verdrängen. Das iPhone behält das Zurück des Systems.
+
 ## Darstellung und Prüfung
 
 - Symbole und Namen sind dieselben wie in der Symbolleiste. Das Sheet zeigt keine persönlichen Daten.

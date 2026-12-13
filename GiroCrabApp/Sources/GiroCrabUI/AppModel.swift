@@ -42,7 +42,7 @@ public final class AppModel {
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
-    var depotTab: DepotTab = .positions
+    var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
@@ -195,6 +195,10 @@ public final class AppModel {
     @ObservationIgnored var institutionLogoInflight: [String: (vault: Vault, task: Task<Image?, Never>)] = [:]
 
     // UI state
+    /// Visited views behind ‹ › (`AppModel+Navigation`).
+    var navigationHistory = NavigationHistory(current: ViewLocation(item: .allAccounts))
+    /// A step through the history is applying its view: it is not a new visit.
+    @ObservationIgnored var isNavigatingHistory = false
     var sidebarSelection: SidebarItem? = .allAccounts {
         willSet {
             // The account views and the category views each have their own list filters (#1469).
@@ -204,6 +208,7 @@ public final class AppModel {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
+                noteNavigation()
                 oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
                 sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
                 requestStreamTop()
@@ -307,6 +312,7 @@ public final class AppModel {
         resetsSelectionBeforeReloadAll = true
         sidebarSelection = .allAccounts
         resetsSelectionBeforeReloadAll = false
+        resetNavigationHistory()
     }
     /// Merchant whose bookings the list shows across all accounts and categories (#495);
     /// only the period still applies. Set by `focusMerchant(of:)`, ended by
@@ -320,9 +326,9 @@ public final class AppModel {
     @ObservationIgnored var appliesMerchantFocus = false
     /// Segmented control of the wealth view (shown in the toolbar instead of the booking scope).
     var assetClassificationVersion = 0
-    var wealthScope: WealthScope = .all
+    var wealthScope: WealthScope = .all { didSet { if oldValue != wealthScope { noteNavigation() } } }
     /// Vermögen › Wertpapiere shows the distributions instead of the holdings.
-    var wealthShowsDistributions = false
+    var wealthShowsDistributions = false { didSet { if oldValue != wealthShowsDistributions { noteNavigation() } } }
 
     /// Categories that hold bookings of `scope` (nil = the filter shows every category); the sidebar
     /// lists only these while a filter is on, so no category is picked that leaves the list empty.
@@ -1345,6 +1351,8 @@ public final class AppModel {
                     self?.requestSyncAll()
                 }
             }
+            // the start view of the launch arguments is where the history begins
+            resetNavigationHistory()
         }
     }
 
@@ -2202,6 +2210,7 @@ public final class AppModel {
         resetSubscriptionState()
         selectedBookingID = nil
         sidebarSelection = .allAccounts
+        resetNavigationHistory()
         vault = v
         demoActive = false
         AppDefaults.store.set(true, forKey: Self.realDataKey)
@@ -2375,6 +2384,7 @@ public final class AppModel {
         demoIsEmptyVaultFallback = false
         vault = nil
         resetSubscriptionState()
+        resetNavigationHistory()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]

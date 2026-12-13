@@ -2746,21 +2746,37 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let weak = win.as_weak();
+        let (weak, handle) = (win.as_weak(), vault.clone());
         win.on_print_request(move || {
             let Some(win) = weak.upgrade() else { return };
-            if !win.get_unlocked() {
-                return; // gesperrt: nichts drucken
+            let vault = handle.lock().unwrap().clone();
+            if let Some(msg) = print_ui::refusal(privacy_on(&win), win.get_unlocked()) {
+                win.set_sync_status(msg.into());
+                return;
             }
-            let (rows, account, from_date) = with_state(|st| {
+            let Some(vault) = vault else {
+                win.set_sync_status(print_ui::LOCKED.into());
+                return;
+            };
+            let snap = with_state(|st| {
                 let shown: Vec<&Row> = st.shown.iter().map(|&i| &st.rows[i]).collect();
-                (
-                    print_ui::rows_of(&shown),
-                    print_ui::account_label(&shown),
-                    st.filter.from_date.clone(),
-                )
+                // The filter the list loaded with (target + amount filter in the core, see
+                // `load_rows`); the ids carry the client-side filters on top.
+                let mut filter = nav::booking_filter(st.rows_target);
+                st.amount.apply(&mut filter);
+                print_ui::ListSnapshot {
+                    filter,
+                    booking_ids: shown.iter().map(|r| r.id).collect(),
+                    title: print_ui::account_label(&shown),
+                    from_date: st.filter.from_date.clone(),
+                }
             });
-            print_ui::start(win.as_weak(), rows, account, from_date, privacy_on(&win));
+            if snap.booking_ids.is_empty() {
+                win.set_sync_status(print_ui::NOTHING.into());
+                return;
+            }
+            win.set_sync_status("Druckansicht wird erstellt …".into());
+            print_ui::start(win.as_weak(), vault, snap);
         });
     }
     {
