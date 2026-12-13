@@ -34,7 +34,7 @@ use super::{
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::{AccountKind, Holding, SecurityDirection, SecurityTransaction};
-use crate::money::{json_number_to_cents, json_number_to_cents_rounded};
+use crate::money::{json_number_to_cents, json_number_to_cents_rounded, json_number_to_f64};
 use crate::secret::{SecretJson, SecretString};
 
 /// `https://` on `scalable.capital` or one of its subdomains, no user info.
@@ -1536,11 +1536,8 @@ struct DayChange {
 /// valuation by the price ratio, which holds even when the valuation is not quantity × price.
 /// Err names why not, for the depot log (never a figure).
 fn day_change(quote: &Value, value_cents: i64) -> Result<DayChange, String> {
-    let num = |v: &Value| {
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-            .filter(|x: &f64| x.is_finite())
-    };
+    // the same reading as the price and the valuation
+    let num = json_number_to_f64;
     let Some(mid) = num(&quote["midPrice"]).filter(|m| *m > 0.0) else {
         return Err("no quote".into());
     };
@@ -1587,10 +1584,16 @@ fn day_change(quote: &Value, value_cents: i64) -> Result<DayChange, String> {
 
 /// Whether a failed `BrokerHoldings` with the day-change fields is asked again without them
 /// (#2927): the backend may not know those fields on inventory items, and without the retry the
-/// depot would keep its old positions. Not after a rate limit or an expired session, which the
-/// plain query would run into as well.
+/// depot would keep its old positions. Not after a rate limit, an expired session or a refused
+/// request (HTTP 401 after the token refresh, 403), which the plain query would run into as well.
 fn retry_holdings_without_day_change(e: &CoreError) -> bool {
-    matches!(e, CoreError::Bank { .. } | CoreError::Protocol { .. }) && !is_rate_limited(e)
+    match e {
+        CoreError::Bank { code, .. } => {
+            !matches!(code.as_str(), "401" | "403") && !is_rate_limited(e)
+        }
+        CoreError::Protocol { .. } => true,
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------------ GraphQL documents
@@ -3095,7 +3098,18 @@ mod tests {
         let offline = CoreError::Network {
             message: "timeout".into(),
         };
-        for e in [&rate_limit_error(), &expired, &offline] {
+        // a 401 that outlived the token refresh, or a refused request
+        let refused = |code: &str| CoreError::Bank {
+            code: code.into(),
+            message: format!("BrokerHoldings: HTTP {code}"),
+        };
+        for e in [
+            &rate_limit_error(),
+            &expired,
+            &offline,
+            &refused("401"),
+            &refused("403"),
+        ] {
             assert!(!retry_holdings_without_day_change(e), "{e:?}");
         }
     }

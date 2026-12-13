@@ -90,6 +90,21 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
     assert_eq!(fractional.prev_day_price_cents, Some(97_00));
     assert_eq!(fractional.prev_day_value_cents, Some(1212_56));
     assert_eq!(fractional.profit_loss_prev_day_cents, Some(22_00));
+
+    // figures as text are read like the price and the valuation, grouping included
+    let text = one(item(
+        json!(10),
+        "12.340,00",
+        quote(
+            json!("1.234,00"),
+            "EUR",
+            json!({"timeframe": "ONE_DAY", "performance": "0,0283333", "simpleAbsoluteReturn": "34,00"}),
+        ),
+    ));
+    assert_eq!(text.current_price_cents, 1234_00);
+    assert_eq!(text.prev_day_price_cents, Some(1200_00));
+    assert_eq!(text.prev_day_value_cents, Some(12000_00));
+    assert_eq!(text.profit_loss_prev_day_cents, Some(340_00));
 }
 
 #[test]
