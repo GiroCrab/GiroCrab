@@ -42,6 +42,16 @@ fn code<'r>(r: Row<'r>) -> &'r str {
     }
 }
 
+/// Currency of the totals (#569): EUR when a row is in EUR, else the first code
+/// alphabetically. The other currencies follow under "Zusätzlich". Never the first
+/// row's, which would change with the sort order (#3098).
+fn totals_currency<'r>(rows: &[Row<'r>]) -> &'r str {
+    rows.iter()
+        .map(|r| code(r))
+        .min_by_key(|c| (*c != "EUR", *c))
+        .unwrap_or("EUR")
+}
+
 /// Income, expenses and net amount of a set of rows.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
@@ -143,7 +153,7 @@ impl<'a> Builder<'a> {
         };
         let account_ids: HashSet<i64> = printed.iter().map(|r| r.account_id).collect();
         let show_account_column = !options.group_by_account && account_ids.len() > 1;
-        let currency = printed.first().map(|r| code(r)).unwrap_or("EUR");
+        let currency = totals_currency(&printed);
 
         let language = if self.format.language.is_empty() {
             "de"
@@ -226,7 +236,7 @@ impl<'a> Builder<'a> {
                 && options.group_by_account
                 && groups.len() > 1
             {
-                let group_currency = code(rows[0]);
+                let group_currency = totals_currency(rows);
                 h += &self.totals_block(
                     &totals(rows, group_currency),
                     group_currency,

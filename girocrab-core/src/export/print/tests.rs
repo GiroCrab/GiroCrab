@@ -263,6 +263,48 @@ fn totals_block_names_other_currencies() {
     assert!(!html(&report(vec![usd, back]), &o).contains("Zusätzlich"));
 }
 
+/// #3098: the totals are in EUR whatever row comes first; without EUR in the first
+/// code alphabetically, the others under "Zusätzlich".
+#[test]
+fn totals_are_in_eur_in_either_order() {
+    let usd = |id, date: &str, currency: &str, cents| PrintReportRow {
+        currency: currency.into(),
+        expense_cents: cents,
+        ..row(id, 30, "Karte", date, cents, "Shop", "")
+    };
+    let net = |text: String| {
+        format!("<tr class=\"net\"><td>Summe</td><td class=\"amount\">{text}</td></tr>")
+    };
+    let german = PrintReportFormat::german();
+    // The USD booking is the newest: it is the first row newest first.
+    let mut all = rows();
+    all.push(usd(4, "2025-03-09", "USD", -900));
+    for newest_first in [true, false] {
+        let o = PrintReportOptions {
+            newest_first,
+            ..Default::default()
+        };
+        let h = html(&report(all.clone()), &o);
+        assert!(
+            h.contains(&net(eur(244_201))),
+            "newest first: {newest_first}"
+        );
+        assert!(h.contains(&format!(
+            "<tr><td>Zusätzlich: USD</td><td class=\"amount\">{}</td></tr>",
+            money(-900, "USD", &german)
+        )));
+        assert!(!h.contains("Zusätzlich: EUR"));
+    }
+    // No EUR: CHF before USD.
+    let foreign = vec![
+        usd(4, "2025-03-09", "USD", -900),
+        usd(5, "2025-03-01", "CHF", -500),
+    ];
+    let h = html(&report(foreign), &PrintReportOptions::default());
+    assert!(h.contains(&net(money(-500, "CHF", &german))));
+    assert!(h.contains("Zusätzlich: USD"));
+}
+
 #[test]
 fn html_escapes_and_honours_options() {
     let o = PrintReportOptions {
