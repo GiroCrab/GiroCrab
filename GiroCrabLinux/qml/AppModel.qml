@@ -603,9 +603,9 @@ QtObject {
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
         vaultGeneration++
-        // a report still waiting to be built holds the previous vault's rows: building it now
-        // would add this vault's daily balances; it is dropped with its notice
-        if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
+        // a report the core still builds belongs to the previous vault: it is dropped with its
+        // notice (printReport drops its answer)
+        if (printJob && printJob.html === undefined) printJob = null
         // connection ids belong to one vault: the demo must not show the own vault's progress
         historyIncomplete = ({})
         revealTimer.stop()
@@ -4758,95 +4758,98 @@ QtObject {
         }, e => failed(gen !== vaultGeneration ? "" : e))
     }
 
+    /// The dialog's rows (with their KPI share for its live totals) and what the printout's
+    /// header names; `filter` is the query the core reads the report with (`printRequest`).
     function printReportOf(page, filter) {
         const rows = page.transactions.map(b => PrintReport.rowFromBooking(b))
-        const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
-                                                 balance_date: a.balance_date, currency: a.currency }))
         // The list's own income/expense filter is named in the printout header.
         const notes = directionFilter === "Income" ? [PrintReport.directionTitle("income")]
                     : directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
         // and the tag filter (#228), as far as this list applies it
         const tagNote = TagFilter.noteFor(filter)
         if (tagNote !== "") notes.push(tagNote)
-        return { title: title, period_label: periodTitle, rows: rows, accounts: accounts, daily_balances: ({}),
-                 generated_at: new Date(), filter_notes: notes }
+        return { title: title, period_label: periodTitle, rows: rows, filter: filter, filter_notes: notes }
     }
 
-    /// End-of-day balances since `from` for each account (key = id) and combined (key 0).
-    function printDailyBalances(accountIds, from) {
-        if (!accountIds.length) return ({})
-        const today = new Date(); today.setHours(0, 0, 0, 0)
-        const start = Fmt.date(from) || today
-        const days = Math.max(1, Math.round((today - start) / 86400000) + 1)
-        function map(ids) {
-            const out = {}
-            try { for (const p of core("balance_history", { account_ids: ids, days: days })) out[p.date] = p.balance_cents } catch (e) {}
-            return out
+    /// The core's print/PDF request (`BookingPrintRequest`, #3066): the bookings of `filter`
+    /// narrowed to `bookingIds`, laid out on A4 (the print dialog picks the paper only after
+    /// the report is rendered) in the UI's number and date format.
+    /// `options`: PrintSheet's choices (direction/logo as "all"/"header" …).
+    function printRequest(filter, bookingIds, options, title, periodLabel, notes, logoUrl) {
+        const now = new Date()
+        const enums = { all: "All", income: "Income", expenses: "Expenses", off: "Off", header: "Header", watermark: "Watermark" }
+        return {
+            filter: filter, booking_ids: bookingIds,
+            options: { show_category: !!options.show_category, show_note: !!options.show_note,
+                       show_totals: !!options.show_totals, group_by_account: !!options.group_by_account,
+                       show_current_balance: !!options.show_current_balance,
+                       show_daily_balance: !!options.show_daily_balance, first_line_only: !!options.first_line_only,
+                       direction: enums[options.direction] || "All", newest_first: !!options.newest_first,
+                       logo: enums[options.logo] || "Off", statement_style: !!options.statement_style },
+            paper: { width_mm: 210, height_mm: 297 },
+            format: Fmt.reportFormat(),
+            title: title, period_label: periodLabel, filter_notes: notes,
+            generated_date: Fmt.iso(now), generated_time: now.toLocaleTimeString(Qt.locale(), "HH:mm"),
+            logo_url: logoUrl || null
         }
-        const out = { 0: map(accountIds) }
-        for (const id of accountIds) out[id] = map([id])
-        return out
     }
 
-    /// PrintSheet › print(): the report of the selected rows to the print dialog. QtWebEngine
-    /// lays it out like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob`
-    /// into a PDF), then finishPrintJob() hands the PDF to the print dialog.
+    /// PrintSheet › print(): the report of the selected rows to the print dialog. The core
+    /// writes the report (`print_booking_report`, off the GUI thread), QtWebEngine lays it out
+    /// like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob` into a PDF), then
+    /// finishPrintJob() hands the PDF to the print dialog.
+    /// One owner at a time: print and PDF export (BookingExport.renderPdf) share this slot and
+    /// WebPrinter.qml; a second job is refused with `printBusyMessage()` while it is set.
     property var printJob: null   // { html, path, job_name } while the report is rendered
+    property int printRequests: 0
+    function printBusyMessage() { return qsTr("Ein Druck oder PDF-Export läuft gerade. Bitte warten Sie, bis er fertig ist.") }
     /// Linux: the notice of the report on its way is drawn first (`printJob` without html),
-    /// then the report is built (seconds for some thousand bookings).
+    /// then the core builds the report (seconds for some thousand bookings).
     function printReport(report, options) {
         // never a report of hidden data (AppModel.exportAllowed), also when switched on meanwhile
         if (!exportAllowed) return
-        printJob = { pages: PrintReport.pageEstimate(report.rows.length) }
-        printBuildTimer.args = [report, options]
-        printBuildTimer.restart()
-    }
-    // the arguments go before the build, so the report is not held a second time;
-    // a failed build takes the notice away instead of leaving the placeholder job behind
-    property Timer printBuildTimer: Timer { property var args; interval: 60
-        onTriggered: {
-            const a = args
-            args = null
-            try {
-                model.buildPrintJob(a[0], a[1])
-            } catch (e) {
-                model.printJob = null
-                model.errorTitle = qsTr("Drucken nicht möglich")
-                model.errorMessage = e.message || String(e)
+        if (printJob) {
+            errorTitle = qsTr("Drucken nicht möglich")
+            errorMessage = printBusyMessage()
+            return
+        }
+        if (!printPdfSupported()) return
+        const token = ++printRequests
+        printJob = { pages: PrintReport.pageEstimate(report.rows.length), token: token }
+        const gen = vaultGeneration
+        const request = printRequest(report.filter, report.rows.map(r => r.id), options, report.title,
+                                     report.period_label, report.filter_notes, "qrc:/qt/qml/GiroCrab/assets/app-icon.png")
+        coreAsync("print_booking_report", { request: request }, r => {
+            // another job or none since then (cancelled, a vault switch): this report goes
+            if (!printJob || printJob.token !== token) return
+            // it arrives after the sheet closed: privacy mode, a lock or a switch since then builds no job
+            if (!exportAllowed || gen !== vaultGeneration) { printJob = null; return }
+            const tmp = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.TempLocation)).replace(/^file:\/\//, ""))
+            printJob = {
+                pages: PrintReport.pageEstimate(r.booking_count),
+                html: r.html,
+                path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
+                job_name: "GiroCrab – " + r.title + " – " + r.period_label,
+                generation: gen
             }
-        } }
-    function buildPrintJob(report, options) {
-        // it runs after the sheet closed: privacy mode or a lock since then builds no report
-        if (!exportAllowed) { printJob = null; return }
-        const r = Object.assign({}, report, { generated_at: new Date() })
-        if (options.show_daily_balance && r.rows.length) {
-            const earliest = r.rows.map(x => x.date).reduce((a, b) => (a < b ? a : b))
-            const ids = Object.keys(r.rows.reduce((m, x) => { m[x.account_id] = true; return m }, {})).map(Number).sort((a, b) => a - b)
-            r.daily_balances = printDailyBalances(ids, earliest)
-        }
-        let assets
-        try {
-            assets = core("print_web_assets")
-        } catch (e) {
+        }, e => {
+            if (!printJob || printJob.token !== token) return
             printJob = null
-            errorTitle = qsTr("Drucken nicht möglich"); errorMessage = e.message
-            return null
-        }
-        if (!assets.pdf_supported) {
-            printJob = null
+            // a failure from a vault that is no longer shown must not raise an error
+            if (gen !== vaultGeneration) return
+            errorTitle = qsTr("Drucken nicht möglich")
+            errorMessage = parseCoreError(e).message
+        })
+    }
+    /// Whether a rendered PDF can go to a printer (Qt's PDF image plugin); says why not otherwise.
+    function printPdfSupported() {
+        let supported = false
+        try { supported = core("print_pdf_supported") } catch (e) {}
+        if (!supported) {
             errorTitle = qsTr("Drucken nicht möglich")
             errorMessage = qsTr("Zum Drucken fehlt das PDF-Modul von Qt (Paket „qt6-image-formats-plugin-pdf“).")
-            return null
         }
-        const tmp = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.TempLocation)).replace(/^file:\/\//, ""))
-        printJob = {
-            pages: PrintReport.pageEstimate(r.rows.length),
-            html: PrintReport.html(r, options, "qrc:/qt/qml/GiroCrab/assets/app-icon.png", assets),
-            path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
-            job_name: "GiroCrab – " + r.title + " – " + r.period_label,
-            generation: vaultGeneration
-        }
-        return "rendering"
+        return supported
     }
     /// WebPrinter.qml is done (or could not be loaded): print dialog, or the reason it failed.
     /// Removes a rendered report that is not printed; a removal that fails is said (the report would

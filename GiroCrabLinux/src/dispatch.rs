@@ -1107,7 +1107,8 @@ fn call(method: &str, a: &Value) -> R {
             remove_print_html(&arg::<String>(a, "name")?);
             ok(true)
         }
-        "print_web_assets" => print_web_assets(),
+        // SAFETY: plain query, no arguments.
+        "print_pdf_supported" => ok(unsafe { girocrab_print_pdf_supported() }),
         "psd2_catalog" => ok(girocrab_core::connectors::bank_directory::psd2_catalog()),
         // documents: files are read / written here, bytes never travel through JSON
         "attach_file_to_booking" => {
@@ -1374,19 +1375,6 @@ fn import_moneymoney_database(a: &Value) -> R {
         )
         .map_err(|e| core_error_json(&e))?;
     ok(r)
-}
-
-/// Stylesheet and paginator script of the printout (from the core, same as the Mac app)
-/// plus whether a rendered PDF can go to a printer (Qt's PDF image plugin).
-fn print_web_assets() -> R {
-    let assets = girocrab_core::export::print_report_assets();
-    // SAFETY: plain query, no arguments.
-    let pdf = unsafe { girocrab_print_pdf_supported() };
-    Ok(serde_json::json!({
-        "css": assets.css,
-        "paginator": assets.paginator,
-        "pdf_supported": pdf,
-    }))
 }
 
 /// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
@@ -2276,6 +2264,8 @@ vault_methods! {
     list_transaction_splits(transaction_id)
     // --- import / export ---
     export_bookings_csv(filter) count_booking_csv(request) export_booking_csv(request)
+    // print and PDF report (#3066): the HTML WebPrinter.qml lays out, from the core
+    print_booking_report(request)
     // --- transfer ---
     suggest_recipients(query, limit) list_known_recipients(query) set_recipient_hidden(iban, hidden)
     list_transfer_templates() save_transfer_template(template) delete_transfer_template(id)
@@ -5357,6 +5347,67 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// The print and PDF report (#3066) from the request AppModel.qml › printRequest sends:
+    /// the core's HTML for the ticked bookings, with Qt's locale as the format.
+    #[test]
+    fn print_booking_report_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-print-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let filter = json!({ "account_ids": [], "category_id": null,
+            "include_subcategories": true, "uncategorized_only": false, "search": null,
+            "date_from": null, "date_to": null, "limit": 0, "offset": 0, "scope": "All",
+            "merchant_key": null, "direction": "All", "checked": null, "whole_days": true });
+        let bookings =
+            call("list_transactions", json!({ "filter": filter }))["transactions"].clone();
+        let ids: Vec<i64> = bookings.as_array().unwrap()[..2]
+            .iter()
+            .map(|b| b["id"].as_i64().unwrap())
+            .collect();
+        let request = json!({
+            "filter": filter, "booking_ids": ids,
+            "options": { "show_category": true, "show_note": true, "show_totals": true,
+                "group_by_account": false, "show_current_balance": true,
+                "show_daily_balance": true, "first_line_only": false, "direction": "All",
+                "newest_first": true, "logo": "Header", "statement_style": false },
+            "paper": { "width_mm": 210, "height_mm": 297 },
+            "format": { "decimal_separator": ".", "grouping_separator": ",",
+                "symbol_before": true, "symbol_separator": "", "date_pattern": "MM/dd/yyyy",
+                "language": "en" },
+            "title": "Alle Konten", "period_label": "Letzter Monat",
+            "filter_notes": ["Nur Ausgaben"], "generated_date": "2026-12-13",
+            "generated_time": "21:45",
+            "logo_url": "qrc:/qt/qml/GiroCrab/assets/app-icon.png" });
+        let report = call("print_booking_report", json!({ "request": request }));
+        assert_eq!(report["booking_count"], 2);
+        assert_eq!(report["title"], "Alle Konten");
+        let html = report["html"].as_str().unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("<html lang=\"en\""), "{html}");
+        assert!(html.contains("qrc:/qt/qml/GiroCrab/assets/app-icon.png"));
+        assert!(html.contains("Nur Ausgaben"));
+        let direct = v
+            .print_booking_report(serde_json::from_value(request).unwrap())
+            .unwrap();
+        assert_eq!(direct.html, html);
+        // an empty selection prints no booking
+        let none = girocrab_core::export::BookingPrintRequest {
+            booking_ids: Some(vec![]),
+            ..Default::default()
+        };
+        let empty = call("print_booking_report", json!({ "request": none }));
+        assert_eq!(empty["booking_count"], 0);
+        assert_eq!(empty["account_ids"], json!([]));
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Amazon orders (#333, #349, #354): the booking JSON carries what

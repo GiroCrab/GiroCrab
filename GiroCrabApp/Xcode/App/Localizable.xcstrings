@@ -26078,6 +26078,17 @@
         }
       }
     },
+    "Kopfbereich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Header"
+          }
+        }
+      }
+    },
     "Kopfbereich einblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40235,6 +40246,17 @@
         }
       }
     },
+    "Vor" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forward"
+          }
+        }
+      }
+    },
     "Vor Gutschriften" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40242,6 +40264,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Before credits"
+          }
+        }
+      }
+    },
+    "Vor zur nächsten Ansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Forward to the next view"
           }
         }
       }

@@ -13,7 +13,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`base64`** | `0.22.1` | `MIT OR Apache-2.0` | [https://github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
 | **`base64`** | `0.23.1` | `MIT OR Apache-2.0` | [https://github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
 | **`cbc`** | `0.2.1` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/block-modes](https://github.com/RustCrypto/block-modes) |
-| **`jiff`** | `1.0.1` | `Unlicense OR MIT` | [https://github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
+| **`jiff`** | `1.1.1` | `Unlicense OR MIT` | [https://github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | **`crypto-primes`** | `0.7.2` | `Apache-2.0 OR MIT` | [https://github.com/entropyxyz/crypto-primes](https://github.com/entropyxyz/crypto-primes) |
 | **`des`** | `0.9.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/block-ciphers](https://github.com/RustCrypto/block-ciphers) |
 | **`futures-util`** | `0.3.34` | `MIT OR Apache-2.0` | [https://github.com/rust-lang/futures-rs](https://github.com/rust-lang/futures-rs) |
@@ -91,7 +91,7 @@ The Flatpak runs on the KDE runtime (`org.kde.Platform`, Qt 6 and Kirigami, see 
 
 ## Windows Direct Dependencies (`GiroCrabWindows`)
 
-Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `zeroize`, `ed25519-dalek` and `tokio` with the lists above.
+Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `jiff`, `zeroize`, `ed25519-dalek` and `tokio` with the lists above.
 
 | Crate | Version | License | Repository |
 |---|---|---|---|
@@ -247,9 +247,9 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `z
 | `inout` | `0.2.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/RustCrypto/utils) (RustCrypto Developers) |
 | `ipnet` | `2.12.3` | `MIT OR Apache-2.0` | [Repo](https://github.com/krisprice/ipnet) (Kris Price <kris@krisprice.nz>) |
 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/itoa) (David Tolnay <dtolnay@gmail.com>) |
-| `jiff` | `1.0.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
-| `jiff-core` | `1.0.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
-| `jiff-static` | `1.0.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
+| `jiff` | `1.1.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
+| `jiff-core` | `1.1.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
+| `jiff-static` | `1.1.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
 | `jiff-tzdb` | `1.0.0` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
 | `jiff-tzdb-platform` | `1.0.0` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
 | `jni` | `0.22.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-rs) (jni team) |

@@ -676,6 +676,9 @@ struct MainSplitView: View {
     /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
+    /// The booking column is wide enough for ‹ › in its toolbar (iPad).
+    @State private var navigationFits = false
+
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
@@ -695,7 +698,13 @@ struct MainSplitView: View {
                 sidebar
             } detail: {
                 bookingColumn
+                    .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
                     .toolbar {
+                        // ‹ › and the header switch need a wide column: in a narrower one they would push
+                        // „Abrufen“ and „Mehr“ into an overflow menu. iPhone keeps the system back button.
+                        if UIDevice.current.userInterfaceIdiom == .pad, navigationFits {
+                            NavigationToolbar()
+                        }
                         // Only where the column has room: in a narrower window the
                         // detail is a sheet anyway and the switch would do nothing.
                         if inspectorFits {

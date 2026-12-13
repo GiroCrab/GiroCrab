@@ -219,6 +219,8 @@ struct ViewCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
+            NavigationMenuItems(model: model)
+            Divider()
             Button(showInspector ? "Informationen ausblenden" : "Informationen einblenden") { showInspector.toggle() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(!model.isUnlocked)
