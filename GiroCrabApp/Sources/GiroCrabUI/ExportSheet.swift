@@ -552,9 +552,7 @@ struct ExportSheet: View {
             guard let bookings = try await loadBookings(accountIDs: key.accountIDs, bookingIDs: key.bookingIDs,
                                                         options: key.options, withKpi: false)?.bookings,
                   !Task.isCancelled, key == previewKey else { return }
-            let report = model.exportReport(bookings: bookings, accountIDs: key.accountIDs, period: period(for: key.options),
-                                            bookingIDs: key.bookingIDs, options: key.options)
-            previewCount = report.rows.count
+            previewCount = bookings.count
         } catch {
             guard !Task.isCancelled else { return }
             previewCount = 0
@@ -656,58 +654,60 @@ struct ExportSheet: View {
             }
             return file.bookingCount > 0 ? (Data(file.text.utf8), file.filename) : nil
         }
+        if options.format == .pdf {
+            return try await buildPDF(accountIDs: accountIDs, bookingIDs: bookingIDs, options: options)
+        }
         // nil = vault locked or swapped while loading: nothing to export.
         guard let loaded = try await loadBookings(accountIDs: accountIDs, bookingIDs: bookingIDs, options: options,
-                                                  withBalances: options.format == .csv && options.showRunningBalance) else {
+                                                  withKpi: false) else {
             throw CancellationError()
         }
         guard !loaded.bookings.isEmpty else { return nil }
-        var report = model.exportReport(bookings: loaded.bookings, accountIDs: accountIDs, period: period,
-                                        bookingIDs: bookingIDs, options: options, kpi: loaded.kpi)
-        report.runningBalances = loaded.balances
-        report.generatedAt = Date()
-        report.logoDataURI = nil
-        report = BookingExportBuilder.prepareStatement(report)
-        let print = options.asPrintOptions
-        let needsDaily = options.format == .pdf
-        if needsDaily, let earliest = report.rows.map(\.date).min() {
-            let ids = Array(Set(report.rows.map(\.accountId))).sorted()
-            guard let balances = try await model.loadDailyBalances(accountIds: ids, from: earliest) else {
-                throw CancellationError()
-            }
-            report.dailyBalances = balances
+        // The core reads entries and booked balances from the vault. Marked
+        // bookings export their own period; a period export uses the same
+        // bounds as the list, without its search/category filters.
+        guard accountIDs.count == 1, let accountID = accountIDs.first else {
+            throw ExportError.camtMultiAccount
         }
         let range = camtRange(options: options, accountIDs: accountIDs, period: period, bookingIDs: bookingIDs)
-        let data: Data
-        switch options.format {
-        case .csv:
-            throw ExportError.unsupported
-        case .camt053v08, .camt053v02:
-            guard accountIDs.count == 1, let accountID = accountIDs.first else {
-                throw ExportError.camtMultiAccount
-            }
-            // The core reads entries and booked balances from the vault. Marked
-            // bookings export their own period; a period export uses the same
-            // bounds as the list, without its search/category filters.
-            let request = BookingExportBuilder.camtRequest(
-                accountID: accountID, format: options.format,
-                from: range?.from, to: range?.to, bookingIDs: bookingIDs)
-            guard let xml = try await model.vaultOffMain({ try $0.camt053Export(request: request) }) else {
-                throw CancellationError()
-            }
-            data = Data(xml.utf8)
-        case .pdf:
-            let html = PrintReportBuilder.html(report, options: print, paper: .a4)
-            #if os(macOS) || os(iOS)
-            data = try await HTMLPDFRenderer.shared.pdf(html: html, paper: .a4)
-            #else
-            throw ExportError.unsupported
-            #endif
+        let request = BookingExportBuilder.camtRequest(
+            accountID: accountID, format: options.format,
+            from: range?.from, to: range?.to, bookingIDs: bookingIDs)
+        guard let xml = try await model.vaultOffMain({ try $0.camt053Export(request: request) }) else {
+            throw CancellationError()
         }
         let name = BookingExportBuilder.defaultFilename(
-            accounts: report.accounts, rows: report.rows, format: options.format,
-            fallbackTitle: report.title, rangeFrom: range?.from, rangeTo: range?.to)
+            accountNames: accountNames(Set(loaded.bookings.map(\.accountId))),
+            firstDay: loaded.bookings.map(\.bookingDate).filter { !$0.isEmpty }.min(),
+            lastDay: loaded.bookings.map(\.bookingDate).filter { !$0.isEmpty }.max(),
+            format: options.format, fallbackTitle: model.title, rangeFrom: range?.from, rangeTo: range?.to)
+        return (Data(xml.utf8), name)
+    }
+
+    /// Umsatzliste PDF: the core writes the report HTML from the vault (#3066), WebKit renders it
+    /// on A4. No file when no booking matches.
+    @MainActor
+    private func buildPDF(accountIDs: [Int64], bookingIDs: Set<Int64>?,
+                          options: ExportOptions) async throws -> (data: Data, filename: String)? {
+        let request = model.exportPDFRequest(accountIDs: accountIDs, period: period(for: options),
+                                             bookingIDs: bookingIDs, options: options)
+        // nil = vault locked or swapped while loading: nothing to export.
+        guard let report = try await model.loadPrintReport(request) else { throw CancellationError() }
+        guard !report.accountIds.isEmpty else { return nil }
+        #if os(macOS) || os(iOS)
+        let data = try await HTMLPDFRenderer.shared.pdf(html: report.html, paper: .a4)
+        #else
+        throw ExportError.unsupported
+        #endif
+        let name = BookingExportBuilder.defaultFilename(
+            accountNames: accountNames(Set(report.accountIds)), firstDay: report.firstDay, lastDay: report.lastDay,
+            format: .pdf, fallbackTitle: report.title)
         return (data, name)
+    }
+
+    /// Names of the accounts `ids`, for the file name.
+    private func accountNames(_ ids: Set<Int64>) -> [String] {
+        model.allAccounts.filter { ids.contains($0.id) }.map(\.name)
     }
 }
 
