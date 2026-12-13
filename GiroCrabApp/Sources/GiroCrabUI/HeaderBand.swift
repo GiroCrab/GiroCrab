@@ -3,8 +3,8 @@ import SwiftUI
 import AppKit
 #endif
 
-/// Colour of the booking list's header band on the Mac (title, balance chart, figures, filters,
-/// cash flow and budgets): the colour style's band by default (`AppSurfaceStyle`, light in light
+/// Colour of the booking list's header band on the Mac (title, balance chart, figures;
+/// the filter row, cash flow and budgets below are not on it): the colour style's band by default (`AppSurfaceStyle`, light in light
 /// mode, dark in dark mode), or a colour the user picks with the palette button in the chart row.
 /// A dark band gets light text and a white chart; a light band keeps the normal colours. Design page: `docs/BUCHUNGSLISTE_UI.md`.
 enum HeaderBand {

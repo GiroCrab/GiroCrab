@@ -12,9 +12,10 @@ weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links stehen 
 
 ## Kopfbereich (macOS)
 
-Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen, Filterzeile; `StreamHeaderCard`) und die
-Karten Cashflow und Monatsbudgets darunter liegen auf einem durchgehenden farbigen Band (`HeaderBand.swift`,
-`.headerBand()`). Die Buchungsliste schließt ohne zusätzliches Leerband direkt an die Analysen an; eine Trennlinie gliedert den Übergang. Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
+Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen; `StreamHeaderCard`) liegt auf einem
+farbigen Band (`HeaderBand.swift`, `.headerBand()`). Die Filterzeile darunter ist ein eigener Bereich: eine dezente Tönung in der
+Akzentfarbe (`Theme.accent`, 10 %), unabhängig von der Bandfarbe und bei ein- wie ausgeblendetem Kopfbereich gleich.
+Die Karten Cashflow und Monatsbudgets liegen auf dem neutralen Seitengrund. Trennlinien setzen die Bereiche ab. Die Buchungsliste schließt ohne zusätzliches Leerband direkt an die Analysen an; eine Trennlinie gliedert den Übergang. Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
 | Element | Verhalten |
