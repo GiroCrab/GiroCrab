@@ -896,7 +896,17 @@ impl Vault {
         days: u32,
         aggregate: bool,
     ) -> Result<Vec<DailyBalance>, CoreError> {
-        let accounts = self.list_accounts()?;
+        Self::balance_history_locked(&*self.db()?, account_ids, days, aggregate)
+    }
+
+    /// [`Self::balance_history`] under a lock the caller holds (one snapshot with other reads).
+    pub(crate) fn balance_history_locked(
+        db: &rusqlite::Connection,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+    ) -> Result<Vec<DailyBalance>, CoreError> {
+        let accounts = Self::list_accounts_locked(db)?;
         let single_account = account_ids.len() == 1;
         let chosen: Vec<&Account> = accounts
             .iter()
@@ -914,10 +924,9 @@ impl Vault {
         // paying account): their course comes from the anchor and the linked rates, not from a
         // walk back from today's balance.
         let manual_loans: Vec<(i64, String)> = {
-            let db = self.db()?;
             let mut loans = Vec::new();
             for a in chosen.iter().filter(|a| a.kind == AccountKind::Loan) {
-                if let Some(anchor) = crate::loans::manual_loan_anchor(&db, a.id)? {
+                if let Some(anchor) = crate::loans::manual_loan_anchor(db, a.id)? {
                     loans.push((a.id, anchor));
                 }
             }
@@ -928,7 +937,6 @@ impl Vault {
         let loan_known_from: Option<String> = manual_loans.iter().map(|l| l.1.clone()).min();
         let today = crate::dates::today();
         let days = if days == 0 {
-            let db = self.db()?;
             let mut oldest: Option<String> = None;
             for id in &ids {
                 let booked: Option<String> = db.query_row(
@@ -971,27 +979,25 @@ impl Vault {
         } else {
             crate::depot_values::ArchiveCutoff::None
         };
-        let depot_series =
-            crate::depot_values::series(&*self.db()?, &ids, start, today, true, depot_cutoff)?;
+        let depot_series = crate::depot_values::series(db, &ids, start, today, true, depot_cutoff)?;
         // a crypto holding (#1836) has no bookings: its course is its value history only, and
         // without one its balance (maybe a partial sum) is no value of the days before
         // A securities depot without bookings has nothing to walk back over either: its course is
         // its value history only, also when `series` took no point from it (a reported balance
         // dated on or after the archive day is no value of the days before, #2781).
         let (crypto, tangible, bookless): (Vec<i64>, Vec<i64>, Vec<i64>) = {
-            let db = self.db()?;
             let mut crypto = Vec::new();
             let mut bookless = Vec::new();
             for id in &ids {
-                if crate::crypto::is_crypto(&db, *id)? {
+                if crate::crypto::is_crypto(db, *id)? {
                     crypto.push(*id);
-                } else if crate::depot_values::depot_row(&db, *id)?.is_some()
-                    && !crate::depot_values::has_bookings(&db, *id)?
+                } else if crate::depot_values::depot_row(db, *id)?.is_some()
+                    && !crate::depot_values::has_bookings(db, *id)?
                 {
                     bookless.push(*id);
                 }
             }
-            let tangible = crate::assets::tangible_account_ids(&db)?;
+            let tangible = crate::assets::tangible_account_ids(db)?;
             (crypto, tangible, bookless)
         };
         let book_ids: Vec<i64> = ids
@@ -1024,7 +1030,6 @@ impl Vault {
         let mut balance: i64 = active_book.iter().map(|a| a.balance_cents).sum();
         let from = crate::dates::iso(start);
         let per_day = {
-            let db = self.db()?;
             // The walk starts today: a booking dated later is no part of today's value. A bank
             // balance is moved up to today only; a computed one holds all its bookings, so the
             // later ones are taken off.
@@ -1045,20 +1050,20 @@ impl Vault {
                     }
                     derived.push(a.id);
                 } else {
-                    balance += bank_balance_today(&db, a, &today_iso)? - a.balance_cents;
+                    balance += bank_balance_today(db, a, &today_iso)? - a.balance_cents;
                 }
             }
-            balance -= super::balances::sum_counted_per_account(&db, &derived, &today_iso, None)?
+            balance -= super::balances::sum_counted_per_account(db, &derived, &today_iso, None)?
                 .values()
                 .sum::<i64>();
-            super::balances::booked_per_day(&db, &active_book_ids, &from, None)?
+            super::balances::booked_per_day(db, &active_book_ids, &from, None)?
         };
         // Sachwerte (#87): no bookings, their value moves with prices – excluded from `book_ids`
         // above and added directly from their daily valuation (which cuts off in aggregates).
         let valuation = if ids.is_empty() {
             None
         } else {
-            crate::assets::value_series(&*self.db()?, &ids, start, today, apply_archive_cutoff)?
+            crate::assets::value_series(db, &ids, start, today, apply_archive_cutoff)?
         };
         let mut out = Vec::with_capacity(days as usize);
         let mut day = today;
@@ -1077,7 +1082,6 @@ impl Vault {
         // up to that day; in aggregates only up to the day before their archive day. A chart of
         // manual loans alone starts on the first anchor day (no value is known before it).
         if !manual_loans.is_empty() {
-            let db = self.db()?;
             let dates: Vec<String> = out.iter().map(|p| p.date.clone()).collect();
             for a in chosen
                 .iter()
@@ -1088,7 +1092,7 @@ impl Vault {
                 } else {
                     None
                 };
-                let values = crate::loans::manual_loan_balances(&db, a.id, &dates)?;
+                let values = crate::loans::manual_loan_balances(db, a.id, &dates)?;
                 for (p, v) in out.iter_mut().zip(values) {
                     if last.as_deref().is_none_or(|l| p.date.as_str() <= l) {
                         p.balance_cents += v;
@@ -1109,7 +1113,6 @@ impl Vault {
         // today is worked out as for the others, only the bookings up to today after their last
         // day are taken off to get the balance on that day.
         if !cutoff_book.is_empty() {
-            let db = self.db()?;
             let today_iso = crate::dates::iso(today);
             for (a, last_day) in &cutoff_book {
                 let mut b = if a.balance_derived {
@@ -1122,13 +1125,13 @@ impl Vault {
                         )?;
                         base = stored;
                     }
-                    base - super::balances::sum_counted_per_account(&db, &[a.id], &today_iso, None)?
+                    base - super::balances::sum_counted_per_account(db, &[a.id], &today_iso, None)?
                         .values()
                         .sum::<i64>()
                 } else {
-                    bank_balance_today(&db, a, &today_iso)?
+                    bank_balance_today(db, a, &today_iso)?
                 };
-                let per_day_a = super::balances::booked_per_day(&db, &[a.id], &from, None)?;
+                let per_day_a = super::balances::booked_per_day(db, &[a.id], &from, None)?;
                 let last_iso = crate::dates::iso(*last_day);
                 let after_last: i64 = per_day_a
                     .iter()
@@ -1191,7 +1194,6 @@ impl Vault {
             for (p, v) in out.iter_mut().zip(&depots.values) {
                 p.balance_cents += v;
             }
-            let db = self.db()?;
             for (id, first_day, first_value) in &depots.firsts {
                 let Ok(first) = jiff::civil::Date::strptime("%Y-%m-%d", first_day) else {
                     continue;
@@ -1200,7 +1202,7 @@ impl Vault {
                 if k <= 0 {
                     continue;
                 }
-                let booked = super::balances::booked_per_day(&db, &[*id], &from, Some(first_day))?;
+                let booked = super::balances::booked_per_day(db, &[*id], &from, Some(first_day))?;
                 if !booked.is_empty() {
                     first_known = 0; // its walk back is real history
                 }
