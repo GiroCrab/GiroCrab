@@ -88,10 +88,8 @@ ColumnLayout {
             if (generation !== previewGeneration) return   // a stale error must not hide the newer preview
             loading = false
             preview = null
-            const e = AppModel.parseCoreError(err)
-            error = e.kind === "InvalidInput"
-                ? qsTr("In dieser Datei wurden keine Umsätze erkannt (erwartet: CSV mit Datum/Betrag, XML <transactions>, camt.053 oder MT940).")
-                : e.message
+            // the core says what is wrong: no header, no bookings, several accounts, too large
+            error = AppModel.parseCoreError(err).message
         })
     }
 

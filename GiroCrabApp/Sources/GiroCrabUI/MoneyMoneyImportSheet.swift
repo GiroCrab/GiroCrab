@@ -448,9 +448,8 @@ struct MoneyMoneyExportImportView: View {
                 preview = p
             case .failure(let e):
                 preview = nil
-                if case CoreError.InvalidInput = e {
-                    error = String(localized: "In dieser Datei wurden keine Umsätze erkannt (erwartet: CSV mit Datum/Betrag, XML <transactions>, camt.053 oder MT940).")
-                } else { error = describe(e) }
+                // the core says what is wrong: no header, no bookings, several accounts, too large
+                if case CoreError.InvalidInput(let message) = e { error = message } else { error = describe(e) }
             }
         }
     }
