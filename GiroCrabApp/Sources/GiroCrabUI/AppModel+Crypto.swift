@@ -22,8 +22,8 @@ extension AppModel {
     /// "Position hinzufügen …" is.
     func cryptoAccountCreated(_ id: Int64) {
         reloadAccounts()
-        depotTab = .positions
         sidebarSelection = .account(id)
+        depotTab = .positions
     }
 
     /// A position was added, changed or removed: the depot view and every total that shows it reload.

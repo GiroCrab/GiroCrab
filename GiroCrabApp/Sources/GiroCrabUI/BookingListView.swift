@@ -2268,6 +2268,7 @@ struct MainToolbar: ViewModifier {
         #else
         let layout = ToolbarLayoutStore.shared.layout
         content.toolbar {
+            NavigationToolbar()
             // one centred item: two separate ones touch and read as a single segmented control.
             // Without a filter there is no item at all: an empty one still keeps the buttons from the left edge (#2558)
             if layout.showsScope || layout.showsDirection {
