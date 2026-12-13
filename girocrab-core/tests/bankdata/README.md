@@ -23,8 +23,10 @@ then a reviewer of that bank checks the diff of `expected.json`.
 `case.json` holds only the input. The rest is fixed by the runner (`run()` in
 `bankdata.rs`) and is the same for every case:
 
-- **Vault:** a new, empty vault with the current schema and one bank
-  connection of the case's `connector` (empty name, login `login`).
+- **Vault:** a new vault with the current schema, the starter categories and
+  rules (`seed_starter_categories`, as the apps create them when a new vault
+  is first opened) and one bank connection of the case's `connector` (empty
+  name, login `login`). No accounts or bookings.
 - **Built-in defaults:** whatever a new vault brings, e.g. the bundled merchant
   table and default settings. A change to them shows up as a diff in
   `expected.json`; the reviewer checks whether it is intended.
@@ -54,12 +56,24 @@ then a reviewer of that bank checks the diff of `expected.json`.
 | Field | Treatment |
 |---|---|
 | Names of private persons | pseudonyms, the same person gets the same pseudonym everywhere in the case |
-| Merchants, companies, banks, brokers | keep |
+| Merchants, companies, banks, brokers, securities | keep: replaced names are no longer recognised and `expected.json` no longer shows what the app shows. Exception: a name that points to the person (employer, doctor's practice, place of a small shop) |
 | IBAN, account number, mandate and creditor id | valid test IBANs or pseudo ids, consistent within the case |
 | Purpose | keep keywords and layout (`EREF+`, `SVWZ+`, "Sparplan", …), replace personal parts |
-| Amounts | shift or scale consistently; keep signs and equal amounts equal |
-| Dates | shift consistently; keep weekdays and distances |
+| Amounts | scale consistently; keep signs and equal amounts equal. Choose a new factor for each case; amounts in the purpose move along |
+| Dates | shift consistently; keep weekdays and distances. Choose a new shift for each case: a known price or a fixed date (e.g. the advance lump sum tax in January) would reveal the real values; balance dates and dates in the purpose move along |
 | GVC, purpose code, booking text, end-to-end id layout | keep |
 | Credentials, sessions, TANs | never |
+
+Further rules:
+
+- **Anonymise all fetches of a case the same way.** Otherwise the same booking
+  looks new in the second fetch, and the case records duplicates as correct.
+  After `BANKDATA_UPDATE=1`, check the number of bookings.
+- **Ratios stay visible after scaling.** Gross amount and tax deduction of a
+  distribution, for example, show whether church tax is paid. Leave such
+  bookings out.
+- **Check for personal leftovers:** first the submitter, who alone recognises
+  their own data, then a reviewer of the bank. Small cases (two to five
+  bookings) keep this readable.
 
 Data that cannot be anonymised safely does not belong here.

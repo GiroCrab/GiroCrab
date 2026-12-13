@@ -177,6 +177,8 @@ fn run(case: Case) -> Expected {
     let dir = crate::test_support::TempDir::new("girocrab-bankdata");
     let path = dir.join("v.db");
     let v = Vault::open(path.to_string_lossy().to_string(), vec![5u8; 32]).unwrap();
+    // like a new vault in the apps: starter categories and rules
+    v.seed_starter_categories().unwrap();
     let conn = v
         .add_bank_connection(kind, String::new(), "login".into())
         .unwrap();
