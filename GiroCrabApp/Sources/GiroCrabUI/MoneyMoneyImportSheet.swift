@@ -268,9 +268,11 @@ struct MoneyMoneyExportImportView: View {
             .frame(maxWidth: .infinity, minHeight: 470, maxHeight: 470, alignment: .top)
             #endif
             if let error {
+                // core texts may name accounts or categories from the file
                 Label(error, systemImage: "exclamationmark.triangle")
                     .appFont(.callout).foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
+                    .sensitive()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             footer
@@ -448,9 +450,8 @@ struct MoneyMoneyExportImportView: View {
                 preview = p
             case .failure(let e):
                 preview = nil
-                if case CoreError.InvalidInput = e {
-                    error = String(localized: "In dieser Datei wurden keine Umsätze erkannt (erwartet: CSV mit Datum/Betrag, XML <transactions>, camt.053 oder MT940).")
-                } else { error = describe(e) }
+                // the core says what is wrong: no header, no bookings, several accounts, too large
+                if case CoreError.InvalidInput(let message) = e { error = message } else { error = describe(e) }
             }
         }
     }

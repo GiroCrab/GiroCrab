@@ -4599,6 +4599,16 @@
         }
       }
     },
+    "Aktivitäten anzeigen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show activity"
+          }
+        }
+      }
+    },
     "Aktualisieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5013,6 +5023,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reset all transaction filters"
+          }
+        }
+      }
+    },
+    "Alle Depots" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All securities accounts"
           }
         }
       }
@@ -12590,6 +12610,16 @@
         }
       }
     },
+    "Depot „%@“ öffnen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open securities account “%@”"
+          }
+        }
+      }
+    },
     "Depot: Positionen statt Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15496,6 +15526,16 @@
         }
       }
     },
+    "EK %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cost %@"
+          }
+        }
+      }
+    },
     "EM = Einmalmandat (eine einzelne Lastschrift), AM = Dauermandat (wiederkehrende Lastschriften)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17805,6 +17845,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Export…"
+          }
+        }
+      }
+    },
+    "Exportiert, was die Tabelle gerade zeigt (Suche und Filter)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exports what the table currently shows (search and filter)"
           }
         }
       }
@@ -21820,6 +21870,26 @@
         }
       }
     },
+    "ISIN bei DuckDuckGo suchen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search ISIN on DuckDuckGo"
+          }
+        }
+      }
+    },
+    "ISIN kopieren" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy ISIN"
+          }
+        }
+      }
+    },
     "ISO 20022 · aktueller Standard" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22560,17 +22630,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No recurring savings plan purchases were found in this period. Savings plan executions appear here as soon as the depot delivers them."
-          }
-        }
-      }
-    },
-    "In dieser Datei wurden keine Umsätze erkannt (erwartet: CSV mit Datum/Betrag, XML <transactions>, camt.053 oder MT940)." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No transactions were recognised in this file (expected: CSV with date/amount, XML <transactions>, camt.053 or MT940)."
           }
         }
       }
@@ -40023,6 +40082,16 @@
         }
       }
     },
+    "Veränderung zum Vortag" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change from previous day"
+          }
+        }
+      }
+    },
     "Viele Banken begrenzen Echtzeitüberweisungen (oft auf 100.000 € oder ein eigenes Limit). Die Bank kann den Auftrag dann ablehnen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40630,6 +40699,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Suggestions"
+          }
+        }
+      }
+    },
+    "Vortag" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prev. day"
           }
         }
       }

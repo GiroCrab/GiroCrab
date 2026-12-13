@@ -372,6 +372,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Sammelcheck für Matrix-Jobs: Ein per `if` übersprungener Matrix-Job meldet nur einen Check mit dem
+  # unaufgelösten Namen (`windows-app`, `Debian 13 (${{ matrix.arch }})`), nie die aufgelösten
+  # (`windows-app (windows-latest)`, `Debian 13 (amd64)`). Als Pflichtcheck eingetragen bleibt der
+  # PR dann ewig BLOCKED. Diesen Job (läuft immer) als Pflichtcheck eintragen statt der Matrix-Namen.
+  matrix-checks:
+    name: Matrix-Checks
+    needs: [windows-app, debian]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Matrix-Jobs erfolgreich oder übersprungen?
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Ergebnisse: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac
+
   swift:
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'

@@ -18,6 +18,7 @@ main	wealth-distributions	DistributionsView.swift	--view vermoegen-ausschuettung
 main	wealth-tangibles	WealthView.swift	--view vermoegen-sachwerte	macos,ios,ipados	-	1	Vermögen: Sachwerte	window
 main	savings-plans	InvestmentDashboardView.swift	--view sparplaene	macos,ios,ipados	-	1	Sparpläne	window
 main	depot-detail	DepotDetailView.swift	--select welt-depot	macos,ios,ipados	-	1	Depot-Detail	window
+main	depot-activities	DepotActivitiesView.swift	--select einzeltitel --depot-tab activities	macos,ios,ipados	-	1	Depot: Aktivitäten	window
 main	depot-distributions	DepotDetailView.swift	--select einzeltitel --depot-tab distributions	macos,ios,ipados	-	1	Depot: Ausschüttungen	window
 main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,ios,ipados	-	1	Sachwert-Konto	window
 settings	general	SettingsView.swift	--demo-settings general	macos,ios,ipados	-	1	Einstellungen: Allgemein	window

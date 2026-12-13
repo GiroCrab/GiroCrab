@@ -121,6 +121,7 @@ struct DepotDetailView: View {
     @State private var query = ""
     @State private var sort = DepotSort()
     @State private var activityFilter = DepotActivityFilter.all
+    @State private var activitySort = ActivitySort()
     @State private var activityYear: Int?
     /// The plans grid page: how many months before the period's last month it ends (0: the newest).
     @State private var planGridBack = 0
@@ -195,6 +196,8 @@ struct DepotDetailView: View {
             planGridBack = 0
             Task { await reloadPlans() }
         }
+        // privacy mode turned on while the save panel is open: close it, nothing gets written
+        .onChange(of: model.exportAllowed) { if !model.exportAllowed { showCSVExporter = false; csvDocument = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $showCSVExporter, document: csvDocument, contentType: .commaSeparatedText,
                       defaultFilename: csvFilename) { result in
             if case .failure(let e) = result { model.showError(String(localized: "Export fehlgeschlagen"), e.localizedDescription) }
@@ -212,10 +215,11 @@ struct DepotDetailView: View {
         let (from, to) = model.depotPeriodRange
         let items = DepotActivities.filtered(data.transactions, accountId: account.id, filter: activityFilter,
                                              query: query, from: from, to: to)
-        return DepotActivities.inYear(items, activityYear)
+        return DepotActivities.sorted(DepotActivities.inYear(items, activityYear), by: activitySort)
     }
 
     private func exportCSV(_ data: DepotData) {
+        guard model.exportAllowed else { return }
         switch model.depotTab {
         case .positions:
             csvDocument = CSVFileDocument(data: Data(DepotCSV.positions(shownPositions(data), currency: currency).utf8))
@@ -234,6 +238,7 @@ struct DepotDetailView: View {
             Spacer()
             Button { exportCSV(data) } label: { Label("Als CSV exportieren …", systemImage: "square.and.arrow.up") }
                 .buttonStyle(.borderless)
+                .disabled(!model.exportAllowed)
                 .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
         }
     }
@@ -492,16 +497,10 @@ extension DepotDetailView {
     @ViewBuilder
     private func positionsTab(_ data: DepotData, wide: Bool) -> some View {
         heldPositions(data, wide: wide)
-        let sold = data.soldPositions.filter { matches($0, query: query) }
+        let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
         if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: account.id, position: $0) }
+            SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: $0.accountId, position: $0.value) }
         }
-    }
-
-    /// A sold position matches the search by name or key (ISIN).
-    private func matches(_ p: ValuePosition, query: String) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty || p.name.localizedCaseInsensitiveContains(q) || p.position.localizedCaseInsensitiveContains(q)
     }
 
     @ViewBuilder
@@ -536,6 +535,12 @@ extension DepotDetailView {
                                       guard let v = data.valuePosition(p) else { return }
                                       historyRequest = PositionHistoryRequest(accountId: account.id, position: v)
                                   })
+                    .activities(show: { p in
+                        query = p.identifier
+                        activityFilter = .all
+                        activityYear = nil
+                        model.depotTab = .activities
+                    })
                 if crypto {
                     // the positions are kept by hand: their purchase price is part of the position
                     table.ownPositions(edit: { model.cryptoStore.editor = .edit(accountId: account.id, $0) },
@@ -643,7 +648,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func activitiesTab(_ data: DepotData, wide: Bool) -> some View {
         let shown = shownActivities(data)
-        DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, query: query,
+        DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, sort: $activitySort, query: query,
                             periodTitle: model.depotPeriodTitle, wide: wide)
     }
 }
