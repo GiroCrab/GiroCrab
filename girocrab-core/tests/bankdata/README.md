@@ -47,8 +47,11 @@ then a reviewer of that bank checks the diff of `expected.json`.
    `store_fetch` has paths of its own for some connectors, so a case always
    names one. A standard case uses `fints`, unless it protects such a path:
    then it uses that connector and says so in `description`.
-2. Run with `BANKDATA_UPDATE=1` and check that `expected.json` is what the bank
-   really shows.
+2. Run with `BANKDATA_UPDATE=1`. This records what the code does, not what is
+   right: compare every field of `expected.json` with the expected result
+   (for a standard case the property named in `description`, for a bank
+   pattern what the app shows). Do not commit a difference whose cause is
+   unclear; find the cause first.
 3. One pattern per case, a few bookings, not a whole account history.
 
 ## Anonymisation: keep the structure, remove the identity
