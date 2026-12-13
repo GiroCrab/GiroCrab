@@ -370,8 +370,11 @@ final class BookingExportTests: XCTestCase {
         XCTAssertGreaterThan(box.height, box.width)
         let text = page.string ?? ""
         // Upright: the title before the opening balance. Upside-down exports reverse that order.
+        // The core writes the label in the language `AppModel` gave it (the runner's language).
         let titleAt = try XCTUnwrap(text.range(of: account.name), text).lowerBound
-        let openingAt = try XCTUnwrap(text.range(of: "Anfangssaldo", options: .caseInsensitive), text).lowerBound
+        let opening = text.range(of: "Anfangssaldo", options: .caseInsensitive)
+            ?? text.range(of: "Opening balance", options: .caseInsensitive)
+        let openingAt = try XCTUnwrap(opening, text).lowerBound
         XCTAssertLessThan(titleAt, openingAt, "PDF appears upside-down: \(text.prefix(400))")
     }
 
