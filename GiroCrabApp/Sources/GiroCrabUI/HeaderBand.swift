@@ -80,7 +80,7 @@ struct HeaderBandStyle: ViewModifier {
     @AppStorage(HeaderBand.defaultsKey) private var hex = ""
     @Environment(\.colorScheme) private var outside
     @Environment(\.surfaceStyle) private var style
-    /// A hidden header leaves no coloured area behind (`HiddenHeaderStyle`).
+    /// A minimised header leaves no coloured area behind.
     @AppStorage(ViewLayout.compactHeaderKey) private var off = false
     @State private var frameID = UUID()
     var horizontalBleed: CGFloat = 0
