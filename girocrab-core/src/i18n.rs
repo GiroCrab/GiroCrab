@@ -954,6 +954,9 @@ fn english(de: &str) -> Option<&'static str> {
             "These two bookings can't be merged (any more)."
         }
         "Dieses Konto hat keine Bankverbindung." => "This account has no bank connection.",
+        "Für dieses Konto ist kein Einzelabruf möglich." => {
+            "This account cannot be fetched individually."
+        }
         "Dieses Konto ist archiviert oder vom Abruf ausgenommen." => {
             "This account is archived or excluded from syncing."
         }

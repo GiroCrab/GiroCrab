@@ -103,6 +103,28 @@ fn imports_bank_credit_amounts_separately_and_handles_optional_values() {
 }
 
 #[test]
+fn saved_card_check_requires_binding_and_the_same_login() {
+    let (vault, connection, _dir) = setup();
+    assert!(!vault.advanzia_has_saved_card(connection).unwrap());
+    sync(
+        &vault,
+        connection,
+        vec![r#"{"transactions":[]}"#.into()],
+        "0",
+    )
+    .unwrap();
+    assert!(vault.advanzia_has_saved_card(connection).unwrap());
+    vault
+        .update_bank_connection(
+            connection,
+            "Testkarte".into(),
+            "another-fictional-login".into(),
+        )
+        .unwrap();
+    assert!(!vault.advanzia_has_saved_card(connection).unwrap());
+}
+
+#[test]
 fn parser_signed_cents_and_balance_are_strict_and_errors_are_value_free() {
     for (s, n) in [("-1265.23", -126523), ("0", 0), ("49.79", 4979)] {
         assert_eq!(parse_card_amounts(s).unwrap().balance, n);

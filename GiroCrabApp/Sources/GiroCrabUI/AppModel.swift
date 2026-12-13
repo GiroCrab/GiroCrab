@@ -36,6 +36,7 @@ public final class AppModel {
             historyIncomplete = [:]
             // account ids of another vault: an archived account of this one must not stay in the menu
             if vault !== oldValue { documentAccountIDs = [] }
+            refreshSelectedAccountEligibility()
             if vault != nil { refreshSidebarCounts() }
         }
     }
@@ -79,7 +80,11 @@ public final class AppModel {
     /// "Nach Gruppe" sidebar view (user groups, then "Ohne Gruppe").
     var userGroups: [UserGroup] = []
     /// Lookups for booking rows (see `rebuildAccountIndex`).
-    var accountsByID: [Int64: Account] = [:]
+    var accountsByID: [Int64: Account] = [:] {
+        didSet { refreshSelectedAccountEligibility() }
+    }
+    var eligibleSelectedSyncAccountID: Int64?
+    @ObservationIgnored var selectedAccountEligibilityTask: Task<Void, Never>?
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
@@ -165,14 +170,19 @@ public final class AppModel {
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
     var connections: [BankConnection] = [] {
-        didSet { refreshDocumentsOff() }
+        didSet {
+            refreshDocumentsOff()
+            refreshSelectedAccountEligibility()
+        }
     }
     /// Connections whose bank delivers documents but whose retrieval is switched off ("Dokumente
     /// abrufen"). Kept here so views never ask the core while they render (`refreshDocumentsOff`).
     var documentsOffConnectionIDs: Set<Int64> = []
     /// Login with accounts that another login already delivers: asks which to fetch (#346).
     var accountSelectionConnection: BankConnection?
-    var settings: [SettingEntry] = []
+    var settings: [SettingEntry] = [] {
+        didSet { refreshSelectedAccountEligibility() }
+    }
     /// "off" (default), "duckduckgo" or "google" – normalised by the core
     /// (legacy "1"/"true" from the old toggle count as "google").
     var logoProvider = "off"
@@ -209,6 +219,7 @@ public final class AppModel {
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
                 noteNavigation()
+                refreshSelectedAccountEligibility()
                 oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
                 sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
                 requestStreamTop()
@@ -1190,7 +1201,10 @@ public final class AppModel {
     /// Account whose login syncs only it ("<Konto> abrufen", #1124). Set by
     /// `requestSyncAccount`, kept through prompts and retries, cleared by a
     /// finished or cancelled sync and by `requestFullSync`.
-    var syncAccountID: Int64?
+    var syncAccountID: Int64? {
+        didSet { strictAccountSyncConnectionID = nil }
+    }
+    var strictAccountSyncConnectionID: Int64?
     /// Decrypted copy shown in QuickLook; removed again as soon as the
     /// preview closes or shows another document (and on lock / quit).
     var quickLookURL: URL? {

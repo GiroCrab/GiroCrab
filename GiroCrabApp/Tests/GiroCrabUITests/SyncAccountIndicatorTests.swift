@@ -7,7 +7,7 @@ import GiroCrabCore
 @MainActor
 final class SyncAccountIndicatorTests: XCTestCase {
     #if os(macOS)
-    func testSelectedAccountSyncFollowsSidebarAndRejectsUnsupportedSelections() throws {
+    func testSelectedAccountSyncFollowsSidebarAndRejectsUnsupportedSelections() async throws {
         model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
                                             fetcher: nil, bundled: nil, distribution: .developerID,
                                             bundleVersion: "1")
@@ -17,8 +17,11 @@ final class SyncAccountIndicatorTests: XCTestCase {
         model.sidebarSelection = .allAccounts
         XCTAssertNil(model.selectedAccountForSync)
         model.sidebarSelection = .account(giro.id)
+        XCTAssertNil(model.selectedAccountForSync)
+        await model.selectedAccountEligibilityTask?.value
         XCTAssertEqual(model.selectedAccountForSync?.id, giro.id)
         model.interactiveSidebarSelection = .account(savings.id)
+        await model.selectedAccountEligibilityTask?.value
         XCTAssertEqual(model.selectedAccountForSync?.id, savings.id)
         model.requestSelectedAccountSync(expectedAccountID: giro.id)
         XCTAssertNil(model.syncingConnectionID)
@@ -28,6 +31,16 @@ final class SyncAccountIndicatorTests: XCTestCase {
         XCTAssertNil(model.selectedAccountForSync)
         model.cancelAllSync()
         model.sidebarSelection = .account(offline.id)
+        XCTAssertNil(model.selectedAccountForSync)
+    }
+    func testPortalCardIsIneligibleWithoutEnableBankingCredentials() async throws {
+        let card = try XCTUnwrap(model.allAccounts.first { $0.connector == .americanExpress && $0.kind == .creditCard })
+        model.demoActive = false
+        model.sidebarSelection = .account(card.id)
+        await model.selectedAccountEligibilityTask?.value
+        XCTAssertNil(model.selectedAccountForSync)
+        model.saveSetting(AppModel.enableBankingOptInKey(.americanExpress), "1")
+        await model.selectedAccountEligibilityTask?.value
         XCTAssertNil(model.selectedAccountForSync)
     }
     #endif

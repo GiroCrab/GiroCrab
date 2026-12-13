@@ -12,18 +12,23 @@ extension AppModel {
     /// credentials. The credentials alone don't count: they are shared with
     /// PSD2 banks such as C24 and must not move the cards off the web login.
     func usesPortal(_ c: BankConnection) -> Bool {
+        if let route = portalWithoutAppLookup(c) { return route }
+        let app = connectionEnableBankingApp(c.id)
+        return !Self.cardUsesEnableBanking(
+            optIn: settingEntry(Self.enableBankingOptInKey(c.connector))?.value,
+            hasApp: !(app?.applicationId.isEmpty ?? true),
+            hasKey: app?.hasKey ?? false)
+    }
+
+    /// Nil for cards whose route depends on their Enable Banking application.
+    func portalWithoutAppLookup(_ c: BankConnection) -> Bool? {
         if Self.isMagicDemoLogin(c.loginName) { return false }
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
         if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
-        // the card's own application (#824) or the default one
-        let app = connectionEnableBankingApp(c.id)
-        return !Self.cardUsesEnableBanking(
-            optIn: settingEntry(Self.enableBankingOptInKey(c.connector))?.value,
-            hasApp: !(app?.applicationId.isEmpty ?? true),
-            hasKey: app?.hasKey ?? false)
+        return nil
     }
 
     /// Connections fed by an export file the user picks (no login, no sync).
@@ -64,7 +69,7 @@ extension AppModel {
         kind == .amazonVisa ? "enablebanking.use.amazonvisa" : "enablebanking.use.amex"
     }
 
-    static func cardUsesEnableBanking(optIn: String?, hasApp: Bool, hasKey: Bool) -> Bool {
+    nonisolated static func cardUsesEnableBanking(optIn: String?, hasApp: Bool, hasKey: Bool) -> Bool {
         optIn?.trimmingCharacters(in: .whitespaces) == "1" && hasApp && hasKey
     }
 

@@ -141,11 +141,14 @@ final class AdvanziaBackgroundTests: XCTestCase {
         let profile = try await pin.run { try $0.advanziaProfile(connectionId: id) }
         original.cancel()
         await model.advanziaDidImport(pin: pin)
+        #if os(macOS)
         model.sidebarSelection = .account(card.id)
         model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
                                             fetcher: nil, bundled: nil, distribution: .developerID,
                                             bundleVersion: "1")
+        await model.selectedAccountEligibilityTask?.value
         XCTAssertEqual(model.selectedAccountForSync?.id, card.id)
+        #endif
         let driver = FictionalAdvanziaSession(profile: profile)
         driver.accountID = "00000000-0000-4000-8000-000000000002"
         driver.ready = true

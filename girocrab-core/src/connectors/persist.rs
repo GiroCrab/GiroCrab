@@ -2777,6 +2777,37 @@ impl Vault {
         self.begin_sync_inner(conn_id, secret, demo, None, PostboxMode::Off, only)
     }
 
+    /// Whether this account can be fetched under its current bank reference.
+    pub fn account_has_scoped_sync(&self, account_id: i64, connection_id: i64) -> CoreResult<bool> {
+        let (actual, ext) = self.account_login(account_id)?;
+        Ok(actual == connection_id && !ext.is_empty() && !requires_full_account_sync(&ext))
+    }
+
+    /// Run only the requested account. Never fall back to the full login when
+    /// the account was moved or its bank reference has yet to be taken over.
+    pub fn begin_strict_account_sync(
+        self: Arc<Self>,
+        account_id: i64,
+        connection_id: i64,
+        secret: String,
+        demo: bool,
+    ) -> CoreResult<Arc<SyncSession>> {
+        let (actual, ext) = self.account_login(account_id)?;
+        if actual != connection_id || ext.is_empty() || requires_full_account_sync(&ext) {
+            return Err(CoreError::invalid(tr(
+                "Für dieses Konto ist kein Einzelabruf möglich.",
+            )));
+        }
+        self.begin_sync_inner(
+            connection_id,
+            secret,
+            demo,
+            None,
+            PostboxMode::Off,
+            Some(ext),
+        )
+    }
+
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
     /// comdirect FinTS login (#838). Needs the API's client id and secret.
     /// For a Consorsbank FinTS login it switches the Online-Archiv (#1024),
@@ -4562,6 +4593,10 @@ pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
     Some(rows[start..].iter().map(|r| r.1).sum())
 }
 
+fn requires_full_account_sync(reference: &str) -> bool {
+    reference.starts_with("moneymoney-db:")
+}
+
 /// The ref a single-account sync filters on (#1417). An account still under
 /// a MoneyMoney ref – imported and not yet taken over, or marked by
 /// "Abrufweg umstellen" (`moneymoney-db:switch:…`) – is not known to the bank
@@ -4573,7 +4608,7 @@ pub(super) fn single_account_ref(
     ext: String,
     skipped: impl FnOnce() -> CoreResult<Vec<String>>,
 ) -> CoreResult<Option<String>> {
-    if !ext.starts_with("moneymoney-db:") {
+    if !requires_full_account_sync(&ext) {
         return Ok(Some(ext));
     }
     let unmarked = ext.strip_prefix(crate::vault::connections::SWITCH_MARK);

@@ -3346,6 +3346,13 @@ async fn account_sync_after_switching_takes_the_account_over() {
             .unwrap()
     };
     let old = ext(&v);
+    assert!(v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(!v.account_has_scoped_sync(giro.id, conn.id + 1).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id + 1, "pin".into(), true)
+            .is_err()
+    );
     // as "Abrufweg umstellen" leaves it: the account under the marked ref
     v.db()
         .unwrap()
@@ -3354,6 +3361,12 @@ async fn account_sync_after_switching_takes_the_account_over() {
             params![format!("moneymoney-db:switch:{old}"), giro.id],
         )
         .unwrap();
+    assert!(!v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id, "pin".into(), true)
+            .is_err()
+    );
     let s = v
         .clone()
         .begin_account_sync(giro.id, "pin".into(), true)
@@ -3367,6 +3380,12 @@ async fn account_sync_after_switching_takes_the_account_over() {
     };
     // the whole login was synced: the account is taken over and gets its booking
     assert_eq!(ext(&v), old);
+    assert!(v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id, "pin".into(), true)
+            .is_ok()
+    );
     assert_eq!(summary.transactions_imported, 1);
     let _ = std::fs::remove_file(path);
 }

@@ -308,6 +308,19 @@ fn prepare_tagesgeld_import(
 
 #[uniffi::export]
 impl Vault {
+    /// Read-only check for the account refresh control. Opening the control must
+    /// not create or change an Advanzia login profile.
+    pub fn advanzia_has_saved_card(&self, connection_id: i64) -> CoreResult<bool> {
+        let db = self.db()?;
+        let (_, state) = connection(&db, connection_id)?;
+        Ok(
+            settings::portal_or_default(&state.portal) != settings::PORTAL_TAGESGELD
+                && !state.profile_id.is_empty()
+                && state.bank_account_id.is_some()
+                && state.login_scope == login_scope(&db, connection_id)?,
+        )
+    }
+
     /// Initializes only a random namespace in the encrypted vault. No bank access.
     pub fn advanzia_profile(&self, connection_id: i64) -> CoreResult<AdvanziaProfile> {
         let db = self.db()?;

@@ -20,6 +20,7 @@ extension AppModel {
             let statementsBefore = statementsCountBefore
             let postbox = postboxConnectionID
             let accountOnly = syncAccountID
+            let strictConnectionID = strictAccountSyncConnectionID
             afterSettingsDismiss = { [weak self] in
                 // locked or another vault meanwhile: the id may name another login there
                 guard let self, let current, self.vault === current,
@@ -29,6 +30,7 @@ extension AppModel {
                 self.statementsCountBefore = statementsBefore
                 self.postboxConnectionID = postbox
                 self.syncAccountID = accountOnly
+                self.strictAccountSyncConnectionID = strictConnectionID
                 self.requestSync(c, selectedAccountID: selectedAccountID)
             }
             showSettings = false
@@ -72,6 +74,7 @@ extension AppModel {
                 clearSyncTargets()
                 if connection.connector != .advanzia || isDemo || Self.isMagicDemoLogin(connection.loginName) {
                     syncAccountID = selectedAccountID
+                    strictAccountSyncConnectionID = connection.id
                 }
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
@@ -135,6 +138,10 @@ extension AppModel {
         }
         // Amex / Amazon Visa: embedded web-portal login (no API keys needed).
         if usesPortal(connection) {
+            guard strictAccountSyncConnectionID != connection.id else {
+                refuseScopedSync()
+                return
+            }
             // in "Alle Konten abrufen" closing the window goes on with the next login
             if syncRunActive {
                 portalBatchConnectionID = connection.id
@@ -147,6 +154,10 @@ extension AppModel {
         // session the in-app browser login is the default flow.
         let magicDemo = Self.isMagicDemoLogin(connection.loginName)
         if !isDemo, !magicDemo, connection.connector == .tradeRepublic, !(connectionStatus(connection.id)?.hasSession ?? false) {
+            guard strictAccountSyncConnectionID != connection.id else {
+                refuseScopedSync()
+                return
+            }
             webLoginConnection = connection
             return
         }
@@ -182,6 +193,7 @@ extension AppModel {
     func requestSyncAccount(_ account: Account) {
         guard syncingConnectionID == nil, !account.isArchived, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
+        if strictAccountSyncConnectionID != nil { syncAccountID = nil }
         if supportsAccountSync(connection) { syncAccountID = account.id }
         requestSync(connection)
     }
@@ -196,12 +208,48 @@ extension AppModel {
               !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }),
               bankingGate(for: connection) == nil else { return nil }
-        if connection.connector == .advanzia {
-            // A card login is scoped to one card. The portal workflow checks its
-            // saved bank identity again before allowing an account-only refresh.
-            return Self.refreshableAdvanziaCard(id, connectionID: cid, in: allAccounts) ? account : nil
+        return eligibleSelectedSyncAccountID == id ? account : nil
+    }
+
+    /// Menu and palette read this snapshot. Vault access must never happen while they render.
+    func refreshSelectedAccountEligibility() {
+        #if os(macOS)
+        selectedAccountEligibilityTask?.cancel()
+        eligibleSelectedSyncAccountID = nil
+        guard case .account(let id) = sidebarSelection, let account = account(for: id),
+              !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
+              let connection = connections.first(where: { $0.id == cid }), let pin = pinVault(),
+              !usesFileImport(connection) else { return }
+        let revision = vaultRevision
+        let advanzia = connection.connector == .advanzia
+        let live = !isDemo && !Self.isMagicDemoLogin(connection.loginName)
+        if advanzia, !Self.refreshableAdvanziaCard(id, connectionID: cid, in: allAccounts) { return }
+        let portal = portalWithoutAppLookup(connection)
+        if !advanzia, portal == true { return }
+        let optInKey = Self.enableBankingOptInKey(connection.connector)
+        selectedAccountEligibilityTask = Task { [weak self] in
+            let allowed = (try? await pin.run { vault in
+                if advanzia, live { return try vault.advanziaHasSavedCard(connectionId: cid) }
+                if portal == nil {
+                    let app = try vault.connectionEnableBankingApp(connectionId: cid)
+                    guard Self.cardUsesEnableBanking(optIn: try vault.getSetting(key: optInKey),
+                        hasApp: !(app?.applicationId.isEmpty ?? true), hasKey: app?.hasKey ?? false) else { return false }
+                }
+                if live, connection.connector == .tradeRepublic,
+                   try !vault.connectionStatus(connectionId: cid).hasSession { return false }
+                return try vault.accountHasScopedSync(accountId: id, connectionId: cid)
+            }) ?? false
+            guard let self, !Task.isCancelled, self.isCurrent(pin), self.vaultRevision == revision,
+                  self.sidebarSelection == .account(id), self.account(for: id)?.connectionId == cid else { return }
+            if allowed { self.eligibleSelectedSyncAccountID = id }
         }
-        return supportsAccountSync(connection) ? account : nil
+        #endif
+    }
+
+    private func refuseScopedSync() {
+        clearSyncTargets()
+        refreshSelectedAccountEligibility()
+        showError(String(localized: "Für dieses Konto ist kein Einzelabruf möglich."), "")
     }
 
     func requestSelectedAccountSync(expectedAccountID: Int64? = nil) {
@@ -691,7 +739,15 @@ extension AppModel {
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
-        if usesPortal(connection) { webLoginConnection = connection; return }
+        let strict = quietSyncConnectionID != connection.id && strictAccountSyncConnectionID == connection.id
+        if usesPortal(connection) {
+            if strict { refuseScopedSync() } else { webLoginConnection = connection }
+            return
+        }
+        if strict, ownAccount(syncAccountID, of: connection) == nil {
+            refuseScopedSync()
+            return
+        }
         pendingLogin = nil
         // Statements only for an account of exactly this login: a stale value
         // would hand this login's PIN to another bank.
@@ -709,6 +765,7 @@ extension AppModel {
         syncingAccountID = statementsFor ?? accountOnly
         syncVaultRevision = vaultRevision
         syncGeneration &+= 1
+        let generation = syncGeneration
         Task {
             var started: SyncSession?
             do {
@@ -717,6 +774,15 @@ extension AppModel {
                     session = try vault.fetchAccountStatements(accountId: accountID, secret: secret, demo: isDemo)
                 } else if postboxNow {
                     session = try vault.fetchComdirectPostbox(connectionId: connection.id, secret: secret, demo: isDemo)
+                } else if strict, let accountID = accountOnly {
+                    let demo = isDemo, cid = connection.id
+                    session = try await Self.offMain {
+                        try vault.beginStrictAccountSync(accountId: accountID, connectionId: cid, secret: secret, demo: demo)
+                    }
+                    guard syncingConnectionID == cid, syncGeneration == generation, self.vault === vault else {
+                        await session.cancel()
+                        return
+                    }
                 } else if let accountID = accountOnly {
                     session = try vault.beginAccountSync(accountId: accountID, secret: secret, demo: isDemo)
                 } else if quiet {
@@ -735,6 +801,7 @@ extension AppModel {
                 }
                 self.handle(step, connection: connection)
             } catch {
+                if strict, self.syncGeneration != generation || self.vault !== vault { return }
                 if let started, self.activeSession !== started { return }
                 // Kept for the "use GiroCrab's registration" retry of a rejected product ID,
                 // so the login is not asked again; finishSync takes it and clears it.
@@ -1078,6 +1145,7 @@ extension AppModel {
         activeSession = nil
         activeChallenge = nil
         syncingConnectionID = nil
+        if let failedID, strictAccountSyncConnectionID == failedID { refreshSelectedAccountEligibility() }
         // Trade Republic or Kontist on its stored session alone (no PIN given, none stored) whose
         // session expired (#1128): the core asks for the PIN/password, which only the PIN sheet
         // takes (for Trade Republic it also offers the browser login). FNZ: a failed direct
@@ -1117,6 +1185,10 @@ extension AppModel {
         // the batch: done, it syncs this login and goes on; cancelled, it skips it.
         if let ce = error as? CoreError, case .BrowserLoginRequired(let m) = ce,
            let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
+            guard strictAccountSyncConnectionID != conn.id else {
+                refuseScopedSync()
+                return
+            }
             toast = m
             webLoginConnection = conn
             return
