@@ -57,16 +57,18 @@ private struct BookingDeletionAlert: ViewModifier {
 
     func body(content: Content) -> some View {
         let count = model.bookingsToDelete.count
+        // The ids travel with the alert (`presenting:`): dismissing it may clear
+        // `model.bookingsToDelete` before the button's action runs.
         content.alert(count > 1 ? String(localized: "\(count) Buchungen löschen?") : String(localized: "Buchung löschen?"),
                       isPresented: Binding(get: { !model.bookingsToDelete.isEmpty },
-                                           set: { if !$0 { model.bookingsToDelete = [] } })) {
+                                           set: { if !$0 { model.bookingsToDelete = [] } }),
+                      presenting: model.bookingsToDelete) { ids in
             Button("Löschen", role: .destructive) {
-                let ids = model.bookingsToDelete
                 model.bookingsToDelete = []
                 Task { await model.deleteBookings(ids) }
             }
             Button("Abbrechen", role: .cancel) { model.bookingsToDelete = [] }
-        } message: {
+        } message: { _ in
             Text("Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten. Buchungen, die Ihre Bank liefert, kommen beim nächsten Abruf wieder; importierte und selbst angelegte bleiben gelöscht. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“.")
         }
     }
