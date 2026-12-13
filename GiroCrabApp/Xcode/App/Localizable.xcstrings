@@ -32747,6 +32747,16 @@
         }
       }
     },
+    "Position des Kartenbetrags" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Card availability position"
+          }
+        }
+      }
+    },
     "Position hinzufügen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33654,6 +33664,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reactivate"
+          }
+        }
+      }
+    },
+    "Rechts beim Kontostand" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right, next to the balance"
           }
         }
       }
@@ -39076,6 +39096,16 @@
         }
       }
     },
+    "Unter dem Kontostand" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Below the balance"
+          }
+        }
+      }
+    },
     "Unter „%@“ gibt es mehrere Karten. Jede gewählte Karte wird ein eigenes Konto, nicht gewählte werden übersprungen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39474,6 +39504,16 @@
         }
       }
     },
+    "Verfügbar %@ von %@ (berechnet)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available %1$@ of %2$@ (estimated)"
+          }
+        }
+      }
+    },
     "Verfügbar (Giro, Tagesgeld, Karten)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39481,6 +39521,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Available (current, savings, cards)"
+          }
+        }
+      }
+    },
+    "Verfügbarer Kartenbetrag" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Available card credit"
           }
         }
       }

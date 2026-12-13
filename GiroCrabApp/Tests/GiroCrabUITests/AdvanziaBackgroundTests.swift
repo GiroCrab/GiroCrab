@@ -23,7 +23,7 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     func collect() async throws -> AdvanziaCapture {
         collected += 1
         if rejectCollection { throw AdvanziaBrowserError(code: "AUTH") }
-        return AdvanziaCapture(bodies: [#"{"transactions":[{"amount":-12.34,"currency":"EUR","transactionDate":"2026-11-17T00:00:00","status":"APPROVED","reference":"fictional-ref","uniqueReference":"fictional-ref","merchantName":"FICTIONAL SHOP"}]}"#], balance: "-12.34")
+        return AdvanziaCapture(bodies: [#"{"transactions":[{"amount":-12.34,"currency":"EUR","transactionDate":"2026-11-17T00:00:00","status":"APPROVED","reference":"fictional-ref","uniqueReference":"fictional-ref","merchantName":"FICTIONAL SHOP"}]}"#], balance: #"{"balance":-12.34,"creditLimit":3500,"openToBuy":3012.76}"#)
     }
 }
 
@@ -123,6 +123,10 @@ final class AdvanziaBackgroundTests: XCTestCase {
         }
         XCTAssertNil(job.error, job.error ?? ""); XCTAssertEqual(job.phase, .finished); XCTAssertFalse(job.showPrompt)
         XCTAssertEqual(fake.collected, 1)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == job.connection.id })
+        XCTAssertEqual(account.balanceCents, -1_234)
+        XCTAssertEqual(account.creditLimitCents, 350_000)
+        XCTAssertEqual(account.availableCreditCents, 301_276)
     }
     func testMissingAccountChoicePreventsAutomaticImport() async throws {
         let job = try await started()

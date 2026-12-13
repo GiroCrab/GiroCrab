@@ -64,9 +64,48 @@ fn parser_rejects_schema_status_dates_currency_and_conflicting_ids() {
     assert!(parse_captures(&[]).is_err());
 }
 #[test]
+fn imports_bank_credit_amounts_separately_and_handles_optional_values() {
+    let (vault, connection, _dir) = setup();
+    let fetch = |amounts| {
+        sync(
+            &vault,
+            connection,
+            vec![r#"{"transactions":[]}"#.into()],
+            amounts,
+        )
+    };
+    let account = || vault.list_accounts().unwrap().remove(0);
+
+    fetch(r#"{"balance":-1200.23,"creditLimit":5000,"openToBuy":3512.19}"#).unwrap();
+    assert_eq!(account().balance_cents, -120_023);
+    assert_eq!(account().credit_limit_cents, Some(500_000));
+    assert_eq!(account().available_credit_cents, Some(351_219));
+
+    fetch(r#"{"balance":-650,"creditLimit":"wrong","openToBuy":0}"#).unwrap();
+    assert_eq!(account().balance_cents, -65_000);
+    assert_eq!(account().credit_limit_cents, Some(500_000));
+    assert_eq!(account().available_credit_cents, Some(0));
+
+    assert!(fetch(r#"{"balance":null,"openToBuy":123}"#).is_err());
+    assert_eq!(account().available_credit_cents, Some(0));
+
+    fetch(r#"{"balance":-660,"creditLimit":-1,"openToBuy":1.001}"#).unwrap();
+    assert_eq!(account().balance_cents, -66_000);
+    assert_eq!(account().credit_limit_cents, Some(500_000));
+    assert_eq!(account().available_credit_cents, None);
+
+    fetch(r#"{"balance":-670,"creditLimit":0,"openToBuy":-1.23}"#).unwrap();
+    assert_eq!(account().credit_limit_cents, None);
+    assert_eq!(account().available_credit_cents, Some(-123));
+
+    fetch("-670").unwrap();
+    assert_eq!(account().available_credit_cents, None);
+}
+
+#[test]
 fn parser_signed_cents_and_balance_are_strict_and_errors_are_value_free() {
     for (s, n) in [("-1265.23", -126523), ("0", 0), ("49.79", 4979)] {
-        assert_eq!(parse_balance(s).unwrap(), n);
+        assert_eq!(parse_card_amounts(s).unwrap().balance, n);
     }
     for s in [
         "null",
@@ -77,7 +116,7 @@ fn parser_signed_cents_and_balance_are_strict_and_errors_are_value_free() {
         "1.001",
         "1000000000",
     ] {
-        assert!(parse_balance(s).is_err());
+        assert!(parse_card_amounts(s).is_err());
     }
     let e = parse_captures(&[body(
         "APPROVED",

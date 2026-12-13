@@ -24,15 +24,22 @@ final class BookingHeaderLayoutTests: XCTestCase {
         XCTAssertEqual(BookingHeaderLayoutStore(defaults: defaults).layout, BookingHeaderLayout())
     }
 
+    func testCardAvailabilityPlacementOffersBothBalancePositions() {
+        XCTAssertEqual(CardAvailabilityPlacement.allCases, [.trailing, .belowBalance])
+        XCTAssertNil(CardAvailabilityPlacement(rawValue: "leading"))
+    }
+
     func testRestoringDefaultsResetsAllAccountDetailsAndTheLayout() throws {
         let suite = testDefaultsSuite("BookingHeaderDefaults")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = BookingHeaderLayoutStore(defaults: defaults)
         let visibleByDefault = [ViewLayout.headerBankNameKey, ViewLayout.headerAccountIdentifierKey,
-                                ViewLayout.headerAccountHolderKey, ViewLayout.headerAccountNoteKey]
+                                ViewLayout.headerAccountHolderKey, ViewLayout.headerAccountNoteKey,
+                                ViewLayout.headerCardAvailabilityKey]
         for key in visibleByDefault { defaults.set(false, forKey: key) }
         defaults.set(true, forKey: ViewLayout.lastFetchKey)
+        defaults.set(CardAvailabilityPlacement.belowBalance.rawValue, forKey: ViewLayout.headerCardAvailabilityPlacementKey)
         store.layout.setShown(false, for: .documents)
 
         store.restoreDefaults()
@@ -40,6 +47,8 @@ final class BookingHeaderLayoutTests: XCTestCase {
         let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
         for key in visibleByDefault { XCTAssertEqual(reopened.object(forKey: key) as? Bool, true, key) }
         XCTAssertEqual(reopened.object(forKey: ViewLayout.lastFetchKey) as? Bool, false)
+        XCTAssertEqual(reopened.string(forKey: ViewLayout.headerCardAvailabilityPlacementKey),
+                       CardAvailabilityPlacement.trailing.rawValue)
         XCTAssertEqual(BookingHeaderLayoutStore(defaults: reopened).layout, BookingHeaderLayout())
     }
 

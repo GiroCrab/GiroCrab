@@ -5,6 +5,7 @@ import GiroCrabCore
 struct AdvanziaBrowserError: Error { let code: String }
 struct AdvanziaCapture: Sendable {
     var bodies: [String] = []
+    /// Projected card amounts from the card portal, including the required balance.
     var balance: String = ""
     /// Overnight savings portal only: the portal's own details JSON.
     var details: String?

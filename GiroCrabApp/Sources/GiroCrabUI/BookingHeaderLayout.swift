@@ -90,6 +90,17 @@ struct BookingHeaderLayout: Equatable, Codable {
 }
 
 #if os(macOS)
+enum CardAvailabilityPlacement: String, CaseIterable {
+    case trailing, belowBalance
+
+    var title: String {
+        switch self {
+        case .belowBalance: String(localized: "Unter dem Kontostand")
+        case .trailing: String(localized: "Rechts beim Kontostand")
+        }
+    }
+}
+
 @MainActor @Observable
 final class BookingHeaderLayoutStore {
     static let shared = BookingHeaderLayoutStore(defaults: AppDefaults.store)
@@ -109,6 +120,8 @@ final class BookingHeaderLayoutStore {
         defaults.set(true, forKey: ViewLayout.headerAccountIdentifierKey)
         defaults.set(true, forKey: ViewLayout.headerAccountHolderKey)
         defaults.set(true, forKey: ViewLayout.headerAccountNoteKey)
+        defaults.set(true, forKey: ViewLayout.headerCardAvailabilityKey)
+        defaults.set(CardAvailabilityPlacement.trailing.rawValue, forKey: ViewLayout.headerCardAvailabilityPlacementKey)
     }
 
     init(defaults: UserDefaults) {

@@ -27,7 +27,7 @@ mod parser;
 mod settings;
 mod statements;
 mod tagesgeld;
-use parser::{parse_balance, parse_captures};
+use parser::{parse_captures, parse_card_amounts};
 #[cfg(test)]
 mod compatibility_tests;
 #[cfg(test)]
@@ -358,7 +358,8 @@ impl Vault {
     }
 
     /// The browser's last body is the freshly requested current snapshot. Older
-    /// bodies contribute posted history only. Balance is required: no estimated saldo.
+    /// bodies contribute posted history only. The balance is required. The
+    /// amount payload accepts older scalar balances and projected card details.
     pub fn import_advanzia_capture(
         self: Arc<Self>,
         connection_id: i64,
@@ -371,7 +372,7 @@ impl Vault {
         crate::banking_gate::check_connector("advanzia")?;
         let bank_id = uuid(&bank_account_id)?;
         let entries = parse_captures(&json_bodies)?;
-        let balance = parse_balance(&balance_json_number)?;
+        let amounts = parse_card_amounts(&balance_json_number)?;
         let (name, mut state, reference) = {
             let db = self.db()?;
             let (name, state) = connection(&db, connection_id)?;
@@ -397,10 +398,20 @@ impl Vault {
                 account_number: String::new(),
                 currency: "EUR".into(),
                 kind: AccountKind::CreditCard,
-                balance_cents: balance,
+                balance_cents: amounts.balance,
                 balance_date: super::today(),
             }],
             transactions: entries.into_iter().map(|e| e.remote(&reference)).collect(),
+            credit_limits: amounts
+                .credit_limit
+                .into_iter()
+                .map(|c| (reference.clone(), c))
+                .collect(),
+            available_credits: amounts
+                .available_credit
+                .into_iter()
+                .map(|c| (reference.clone(), c))
+                .collect(),
             balances_reported: vec![reference],
             state: Some(encode_state(&state)?),
             // Only the fresh last response contributes the complete open-hold inventory.
