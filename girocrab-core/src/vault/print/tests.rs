@@ -296,3 +296,81 @@ fn a_statement_titles_its_account_and_the_bookings_period() {
     assert_eq!(several.period_label, "03.03.2025 – 04.03.2025");
     assert!(several.html.contains("Konto Giro"));
 }
+
+#[test]
+fn first_line_only_cuts_the_raw_purpose_before_cleaning_it() {
+    let f = fixture();
+    let id = f
+        .vault
+        .save_manual_booking(
+            f.giro,
+            None,
+            ManualBookingSetup {
+                booking_date: "2025-03-05".into(),
+                amount_cents: 100,
+                counterparty: "Arbeitgeber".into(),
+                purpose: "   \nGehalt März\nPersonalnummer 42".into(),
+                category_id: None,
+                note: String::new(),
+            },
+        )
+        .unwrap();
+    let mut req = request(BookingFilter::default(), Some(vec![id]));
+    req.options.first_line_only = true;
+    let first = f.vault.print_booking_report(req.clone()).unwrap();
+    assert!(
+        first
+            .html
+            .contains("<div class=\"purpose\">Gehalt März</div>")
+    );
+    assert!(!first.html.contains("Personalnummer"));
+
+    req.options.first_line_only = false;
+    let whole = f.vault.print_booking_report(req).unwrap();
+    assert!(whole.html.contains("Personalnummer 42"));
+}
+
+/// Ported from the Swift test `testCombinedPrintDailyBalancesKeepArchivedAccountBalances`:
+/// a printout keeps the daily balances of an archived account, alone and combined.
+#[test]
+fn daily_balances_keep_an_archived_account() {
+    let f = fixture();
+    f.vault.set_account_archived(f.kasse, true).unwrap();
+    let mut req = request(BookingFilter::default(), Some(vec![f.salary, f.cash]));
+    req.options.show_daily_balance = true;
+    let report = f.vault.print_booking_report(req).unwrap();
+    assert!(report.html.contains("Tagessaldo (alle Konten)"));
+    // newest first: the archived account's booking on 04.03. shows both accounts' balance
+    assert!(
+        report
+            .html
+            .contains("<td class=\"amount balance\">2.460,51\u{a0}€</td>")
+    );
+
+    let rows: Vec<PrintReportRow> = [f.giro, f.kasse]
+        .into_iter()
+        .map(|account_id| PrintReportRow {
+            account_id,
+            date: "2025-03-01".into(),
+            ..Default::default()
+        })
+        .collect();
+    let balances = daily_balances(&f.vault.db().unwrap(), &rows).unwrap();
+    let today = crate::dates::today_iso();
+    let balance = |id: i64| {
+        f.vault
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap()
+            .balance_cents
+    };
+    let archived_today = balances[&f.kasse][&today];
+    assert_eq!(archived_today, balance(f.kasse));
+    assert_ne!(archived_today, 0);
+    assert_eq!(
+        balances[&0][&today],
+        balances[&f.giro][&today] + archived_today
+    );
+}

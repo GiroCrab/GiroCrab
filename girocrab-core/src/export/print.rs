@@ -301,8 +301,27 @@ pub struct BookingPrintReport {
 }
 
 impl PrintReportRow {
-    /// A booking as listed (`list_transactions`) with its KPI share.
-    pub(crate) fn from_booking(b: Booking, kpi: Option<&BookingKpiShare>) -> Self {
+    /// A booking as listed (`list_transactions`) with its KPI share. With
+    /// `first_line_only` the purpose is the first line of the raw text, cleaned (as in
+    /// the CSV): the cleaned text joins the lines, so it could not be cut afterwards.
+    pub(crate) fn from_booking(
+        b: Booking,
+        kpi: Option<&BookingKpiShare>,
+        first_line_only: bool,
+    ) -> Self {
+        let purpose = if first_line_only {
+            let first = format::first_line(&b.purpose);
+            let clean = crate::merchants::clean_purpose(first);
+            if clean.is_empty() {
+                first.to_string()
+            } else {
+                clean
+            }
+        } else if b.clean_purpose.is_empty() {
+            b.purpose
+        } else {
+            b.clean_purpose
+        };
         Self {
             id: b.id,
             account_id: b.account_id,
@@ -315,11 +334,7 @@ impl PrintReportRow {
             } else {
                 b.merchant.name
             },
-            purpose: if b.clean_purpose.is_empty() {
-                b.purpose
-            } else {
-                b.clean_purpose
-            },
+            purpose,
             category: b.category_path,
             note: b.note,
             income_cents: kpi.map_or(0, |k| k.income_cents),

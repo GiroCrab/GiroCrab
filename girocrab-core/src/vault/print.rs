@@ -43,7 +43,7 @@ impl Vault {
             .into_iter()
             .map(|b| {
                 let share = kpi.get(&b.id);
-                PrintReportRow::from_booking(b, share)
+                PrintReportRow::from_booking(b, share, request.options.first_line_only)
             })
             .collect();
         let accounts = Self::list_accounts_locked(&db)?
