@@ -2,7 +2,7 @@
 //! accounts and daily balances the report shows, read under one lock, then
 //! [`crate::export::render_print_report`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::Vault;
 use crate::error::CoreError;
@@ -28,6 +28,8 @@ impl Vault {
             ids => {
                 let mut rows = self.list_page_full(&db, &filter)?.transactions;
                 if let Some(ids) = ids {
+                    // a set: "select all" on a long list would compare every row with every id
+                    let ids: HashSet<i64> = ids.iter().copied().collect();
                     rows.retain(|b| ids.contains(&b.id));
                 }
                 rows
