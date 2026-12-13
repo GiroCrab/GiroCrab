@@ -4798,13 +4798,21 @@ QtObject {
     /// writes the report (`print_booking_report`, off the GUI thread), QtWebEngine lays it out
     /// like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob` into a PDF), then
     /// finishPrintJob() hands the PDF to the print dialog.
+    /// One owner at a time: print and PDF export (BookingExport.renderPdf) share this slot and
+    /// WebPrinter.qml; a second job is refused with `printBusyMessage()` while it is set.
     property var printJob: null   // { html, path, job_name } while the report is rendered
     property int printRequests: 0
+    function printBusyMessage() { return qsTr("Ein Druck oder PDF-Export läuft gerade. Bitte warten Sie, bis er fertig ist.") }
     /// Linux: the notice of the report on its way is drawn first (`printJob` without html),
     /// then the core builds the report (seconds for some thousand bookings).
     function printReport(report, options) {
         // never a report of hidden data (AppModel.exportAllowed), also when switched on meanwhile
         if (!exportAllowed) return
+        if (printJob) {
+            errorTitle = qsTr("Drucken nicht möglich")
+            errorMessage = printBusyMessage()
+            return
+        }
         if (!printPdfSupported()) return
         const token = ++printRequests
         printJob = { pages: PrintReport.pageEstimate(report.rows.length), token: token }

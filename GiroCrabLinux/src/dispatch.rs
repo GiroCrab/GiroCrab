@@ -5399,8 +5399,10 @@ mod tests {
             .unwrap();
         assert_eq!(direct.html, html);
         // an empty selection prints no booking
-        let mut none: girocrab_core::export::BookingPrintRequest = Default::default();
-        none.booking_ids = Some(vec![]);
+        let none = girocrab_core::export::BookingPrintRequest {
+            booking_ids: Some(vec![]),
+            ..Default::default()
+        };
         let empty = call("print_booking_report", json!({ "request": none }));
         assert_eq!(empty["booking_count"], 0);
         assert_eq!(empty["account_ids"], json!([]));

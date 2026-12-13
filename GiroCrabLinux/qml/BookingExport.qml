@@ -310,7 +310,9 @@ QtObject {
     }
 
     /// HTMLPDFRenderer: the core's Umsatzliste through WebPrinter.qml (QtWebEngine, A4 portrait) into a temp file.
+    /// A print or another PDF holding the slot since the request went out: this one ends with a message.
     function renderPdf(report, done, failed) {
+        if (AppModel.printJob) { failed(AppModel.printBusyMessage()); return }
         const tmp = AppModel.localPath(StandardPaths.writableLocation(StandardPaths.TempLocation))
         AppModel.printJob = {
             // the rows the PDF holds: the income / expense choice leaves the others out
