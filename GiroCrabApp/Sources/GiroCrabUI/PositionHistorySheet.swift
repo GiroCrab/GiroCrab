@@ -103,21 +103,34 @@ struct PositionHistorySheet: View {
     }
 }
 
+/// A position no longer held, with the depot it was in (`depot`: named where a list spans several).
+struct SoldPosition: Identifiable {
+    let accountId: Int64
+    var depot: String?
+    let value: ValuePosition
+    var id: String { "\(accountId)-\(value.position)" }
+
+    /// The search of the tables: every word in the name or the key (ISIN).
+    func matches(_ query: String) -> Bool {
+        DepotMetrics.matches(query: query, fields: [value.name, value.position])
+    }
+}
+
 /// Positions of a depot that are no longer held but have a value history (#578), collapsed below
 /// the positions table; each opens its history.
 struct SoldPositionsSection: View {
-    let positions: [ValuePosition]
-    let open: (ValuePosition) -> Void
+    let positions: [SoldPosition]
+    let open: (SoldPosition) -> Void
     @AppStorage("depotSoldPositionsExpanded") private var expanded = false
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(spacing: 0) {
-                ForEach(positions, id: \.position) { p in
+                ForEach(positions) { p in
                     Button { open(p) } label: { row(p) }
                         .buttonStyle(.plain)
                         .help("Wertverlauf anzeigen")
-                    if p.position != positions.last?.position { Divider() }
+                    if p.id != positions.last?.id { Divider() }
                 }
             }
             .padding(.top, 6)
@@ -127,9 +140,11 @@ struct SoldPositionsSection: View {
         .padding(.horizontal, 4)
     }
 
-    private func row(_ p: ValuePosition) -> some View {
-        HStack(spacing: 10) {
+    private func row(_ sold: SoldPosition) -> some View {
+        let p = sold.value
+        return HStack(spacing: 10) {
             Text(p.name.isEmpty ? p.position : p.name).sensitive(.labels).lineLimit(1)
+            if let depot = sold.depot { Text(depot).sensitive().foregroundStyle(Theme.tertiary).lineLimit(1) }
             Spacer(minLength: 8)
             Text(soldText(p)).foregroundStyle(Theme.secondary).lineLimit(1).fixedSize()
             Image(systemName: "chart.xyaxis.line").foregroundStyle(Theme.secondary)

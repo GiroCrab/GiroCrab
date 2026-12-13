@@ -1644,30 +1644,11 @@ struct WealthView: View {
     }
 
     /// Positions of all shown depots in one table; the same security in several depots is one row.
-    @ViewBuilder
     private func securitiesTable(_ d: Derived) -> some View {
-        let positions = WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot)
-        // which depot(s) hold a position: the same security in two depots names both
-        let depotNames: [String: String] = {
-            var names: [String: [String]] = [:]
-            for depot in d.summary.depots {
-                for a in d.selection.assets[depot.id] ?? [] {
-                    let key = DepotComposition.key(a.holding)
-                    if !(names[key]?.contains(depot.name) ?? false) { names[key, default: []].append(depot.name) }
-                }
-            }
-            return names.mapValues { $0.joined(separator: ", ") }
-        }()
-        if !positions.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Positionen aller Depots").appFont(.headline)
-                DepotPositionsTable(
-                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
-                    wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
-                    copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                .depotLabel { p in depotNames[DepotComposition.key(p.holding)] }
-            }
-        }
+        WealthSecuritiesTable(
+            positions: WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot),
+            depots: d.summary.depots, assets: d.selection.assets, sort: $positionsSort,
+            historical: activeSnapshot != nil, compositionFilter: compositionFilter, wide: wide, onClassify: { editingClassification = $0 })
     }
 
     /// Held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor.

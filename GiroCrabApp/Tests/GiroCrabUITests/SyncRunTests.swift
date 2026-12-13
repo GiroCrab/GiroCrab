@@ -18,6 +18,27 @@ final class SyncRunTests: XCTestCase {
         XCTAssertTrue(r.entries.allSatisfy { $0.status == .waiting })
     }
 
+    func testCleanRunClosesItselfButNotesFailuresAndSkipsStayOpen() {
+        var r = run(3)
+        XCTAssertFalse(r.closesItself)
+        r.finish(1, imported: 2, detail: nil)
+        r.finish(2, imported: 0, detail: nil)
+        XCTAssertFalse(r.closesItself)  // still running
+        r.finish(3, imported: 1, detail: nil)
+        XCTAssertTrue(r.closesItself)
+        var noted = run(1)
+        noted.finish(1, imported: 1, detail: "Neue Konten")
+        XCTAssertFalse(noted.closesItself)
+        var failed = run(2)
+        failed.finish(1, imported: 1, detail: nil)
+        failed.fail(2, message: "x")
+        XCTAssertFalse(failed.closesItself)
+        var skipped = run(2)
+        skipped.finish(1, imported: 1, detail: nil)
+        skipped.skip(2, reason: "x")
+        XCTAssertFalse(skipped.closesItself)
+    }
+
     func testDuplicateLoginsAreListedOnce() {
         let r = SyncRun(logins: [(1, "A"), (2, "B"), (1, "A")])
         XCTAssertEqual(r.entries.map(\.connectionID), [1, 2])
