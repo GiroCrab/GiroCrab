@@ -240,8 +240,12 @@ fn import_key(a: &Value) -> R {
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
-        // keep vault and keyring consistent: both on the previous key again
-        let _ = own.rekey(previous.key.to_vec());
+        // keep vault and keyring consistent: both on the previous key again. A failed read-back
+        // check comes after the write, so the keyring may already hold the new key: write the
+        // previous one back first; if that fails too, the vault stays on the key just pasted.
+        if crate::vault_key::store(&previous.key).is_ok() {
+            let _ = own.rekey(previous.key.to_vec());
+        }
         return Err(e);
     }
     ok(())
