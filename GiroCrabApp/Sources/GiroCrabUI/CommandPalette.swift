@@ -207,6 +207,20 @@ struct CategorizerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
+    /// "Neue Kategorie „…“ anlegen" (#3053): shown over this sheet, so the selection stays.
+    @State private var newCategory: NewCategoryRequest?
+    @State private var created = false
+
+    /// The name a new category would get from `query`: nil when it is empty or a
+    /// category already has that name or path (ignoring case).
+    static func newCategoryName(for query: String, among categories: [GiroCrabCore.Category]) -> String? {
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let taken = categories.contains {
+            $0.editName.caseInsensitiveCompare(name) == .orderedSame || $0.path.caseInsensitiveCompare(name) == .orderedSame
+        }
+        return taken ? nil : name
+    }
 
     /// Pickable categories under one top-level category (`root == nil`:
     /// top-level categories without sub-categories, shown first without a header).
@@ -255,6 +269,7 @@ struct CategorizerSheet: View {
     var body: some View {
         let groups = groups
         let first = groups.first?.items.first
+        let newName = Self.newCategoryName(for: query, among: model.categories)
         VStack(alignment: .leading, spacing: 12) {
             if model.isMultiSelection {
                 let many = model.selectedBookings
@@ -277,7 +292,9 @@ struct CategorizerSheet: View {
             TextField("Kategorie suchen …", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
-                .onSubmit { if let first { pick(first.id) } }
+                .onSubmit {
+                    if let first { pick(first.id) } else if let newName { create(newName) }
+                }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(groups) { group in
@@ -298,6 +315,14 @@ struct CategorizerSheet: View {
                             }
                         }
                     }
+                    if let newName {
+                        Button { create(newName) } label: {
+                            Label("Neue Kategorie „\(newName)“ anlegen …", systemImage: "plus.circle")
+                                .appFont(.body)
+                                .sensitive(.labels)
+                        }
+                        .buttonStyle(.borderless)
+                    }
                 }
             }
             .frame(height: 300)
@@ -310,6 +335,15 @@ struct CategorizerSheet: View {
         .padding(20)
         .macFrame(width: 560)
         .onAppear { focused = true }
+        .capturableSheet(item: $newCategory, onDismiss: { if created { dismiss() } }) { request in
+            NewCategorySheet(request: request, onCreate: { created = true }).environment(model)
+        }
+    }
+
+    /// The new category's sheet for the bookings this dialog categorizes.
+    private func create(_ name: String) {
+        let targets = model.isMultiSelection ? model.selectedBookings : model.selectedBooking.map { [$0] } ?? []
+        newCategory = NewCategoryRequest(parent: nil, bookings: targets, name: name, choosesParent: true)
     }
 
     /// The category all selected bookings share (marked), else none.
