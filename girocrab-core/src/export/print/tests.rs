@@ -351,13 +351,23 @@ fn daily_balance_once_per_day() {
         ..Default::default()
     };
     let mut r = report(rows());
-    r.daily_balances = HashMap::from([(
-        0,
-        HashMap::from([
-            ("2025-03-01".to_string(), 777_701),
-            ("2025-03-02".to_string(), 777_702),
-        ]),
-    )]);
+    // both accounts are in EUR: the column sums them
+    r.daily_balances = HashMap::from([
+        (
+            10,
+            HashMap::from([
+                ("2025-03-01".to_string(), 777_001),
+                ("2025-03-02".to_string(), 777_002),
+            ]),
+        ),
+        (
+            20,
+            HashMap::from([
+                ("2025-03-01".to_string(), 700),
+                ("2025-03-02".to_string(), 700),
+            ]),
+        ),
+    ]);
     let h = html(&r, &o);
     // Two bookings on 2025-03-02, but its end-of-day balance is printed once.
     assert_eq!(count(&h, &eur(777_702)), 1);
@@ -703,7 +713,10 @@ fn split_booking_statement_style_extra_currencies_and_columns() {
         ..Default::default()
     };
     let mut r = report(vec![split, filtered_usd]);
-    r.daily_balances = HashMap::from([(0, HashMap::from([("2025-03-05".to_string(), 500_000)]))]);
+    r.daily_balances = HashMap::from([
+        (10, HashMap::from([("2025-03-05".to_string(), 500_000)])),
+        (20, HashMap::new()),
+    ]);
     // Statement amounts are German whatever the user's format.
     let h = render_print_report(&r, &o, &PrintReportPaper::default(), &english_us());
     assert!(h.contains("\u{2212}50,00\u{a0}€"));
@@ -748,7 +761,7 @@ fn statement_of_one_account() {
 }
 
 #[test]
-fn opening_balance_falls_back_to_the_day_before() {
+fn opening_balance_is_the_end_of_the_day_before() {
     let giro: Vec<PrintReportRow> = rows().into_iter().filter(|r| r.account_id == 10).collect();
     let refs: Vec<&PrintReportRow> = giro.iter().collect();
     let before = HashMap::from([("2025-02-28".to_string(), 10_000)]);
@@ -761,11 +774,12 @@ fn opening_balance_falls_back_to_the_day_before() {
         html::closing_balance(&refs, &before),
         Some(("2025-03-02", 10_000 + 250_000 - 4_599))
     );
-    // The first day's end less its bookings.
+    // #3098: never the first day's end less the printed bookings, which misses those the
+    // printout leaves out of that day.
     let first = HashMap::from([("2025-03-01".to_string(), 260_000)]);
     assert_eq!(
         html::opening_balance(&refs, &first),
-        Some(("2025-03-01", 10_000))
+        Some(("2025-03-01", 0))
     );
     assert_eq!(html::opening_balance(&[], &first), None);
 }
@@ -777,7 +791,7 @@ fn english_report() {
         ..Default::default()
     };
     let mut r = report(rows());
-    r.daily_balances = HashMap::from([(0, HashMap::new())]);
+    r.daily_balances = HashMap::from([(10, HashMap::new()), (20, HashMap::new())]);
     let h = with_language(Lang::En, || {
         render_print_report(&r, &o, &PrintReportPaper::default(), &english_us())
     });

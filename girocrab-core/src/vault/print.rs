@@ -2,7 +2,7 @@
 //! accounts and daily balances the report shows, read under one lock, then
 //! [`crate::export::render_print_report`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::Vault;
 use crate::error::CoreError;
@@ -82,8 +82,12 @@ impl Vault {
     }
 }
 
-/// End-of-day balances from the earliest printed day to today, per account of `rows`
-/// and combined (key 0), as `balance_history` gives them.
+/// End-of-day balances (ISO day → cents) of each account of `rows`, as `balance_history`
+/// gives them, from the day before the first booking day (the opening balance, whatever
+/// the selection leaves out of that day, #3098) to today. On the booking days after today
+/// and the days before them: today's balance plus the bookings up to that day that move it,
+/// as the list's running balance counts them (#577). The report sums the accounts of one
+/// currency itself.
 fn daily_balances(
     db: &rusqlite::Connection,
     rows: &[PrintReportRow],
@@ -93,17 +97,39 @@ fn daily_balances(
         return Ok(HashMap::new());
     }
     let today = crate::dates::today();
-    let start = crate::dates::parse_iso(&first).unwrap_or(today);
+    let today_iso = crate::dates::iso(today);
+    let start = crate::dates::parse_iso(&first).map_or(today, |d| d - crate::dates::days(1));
     let days = (crate::dates::days_between(start, today) + 1).clamp(1, i64::from(u32::MAX)) as u32;
-    let history = |ids: Vec<i64>| -> Result<HashMap<String, i64>, CoreError> {
-        Ok(Vault::balance_history_locked(db, ids, days, false)?
-            .into_iter()
-            .map(|p| (p.date, p.balance_cents))
-            .collect())
-    };
-    let mut out = HashMap::from([(0, history(ids.clone())?)]);
+    let mut ahead = BTreeSet::new();
+    for date in rows
+        .iter()
+        .map(|r| r.date.as_str())
+        .filter(|d| *d > today_iso.as_str())
+    {
+        ahead.insert(date.to_string());
+        let before = crate::dates::parse_iso(date).map(|d| d - crate::dates::days(1));
+        if let Some(before) = before.filter(|b| *b > today) {
+            ahead.insert(crate::dates::iso(before));
+        }
+    }
+    let mut out = HashMap::new();
     for id in ids {
-        out.insert(id, history(vec![id])?);
+        let mut eod: HashMap<String, i64> =
+            Vault::balance_history_locked(db, vec![id], days, false)?
+                .into_iter()
+                .map(|p| (p.date, p.balance_cents))
+                .collect();
+        if let (Some(&now), Some(until)) = (eod.get(&today_iso), ahead.last()) {
+            let booked: BTreeMap<String, i64> =
+                super::balances::booked_per_day(db, &[id], &today_iso, Some(until))?
+                    .into_iter()
+                    .collect();
+            for day in &ahead {
+                let moved: i64 = booked.range(..=day.clone()).map(|(_, c)| c).sum();
+                eod.insert(day.clone(), now + moved);
+            }
+        }
+        out.insert(id, eod);
     }
     Ok(out)
 }

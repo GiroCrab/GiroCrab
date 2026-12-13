@@ -218,7 +218,7 @@ fn a_split_booking_under_a_category_filter_prints_its_share() {
 }
 
 #[test]
-fn daily_balances_cover_each_printed_account_and_all_of_them() {
+fn daily_balances_cover_each_printed_account() {
     let f = fixture();
     let mut req = request(BookingFilter::default(), None);
     let plain = f.vault.print_booking_report(req.clone()).unwrap();
@@ -240,18 +240,15 @@ fn daily_balances_cover_each_printed_account_and_all_of_them() {
     let balances = daily_balances(&f.vault.db().unwrap(), &rows).unwrap();
     let mut keys: Vec<i64> = balances.keys().copied().collect();
     keys.sort_unstable();
-    assert_eq!(keys, vec![0, f.giro, f.kasse]);
+    assert_eq!(keys, vec![f.giro, f.kasse]);
     let on = |key: i64, day: &str| balances[&key].get(day).copied();
     assert_eq!(on(f.giro, "2025-03-04"), Some(250_000 - 4_599 + 1_000));
     assert_eq!(on(f.kasse, "2025-03-04"), Some(-350));
-    assert_eq!(on(0, "2025-03-04"), Some(250_000 - 4_599 + 1_000 - 350));
     assert_eq!(on(f.giro, "2025-03-01"), Some(250_000));
-    assert_eq!(
-        on(0, "2025-02-28"),
-        None,
-        "from the earliest printed day on"
-    );
-    assert!(balances[&0].contains_key(&crate::dates::today_iso()));
+    // the opening balance: from the day before the earliest printed day on
+    assert_eq!(on(f.giro, "2025-02-28"), Some(0));
+    assert_eq!(on(f.giro, "2025-02-27"), None);
+    assert!(balances[&f.kasse].contains_key(&crate::dates::today_iso()));
 }
 
 #[test]
@@ -369,8 +366,163 @@ fn daily_balances_keep_an_archived_account() {
     let archived_today = balances[&f.kasse][&today];
     assert_eq!(archived_today, balance(f.kasse));
     assert_ne!(archived_today, 0);
+}
+
+/// An empty vault for the balance tests of #3098.
+fn empty_vault(name: &str) -> (TempDir, Arc<Vault>) {
+    let dir = TempDir::new(name);
+    let vault = Vault::open(dir.join("v.db").display().to_string(), vec![7; 32]).unwrap();
+    (dir, vault)
+}
+
+fn account(vault: &Vault, name: &str, currency: &str, opening_cents: i64) -> i64 {
+    vault
+        .create_offline_account(
+            name.into(),
+            AccountKind::Cash,
+            currency.into(),
+            opening_cents,
+        )
+        .unwrap()
+}
+
+fn book(vault: &Vault, account: i64, day: &str, amount_cents: i64) -> i64 {
+    vault
+        .save_manual_booking(
+            account,
+            None,
+            ManualBookingSetup {
+                booking_date: day.into(),
+                amount_cents,
+                counterparty: format!("Buchung {amount_cents}"),
+                purpose: String::new(),
+                category_id: None,
+                note: String::new(),
+            },
+        )
+        .unwrap()
+}
+
+/// The text between each `open` and the next `close`, with plain spaces.
+fn cells(html: &str, open: &str, close: &str) -> Vec<String> {
+    html.split(open)
+        .skip(1)
+        .map(|s| s.split(close).next().unwrap().replace('\u{a0}', " "))
+        .collect()
+}
+
+/// Opening and closing balances of a statement, block by block.
+fn period_balances(html: &str) -> Vec<String> {
+    cells(html, "<div class=\"bal-amount\">", "</div>")
+}
+
+/// The daily balance column, row by row.
+fn daily_column(html: &str) -> Vec<String> {
+    cells(html, "<td class=\"amount balance\">", "</td>")
+}
+
+fn of_accounts(ids: &[i64]) -> BookingFilter {
+    BookingFilter {
+        account_ids: ids.to_vec(),
+        ..Default::default()
+    }
+}
+
+/// #3098: the opening balance is the end of the day before, whatever the direction filter
+/// leaves out of the first day.
+#[test]
+fn the_opening_balance_ignores_what_the_printout_leaves_out() {
+    let (_dir, v) = empty_vault("print-opening");
+    let giro = account(&v, "Giro", "EUR", 10_000);
+    book(&v, giro, "2025-03-01", 5_000);
+    book(&v, giro, "2025-03-01", -2_000);
+    let mut req = request(of_accounts(&[giro]), None);
+    req.options.statement_style = true;
+    for direction in [
+        PrintReportDirection::All,
+        PrintReportDirection::Income,
+        PrintReportDirection::Expenses,
+    ] {
+        req.options.direction = direction;
+        let report = v.print_booking_report(req.clone()).unwrap();
+        assert_eq!(
+            period_balances(&report.html),
+            ["100,00 €", "130,00 €"],
+            "{direction:?}"
+        );
+    }
+}
+
+/// #3098: balances of several accounts add up per currency only; each row shows the
+/// balance of its account's currency, once per day and currency.
+#[test]
+fn balances_never_add_up_currencies() {
+    let (_dir, v) = empty_vault("print-currencies");
+    let usd = account(&v, "Dollar", "USD", 10_000);
+    let usd2 = account(&v, "Dollar 2", "USD", 20_000);
+    let eur = account(&v, "Euro", "EUR", 50_000);
+    book(&v, usd, "2025-03-01", -1_000);
+    book(&v, usd2, "2025-03-02", -2_000);
+    book(&v, eur, "2025-03-01", -3_000);
+
+    let mut req = request(of_accounts(&[usd, usd2]), None);
+    req.options.show_daily_balance = true;
+    let two_usd = v.print_booking_report(req.clone()).unwrap();
+    assert_eq!(daily_column(&two_usd.html), ["270,00 $", "290,00 $"]);
+    req.options.statement_style = true;
+    let statement = v.print_booking_report(req).unwrap();
+    assert_eq!(period_balances(&statement.html), ["300,00 $", "270,00 $"]);
+
+    // EUR and USD on the same day: a block per currency, EUR first
+    let mut req = request(of_accounts(&[usd, eur]), None);
+    req.options.show_daily_balance = true;
+    let mixed = v.print_booking_report(req.clone()).unwrap();
+    assert_eq!(daily_column(&mixed.html), ["470,00 €", "90,00 $"]);
+    req.options.statement_style = true;
+    let statement = v.print_booking_report(req).unwrap();
     assert_eq!(
-        balances[&0][&today],
-        balances[&f.giro][&today] + archived_today
+        period_balances(&statement.html),
+        ["500,00 €", "470,00 €", "100,00 $", "90,00 $"]
     );
+}
+
+/// #3098: the daily balance covers the accounts with printed bookings, not those the
+/// direction filter left out.
+#[test]
+fn the_daily_balance_covers_the_printed_accounts() {
+    let (_dir, v) = empty_vault("print-direction");
+    let giro = account(&v, "Giro", "EUR", 10_000);
+    let savings = account(&v, "Sparen", "EUR", 100_000);
+    book(&v, giro, "2025-03-01", 5_000);
+    book(&v, savings, "2025-03-02", -2_000);
+    let mut req = request(of_accounts(&[giro, savings]), None);
+    req.options.show_daily_balance = true;
+    req.options.direction = PrintReportDirection::Income;
+    let report = v.print_booking_report(req).unwrap();
+    assert!(report.html.contains(">Tagessaldo<"));
+    assert_eq!(daily_column(&report.html), ["150,00 €"]);
+}
+
+/// #3098: a booking dated after today has balances too: today's balance plus the bookings
+/// up to that day.
+#[test]
+fn balances_reach_bookings_after_today() {
+    let (_dir, v) = empty_vault("print-future");
+    let giro = account(&v, "Giro", "EUR", 10_000);
+    let today = crate::dates::today();
+    let day = |n: i64| crate::dates::iso(today + crate::dates::days(n));
+    book(&v, giro, &day(-3), -1_000);
+    let rent = book(&v, giro, &day(5), -2_000);
+    let fee = book(&v, giro, &day(6), -500);
+
+    let mut req = request(of_accounts(&[giro]), Some(vec![rent, fee]));
+    req.options.statement_style = true;
+    let later = v.print_booking_report(req.clone()).unwrap();
+    assert_eq!(period_balances(&later.html), ["90,00 €", "65,00 €"]);
+
+    req.booking_ids = None;
+    req.options.statement_style = false;
+    req.options.show_daily_balance = true;
+    let all = v.print_booking_report(req).unwrap();
+    assert_eq!(daily_column(&all.html), ["65,00 €", "70,00 €", "90,00 €"]);
 }

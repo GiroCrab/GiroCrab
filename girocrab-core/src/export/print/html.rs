@@ -52,6 +52,18 @@ fn totals_currency<'r>(rows: &[Row<'r>]) -> &'r str {
         .unwrap_or("EUR")
 }
 
+/// End-of-day balances of the accounts of some rows, one entry per account currency
+/// (EUR first): its accounts and their balances summed, never across currencies (#569,
+/// #3098); `None` when one of them has no balances.
+struct DayBalances(Vec<(String, Vec<i64>, Option<EndOfDay>)>);
+
+impl DayBalances {
+    /// Entry of the currency of `account`.
+    fn index(&self, account: i64) -> Option<usize> {
+        self.0.iter().position(|(_, ids, _)| ids.contains(&account))
+    }
+}
+
 /// Income, expenses and net amount of a set of rows.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
@@ -216,21 +228,16 @@ impl<'a> Builder<'a> {
                     }
                     h += "</h2>";
                     if options.statement_style {
-                        let key = account_id.or(account.map(|a| a.id)).unwrap_or(0);
-                        h += &self.period_balance_block(
-                            rows,
-                            report.daily_balances.get(&key),
-                            code(rows[0]),
-                        );
+                        h += &self.period_balances(rows);
                     }
                 }
             }
-            let balances = if options.show_daily_balance {
-                report.daily_balances.get(&account_id.unwrap_or(0))
-            } else {
-                None
-            };
-            h += &self.table(rows, show_account_column, balances);
+            // the accounts of this table only (#3098), not those the direction filter left out
+            let balances = options
+                .show_daily_balance
+                .then(|| self.day_balances(rows))
+                .filter(|b| b.0.iter().any(|(_, _, eod)| eod.is_some()));
+            h += &self.table(rows, show_account_column, balances.as_ref());
             if options.show_totals
                 && !options.statement_style
                 && options.group_by_account
@@ -343,17 +350,77 @@ impl<'a> Builder<'a> {
         meta += " · ";
         meta += &trf("{0} Umsätze", &[&printed.len()]);
         h += &format!("<p class=\"meta\">{}</p>", esc(&meta));
-        if let Some(a) = single {
-            let eod = report
-                .daily_balances
-                .get(&a.id)
-                .or_else(|| report.daily_balances.get(&0));
-            h += &self.period_balance_block(printed, eod, &a.currency);
-        } else if accounts.len() > 1 && !options.group_by_account {
-            let currency = printed.first().map_or("EUR", |r| code(r));
-            h += &self.period_balance_block(printed, report.daily_balances.get(&0), currency);
+        if single.is_some() || (accounts.len() > 1 && !options.group_by_account) {
+            h += &self.period_balances(printed);
         }
         h
+    }
+
+    /// Currency of an account's balance: the account's own, else its row's.
+    fn account_currency(&self, r: Row) -> String {
+        self.report
+            .accounts
+            .iter()
+            .find(|a| a.id == r.account_id)
+            .map(|a| a.currency.clone())
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| code(r).to_string())
+    }
+
+    /// The balances of the accounts of `rows`, summed per currency.
+    fn day_balances(&self, rows: &[Row]) -> DayBalances {
+        let mut by_currency: BTreeMap<(bool, String), Vec<i64>> = BTreeMap::new();
+        for r in rows {
+            let currency = self.account_currency(r);
+            let ids = by_currency
+                .entry((currency != "EUR", currency))
+                .or_default();
+            if !ids.contains(&r.account_id) {
+                ids.push(r.account_id);
+            }
+        }
+        let sum = |ids: &[i64]| -> Option<EndOfDay> {
+            let eods: Vec<&EndOfDay> = ids
+                .iter()
+                .map(|id| self.report.daily_balances.get(id))
+                .collect::<Option<_>>()?;
+            // a day counts when every account has a balance for it
+            Some(
+                eods[0]
+                    .keys()
+                    .filter_map(|day| {
+                        let cents: Option<i64> = eods.iter().map(|e| e.get(day).copied()).sum();
+                        Some((day.clone(), cents?))
+                    })
+                    .collect(),
+            )
+        };
+        DayBalances(
+            by_currency
+                .into_iter()
+                .map(|((_, currency), ids)| {
+                    let eod = sum(&ids);
+                    (currency, ids, eod)
+                })
+                .collect(),
+        )
+    }
+
+    /// Opening | closing balance of `rows`, one block per account currency.
+    fn period_balances(&self, rows: &[Row]) -> String {
+        let balances = self.day_balances(rows);
+        balances
+            .0
+            .iter()
+            .map(|(currency, ids, eod)| {
+                let own: Vec<Row> = rows
+                    .iter()
+                    .copied()
+                    .filter(|r| ids.contains(&r.account_id))
+                    .collect();
+                self.period_balance_block(&own, eod.as_ref(), currency)
+            })
+            .collect()
     }
 
     /// Opening | closing balance side by side.
@@ -435,7 +502,7 @@ impl<'a> Builder<'a> {
         h
     }
 
-    fn table(&self, rows: &[Row], show_account: bool, balances: Option<&EndOfDay>) -> String {
+    fn table(&self, rows: &[Row], show_account: bool, balances: Option<&DayBalances>) -> String {
         let options = self.options;
         // The combined balance of all accounts stands next to the account column.
         let combined_balance = show_account;
@@ -499,16 +566,22 @@ impl<'a> Builder<'a> {
             }
             h += "</td>";
             if let Some(balances) = balances {
-                // End-of-day balance on the day's row closest to the end of that day.
-                let next = rows.get(i + 1).map(|n| &n.date);
-                let prev = i.checked_sub(1).map(|p| &rows[p].date);
-                let edge = if options.newest_first {
-                    prev != Some(&r.date)
+                // End-of-day balance on the day's row closest to the end of that day, one
+                // per currency of the accounts.
+                let entry = balances.index(r.account_id);
+                let towards_end: Box<dyn Iterator<Item = &Row>> = if options.newest_first {
+                    Box::new(rows[..i].iter().rev())
                 } else {
-                    next != Some(&r.date)
+                    Box::new(rows[i + 1..].iter())
                 };
-                let value = match balances.get(&r.date) {
-                    Some(&cents) if edge => self.money(cents, &r.currency),
+                let closer = towards_end
+                    .take_while(|o| o.date == r.date)
+                    .any(|o| balances.index(o.account_id) == entry);
+                let value = match entry.map(|e| &balances.0[e]) {
+                    Some((currency, _, Some(eod))) if !closer => eod
+                        .get(&r.date)
+                        .map(|&cents| self.money(cents, currency))
+                        .unwrap_or_default(),
                     _ => String::new(),
                 };
                 h += &format!("<td class=\"amount balance\">{}</td>", esc(&value));
@@ -581,29 +654,21 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Balance at the start of the first booking day, from the end-of-day history: that
-/// day's end less its bookings, else the end of the day before, else zero.
+/// Balance at the start of the first booking day: the end of the day before, whatever
+/// the printout leaves out of the first day (#3098); zero before the history starts.
 pub(crate) fn opening_balance<'r>(rows: &[Row<'r>], eod: &EndOfDay) -> Option<(&'r str, i64)> {
     let first = rows
         .iter()
         .map(|r| r.date.as_str())
         .filter(|d| !d.is_empty())
         .min()?;
-    let sum_first: i64 = rows
-        .iter()
-        .filter(|r| r.date == first)
-        .map(|r| r.amount_cents)
-        .sum();
-    if let Some(end) = eod.get(first) {
-        return Some((first, end - sum_first));
-    }
     let before = parse_day(first)
         .and_then(|d| d.yesterday().ok())
         .map(|d| d.strftime("%Y-%m-%d").to_string());
-    if let Some(end) = before.and_then(|b| eod.get(&b)) {
-        return Some((first, *end));
-    }
-    Some((first, 0))
+    Some((
+        first,
+        before.and_then(|b| eod.get(&b)).copied().unwrap_or(0),
+    ))
 }
 
 /// End of the last booking day, else opening balance plus all bookings.

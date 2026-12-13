@@ -228,8 +228,8 @@ pub struct PrintReportData {
     /// Selected bookings in any order; the builder filters and sorts them.
     pub rows: Vec<PrintReportRow>,
     pub accounts: Vec<PrintReportAccount>,
-    /// End-of-day balances (ISO day → cents) per account id; key 0 = all printed
-    /// accounts combined.
+    /// End-of-day balances (ISO day → cents) per account id, from the day before the
+    /// first booking day on; the report sums the printed accounts per currency.
     pub daily_balances: HashMap<i64, HashMap<String, i64>>,
     /// ISO day the report was made.
     pub generated_date: String,
