@@ -60,6 +60,35 @@ class AppViewModelTransferTest {
         assertEquals("die Überweisung endete sauber", "Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
     }
 
+    /** Ein blockierender Brücken-Schritt hält nur den IO-Thread: Zustand lebt weiter, Freigabe endet sauber. */
+    @Test
+    fun aGatedTransferStepBlocksTheRunNotTheApp() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC1234", recordError = null)),
+            ),
+        )
+        vault.stepGate = CountDownLatch(1)
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft(), pin = "1234")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vault.stepLoopers.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals("der Schritt wurde erreicht, obwohl er blockiert", 1, vault.stepLoopers.size)
+        assertTrue("der Lauf ist offen, solange die Brücke blockiert", vm.state.value.transferBusy)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+
+        vault.stepGate?.countDown()
+        await(vm)
+
+        assertEquals("nach der Freigabe endet der Lauf sauber", "Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
+        assertFalse(vm.state.value.transferBusy)
+    }
+
     @Test
     fun aTransferRunsThroughTheBankAndReloadsTheBooking() {
         val vm = AppViewModel()
@@ -424,6 +453,9 @@ class AppViewModelTransferTest {
 
         /** The Looper every fake bridge step ran on — the dispatcher rule is part of the contract (#3075). */
         var stepLoopers = mutableListOf<Looper?>()
+
+        /** When set, the next bridge step blocks until it is released (completion-while-blocked). */
+        var stepGate: CountDownLatch? = null
         var closes = 0
         private var index = 0
 
@@ -469,6 +501,7 @@ class AppViewModelTransferTest {
         private inner class Run : TransferRun {
             private fun next(): TransferStep {
                 stepLoopers.add(Looper.myLooper())
+                stepGate?.await()
                 return steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
             }
 

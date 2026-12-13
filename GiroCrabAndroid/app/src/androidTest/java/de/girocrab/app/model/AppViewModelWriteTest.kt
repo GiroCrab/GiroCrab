@@ -208,6 +208,9 @@ class AppViewModelWriteTest {
         /** The Looper every fake bridge step ran on — the dispatcher rule is part of the contract (#3075). */
         var stepLoopers = mutableListOf<Looper?>()
             private set
+
+        /** When set, the next bridge step blocks until it is released (completion-while-blocked). */
+        var stepGate: CountDownLatch? = null
         var syncClosed = false
             private set
         var syncFetching = false
@@ -233,6 +236,7 @@ class AppViewModelWriteTest {
 
                 private fun next(): SyncStep {
                     stepLoopers.add(Looper.myLooper())
+                    stepGate?.await()
                     return syncSteps.getOrElse(index++) { SyncStep.Finished(SyncSummary()) }
                 }
 
@@ -1253,6 +1257,36 @@ class AppViewModelWriteTest {
             vault.stepLoopers.single() != Looper.getMainLooper(),
         )
         assertEquals("der Abruf endete sauber", null, vm.state.value.syncChallenge)
+    }
+
+    /** Ein blockierender Brücken-Schritt hält nur den IO-Thread: Zustand lebt weiter, Freigabe endet sauber. */
+    @Test
+    fun aGatedSyncStepBlocksTheRunNotTheApp() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(10, "demo", "Testbank"))
+            syncSteps += SyncStep.Finished(SyncSummary(transactionsImported = 1))
+            stepGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(10, "")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vault.stepLoopers.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals("der Schritt wurde erreicht, obwohl er blockiert", 1, vault.stepLoopers.size)
+        assertTrue("der Lauf ist offen, solange die Brücke blockiert", vm.state.value.syncBusy)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+
+        vault.stepGate?.countDown()
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("nach der Freigabe endet der Lauf sauber", "1 neue Buchung", vm.state.value.syncNotice)
+        assertFalse(vm.state.value.syncBusy)
+        assertTrue("der Handle ist zu", vault.syncClosed)
     }
 
     /** Abbruch sagt, was gespeichert ist, und schließt den Lauf — statt ihn stehen zu lassen. */
