@@ -254,6 +254,25 @@ fn a_request_the_app_drops_is_asked_again() {
 }
 
 #[test]
+fn a_dropped_create_rule_is_not_sent_again() {
+    let d = ShortDir::new();
+    // the app may have stored the rule before it closed the connection
+    let seen = fake_app(&d, |_| None);
+    let err = adapter(&d)
+        .request(
+            "create_rule",
+            json!({ "name": "x", "pattern": "x", "account_ids": [1] }),
+        )
+        .unwrap_err();
+    assert!(
+        err.message.contains("may have been created"),
+        "{}",
+        err.message
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "sent once");
+}
+
+#[test]
 fn an_unreadable_answer_is_reported_and_not_asked_again() {
     let d = ShortDir::new();
     let seen = fake_app(&d, |_| Some("not json".into()));

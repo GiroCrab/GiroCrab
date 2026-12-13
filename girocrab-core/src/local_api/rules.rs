@@ -11,6 +11,8 @@
 //! - A new rule is limited to shared accounts (`account_ids` is required: an empty
 //!   list means "all accounts" in the core) and may only read shared fields, so
 //!   neither applying it now nor on later syncs reaches or probes hidden data.
+//!   It also needs account numbers shared: rules match the raw texts, in which the
+//!   API masks long numbers, so a pattern like `^Vertrag 123` would read them back.
 //! - It goes last (after the user's rules) and, with `apply: uncategorized`,
 //!   categorises only bookings without a category, like "Regeln jetzt anwenden".
 
@@ -194,6 +196,10 @@ impl Vault {
     pub(super) fn api_rules(&self, scope: &ShareScope) -> ApiResult<Vec<ApiRule>> {
         let db = self.db()?;
         let shared = shared_account_ids(&db, scope)?;
+        if shared.is_empty() {
+            // else every rule without an account limit would show
+            return Ok(Vec::new());
+        }
         let counts = shared_match_counts(&db, &shared)?;
         let tags: HashMap<i64, String> = live_tags(&db)?.into_iter().collect();
         let names = scope.share_counterparty && scope.share_purpose;
@@ -263,6 +269,13 @@ impl Vault {
                 "the rule would read fields that are not shared",
             ));
         }
+        if !scope.share_account_numbers {
+            return Err(ApiError::new(
+                ApiErrorCode::NotShared,
+                "creating rules needs account numbers to be shared: a rule matches the \
+                 texts with the numbers that are masked otherwise",
+            ));
+        }
         let mut seen = HashSet::new();
         let account_ids: Vec<i64> = p
             .account_ids
@@ -330,7 +343,13 @@ impl Vault {
             other => ApiError::from(other),
         })?;
         let changed_transactions = if only_uncategorized {
-            Some(self.apply_rule(id, true)?)
+            // The rule is stored: say so, so that a retry does not add a second one.
+            Some(self.apply_rule(id, true).map_err(|_| {
+                ApiError::new(
+                    ApiErrorCode::Internal,
+                    format!("rule {id} was created, but applying it failed"),
+                )
+            })?)
         } else {
             None
         };

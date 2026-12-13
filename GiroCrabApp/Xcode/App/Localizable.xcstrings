@@ -33366,13 +33366,13 @@
         }
       }
     },
-    "Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
+    "Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Programs can then add new rules that apply only to shared accounts and only search shared fields. New rules come after your own and can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
+            "value" : "Programs can then add new rules that apply only to shared accounts and only search shared fields. This also requires sharing IBANs and account numbers, because a rule searches the complete texts. New rules come after your own and can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
           }
         }
       }

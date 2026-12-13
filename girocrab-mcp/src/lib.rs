@@ -179,7 +179,8 @@ const TOOLS: &[Tool] = &[
         method: "create_rule",
         description: "Adds an auto-categorisation rule for the given shared accounts \
             (account_ids is required). Only works while the user allows creating rules in \
-            GiroCrab, and only on text fields the user shares. The rule runs after all \
+            GiroCrab, only on text fields the user shares, and only while account numbers \
+            are shared too. The rule runs after all \
             existing rules and on every later bank sync. With apply uncategorized it also \
             categorises (and tags) the matching bookings that have no category yet and \
             reports how many changed (changed_transactions); categories already set stay. \
@@ -624,6 +625,14 @@ impl Adapter {
                 },
                 Ok(_) => return Err(ToolError::other(format!("{UNREADABLE}."))),
                 Err(NoAnswer::Fail(e)) => return Err(e),
+                // The app may have stored it before the connection closed: sending a
+                // create again could add it twice (`busy` comes before reading, so it may).
+                Err(NoAnswer::Retry) if creates(method) => {
+                    return Err(ToolError::other(
+                        "GiroCrab closed the connection without an answer; the rule may have \
+                         been created. Check list_rules before trying again.",
+                    ));
+                }
                 Err(NoAnswer::Retry) => {
                     ToolError::other("GiroCrab closed the connection without an answer.")
                 }
@@ -635,6 +644,13 @@ impl Adapter {
             std::thread::sleep(RETRY_WAIT);
         }
     }
+}
+
+/// Whether the socket method adds something, so that sending it twice adds it twice.
+fn creates(method: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|t| t.method == method && t.access == Access::Create)
 }
 
 fn tool_result(text: String, is_error: bool) -> Value {

@@ -32,6 +32,8 @@ fn serve(dir: &ShortDir) -> App {
         .set_local_api_scope(ShareScope {
             enabled: true,
             account_ids: vec![shared_account],
+            // creating rules needs account numbers shared
+            share_account_numbers: true,
             allow_edits: true,
             allow_rule_edits: true,
             ..Default::default()

@@ -125,6 +125,13 @@ fn rules_show_only_what_reaches_shared_accounts() {
     assert_eq!(listed(&v, everywhere).unwrap()["account_ids"], json!([]));
     assert_eq!(listed(&v, both).unwrap()["account_ids"], json!([giro]));
     assert!(listed(&v, hidden).is_none(), "only on an unshared account");
+    share(&v, &[], false);
+    assert_eq!(
+        ok(&v, "rules", Value::Null),
+        json!([]),
+        "no account shared, no rule"
+    );
+    share(&v, &[giro], false);
     let r = listed(&v, everywhere).unwrap();
     assert_eq!(r["name"], "Überall");
     assert_eq!(r["field"], "any");
@@ -317,6 +324,12 @@ fn a_new_rule_stays_on_shared_accounts_and_shared_fields() {
             "create_rule",
             rule(json!({ "field": "counterparty_iban" }))
         ),
+        "not_shared"
+    );
+    // texts hide long numbers, which a pattern on the raw text could read back
+    assert_eq!(err_code(&v, "create_rule", rule(json!({}))), "not_shared");
+    assert_eq!(
+        err_code(&v, "create_rule", rule(json!({ "field": "purpose" }))),
         "not_shared"
     );
     // a search expression can read every field

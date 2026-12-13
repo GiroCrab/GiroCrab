@@ -126,7 +126,8 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 - Aufgeführt wird eine Regel, die ein geteiltes Konto erreicht: ohne Kontobeschränkung (`account_ids`
   leer = alle Konten, auch nicht geteilte) oder mit mindestens einem geteilten Konto. `account_ids` nennt
-  nur die geteilten, `match_count` zählt nur Buchungen geteilter Konten.
+  nur die geteilten, `match_count` zählt nur Buchungen geteilter Konten. Ist kein Konto geteilt, ist
+  die Liste leer.
 - Ein Muster kann einen Namen oder eine IBAN enthalten: `pattern` ist `null`, wenn das Feld der Regel
   nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
   Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
@@ -136,7 +137,9 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 - `account_ids` ist Pflicht und nennt nur geteilte Konten (sonst `not_shared`): Eine Regel ohne
   Kontobeschränkung würde auch Buchungen nicht geteilter Konten kategorisieren.
-- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben (sonst `not_shared`).
+- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben, und IBANs/Kontonummern
+  müssen geteilt sein (sonst `not_shared`): Eine Regel durchsucht die vollständigen Texte, in denen die
+  Schnittstelle lange Ziffernfolgen sonst unkenntlich macht; über ihre Treffer ließen sie sich ablesen.
 - `field` ist standardmäßig `any`, `match_kind` `keyword`. `name` höchstens 200, `pattern` höchstens 1000
   Zeichen. Ein ungültiges Muster, eine unbekannte Kategorie, ein unbekannter Tag (`tags` nennt
   vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und
