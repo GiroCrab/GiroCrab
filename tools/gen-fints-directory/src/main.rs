@@ -9,8 +9,8 @@
 //! successor to hbci4java (as in hbci4j/hbci4java#160):
 //!   grep -v '^#' girocrab-core/data/fints_directory.tsv | cut -f3 | cut -d/ -f3 | sort -u \
 //!     | xargs -P 16 -I{} sh -c 'curl -s -o /dev/null --max-time 20 https://{}/ || echo {}'
-//! (2026-11-20: 15 hosts with 42 rows, mostly codes of merged banks and Sparkassen
-//! on retired gateway names; they have no known successor and stay in the table.)
+//! (2026-12-13: 4 hosts with 6 rows, codes of banks that merged or were renamed;
+//! they have no known successor and stay in the table.)
 //!
 //! Usage:
 //!   cargo run -p gen-fints-directory -- path/to/blz.properties <hbci4java-commit>
