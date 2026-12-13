@@ -3916,6 +3916,7 @@ mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
 mod scalable_activities;
+mod scalable_day_change;
 mod standing_order;
 mod statements_auto;
 mod transfer_cancel;
