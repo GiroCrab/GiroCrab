@@ -42,7 +42,8 @@ up reviewers per bank. This ADR decides how that base is built.
 - **Fixtures sit at the boundary between connector and core.** A bank data
   fixture is a sequence of one or more fetches stored as JSON. The test turns
   each into a `FetchResult` (`connectors/types.rs`) and feeds them in order
-  through `store_fetch` (`connectors/persist.rs`) into an empty test vault.
+  through `store_fetch` (`connectors/persist.rs`) into a new test vault that
+  holds only the starter categories and rules, as the apps create a new vault.
   This is the boundary ADR 0001 draws: "The core owns storage and identity."
 - **The fixture format is its own.** It names only the fields a connector
   delivers (accounts, bookings, MT940 fallback, unknown balances, …), with
