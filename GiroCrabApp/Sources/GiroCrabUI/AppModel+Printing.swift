@@ -103,14 +103,22 @@ extension AppModel {
         var filter = filter
         filter.limit = 0
         let rows = try vault.listTransactions(filter: filter).transactions
-        return (rows, try kpiShares(vault, rows.map(\.id)))
+        return (rows, try kpiShares(vault, rows.map(\.id), filter: filter))
     }
 
     /// What each booking adds to the income / expense tiles (`booking_kpi_shares`, ADR 0003:
-    /// the role of its category decides, not the sign of the amount), by id.
-    nonisolated private static func kpiShares(_ vault: Vault, _ ids: [Int64]) throws -> [Int64: BookingKpiShare] {
-        Dictionary(try vault.bookingKpiShares(ids: ids).map { ($0.bookingId, $0) },
-                   uniquingKeysWith: { _, last in last })
+    /// the role of its category decides, not the sign of the amount), by id. When `filter` is
+    /// given, split parts are narrowed by the same category/scope filter as the printed rows.
+    nonisolated private static func kpiShares(
+        _ vault: Vault, _ ids: [Int64], filter: BookingFilter? = nil
+    ) throws -> [Int64: BookingKpiShare] {
+        let shares = if let filter {
+            try vault.bookingKpiSharesForFilter(ids: ids, filter: filter)
+        } else {
+            try vault.bookingKpiShares(ids: ids)
+        }
+        return Dictionary(shares.map { ($0.bookingId, $0) },
+                          uniquingKeysWith: { _, last in last })
     }
 
     /// The same off the main thread; `nil` when the vault was locked or swapped meanwhile.
@@ -167,7 +175,7 @@ extension AppModel {
             var rows = page.transactions
             if let bookingIDs { rows = rows.filter { bookingIDs.contains($0.id) } }
             var kpi: [Int64: BookingKpiShare] = [:]
-            if withKpi { kpi = try Self.kpiShares(vault, rows.map(\.id)) }
+            if withKpi { kpi = try Self.kpiShares(vault, rows.map(\.id), filter: filter) }
             let balances = Dictionary(uniqueKeysWithValues: page.runningBalances.map { ($0.bookingId, $0.balanceCents) })
             return (rows, balances, kpi)
         }) else {

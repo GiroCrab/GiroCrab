@@ -1517,6 +1517,284 @@ mod tests {
     }
 
     #[test]
+    fn booking_takes_over_an_import_dated_by_the_payment_day() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-import-twin");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let entry = |posting: &str| {
+            json!({"PostingDate": posting, "TransactionDate": "2026-11-12T08:00:00+00:00",
+                "TransactionNature": "Debit", "Amount": eur(5.0), "LocalCurrencyAmount": eur(5.0),
+                "Description": "Beispiel Laden", "MerchantName": "Beispiel Laden", "TransactionType": "Unbilled",
+                "IsPending": false})
+        };
+        let store = |t: Value| {
+            let mut f = fixture();
+            f["cards"][0]["transactions"] = json!([t]);
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&f.to_string()).unwrap(),
+            )
+            .unwrap();
+        };
+        // creates the account; then the row as the import stores it: the payment day
+        // is its booking date, the posting day its value date
+        store(entry("2026-11-15T00:00:00+00:00"));
+        let db = vault.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET external_id = 'mm-1', booking_date = '2026-11-12',
+                    value_date = '2026-11-15'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        store(entry("2026-11-15T00:00:00+00:00"));
+        let db = vault.db().unwrap();
+        let rows: Vec<String> = db
+            .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(!rows[0].starts_with("mm-"), "the bank's id is taken over");
+    }
+
+    #[test]
+    fn stored_booking_merges_with_a_later_import_dated_by_the_payment_day() {
+        use crate::models::ConnectorKind;
+        let dir = crate::test_support::TempDir::new("easybank-import-twin2");
+        let vault =
+            crate::vault::Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32])
+                .unwrap();
+        let card = vault
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let entry = |posting: &str| {
+            json!({"PostingDate": posting, "TransactionDate": "2026-11-12T08:00:00+00:00",
+                "TransactionNature": "Debit", "Amount": eur(5.0), "LocalCurrencyAmount": eur(5.0),
+                "Description": "Beispiel Laden", "MerchantName": "Beispiel Laden", "TransactionType": "Unbilled",
+                "IsPending": false})
+        };
+        let store = |t: Value| {
+            let mut f = fixture();
+            f["cards"][0]["transactions"] = json!([t]);
+            super::super::store_fetch(
+                &vault,
+                ConnectorKind::Easybank,
+                card,
+                snapshot(&f.to_string()).unwrap(),
+            )
+            .unwrap();
+        };
+        // creates the account; then the row as the import stores it: the payment day
+        // is its booking date, the posting day its value date
+        store(entry("2026-11-15T00:00:00+00:00"));
+        let db = vault.db().unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                    amount_cents, currency, counterparty, purpose)
+             SELECT account_id, 'mm-1', '2026-11-12', '2026-11-15', amount_cents, currency,
+                    counterparty, purpose FROM transactions",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        store(entry("2026-11-15T00:00:00+00:00"));
+        let db = vault.db().unwrap();
+        let rows: Vec<String> = db
+            .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(!rows[0].starts_with("mm-"), "the bank's id is taken over");
+    }
+
+    #[test]
+    fn import_twin_is_only_taken_for_a_payment_before_the_posting_and_within_two_days() {
+        use crate::models::ConnectorKind;
+        // (import booking date, posting date, payment date) → rows left after the fetch
+        let rows_left = |import: &str, posting: &str, payment: &str| -> usize {
+            let dir = crate::test_support::TempDir::new("easybank-twin-scenarios");
+            let vault = crate::vault::Vault::open(
+                dir.join("vault.db").to_string_lossy().into(),
+                vec![7; 32],
+            )
+            .unwrap();
+            let card = vault
+                .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+                .unwrap();
+            let entry = json!({"PostingDate": format!("{posting}T00:00:00+00:00"),
+                "TransactionDate": format!("{payment}T08:00:00+00:00"),
+                "TransactionNature": "Debit", "Amount": eur(3.5), "LocalCurrencyAmount": eur(3.5),
+                "Description": "Beispiel Laden", "MerchantName": "Beispiel Laden", "TransactionType": "Unbilled",
+                "IsPending": false});
+            let store = || {
+                let mut f = fixture();
+                f["cards"][0]["transactions"] = json!([entry]);
+                super::super::store_fetch(
+                    &vault,
+                    ConnectorKind::Easybank,
+                    card,
+                    snapshot(&f.to_string()).unwrap(),
+                )
+                .unwrap();
+            };
+            store();
+            let db = vault.db().unwrap();
+            db.execute(
+                "UPDATE transactions SET external_id = 'mm-1', booking_date = ?1",
+                [import],
+            )
+            .unwrap();
+            drop(db);
+            store();
+            let n: i64 = vault
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            n as usize
+        };
+        // the same payment, posted three days later: one row
+        assert_eq!(rows_left("2026-11-12", "2026-11-15", "2026-11-12"), 1);
+        // the same payment a week earlier is another one: two rows
+        assert_eq!(rows_left("2026-11-05", "2026-11-15", "2026-11-12"), 2);
+        // a payment date after the posting is no hint for a twin: two rows
+        assert_eq!(rows_left("2026-11-15", "2026-11-12", "2026-11-15"), 2);
+    }
+
+    #[test]
+    fn recurring_identical_payments_keep_every_booking_once() {
+        use crate::models::ConnectorKind;
+        // five payments with the same amount and recipient on consecutive days (9.–13.11.),
+        // posted three days later, `per_day` identical ones each day; `extra` more days of
+        // bookings the import does not have.
+        // `import_lag`: the import dates its rows by the payment day (0) or the posting day (3)
+        let counts = |extra: u32,
+                      import_lag: u32,
+                      per_day: u32,
+                      newest_first: bool|
+         -> (u32, u32) {
+            let dir = crate::test_support::TempDir::new("easybank-payment-series");
+            let vault = crate::vault::Vault::open(
+                dir.join("vault.db").to_string_lossy().into(),
+                vec![7; 32],
+            )
+            .unwrap();
+            let card = vault
+                .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+                .unwrap();
+            let entry = |day: u32| {
+                json!({"PostingDate": format!("2026-11-{:02}T00:00:00+00:00", day + 3),
+                    "TransactionDate": format!("2026-11-{day:02}T08:00:00+00:00"),
+                    "TransactionNature": "Debit", "Amount": eur(3.5),
+                    "LocalCurrencyAmount": eur(3.5), "Description": "Beispiel Laden",
+                    "MerchantName": "Beispiel Laden", "TransactionType": "Unbilled", "IsPending": false})
+            };
+            let store = |days: Vec<u32>| {
+                let mut f = fixture();
+                f["cards"][0]["transactions"] =
+                    json!(days.into_iter().map(entry).collect::<Vec<_>>());
+                super::super::store_fetch(
+                    &vault,
+                    ConnectorKind::Easybank,
+                    card,
+                    snapshot(&f.to_string()).unwrap(),
+                )
+                .unwrap();
+            };
+            store(vec![9]);
+            let db = vault.db().unwrap();
+            db.execute(
+                "UPDATE transactions SET external_id = 'mm-9-0', booking_date = ?1",
+                [format!("2026-11-{:02}", 9 + import_lag)],
+            )
+            .unwrap();
+            for day in 9..=13 {
+                for n in 0..per_day {
+                    if (day, n) == (9, 0) {
+                        continue;
+                    }
+                    db.execute(
+                        "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                amount_cents, currency, counterparty, purpose)
+                         SELECT account_id, ?1, ?2, ?3, amount_cents, currency, counterparty, purpose
+                           FROM transactions WHERE external_id = 'mm-9-0'",
+                        rusqlite::params![
+                            format!("mm-{day}-{n}"),
+                            format!("2026-11-{:02}", day + import_lag),
+                            format!("2026-11-{:02}", day + 3)
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+            drop(db);
+            let mut days: Vec<u32> = (9..=13 + extra)
+                .flat_map(|d| std::iter::repeat_n(d, per_day as usize))
+                .collect();
+            if newest_first {
+                days.reverse();
+            }
+            store(days);
+            let db = vault.db().unwrap();
+            let total: u32 = db
+                .query_row(
+                    "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let imported: u32 = db
+                .query_row(
+                    "SELECT count(*) FROM transactions
+                      WHERE deleted_ms IS NULL AND external_id LIKE 'mm-%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (total, imported)
+        };
+        // every bank booking finds its imported row: nothing doubled, nothing left over
+        for newest_first in [false, true] {
+            for per_day in [1, 3] {
+                let bookings = 5 * per_day;
+                // an import dated by the posting day was matched before and still is
+                assert_eq!(counts(0, 3, per_day, newest_first), (bookings, 0));
+                assert_eq!(
+                    counts(2, 3, per_day, newest_first),
+                    (bookings + 2 * per_day, 0)
+                );
+                // an import dated by the payment day: no booking is lost, bookings the
+                // import lacks are new rows, and at most one day's rows stay unmatched
+                for extra in [0, 2] {
+                    let (total, left) = counts(extra, 0, per_day, newest_first);
+                    assert_eq!(total, bookings + extra * per_day + left, "{newest_first}");
+                    assert!(left <= per_day, "{newest_first}: {left} imported rows left");
+                }
+            }
+            // as many bookings as imported rows, newest first (as a bank may list them)
+        }
+        assert_eq!(counts(0, 0, 1, true), (5, 0));
+        assert_eq!(counts(0, 0, 3, true), (15, 0));
+    }
+
+    #[test]
     fn statements_have_stable_source_and_remembered_dates() {
         let d = statement_document(
             "card:1234567890",
