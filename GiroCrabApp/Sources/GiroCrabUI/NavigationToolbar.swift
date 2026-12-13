@@ -53,7 +53,10 @@ private struct HeaderToolbarToggle: View {
     @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
 
     var body: some View {
-        Toggle(isOn: Binding(get: { !compactHeader }, set: { compactHeader = !$0 })) {
+        // animated like the chevron in the header
+        Toggle(isOn: Binding(get: { !compactHeader }, set: { shown in
+            withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { compactHeader = !shown }
+        })) {
             Label("Kopfbereich", systemImage: "rectangle.topthird.inset.filled")
         }
         .help(compactHeader ? String(localized: "Kopfbereich einblenden") : String(localized: "Kopfbereich minimieren"))

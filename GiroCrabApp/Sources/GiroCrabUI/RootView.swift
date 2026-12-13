@@ -674,9 +674,10 @@ struct MainSplitView: View {
     /// three-column split shows only its (empty) detail column in a regular
     /// but narrow window such as an unfolded iPhone Duo held upright, and the
     /// system `.inspector` shows neither column nor sheet there.
+    @Environment(\.reportRedaction) private var reportRedaction
+
     /// The booking column is wide enough for ‹ › in its toolbar (iPad).
     @State private var navigationFits = false
-    @Environment(\.reportRedaction) private var reportRedaction
 
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
