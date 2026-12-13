@@ -57,6 +57,9 @@ pub struct MmRow {
     pub end_to_end: String,
     /// Database import source identity. File exports have no row identity.
     pub(crate) source_key: Option<String>,
+    /// Source account in an export that holds several accounts
+    /// ([`super::moneystats`]). Empty = the whole file is one account.
+    pub(crate) source_account: String,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -292,7 +295,7 @@ fn amount(s: &str) -> Option<i64> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Field {
+pub(super) enum Field {
     Date,
     Value,
     Category,
@@ -468,6 +471,7 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
     }
+    let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
     let mut out = Vec::new();
@@ -483,6 +487,11 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
         if let Some(mut row) = build_row(|f| seen.get(&f).cloned().unwrap_or_default()) {
+            if let Some(m) = &moneystats
+                && !m.complete(&mut row, r)
+            {
+                continue;
+            }
             if has_subcategory {
                 row.category_parts = [Field::Category, Field::Subcategory]
                     .iter()
@@ -1807,7 +1816,7 @@ pub(crate) fn clear_old_import_bank_name(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-fn account_name_from_file(file_name: &str) -> String {
+pub(super) fn account_name_from_file(file_name: &str) -> String {
     let stem = file_name
         .rsplit('/')
         .next()
@@ -2994,6 +3003,7 @@ impl Vault {
         let rows = parse_export(&data)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
+        let rows = super::moneystats::select_account(&tx, rows, &file_name, target_account_id)?;
         // before the dry run, which may add a provisional archive account
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
@@ -3038,7 +3048,15 @@ impl Vault {
         preserve_categories: bool,
         preserve_notes: bool,
     ) -> Result<MoneyMoneyImportResult, CoreError> {
-        let rows = parse_export(&data)?;
+        let rows = {
+            let db = self.db()?;
+            super::moneystats::select_account(
+                &db,
+                parse_export(&data)?,
+                &file_name,
+                target_account_id,
+            )?
+        };
         if preserve_categories {
             let variants = case_variant_paths(&rows);
             if !variants.is_empty() {
