@@ -1837,14 +1837,15 @@ pub(crate) fn classify_with_reason(
         return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
     }
     // comdirect (#3086): "Visa-Kartenabrechnung" on the card, "Summe Monatsabrechnung
-    // Visa-Karte" on the current account. A bare "kartenabrechnung" / "monatsabrechnung"
-    // would also catch fuel cards and utility bills.
+    // Visa-Karte" (until 2025 "SUMME MONATSABRECHNUNG VISA") on the current account. A bare
+    // "kartenabrechnung" / "monatsabrechnung" would also catch fuel cards and utility bills;
+    // the fields are joined, so no phrase with a blank before "kartenabrechnung" either
+    // (counterparty "Visa", purpose "Kartenabrechnung ...").
     if contains_any(
         &t,
         &[
             "kreditkartenabrechnung",
             "visa-kartenabrechnung",
-            "visa kartenabrechnung",
             "monatsabrechnung visa",
         ],
     ) {

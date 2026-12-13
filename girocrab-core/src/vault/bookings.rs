@@ -3853,32 +3853,29 @@ mod own_transfer_tests {
 
     /// comdirect names its Visa settlement without "Kreditkartenabrechnung" (#3086): the
     /// credit on the card and the debit on the current account are both transfers, or
-    /// every card purchase counts twice. A fuel card's "Kartenabrechnung" stays spending.
+    /// every card purchase counts twice. A fuel card's "Kartenabrechnung" stays spending,
+    /// also when the counterparty field happens to say "Visa".
     #[test]
     fn comdirect_visa_settlement_is_a_card_settlement() {
         let (_d, v, ids) = vault_with(&[
             ("Visa-Kartenabrechnung", 100_00, "", None),
             ("", -100_00, "Summe Monatsabrechnung Visa-Karte 1234", None),
-            (
-                "Tankstelle",
-                -80_00,
-                "Kartenabrechnung Tankkarte 11/26",
-                None,
-            ),
+            ("", -90_00, "SUMME MONATSABRECHNUNG VISA 1234", None),
+            ("Visa", -80_00, "Kartenabrechnung Tankkarte 11/26", None),
         ]);
         // The settlement legs name no IBAN, so only their words can tell.
         v.db()
             .unwrap()
             .execute("UPDATE transactions SET counterparty_iban = ''", [])
             .unwrap();
-        for id in &ids[..2] {
+        for id in &ids[..3] {
             assert_eq!(flow_of(&v, *id), FlowKind::Transfer);
             assert_eq!(
                 transfer_reason_of(&v, *id),
                 Some(TransferReason::CardSettlement)
             );
         }
-        assert_eq!(flow_of(&v, ids[2]), FlowKind::Consumption);
+        assert_eq!(flow_of(&v, ids[3]), FlowKind::Consumption);
     }
 
     fn set_role(v: &Vault, name: &str, role: CategoryRole) {
