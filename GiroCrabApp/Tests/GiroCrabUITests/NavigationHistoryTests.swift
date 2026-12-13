@@ -89,6 +89,20 @@ final class AppModelNavigationTests: XCTestCase {
         XCTAssertEqual(model.depotTab, .positions)
     }
 
+    func testCreatedCryptoAccountIsOneVisit() throws {
+        let model = demoModel()
+        let depots = model.allAccounts.filter { model.depotKind(of: $0.id) == .securities }
+        let previous = try XCTUnwrap(depots.first)
+        let created = try XCTUnwrap(depots.dropFirst().first)
+        model.sidebarSelection = .account(previous.id)
+        model.depotTab = .activities
+        model.cryptoAccountCreated(created.id)
+        XCTAssertEqual(model.depotTab, .positions)
+        model.goBack()
+        XCTAssertEqual(model.sidebarSelection, .account(previous.id))
+        XCTAssertEqual(model.depotTab, .activities)
+    }
+
     func testDeletedAccountIsSkipped() throws {
         let model = demoModel()
         let account = try XCTUnwrap(model.allAccounts.first)
