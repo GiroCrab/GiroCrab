@@ -268,9 +268,11 @@ struct MoneyMoneyExportImportView: View {
             .frame(maxWidth: .infinity, minHeight: 470, maxHeight: 470, alignment: .top)
             #endif
             if let error {
+                // core texts may name accounts or categories from the file
                 Label(error, systemImage: "exclamationmark.triangle")
                     .appFont(.callout).foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
+                    .sensitive()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             footer

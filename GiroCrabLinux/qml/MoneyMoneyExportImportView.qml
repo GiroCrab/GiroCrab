@@ -220,7 +220,8 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 6
         SFIcon { symbol: "exclamationmark.triangle"; size: 14; color: Theme.warning; Layout.alignment: Qt.AlignTop }
-        Text { text: v.error; color: Theme.warning; font.pixelSize: Theme.callout; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        // core texts may name accounts or categories from the file
+        Text { text: v.error; color: Theme.warning; font.pixelSize: Theme.callout; wrapMode: Text.WordWrap; Layout.fillWidth: true; Sensitive {} }
     }
 
     AssistantFooter {

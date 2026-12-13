@@ -40,12 +40,11 @@ impl Layout {
         })
     }
 
-    /// Fills in the source account and the booking title. `false` = not a
-    /// booking: a balance row (amount 0) or a planned one after today.
+    /// Fills in the source account and the booking title. `false` = drop the
+    /// row: not a booking ([`is_booking`]) and no source account. A row of a
+    /// known account stays until [`select_account`] has chosen the account,
+    /// so an account with only a balance row still counts as one of the file.
     pub(super) fn complete(&self, row: &mut MmRow, cells: &[String]) -> bool {
-        if row.amount_cents == 0 || row.booking_date > self.today {
-            return false;
-        }
         let cell = |c: Option<usize>| {
             c.and_then(|i| cells.get(i))
                 .map(|s| crate::text::clean_bank_text(s.trim()))
@@ -55,11 +54,16 @@ impl Layout {
         if row.name.is_empty() {
             row.name = cell(self.titel);
         }
-        true
+        !row.source_account.is_empty() || is_booking(row, &self.today)
     }
 }
 
-/// Keeps the rows of one source account: the one named like the target
+/// Not a balance row (amount 0) nor a planned booking after `today`.
+fn is_booking(row: &MmRow, today: &str) -> bool {
+    row.amount_cents != 0 && row.booking_date.as_str() <= today
+}
+
+/// Keeps the bookings of one source account: the one named like the target
 /// account, else like the file („Gemeinsam.txt“), else the only one. Rows
 /// without a source account (every other format) pass unchanged.
 pub(super) fn select_account(
@@ -99,10 +103,18 @@ pub(super) fn select_account(
             &[&names.join(", "), &names[0]],
         )));
     };
-    Ok(rows
+    let today = crate::dates::today_iso();
+    let rows: Vec<MmRow> = rows
         .into_iter()
-        .filter(|r| r.source_account == pick)
-        .collect())
+        .filter(|r| r.source_account == pick && is_booking(r, &today))
+        .collect();
+    if rows.is_empty() {
+        return Err(CoreError::invalid(trf(
+            "Die Datei enthält für das Konto „{0}“ keine Buchungen.",
+            &[&pick],
+        )));
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -131,9 +143,10 @@ mod tests {
 ";
 
     #[test]
-    fn maps_columns_and_skips_balance_and_planned_rows() {
+    fn maps_columns_and_keeps_rows_until_the_account_is_chosen() {
+        // balance and planned rows stay until the account is chosen
         let rows = parse_export(CSV.as_bytes()).unwrap();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 6);
         let r = &rows[0];
         assert_eq!(r.source_account, "Haushalt");
         assert_eq!(r.booking_date, "2024-01-02");
@@ -184,5 +197,24 @@ mod tests {
             .import_moneymoney_data(data(), "reise.txt".into(), None, true, true)
             .unwrap();
         assert_eq!((b.imported, b.balance_cents), (1, -20000));
+    }
+
+    #[test]
+    fn an_account_with_only_a_balance_row_is_still_an_account_of_the_file() {
+        let (_dir, v) = vault();
+        let csv = CSV.replace("\"Reise\",\"06.01.2024\"", "\"Bar\",\"06.01.2024\"");
+        let data = || csv.as_bytes().to_vec();
+        // „Bar“ holds only its balance: the file has three accounts, not one
+        let err = v
+            .preview_moneymoney_import(data(), "export.txt".into(), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Bar, Haushalt, Reise"), "{err}");
+        // named after it: no bookings, never those of another account
+        let err = v
+            .import_moneymoney_data(data(), "Bar.txt".into(), None, true, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("„Bar“"), "{err}");
     }
 }

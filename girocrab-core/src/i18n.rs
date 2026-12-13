@@ -2447,6 +2447,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Datei enthält Buchungen mehrerer Konten: {0}. Wählen Sie als Ziel ein Konto mit einem dieser Namen oder benennen Sie die Datei nach einem davon (z. B. „{1}.txt“)." => {
             "The file holds bookings of several accounts: {0}. Choose a target account with one of these names, or name the file after one of them (e.g. “{1}.txt”)."
         }
+        "Die Datei enthält für das Konto „{0}“ keine Buchungen." => {
+            "The file holds no bookings for the account “{0}”."
+        }
         "Der Suchausdruck ist unvollständig." => "The search expression is incomplete.",
         "Unerwartete schließende Klammer." => "Unexpected closing parenthesis.",
         "Klammer nicht geschlossen." => "Parenthesis not closed.",
