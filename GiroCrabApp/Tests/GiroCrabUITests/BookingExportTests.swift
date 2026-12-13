@@ -178,14 +178,17 @@ final class BookingExportTests: XCTestCase {
     func testCamt053MarkedBookingsUseTheirOwnPeriod() async throws {
         let model = demoModel()
         let account = try camtAccount(model)
-        let bookings = Array(try await demoBookings(model, account: account.id).filter { !$0.isPending }.prefix(2))
-        XCTAssertEqual(bookings.count, 2)
+        // The demo data is relative to today, so a day can hold several bookings. A statement of
+        // marked bookings must have no booked booking left out between its first and last day:
+        // mark every booked booking of the two newest booking days, not "the first two".
+        let booked = try await demoBookings(model, account: account.id).filter { !$0.isPending }
+        let days = Set(booked.map(\.bookingDate)).sorted(by: >).prefix(2)
+        let bookings = booked.filter { days.contains($0.bookingDate) }
+        XCTAssertEqual(days.count, 2)
         let xml = try await camtXML(model, account: account.id, format: .camt053v08,
                                     bookingIDs: Set(bookings.map(\.id)))
-        XCTAssertEqual(xml.components(separatedBy: "<Ntry>").count - 1, 2, xml)
-        let dates = bookings.map(\.bookingDate).sorted()
-        XCTAssertTrue(xml.contains("<Dt>\(dates[0])</Dt>"), xml)
-        XCTAssertTrue(xml.contains("<Dt>\(dates[1])</Dt>"), xml)
+        XCTAssertEqual(xml.components(separatedBy: "<Ntry>").count - 1, bookings.count, xml)
+        for day in days { XCTAssertTrue(xml.contains("<Dt>\(day)</Dt>"), xml) }
     }
 
     func testCamtFilterIgnoresListFilters() {

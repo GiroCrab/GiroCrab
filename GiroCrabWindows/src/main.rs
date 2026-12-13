@@ -2436,7 +2436,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Protokoll neben dem Tresor: ein Fensterstart zeigt kein stderr, und ein hängender Dialog
     // hinterlässt sonst keine Spur (siehe `diag`).
-    diag::init(vault_path().with_file_name("girocrab.log"));
+    diag::init(vault_path().with_file_name("girocrab.log")).install_panic_hook();
     diag::info(
         "app",
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
