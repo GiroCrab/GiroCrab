@@ -14,8 +14,9 @@ mod tests;
 
 use std::collections::HashMap;
 
-use crate::models::BookingPart;
+use crate::models::{Booking, BookingFilter, BookingKpiShare, BookingPart};
 
+use html::printed_rows;
 pub use html::render_print_report;
 
 const REPORT_CSS: &str = include_str!("print/report.css");
@@ -236,4 +237,166 @@ pub struct PrintReportData {
     pub generated_time: String,
     /// Logo image URL (a data URI on Apple, `qrc:` on Linux); `None` = no logo.
     pub logo_url: Option<String>,
+}
+
+/// A printout or PDF report of bookings, read from the vault (`Vault::print_booking_report`).
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingPrintRequest {
+    /// The list's filter; `limit` and `offset` are ignored.
+    pub filter: BookingFilter,
+    /// The ticked bookings; `None` prints everything the filter matches, an empty
+    /// list prints none.
+    pub booking_ids: Option<Vec<i64>>,
+    pub options: PrintReportOptions,
+    pub paper: PrintReportPaper,
+    pub format: PrintReportFormat,
+    /// Sidebar selection, e.g. "Girokonto"; the statement style names it itself.
+    pub title: String,
+    /// Period label, e.g. "Letzter Monat"; the statement style uses the bookings' days.
+    pub period_label: String,
+    /// Active list filters to name in the header.
+    pub filter_notes: Vec<String>,
+    /// ISO day the report is made.
+    pub generated_date: String,
+    /// Time of day, already formatted by the platform ("21:45").
+    pub generated_time: String,
+    /// Logo image URL; `None` = no logo.
+    pub logo_url: Option<String>,
+}
+
+impl Default for BookingPrintRequest {
+    fn default() -> Self {
+        Self {
+            filter: BookingFilter::default(),
+            booking_ids: None,
+            options: PrintReportOptions::default(),
+            paper: PrintReportPaper::default(),
+            format: PrintReportFormat::german(),
+            title: String::new(),
+            period_label: String::new(),
+            filter_notes: Vec::new(),
+            generated_date: String::new(),
+            generated_time: String::new(),
+            logo_url: None,
+        }
+    }
+}
+
+/// The finished report and what a platform needs to name and title it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingPrintReport {
+    pub html: String,
+    /// Bookings in the printout, after the direction filter.
+    pub booking_count: u32,
+    /// Title and period label in the report header (the statement style computes them).
+    pub title: String,
+    pub period_label: String,
+    /// Accounts of the selected bookings (before the direction filter), ascending.
+    pub account_ids: Vec<i64>,
+    /// ISO days of the first and last selected booking; empty without bookings.
+    pub first_day: String,
+    pub last_day: String,
+}
+
+impl PrintReportRow {
+    /// A booking as listed (`list_transactions`) with its KPI share.
+    pub(crate) fn from_booking(b: Booking, kpi: Option<&BookingKpiShare>) -> Self {
+        Self {
+            id: b.id,
+            account_id: b.account_id,
+            account_name: b.account_name,
+            date: b.booking_date,
+            amount_cents: b.amount_cents,
+            currency: b.currency,
+            counterparty: if b.merchant.name.is_empty() {
+                b.counterparty
+            } else {
+                b.merchant.name
+            },
+            purpose: if b.clean_purpose.is_empty() {
+                b.purpose
+            } else {
+                b.clean_purpose
+            },
+            category: b.category_path,
+            note: b.note,
+            income_cents: kpi.map_or(0, |k| k.income_cents),
+            expense_cents: kpi.map_or(0, |k| k.expense_cents),
+            shown_cents: b.shown_cents,
+            parts: b.parts,
+        }
+    }
+}
+
+/// Accounts of `rows`, ascending, and their first and last day.
+pub(crate) fn rows_span(rows: &[PrintReportRow]) -> (Vec<i64>, String, String) {
+    let mut ids: Vec<i64> = rows.iter().map(|r| r.account_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let days = rows
+        .iter()
+        .map(|r| r.date.as_str())
+        .filter(|d| !d.is_empty());
+    let first = days.clone().min().unwrap_or_default().to_string();
+    let last = days.max().unwrap_or_default().to_string();
+    (ids, first, last)
+}
+
+/// Title, period and filter notes of a statement (Swift `prepareStatement`): the one
+/// account's name (its name left out of the notes) or "Umsätze", and the bookings'
+/// first and last day.
+fn prepare_statement(data: &mut PrintReportData) {
+    let (ids, first, last) = rows_span(&data.rows);
+    if !first.is_empty() {
+        let german = PrintReportFormat::german();
+        data.period_label = if first == last {
+            format::day(&first, &german)
+        } else {
+            format!(
+                "{} – {}",
+                format::day(&first, &german),
+                format::day(&last, &german)
+            )
+        };
+    }
+    let used: Vec<&PrintReportAccount> = data
+        .accounts
+        .iter()
+        .filter(|a| ids.contains(&a.id))
+        .collect();
+    if let [account] = used.as_slice() {
+        let name = account.name.clone();
+        data.filter_notes.retain(|n| !n.contains(&name));
+        data.title = name;
+    } else {
+        // "Umsätze" is also a lower-case word in sentences ("transactions")
+        let mut title = crate::i18n::tr("Umsätze").chars();
+        data.title = title
+            .next()
+            .map(|c| c.to_uppercase().chain(title).collect())
+            .unwrap_or_default();
+    }
+}
+
+/// The report of `data` for `request`, with its statement title and period.
+pub(crate) fn render_booking_print(
+    mut data: PrintReportData,
+    request: &BookingPrintRequest,
+) -> BookingPrintReport {
+    if request.options.statement_style {
+        prepare_statement(&mut data);
+    }
+    let (account_ids, first_day, last_day) = rows_span(&data.rows);
+    let booking_count = printed_rows(&data.rows, &request.options).len() as u32;
+    BookingPrintReport {
+        html: render_print_report(&data, &request.options, &request.paper, &request.format),
+        booking_count,
+        title: data.title,
+        period_label: data.period_label,
+        account_ids,
+        first_day,
+        last_day,
+    }
 }

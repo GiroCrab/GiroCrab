@@ -1635,41 +1635,7 @@ impl Vault {
         ids: Vec<i64>,
         filter: BookingFilter,
     ) -> Result<Vec<BookingKpiShare>, CoreError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let db = self.db()?;
-        // keep part-narrowing filters (including `account_ids` for loan-linked split parts #2345)
-        let narrowed = BookingFilter {
-            account_ids: filter.account_ids,
-            category_id: filter.category_id,
-            include_subcategories: filter.include_subcategories,
-            uncategorized_only: filter.uncategorized_only,
-            scope: filter.scope,
-            respect_in_total: false,
-            ..Default::default()
-        };
-        let mut f = self.filter_sql(&db, &narrowed)?;
-        f.where_sql
-            .push_str(&format!(" AND t.id IN ({})", sql_int_list(&ids)));
-        let mut out = Vec::new();
-        self.visit_bookings_matching(&db, &narrowed, &f, None, |parts, t| {
-            let mut sums = PageSums::default();
-            for entry in parts {
-                sums.add(entry.flow, entry.share);
-            }
-            out.push(BookingKpiShare {
-                booking_id: t.id,
-                currency: if t.currency.is_empty() {
-                    "EUR".into()
-                } else {
-                    t.currency.to_uppercase()
-                },
-                income_cents: sums.income,
-                expense_cents: sums.expense,
-            });
-        })?;
-        Ok(out)
+        self.kpi_shares_locked(&*self.db()?, &ids, filter)
     }
 
     /// Ids of the categories that hold bookings of the booking `scope`, matched like
@@ -2402,7 +2368,7 @@ impl Vault {
     }
 
     /// Every row of the filter read and enriched; the reference the light path must match.
-    fn list_page_full(
+    pub(super) fn list_page_full(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
@@ -2683,6 +2649,51 @@ impl Vault {
             ..Default::default()
         })
         .map(|file| file.text)
+    }
+}
+
+impl Vault {
+    /// [`Self::booking_kpi_shares_for_filter`] under a lock the caller holds.
+    pub(crate) fn kpi_shares_locked(
+        &self,
+        db: &rusqlite::Connection,
+        ids: &[i64],
+        filter: BookingFilter,
+    ) -> Result<Vec<BookingKpiShare>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // keep part-narrowing filters (including `account_ids` for loan-linked split parts #2345)
+        let narrowed = BookingFilter {
+            account_ids: filter.account_ids,
+            category_id: filter.category_id,
+            include_subcategories: filter.include_subcategories,
+            uncategorized_only: filter.uncategorized_only,
+            scope: filter.scope,
+            respect_in_total: false,
+            ..Default::default()
+        };
+        let mut f = self.filter_sql(db, &narrowed)?;
+        f.where_sql
+            .push_str(&format!(" AND t.id IN ({})", sql_int_list(ids)));
+        let mut out = Vec::new();
+        self.visit_bookings_matching(db, &narrowed, &f, None, |parts, t| {
+            let mut sums = PageSums::default();
+            for entry in parts {
+                sums.add(entry.flow, entry.share);
+            }
+            out.push(BookingKpiShare {
+                booking_id: t.id,
+                currency: if t.currency.is_empty() {
+                    "EUR".into()
+                } else {
+                    t.currency.to_uppercase()
+                },
+                income_cents: sums.income,
+                expense_cents: sums.expense,
+            });
+        })?;
+        Ok(out)
     }
 }
 

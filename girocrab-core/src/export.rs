@@ -20,7 +20,8 @@ pub use csv::{
     export_csv,
 };
 pub use print::{
-    PrintReportAccount, PrintReportAssets, PrintReportData, PrintReportDirection,
-    PrintReportFormat, PrintReportLogo, PrintReportOptions, PrintReportPaper, PrintReportRow,
-    print_report_assets, render_print_report,
+    BookingPrintReport, BookingPrintRequest, PrintReportAccount, PrintReportAssets,
+    PrintReportData, PrintReportDirection, PrintReportFormat, PrintReportLogo, PrintReportOptions,
+    PrintReportPaper, PrintReportRow, print_report_assets, render_print_report,
 };
+pub(crate) use print::{render_booking_print, rows_span as print_rows_span};
