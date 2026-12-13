@@ -1837,6 +1837,8 @@ pub(crate) fn classify_with_reason(
                 "wertpapierabrechnung",
                 "wp-abrechnung",
                 "wp abrechnung",
+                // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
+                "wpknr:",
             ],
         )
     {

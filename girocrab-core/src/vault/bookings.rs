@@ -3889,6 +3889,34 @@ mod own_transfer_tests {
         assert_eq!(flow_of(&v, ids[3]), FlowKind::Consumption);
     }
 
+    /// comdirect sends a securities purchase or sale with neither counterparty nor booking
+    /// text, the purpose only the abbreviated name, WKN and ISIN (#3089): both are
+    /// investments, not consumption and income.
+    #[test]
+    fn comdirect_security_trade_is_an_investment() {
+        let (_d, v, ids) = vault_with(&[
+            (
+                "",
+                -500_00,
+                "MUSTERF.MSCI WORLD U.ETF WPKNR: A0B1C2 ISIN: IE00B0000000",
+                None,
+            ),
+            (
+                "",
+                750_00,
+                "MUSTERF.MSCI WORLD U.ETF WPKNR: A0B1C2 ISIN: IE00B0000000",
+                None,
+            ),
+        ]);
+        v.db()
+            .unwrap()
+            .execute("UPDATE transactions SET counterparty_iban = ''", [])
+            .unwrap();
+        for id in ids {
+            assert_eq!(flow_of(&v, id), FlowKind::Investment);
+        }
+    }
+
     fn set_role(v: &Vault, name: &str, role: CategoryRole) {
         let id = v
             .list_categories(None, None)
