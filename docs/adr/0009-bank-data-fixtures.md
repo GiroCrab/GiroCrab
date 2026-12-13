@@ -86,13 +86,32 @@ up reviewers per bank. This ADR decides how that base is built.
   are added only where parsing itself is error-prone. Their expected outcome is
   what the connector delivers, which can serve as a bank data fixture.
 
+## Scope along the test chain
+
+#2750 asks for a fast core test chain without UI: *anonymised bank fixture →
+fetch/import → vault → category and savings plan logic → analyses*. This ADR
+covers its middle part now and is built to grow along the chain: each
+extension of the fixture format comes with the first case that needs it. The
+order of the work is kept in #3042.
+
+| Link | Covered by | When |
+|---|---|---|
+| Bank response → `FetchResult` (parsing, connector mapping) | connector tests ([ADR 0001](0001-connector-architecture.md)); protocol fixtures where parsing is error-prone | outside this ADR |
+| `FetchResult` → vault (storage, content ids, duplicates, holds, balances) | bank data fixtures | now |
+| Categories, roles, flows, transfers, salary | bank data fixtures | now |
+| Recurring payments, savings plans, analyses (budgets, net worth history) | derived results as part of the golden file | extension, when a case needs it |
+| Securities transactions and holdings | `security_transactions` in the fixture format, holdings in the golden file | extension, when a case needs it |
+| File import → vault | an import file as a second kind of input to the same runner (importers write through `store_fetch` too) | extension, when a case needs it |
+
+Cases that depend on today's date or on a vault prepared by the user (own
+rules, manual marks) need a fixed clock or a starting state in `case.json`;
+these are extensions of the same kind.
+
 ## Not covered
 
 - How users export and anonymise a fetch in the app. That is a separate
   feature with its own UI and is planned in #3042.
-- Derived analyses (budgets, net worth history) in the golden file. They can
-  be added later if the vault content proves too narrow.
-- Payment orders and file importers.
+- Payment orders.
 
 ## Alternatives considered
 
