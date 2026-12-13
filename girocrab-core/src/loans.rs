@@ -1037,7 +1037,10 @@ impl Vault {
         }
         self.set_entry_loan(transaction_id, part_uuid, loan_account_id)
     }
+}
 
+// Not in the exported block: UniFFI exports every method there, private ones too.
+impl Vault {
     /// The code of both setters above for one entry of a booking: `part_uuid`
     /// empty for the whole booking, else one part of a split booking.
     fn set_entry_loan(
