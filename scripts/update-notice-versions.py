@@ -32,7 +32,7 @@ SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$")
 
 def lock_versions(path: Path) -> dict[str, set[str]]:
     versions: dict[str, set[str]] = {}
-    for name, version in PACKAGE.findall(path.read_text()):
+    for name, version in PACKAGE.findall(path.read_text(encoding="utf-8")):
         versions.setdefault(name, set()).add(version)
     return versions
 
@@ -88,9 +88,9 @@ def update(notices: str, root: Path) -> tuple[str, list[str], list[str]]:
 def main() -> int:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
     path = root / "THIRD_PARTY_NOTICES.md"
-    text, changed, unresolved = update(path.read_text(), root)
+    text, changed, unresolved = update(path.read_text(encoding="utf-8"), root)
     if changed:
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
     for c in changed:
         print(f"updated: {c}")
     for u in unresolved:

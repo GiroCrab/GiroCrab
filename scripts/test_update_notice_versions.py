@@ -64,18 +64,18 @@ class UpdateNoticeVersions(unittest.TestCase):
             root = Path(tmp)
             (root / "GiroCrabLinux").mkdir()
             (root / "GiroCrabWindows").mkdir()
-            (root / "Cargo.lock").write_text(lock(
+            (root / "Cargo.lock").write_text(encoding="utf-8", data=lock(
                 ("rand", "0.8.8"), ("rand", "0.9.5"), ("rand", "0.10.5"),
                 ("tokio", "1.54.2"), ("serde", "1.1.0"), ("tiny", "0.0.4"),
                 ("twice", "2.1.1"), ("twice", "2.1.2"),
                 ("toml_parser", "1.1.7+spec-1.1.0"), ("pre", "1.0.1-rc.1")))
-            (root / "GiroCrabLinux" / "Cargo.lock").write_text(lock(("cxx", "1.0.206")))
-            (root / "GiroCrabWindows" / "Cargo.lock").write_text(lock(("tokio", "1.54.1")))
-            (root / "THIRD_PARTY_NOTICES.md").write_text(NOTICES)
+            (root / "GiroCrabLinux" / "Cargo.lock").write_text(encoding="utf-8", data=lock(("cxx", "1.0.206")))
+            (root / "GiroCrabWindows" / "Cargo.lock").write_text(encoding="utf-8", data=lock(("tokio", "1.54.1")))
+            (root / "THIRD_PARTY_NOTICES.md").write_text(NOTICES, encoding="utf-8")
             out = subprocess.run([sys.executable, "-I", str(SCRIPT), str(root)],
                                  capture_output=True, text=True, check=True).stdout
             text, changed, unresolved = unv.update(NOTICES, root)
-            self.assertEqual((root / "THIRD_PARTY_NOTICES.md").read_text(), text)
+            self.assertEqual((root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"), text)
             self.assertIn("updated: rand 0.10.4 -> 0.10.5 (Cargo.lock)", out)
             return text, changed, unresolved
 
@@ -115,15 +115,15 @@ class UpdateNoticeVersions(unittest.TestCase):
 
 class RealNoticesFile(unittest.TestCase):
     def test_every_mapped_section_exists_in_the_notices(self):
-        notices = (SCRIPT.parent.parent / "THIRD_PARTY_NOTICES.md").read_text()
+        notices = (SCRIPT.parent.parent / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         headings = [l[3:] for l in notices.splitlines() if l.startswith("## ")]
         for section in unv.SECTION_LOCKS:
             self.assertTrue(any(h.startswith(section) for h in headings), section)
 
     def test_rows_of_the_notices_are_recognised(self):
         root = SCRIPT.parent.parent
-        _, changed, unresolved = unv.update((root / "THIRD_PARTY_NOTICES.md").read_text(), root)
-        rows = sum(1 for l in (root / "THIRD_PARTY_NOTICES.md").read_text().splitlines() if unv.ROW.match(l))
+        _, changed, unresolved = unv.update((root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"), root)
+        rows = sum(1 for l in (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8").splitlines() if unv.ROW.match(l))
         self.assertGreater(rows, 300)  # direct crates + transitive tree
         self.assertFalse([u for u in unresolved if u.endswith(": missing)")], unresolved)
 

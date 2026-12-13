@@ -68,6 +68,44 @@ jobs:
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
 
+      # Only main is checked out. From Dependabot's commit the job takes five data files (the
+      # lock files, cargo-sources.json, THIRD_PARTY_NOTICES.md) and never checks it out, and it
+      # derives the two files before any write token exists.
+      - name: Scripts from main
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/update-notice-versions.py
+            GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Lock files and derived files of Dependabot's commit (as data)
+        if: steps.scope.outputs.run == 'true'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth=1 origin "$HEAD_SHA"
+          for f in Cargo.lock GiroCrabLinux/Cargo.lock GiroCrabWindows/Cargo.lock \
+                   GiroCrabLinux/packaging/flatpak/cargo-sources.json THIRD_PARTY_NOTICES.md; do
+            mkdir -p "$(dirname "$f")"
+            git show "$HEAD_SHA:$f" > "$f"
+          done
+
+      - name: Derive cargo-sources.json and notice versions from the lock files
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'aiohttp>=3.9.5,<4' 'PyYAML>=6.0.2,<7' 'tomlkit>=0.13.3,<1'
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          bash GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
+          # Rows it cannot follow (minor/major updates) are listed on the run's summary page.
+          python3 -I scripts/update-notice-versions.py . | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: App token
         id: token
         if: steps.scope.outputs.run == 'true'
@@ -78,61 +116,35 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Scripts from main
-        if: steps.scope.outputs.run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.ref }}
-          path: trusted
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/update-notice-versions.py
-            GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
-          sparse-checkout-cone-mode: false
-
-      - name: Dependabot's branch (read as data)
-        if: steps.scope.outputs.run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: pr
-          persist-credentials: false
-
-      - name: Derive cargo-sources.json and notice versions from the lock files
-        if: steps.scope.outputs.run == 'true'
-        working-directory: pr
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'aiohttp>=3.9.5,<4' 'PyYAML>=6.0.2,<7' 'tomlkit>=0.13.3,<1'
-          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
-          # main's script, placed where it finds the branch's GiroCrabLinux/Cargo.lock
-          script=GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
-          cp "../trusted/$script" "$script"
-          bash "$script"
-          git checkout -- "$script"
-          # Rows it cannot follow (minor/major updates) are listed on the run's summary page.
-          python3 -I ../trusted/scripts/update-notice-versions.py . | tee -a "$GITHUB_STEP_SUMMARY"
-
       - name: Commit to the branch
         id: commit
         if: steps.scope.outputs.run == 'true'
-        working-directory: pr
         env:
           TOKEN: ${{ steps.token.outputs.token }}
           SLUG: ${{ steps.token.outputs.app-slug }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
-          git add GiroCrabLinux/packaging/flatpak/cargo-sources.json THIRD_PARTY_NOTICES.md
-          if ! git diff --cached --quiet; then
+          # Dependabot's tree with the two derived files, built in a separate index: the
+          # branch is never checked out.
+          export GIT_INDEX_FILE="$RUNNER_TEMP/index"
+          git read-tree "$HEAD_SHA"
+          for f in GiroCrabLinux/packaging/flatpak/cargo-sources.json THIRD_PARTY_NOTICES.md; do
+            git update-index --cacheinfo "100644,$(git hash-object -w --no-filters "$f"),$f"
+          done
+          tree=$(git write-tree)
+          sha=$HEAD_SHA
+          if [ "$tree" != "$(git rev-parse "$HEAD_SHA^{tree}")" ]; then
             id=$(GH_TOKEN="$TOKEN" gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
-            git -c user.name="${SLUG}[bot]" -c user.email="${id}+${SLUG}[bot]@users.noreply.github.com" \
-              commit -q -m "build(deps): cargo-sources.json und Lizenzhinweise zu den Lock-Dateien"
+            sha=$(GIT_AUTHOR_NAME="${SLUG}[bot]" GIT_AUTHOR_EMAIL="${id}+${SLUG}[bot]@users.noreply.github.com" \
+                  GIT_COMMITTER_NAME="${SLUG}[bot]" GIT_COMMITTER_EMAIL="${id}+${SLUG}[bot]@users.noreply.github.com" \
+                  git commit-tree "$tree" -p "$HEAD_SHA" \
+                    -m "build(deps): cargo-sources.json und Lizenzhinweise zu den Lock-Dateien")
             # Fast-forward only: if Dependabot pushed meanwhile, its push starts a new run.
-            git push -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
+            git push -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${sha}:refs/heads/${BRANCH}"
           fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Enable auto-merge with strict CI requirements
         if: steps.scope.outputs.run == 'true'
