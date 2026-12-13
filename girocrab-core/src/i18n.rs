@@ -2450,6 +2450,12 @@ fn english(de: &str) -> Option<&'static str> {
         "Nicht eindeutige Kategorien: {0}. In der Datei unterscheiden sie sich nur in der Groß- und Kleinschreibung und kämen in dieselbe Kategorie. Benennen Sie sie in dem Programm, aus dem die Datei stammt, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
             "Ambiguous categories: {0}. In the file they differ only in capitalization and would end up in the same category. Give them distinct names in the program the file comes from, or don't import the categories. Nothing was imported."
         }
+        "Die Datei enthält Buchungen mehrerer Konten: {0}. Wählen Sie als Ziel ein Konto mit einem dieser Namen oder benennen Sie die Datei nach einem davon (z. B. „{1}.txt“)." => {
+            "The file holds bookings of several accounts: {0}. Choose a target account with one of these names, or name the file after one of them (e.g. “{1}.txt”)."
+        }
+        "Die Datei enthält für das Konto „{0}“ keine Buchungen." => {
+            "The file holds no bookings for the account “{0}”."
+        }
         "Der Suchausdruck ist unvollständig." => "The search expression is incomplete.",
         "Unerwartete schließende Klammer." => "Unexpected closing parenthesis.",
         "Klammer nicht geschlossen." => "Parenthesis not closed.",

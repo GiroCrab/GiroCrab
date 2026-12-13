@@ -16,6 +16,8 @@ struct DepotActivitiesView: View {
     @Binding var year: Int?
     /// Exports what the table shows as CSV; the button sits in the filter row, next to the table.
     var export: (() -> Void)?
+    /// The order of the rows in `shown` (the caller sorts, so the CSV follows).
+    @Binding var sort: ActivitySort
     let query: String
     let periodTitle: String
     let wide: Bool
@@ -52,45 +54,57 @@ struct DepotActivitiesView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Group {
-                    if wide {
-                        Picker("Art", selection: $filter) {
-                            ForEach(DepotActivityFilter.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented).fixedSize()
-                    } else {
-                        Picker("Art", selection: $filter) {
-                            ForEach(DepotActivityFilter.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).fixedSize()
-                    }
-                }
-                .labelsHidden()
-                .help("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
-                if years.count > 1 || year != nil {
-                    Picker("Jahr", selection: $year) {
-                        Text("Alle Jahre").tag(Int?.none)
-                        ForEach(years, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
-                    }
-                    .pickerStyle(.menu).labelsHidden().fixedSize()
-                    .help("Nur Aktivitäten dieses Kalenderjahres")
-                }
-                Spacer(minLength: 8)
-                if let export {
-                    Button(action: export) {
-                        if wide {
-                            Label("Als CSV exportieren …", systemImage: "square.and.arrow.up")
-                        } else {
-                            Label("Als CSV exportieren …", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
-                    .accessibilityLabel("Als CSV exportieren")
-                }
+            // as wide as it needs to be: first the export button loses its title, then the kinds become a menu
+            ViewThatFits(in: .horizontal) {
+                controlRow(segmented: wide, titled: wide)
+                controlRow(segmented: wide, titled: false)
+                controlRow(segmented: false, titled: false)
             }
             Text(info).appFont(.caption).foregroundStyle(Theme.secondary)
+        }
+    }
+
+    private func controlRow(segmented: Bool, titled: Bool) -> some View {
+        HStack(spacing: 12) {
+            Group {
+                if segmented {
+                    kindPicker.pickerStyle(.segmented)
+                } else {
+                    kindPicker.pickerStyle(.menu)
+                }
+            }
+            .fixedSize()
+            .labelsHidden()
+            .help("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
+            if years.count > 1 || year != nil {
+                Picker("Jahr", selection: $year) {
+                    Text("Alle Jahre").tag(Int?.none)
+                    ForEach(years, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
+                }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
+                .help("Nur Aktivitäten dieses Kalenderjahres")
+            }
+            Spacer(minLength: 8)
+            if let export {
+                Button(action: export) {
+                    if titled {
+                        Label("Als CSV exportieren …", systemImage: "square.and.arrow.up")
+                    } else {
+                        Label("Als CSV exportieren …", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+                    }
+                }
+                .fixedSize()
+                .buttonStyle(.borderless)
+                .disabled(!model.exportAllowed)
+                .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
+                .accessibilityLabel("Als CSV exportieren")
+            }
+        }
+    }
+
+    private var kindPicker: some View {
+        Picker("Art", selection: $filter) {
+            ForEach(DepotActivityFilter.allCases) { Text($0.title).tag($0) }
         }
     }
 
@@ -131,34 +145,43 @@ struct DepotActivitiesView: View {
     private var costW: CGFloat { 76 * textScale }
     private var linkW: CGFloat { 28 * textScale }
 
+    /// The seven columns take about 700 points; below this the name and the ISIN would be cut off.
+    static func showsTable(width: CGFloat, textScale: CGFloat) -> Bool { width >= 860 * textScale }
+
     private var list: some View {
-        VStack(spacing: 0) {
+        let wide = wide && tableFits
+        return VStack(spacing: 0) {
             if wide {
                 HStack(spacing: 10) {
-                    head("Datum").frame(width: dateW, alignment: .leading)
-                    head("Wertpapier").frame(maxWidth: .infinity, alignment: .leading)
-                    head("Art").frame(width: kindW, alignment: .leading)
+                    sortHead(.date).frame(width: dateW, alignment: .leading)
+                    sortHead(.security).frame(maxWidth: .infinity, alignment: .leading)
+                    sortHead(.kind).frame(width: kindW, alignment: .leading)
                     head("Menge").frame(width: qtyW, alignment: .trailing)
-                    head("Bruttobetrag").frame(width: valueW, alignment: .trailing)
+                    sortHead(.value).frame(width: valueW, alignment: .trailing)
                         .help("Bruttobetrag der Aktivität ohne Gebühren und Steuern, bei Ausschüttungen vor Quellensteuer. Gebühren und Steuern stehen in eigenen Spalten; der tatsächliche Geldbetrag steht in der verknüpften Buchung des Verrechnungskontos.")
-                    head("Gebühren").frame(width: costW, alignment: .trailing)
-                    head("Steuern").frame(width: costW, alignment: .trailing)
+                    sortHead(.fees).frame(width: costW, alignment: .trailing)
+                    sortHead(.taxes).frame(width: costW, alignment: .trailing)
                     Color.clear.frame(width: linkW)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 // column row in the day band's colour, like the booking list's day headers
                 .background(Theme.dayBand)
                 Rectangle().fill(Theme.border).frame(height: 1)
+            } else {
+                sortMenu
+                Rectangle().fill(Theme.border).frame(height: 1)
             }
             LazyVStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                     Group { if wide { wideRow(t) } else { narrowRow(t) } }
+                        .contextMenu { IsinCopyMenuItem(isin: t.isin) }
                         // alternating row tints of the colour style, like the booking list
                         .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                 }
             }
         }
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: Bool.self) { [textScale] in Self.showsTable(width: $0.size.width, textScale: textScale) } action: { tableFits = $0 }
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(shown.prefix(2).map(\.id)) } }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
@@ -169,11 +192,31 @@ struct DepotActivitiesView: View {
         Text(title).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).lineLimit(1)
     }
 
+    private func sortHead(_ key: ActivitySortKey) -> some View {
+        SortHeaderButton(title: key.title, active: sort.key == key, ascending: sort.ascending) { sort.toggle(key) }
+    }
+
+    private var sortMenu: some View {
+        HStack {
+            Text("Sortierung").appFont(.caption).foregroundStyle(Theme.secondary)
+            Menu {
+                Picker("Sortieren nach", selection: Binding(get: { sort.key }, set: { sort = ActivitySort(key: $0, ascending: $0.startsAscending) })) {
+                    ForEach(ActivitySortKey.allCases) { Text($0.title).tag($0) }
+                }
+                Divider()
+                Toggle("Aufsteigend", isOn: $sort.ascending)
+            } label: {
+                Label(sort.key.title, systemImage: sort.ascending ? "arrow.up" : "arrow.down").appFont(.caption, weight: .medium)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+    }
+
     private func kindText(_ t: SecurityTransaction) -> String { DepotActivities.kindTitle(t) }
 
-    private func nameText(_ t: SecurityTransaction) -> String {
-        t.name.isEmpty ? (t.isin.isEmpty ? t.wkn : t.isin) : t.name
-    }
+    private func nameText(_ t: SecurityTransaction) -> String { DepotActivities.displayName(t) }
 
     private func idText(_ t: SecurityTransaction) -> String { t.isin.isEmpty ? t.wkn : t.isin }
 
@@ -186,7 +229,7 @@ struct DepotActivitiesView: View {
     private func isCostLine(_ t: SecurityTransaction) -> Bool { t.direction == .fee || t.direction == .tax }
 
     private func valueText(_ t: SecurityTransaction) -> String {
-        isCostLine(t) ? "–" : Money.format(t.valueCents, currency: currency(t))
+        DepotActivities.shownValueCents(t).map { Money.format($0, currency: currency(t)) } ?? "–"
     }
 
     private func feeText(_ t: SecurityTransaction) -> String {
@@ -248,7 +291,8 @@ struct DepotActivitiesView: View {
             Text(valueText(t)).sensitive(.amounts).foregroundStyle(Theme.text).frame(width: valueW, alignment: .trailing)
             Text(feeText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
             Text(taxText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
-            jump(t).frame(width: linkW)
+            // the column stays without a button: a frame around nothing takes no space and shifts the row
+            Color.clear.frame(width: linkW, height: 1).overlay { jump(t) }
         }
         .appFont(.callout, monospacedDigit: true)
         .lineLimit(1)
@@ -258,6 +302,8 @@ struct DepotActivitiesView: View {
     }
 
     @State private var expanded: Set<Int64> = []
+    /// Measured width of the list is enough for the table (`showsTable`).
+    @State private var tableFits = true
 
     private var rowHeight: CGFloat {
         #if os(iOS)
@@ -326,7 +372,7 @@ struct DepotActivitiesView: View {
             if !isCostLine(t) { line("Bruttobetrag", valueText(t)) }
             if feeText(t) != "–" { line("Gebühren", feeText(t)) }
             if taxText(t) != "–" { line("Steuern", taxText(t)) }
-            if !idText(t).isEmpty { line("ISIN / WKN", idText(t)) }
+            IdentifierDetailLine(isin: t.isin, wkn: t.wkn)
             if case let note = DepotActivities.noteText(t), !note.isEmpty, note != kindText(t) { line("Bankhinweis", note) }
             #if os(iOS)
             if let id = t.cashTransactionId {
