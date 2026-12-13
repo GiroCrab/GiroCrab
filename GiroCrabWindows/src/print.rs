@@ -96,12 +96,15 @@ pub fn day_label(iso: &str, f: &PrintReportFormat) -> String {
 }
 
 /// Zeitraum im Kopf: „ab 01.03.2026“ für den Zeitfilter der Liste, ohne ihn „Gesamter Zeitraum“
-/// (wie der Mac den ganzen Zeitraum nennt).
+/// (wie der Mac den ganzen Zeitraum nennt). In der Sprache der Berichtstexte (`f.language`),
+/// Englisch mit den Texten der Apple-App („since %@“, „All Time“); das Datum folgt der Region.
 pub fn period_label(from_date: &str, f: &PrintReportFormat) -> String {
-    if from_date.is_empty() {
-        "Gesamter Zeitraum".to_string()
-    } else {
-        format!("ab {}", day_label(from_date, f))
+    let en = f.language == "en";
+    match (from_date.is_empty(), en) {
+        (true, false) => "Gesamter Zeitraum".to_string(),
+        (true, true) => "All Time".to_string(),
+        (false, false) => format!("ab {}", day_label(from_date, f)),
+        (false, true) => format!("since {}", day_label(from_date, f)),
     }
 }
 
@@ -258,6 +261,11 @@ mod tests {
         assert_eq!(day_label("bad", &de), "bad");
         assert_eq!(period_label("2026-03-01", &de), "ab 01.03.2026");
         assert_eq!(period_label("", &de), "Gesamter Zeitraum");
+        assert_eq!(period_label("2026-03-01", &us), "since 03/01/2026");
+        assert_eq!(period_label("", &us), "All Time");
+        // German texts with a US region: German words, US date order.
+        let us_de = format_for_locale("en-US", "de");
+        assert_eq!(period_label("2026-03-01", &us_de), "ab 03/01/2026");
         assert_eq!(time_label(21, 5, "de-DE"), "21:05");
         assert_eq!(time_label(21, 5, "en-US"), "9:05 PM");
         assert_eq!(time_label(0, 30, "en_US.UTF-8"), "12:30 AM");

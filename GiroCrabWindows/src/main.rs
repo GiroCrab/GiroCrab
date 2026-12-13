@@ -2755,7 +2755,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let Some(vault) = vault else {
-                win.set_sync_status(print_ui::REFUSED.into());
+                win.set_sync_status(print_ui::LOCKED.into());
                 return;
             };
             let snap = with_state(|st| {

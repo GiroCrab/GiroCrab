@@ -10,9 +10,17 @@ use girocrab_core::{BookingFilter, Vault};
 use crate::daily;
 use crate::print::{self, Paper};
 
-/// Statustext, wenn nichts gedruckt werden darf (Privatmodus oder gesperrter Tresor, wie
-/// `exportAllowed` auf Apple und Linux).
+/// Statustext, wenn im Privatmodus nichts gedruckt werden darf (wie `exportAllowed` auf Apple
+/// und Linux).
 pub const REFUSED: &str = "Drucken im Privatmodus nicht möglich";
+
+/// Statustext bei gesperrtem Tresor.
+pub const LOCKED: &str = "Tresor ist gesperrt. Zum Drucken bitte entsperren.";
+
+/// Statustext, wenn der Core weniger Buchungen liefert, als die Liste zeigte: die Liste hat sich
+/// geändert (z. B. eine Buchung in „Neue Umsätze“ abgehakt), bevor sie neu geladen war.
+pub const CHANGED: &str =
+    "Die Liste hat sich geändert. Bitte erneut drucken, sobald sie aktualisiert ist.";
 
 /// Statustext, wenn die Liste leer ist.
 pub const NOTHING: &str = "Keine Buchungen zum Drucken.";
@@ -28,9 +36,23 @@ pub struct ListSnapshot {
 }
 
 /// `None` = drucken erlaubt, sonst der Statustext. `privacy` ist `privacy_on`, das einen
-/// gesperrten Tresor schon einschließt.
+/// gesperrten Tresor schon einschließt; der gesperrte Tresor hat seinen eigenen Text.
 pub fn refusal(privacy: bool, unlocked: bool) -> Option<&'static str> {
-    (privacy || !unlocked).then_some(REFUSED)
+    if !unlocked {
+        Some(LOCKED)
+    } else if privacy {
+        Some(REFUSED)
+    } else {
+        None
+    }
+}
+
+/// `true`, wenn der Bericht alle angezeigten Buchungen enthält. Der Core wendet den Filter der
+/// Liste erneut an und grenzt erst dann auf die Ids ein; eine Buchung, die inzwischen nicht mehr
+/// passt, fehlt dann. Mit den Standardoptionen (Richtung „Alle“) zählt `booking_count` genau die
+/// gefundenen Buchungen (Splitteile nicht extra).
+pub fn covers_shown(booking_count: u32, shown: usize) -> bool {
+    booking_count as usize >= shown
 }
 
 /// Kontoname im Kopf: das eine Konto der Liste, sonst „Alle Konten“.
@@ -72,6 +94,7 @@ pub fn request(
 /// Statustext zurück.
 pub fn start(weak: slint::Weak<crate::MainWindow>, vault: Arc<Vault>, snap: ListSnapshot) {
     std::thread::spawn(move || {
+        let shown = snap.booking_ids.len();
         let locale =
             print::first_locale([std::env::var("LC_ALL").ok(), std::env::var("LANG").ok()])
                 .or_else(system_locale)
@@ -88,13 +111,15 @@ pub fn start(weak: slint::Weak<crate::MainWindow>, vault: Arc<Vault>, snap: List
             (now.date().to_string(), now.hour(), now.minute()),
             Some(print::logo_data_url()),
         );
-        let result = vault
-            .print_booking_report(req)
-            .map_err(|e| e.to_string())
-            .and_then(|report| print::write_temp(&report.html).map_err(|e| e.to_string()))
-            .and_then(|path| print::open_in_browser(&path).map_err(|e| e.to_string()));
+        let result = vault.print_booking_report(req).map_err(|e| e.to_string());
         let msg = match result {
-            Ok(()) => "Druckansicht im Browser geöffnet.".to_string(),
+            Ok(report) if !covers_shown(report.booking_count, shown) => CHANGED.to_string(),
+            Ok(report) => match print::write_temp(&report.html)
+                .and_then(|path| print::open_in_browser(&path))
+            {
+                Ok(()) => "Druckansicht im Browser geöffnet.".to_string(),
+                Err(e) => format!("Drucken fehlgeschlagen: {e}"),
+            },
             Err(e) => format!("Drucken fehlgeschlagen: {e}"),
         };
         let _ = weak.upgrade_in_event_loop(move |win| win.set_sync_status(msg.into()));
@@ -175,7 +200,7 @@ mod tests {
         );
         assert_eq!((r.paper.width_mm, r.paper.height_mm), (215.9, 279.4));
         assert_eq!(r.format.date_pattern, "MM/dd/yyyy");
-        assert_eq!(r.period_label, "ab 03/01/2026");
+        assert_eq!(r.period_label, "since 03/01/2026");
         assert_eq!(r.generated_time, "9:05 PM");
         assert_eq!(r.logo_url.as_deref(), Some("data:x"));
     }
@@ -183,8 +208,17 @@ mod tests {
     #[test]
     fn privacy_mode_and_a_locked_vault_build_no_report() {
         assert_eq!(refusal(true, true), Some(REFUSED));
-        assert_eq!(refusal(false, false), Some(REFUSED));
+        assert_eq!(refusal(false, false), Some(LOCKED));
+        // `privacy_on` is true for a locked vault: the lock text wins.
+        assert_eq!(refusal(true, false), Some(LOCKED));
         assert_eq!(refusal(false, true), None);
+    }
+
+    #[test]
+    fn a_report_missing_shown_bookings_is_not_opened() {
+        assert!(covers_shown(3, 3));
+        assert!(!covers_shown(2, 3));
+        assert!(!covers_shown(0, 1));
     }
 
     /// The core builds the report for the ids the list shows, and only those.
