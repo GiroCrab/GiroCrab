@@ -569,14 +569,17 @@ pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
 
 /// Domain of the bank a bank name stands for ("Deutsche Kreditbank Berlin", "Revolut"), for the
 /// logo of an account (`institutions.rs`). Only rows of kind `Bank`: a shop or payment service
-/// never names an account's bank. `None` when no bank row matches.
+/// never names an account's bank. `None` when no bank row matches, or rows of different banks do
+/// ("Postbank Ndl der Deutsche Bank"): the order of the table must not pick the logo.
 pub(crate) fn bank_domain_by_name(name: &str) -> Option<&'static str> {
     let text = normalise(name);
-    entries()
+    let mut domains = entries()
         .iter()
         .filter(|e| e.kind == K::Bank && !e.domain.is_empty())
-        .find(|e| e.needles.iter().any(|n| needle_in(&text, n)))
-        .map(|e| e.domain)
+        .filter(|e| e.needles.iter().any(|n| needle_in(&text, n)))
+        .map(|e| e.domain);
+    let first = domains.next()?;
+    domains.all(|d| d == first).then_some(first)
 }
 
 const LEGAL_SUFFIXES: &[&str] = &[

@@ -51,6 +51,8 @@ const BY_BIC_INSTITUTION: &[(&str, &str)] = &[
     ("HYVE", "hypovereinsbank.de"),
     ("PBNK", "postbank.de"),
     ("NTSB", "n26.com"),
+    // the merchant dictionary knows "Open Bank" only as the issuer behind Zinia
+    ("OPEN", "openbank.de"),
 ];
 
 /// Payment services reached through another login (a card login carries PayPal and Amazon too) are
@@ -285,6 +287,16 @@ mod tests {
         assert_eq!(
             domain(fints, CreditCard, "", "Frankfurter Sparkasse").as_deref(),
             Some("sparkasse.de")
+        );
+        // Open Bank by its own BIC code, not as the issuer behind Zinia
+        assert_eq!(
+            domain(fints, Checking, "DE44500342000000012345", "").as_deref(),
+            Some("openbank.de")
+        );
+        // a name of two banks: the table's order does not decide
+        assert_eq!(
+            domain(None, CreditCard, "", "Postbank Ndl der Deutsche Bank"),
+            None
         );
         // an unknown bank, no name or a shop: no guess
         assert_eq!(domain(psd2, Checking, lt, "Musterbank"), None);
