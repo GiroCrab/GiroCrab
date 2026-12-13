@@ -1843,7 +1843,6 @@ class AppViewModel(
                 error = if (clearError) null else it.error,
             )
         }
-        }
     }
 
     fun dismissSyncPrompt() = _state.update { it.copy(syncPinFor = null) }
