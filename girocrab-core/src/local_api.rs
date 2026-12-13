@@ -9,8 +9,10 @@
 //!   read on every request, so revoking takes effect at once.
 //! - Read-only unless the user also allows edits (`ShareScope::allow_edits`, off by
 //!   default). Then a client may set the category and the tags of bookings on
-//!   shared accounts ([`edit`]); nothing else is ever written: no amounts, texts,
-//!   accounts, rules, connection logins, credentials, keys or documents
+//!   shared accounts ([`edit`]). With its own switch (`ShareScope::allow_rule_edits`)
+//!   a client may add rules limited to shared accounts ([`rules`]). Nothing else is
+//!   ever written: no amounts, texts, accounts, other rules, connection logins,
+//!   credentials, keys or documents
 //!   (`accounts` uses `list_accounts`, which may refresh stale derived asset
 //!   values, as on every app reload).
 //! - Only the accounts in the scope are visible, also through search, loan views
@@ -68,6 +70,9 @@ pub struct ShareScope {
     /// Clients may set the category and tags of bookings on shared accounts
     /// (`set_category`, `set_tags`). Off = strictly read-only.
     pub allow_edits: bool,
+    /// Clients may add rules limited to shared accounts (`create_rule`, #3101).
+    #[uniffi(default)]
+    pub allow_rule_edits: bool,
     /// SHA-256 (hex) of the access token; "" = none, socket requests are refused.
     /// Only `create_local_api_token` / `revoke_local_api_token` change it.
     pub token_sha256: String,
@@ -83,6 +88,7 @@ impl Default for ShareScope {
             share_purpose: true,
             share_notes: false,
             allow_edits: false,
+            allow_rule_edits: false,
             token_sha256: String::new(),
         }
     }
@@ -101,6 +107,8 @@ pub struct ApiInfo {
     pub shares_notes: bool,
     /// `set_category` and `set_tags` are allowed.
     pub allows_edits: bool,
+    /// `create_rule` is allowed.
+    pub allows_rule_edits: bool,
     /// Newest successful bank sync of a shared account (Unix seconds), single-account
     /// fetches included (the same per-account value as `accounts`).
     pub last_sync_unix: Option<i64>,
@@ -479,11 +487,25 @@ impl Vault {
                  (Settings › Analysis)",
             ));
         }
+        if req.method == "create_rule" && !scope.allow_rule_edits {
+            return Err(ApiError::new(
+                ApiErrorCode::ReadOnly,
+                "creating rules is turned off in GiroCrab (Settings › Analysis)",
+            ));
+        }
         let value = match req.method.as_str() {
             "info" => to_value(self.api_info(&scope)?),
             "accounts" => to_value(self.shared_accounts(&scope)?),
             "categories" => to_value(self.api_categories()?),
             "tags" => to_value(self.api_tags(&scope)?),
+            "rules" => to_value(self.api_rules(&scope)?),
+            // a new rule changes the app's rule list even when it categorised nothing
+            "create_rule" => {
+                return Ok((
+                    to_value(self.api_create_rule(&scope, params(req.params)?)?),
+                    true,
+                ));
+            }
             "transactions" => to_value(self.api_transactions(&scope, params(req.params)?)?),
             "summary" => to_value(self.api_summary(&scope, params(req.params)?)?),
             "set_category" => {
@@ -554,6 +576,7 @@ impl Vault {
             shares_purpose: scope.share_purpose,
             shares_notes: scope.share_notes,
             allows_edits: scope.allow_edits,
+            allows_rule_edits: scope.allow_rule_edits,
             last_sync_unix: last_sync,
         })
     }
@@ -1013,6 +1036,7 @@ fn api_transaction(
 }
 
 mod edit;
+mod rules;
 #[cfg(unix)]
 pub mod server;
 
