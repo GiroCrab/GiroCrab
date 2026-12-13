@@ -26,6 +26,102 @@ final class DepotMetricsTests: XCTestCase {
                             bookingText: "", cashTransactionId: nil)
     }
 
+    // MARK: activities layout
+
+    /// iPad portrait has no room for the seven columns (names and ISINs were cut off); a Mac window has.
+    func testActivitiesTableNeedsRoomForItsColumns() {
+        XCTAssertFalse(DepotActivitiesView.showsTable(width: 794, textScale: 1))
+        XCTAssertTrue(DepotActivitiesView.showsTable(width: 1100, textScale: 1))
+        XCTAssertFalse(DepotActivitiesView.showsTable(width: 1100, textScale: 1.3), "larger text needs more room")
+    }
+
+    // MARK: activity order
+
+    func testActivitySortNeverComparesAmountsAcrossCurrencies() {
+        let rows = [
+            tx(1, .dividend, value: 500, date: "2026-03-01", currency: "USD"),
+            tx(2, .buy, value: 100, date: "2026-02-01"),
+            tx(3, .fee, value: 900, date: "2026-02-15"),       // a cost line shows no value: always last
+            tx(4, .buy, value: 300, date: "2026-01-01"),
+        ]
+        func ids(_ s: ActivitySort) -> [Int64] { DepotActivities.sorted(rows, by: s).map(\.id) }
+        XCTAssertEqual(ids(ActivitySort(key: .value, ascending: false)), [4, 2, 1, 3])
+        XCTAssertEqual(ids(ActivitySort(key: .value, ascending: true)), [2, 4, 1, 3])
+        XCTAssertEqual(ids(ActivitySort()), [1, 3, 2, 4], "newest first")
+        XCTAssertEqual(ids(ActivitySort(key: .date, ascending: true)), [4, 2, 3, 1])
+    }
+
+    func testActivitySortBreaksTiesNewestFirstAndToggles() {
+        let rows = [tx(1, .buy, date: "2026-01-01", name: "B"), tx(2, .buy, date: "2026-02-01", name: "A"),
+                    tx(3, .buy, date: "2026-03-01", name: "B")]
+        var sort = ActivitySort()
+        sort.toggle(.security)
+        XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [2, 3, 1])
+        sort.toggle(.security)
+        XCTAssertEqual(DepotActivities.sorted(rows, by: sort).map(\.id), [3, 1, 2])
+    }
+
+    // MARK: table width
+
+    func testPositionsTableNeedsRoomForItsColumns() {
+        XCTAssertFalse(DepotPositionsTable<EmptyView>.showsColumns(width: 802, textScale: 1))   // iPad portrait
+        XCTAssertTrue(DepotPositionsTable<EmptyView>.showsColumns(width: 900, textScale: 1))
+        XCTAssertFalse(DepotPositionsTable<EmptyView>.showsColumns(width: 900, textScale: 1.3))
+    }
+
+    // MARK: all depots
+
+    func testSoldPositionsSearchAndStayApartPerDepot() {
+        let value = ValuePosition(position: "IE00BKM4GZ66", name: "Emerging Markets", currency: "EUR", firstDate: "2025-01-02",
+                                  lastDate: "2026-10-13", lastValueCents: 0, held: false)
+        let a = SoldPosition(accountId: 1, depot: "A", value: value), b = SoldPosition(accountId: 2, depot: "B", value: value)
+        XCTAssertNotEqual(a.id, b.id)
+        XCTAssertTrue(a.matches(" emerging "))
+        XCTAssertTrue(a.matches("ie00bkm"))
+        XCTAssertFalse(a.matches("world"))
+        XCTAssertTrue(a.matches("emerging ie00bkm"))
+    }
+
+    // MARK: day change and cost price per position
+
+    func testMergedPositionAddsDayChangeOnlyWhenComplete() {
+        func asset(value: Int64, prev: Int64?, cost: Int64) -> ClassifiedAsset {
+            var h = Holding(isin: "IE00B4L5Y983", wkn: "", name: "X", quantity: 1, currentPriceCents: value,
+                            purchasePriceCents: cost, valueCents: value)
+            h.prevDayValueCents = prev
+            return ClassifiedAsset(holding: h, classification: AssetClassification(
+                securityKey: h.isin, assetClass: .equity, assetClassSource: .rule, instrument: .etf, instrumentSource: .rule),
+                assetItemId: nil)
+        }
+        let both = DepotPosition.merged(DepotPosition.make([asset(value: 1_100, prev: 1_000, cost: 900),
+                                                            asset(value: 900, prev: 1_000, cost: 900)]))[0]
+        XCTAssertEqual(both.day, HoldingFigures.Day(cents: 0, previousValueCents: 2_000))
+        XCTAssertEqual(both.holding.purchasePriceCents, 900)
+        let partial = DepotPosition.merged(DepotPosition.make([asset(value: 1_100, prev: 1_000, cost: 900),
+                                                               asset(value: 900, prev: nil, cost: 800)]))[0]
+        XCTAssertNil(partial.day)
+        XCTAssertEqual(partial.holding.purchasePriceCents, 0)
+    }
+
+    func testMergedPositionWithDifferentCostPricesExportsNoPurchasePrice() {
+        var usd = holding("X", cost: 900)
+        usd.nativePurchasePriceCents = 950
+        var other = holding("X", cost: 800)
+        other.nativePurchasePriceCents = 850
+        let merged = DepotPosition.merged(DepotPosition.make([asset(usd), asset(other)]))[0]
+        XCTAssertNil(merged.holding.nativePurchasePriceCents)
+        XCTAssertEqual(DepotCSV.priceColumns(merged, accountCurrency: "EUR").purchase, "")
+    }
+
+    // MARK: ISIN search
+
+    func testIsinSearchCarriesOnlyAValidISIN() {
+        XCTAssertEqual(IsinSearch.url(isin: "IE00B4L5Y983")?.absoluteString, "https://duckduckgo.com/?q=IE00B4L5Y983")
+        for bad in ["", "A0RPWH", "IE00B4L5Y983&x=1", "IE00B4L5Y98/", "ie00b4l5y983"] {
+            XCTAssertNil(IsinSearch.url(isin: bad), bad)
+        }
+    }
+
     // MARK: P&L
 
     func testGainPercentIsSumOverCostNotAverageOfPercentages() throws {

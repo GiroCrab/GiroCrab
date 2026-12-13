@@ -101,6 +101,6 @@ enum DepotCSV {
         if let native = h.nativeCurrency(accountCurrency: accountCurrency), let current = h.nativePriceCents {
             return (h.nativePurchasePriceCents.map(amount) ?? "", amount(current), native)
         }
-        return (amount(h.purchasePriceCents), amount(h.currentPriceCents), accountCurrency)
+        return (h.purchasePriceCents > 0 ? amount(h.purchasePriceCents) : "", amount(h.currentPriceCents), accountCurrency)
     }
 }

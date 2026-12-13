@@ -138,12 +138,39 @@ Regeln:
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.
 
+- **Sortierung der Aktivitäten**: Spaltenköpfe (schmal: Menü „Sortierung“) für Datum, Wertpapier, Art, Bruttobetrag,
+  Gebühren und Steuern; Standard Datum absteigend. Beträge verschiedener Währungen werden nie verglichen: die Währungen
+  bleiben zusammen (Euro zuerst), Zeilen ohne Betrag stehen am Ende. Der CSV-Export folgt der Reihenfolge.
+
 ## Positionstabelle
 
 Spalten (breit): Position | Menge / Einheit | Kurs | Marktwert ▾ | Anteil | GuV € / % und ✎ (Klassifizierung ändern),
 darunter eine Summenzeile. Überschriften sortieren; die Sortierung gilt je Ansicht.
 Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Darstellung › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
 Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. In `Vermögen › Wertpapiere` steht unter jeder Position, in welchem Depot sie liegt (`depotLabel`); die Depotliste darüber springt per Klick (Chevron) ins Depot.
+
+**ISIN kopieren:** neben der Kennung jeder Zeile, im Kontextmenü (auch bei den Aktivitäten) und in der aufgeklappten
+Zeile (`IsinCopy.swift`). Wie jedes Kopieren von Beständen gesperrt, solange der Privatmodus an ist.
+
+**ISIN-Suche:** Positionen mit gültiger ISIN haben einen Lupen-Knopf (iPhone: in der aufgeklappten Zeile) und den
+Kontextmenü-Eintrag „ISIN bei DuckDuckGo suchen“ (`IsinSearch.swift`). Erst der Klick öffnet den Browser; die
+Suchmaschine erhält dabei die ISIN, sonst nichts aus dem Tresor. Die App selbst ruft nichts ab. Im Privatmodus
+gesperrt.
+
+**Je Position:** Unter dem Kurs steht der Einstandskurs („EK“), unter dem Marktwert die Veränderung zum Vortag in
+Prozent (Betrag im Tooltip und in den Details); nach ihr lässt sich sortieren. Fehlt der Wert, steht nichts da. Über
+Depots zusammengefasste Zeilen zeigen beides nur, wenn es für alle Teile vorliegt (Einstandskurs: überall gleich). Im
+Depot führt „Aktivitäten anzeigen“ (Kontextmenü) zur Aktivitätenliste, gefiltert auf die ISIN.
+
+**Vermögen › Wertpapiere** (`WealthSecuritiesTable.swift`): Die Tabelle aller Depots hat Suche, CSV-Export
+(wie angezeigt; im Privatmodus gesperrt) und die verkauften Positionen mit Depotnamen. Den Wertverlauf gibt es, wo genau
+ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … öffnen“ dorthin. Bei gewähltem Stichtag entfällt die Liste der
+verkauften Positionen (sie gilt für heute).
+
+Die Positionstabelle braucht 860 pt (mal Schriftgröße); darunter, etwa auf dem iPad im Hochformat, zeigt sie
+Listenzeilen.
+
+Sortierbare Spaltenköpfe tragen ein blasses ⇅, die aktive Spalte den Pfeil ihrer Richtung.
 
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
