@@ -1068,6 +1068,13 @@ fn card_open_balance_since_settlement() {
         ),
     ];
     assert_eq!(open_card_balance(&paid), Some(0));
+    // comdirect until 2025 (#3112)
+    let summed = vec![
+        r("2025-01-10", -2500, "Shop"),
+        r("2025-01-20", 2500, "SUMME MONATSABRECHNUNG VISA"),
+        r("2025-01-22", -700, "Cafe"),
+    ];
+    assert_eq!(open_card_balance(&summed), Some(-700));
     assert_eq!(open_card_balance(&[]), None);
 }
 

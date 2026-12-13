@@ -4523,24 +4523,36 @@ pub(crate) fn card_open_balance_until(
     Ok(open_card_balance(&rows))
 }
 
+/// Words of a credit on a card account that pays the card's bill. Only for credits on card
+/// accounts: elsewhere these words mean other things. No bare „Zahlung erhalten“: a
+/// merchant refund can read so and must not end the open billing cycle.
+const CARD_SETTLEMENT_WORDS: [&str; 6] = [
+    "KARTENABRECHNUNG",
+    "LASTSCHRIFT",
+    "AUSGLEICH",
+    // Amex: „Zahlung/Überweisung erhalten Besten Dank“
+    "ZAHLUNG/ÜBERWEISUNG ERHALTEN",
+    "ZAHLUNG/UEBERWEISUNG ERHALTEN",
+    // comdirect until 2025: „SUMME MONATSABRECHNUNG VISA“ (#3112)
+    "MONATSABRECHNUNG VISA",
+];
+
+/// A booking on a credit card account that settles the card's bill: a credit with one of
+/// the `CARD_SETTLEMENT_WORDS` in `text` (counterparty, purpose and booking text). The open
+/// card balance and the settlement pairs (`vault/transfer_pairs.rs`, #3112) share it.
+pub(crate) fn is_card_settlement(amount_cents: i64, text: &str) -> bool {
+    let t = text.to_uppercase();
+    amount_cents > 0 && CARD_SETTLEMENT_WORDS.iter().any(|w| t.contains(w))
+}
+
 /// Open card balance (negative = owed) from `(date, amount_cents, text)` rows
 /// sorted ascending: sum of everything after the latest settlement booking
-/// (a positive KARTENABRECHNUNG / LASTSCHRIFT / AUSGLEICH / ZAHLUNG ERHALTEN
-/// entry, also Amex's „Zahlung/Überweisung erhalten“). Without a settlement,
-/// the sum of all bookings.
+/// (`is_card_settlement`). Without a settlement, the sum of all bookings.
 pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
     if rows.is_empty() {
         return None;
     }
-    let is_settlement = |(_, amt, text): &(String, i64, String)| {
-        let t = text.to_uppercase();
-        *amt > 0
-            && (["KARTENABRECHNUNG", "LASTSCHRIFT", "AUSGLEICH"]
-                .iter()
-                .any(|k| t.contains(k))
-                // „ZAHLUNG ERHALTEN“, „ZAHLUNG/ÜBERWEISUNG ERHALTEN BESTEN DANK“
-                || t.contains("ZAHLUNG/ÜBERWEISUNG ERHALTEN") || t.contains("ZAHLUNG/UEBERWEISUNG ERHALTEN"))
-    };
+    let is_settlement = |(_, amt, text): &(String, i64, String)| is_card_settlement(*amt, text);
     let start = match rows.iter().rposition(is_settlement) {
         Some(i) => i + 1,
         // Billing cycles cross month boundaries and a refund is no settlement:

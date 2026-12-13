@@ -399,8 +399,9 @@ pub(super) struct BookingFinisher {
     salary_ibans: HashSet<String>,
     overrides: HashMap<String, String>,
     own_ibans: HashSet<String>,
-    /// Both legs of detected bank ↔ payment-service transfers (#302).
-    pair_transfers: HashSet<i64>,
+    /// Both legs of detected pair transfers with their reason: bank ↔ payment service
+    /// (#302), card settlement (#3112).
+    pair_transfers: HashMap<i64, TransferReason>,
     /// Live loan links per booking: `(part_uuid, loan_account_id)`, `""` for the
     /// whole booking (#2345 for parts).
     loan_links: HashMap<i64, Vec<(String, i64)>>,
@@ -410,12 +411,12 @@ pub(super) struct BookingFinisher {
 }
 
 /// What the caller knows about one entry of a booking, beyond the booking's row:
-/// a whole booking takes the salary of its parts, the payment-service pair of its
+/// a whole booking takes the salary of its parts, the pair transfer of its
 /// booking and its whole-booking loan link; a part only the pair and its own link.
 struct EntryFacts {
     salary_part: bool,
-    /// Both legs of a detected bank ↔ payment-service transfer (#302).
-    pair_transfer: bool,
+    /// The reason when the booking is a leg of a detected pair transfer (#302, #3112).
+    pair: Option<TransferReason>,
     /// The entry's manual loan link.
     loan: Option<i64>,
 }
@@ -451,7 +452,7 @@ impl BookingFinisher {
         let overrides = crate::insights::load_overrides(db)?;
         // Own IBANs: uncategorised bookings to / from them are transfers (Issue #94).
         let own_ibans = Vault::own_ibans(db)?;
-        let pair_transfers = Vault::payment_service_transfer_ids(db)?;
+        let pair_transfers = Vault::pair_transfers(db)?;
         // PayPal accounts: linked to a PayPal connection, or imported without
         // one (MoneyMoney) and named after PayPal. Other payment services
         // (Uberspace, Amazon orders) must not read "PayPal".
@@ -520,7 +521,7 @@ impl BookingFinisher {
             t.category_id,
             EntryFacts {
                 salary_part: self.salary_parts.contains(&t.id),
-                pair_transfer: self.pair_transfers.contains(&t.id),
+                pair: self.pair_transfers.get(&t.id).copied(),
                 loan: self.entry_loan(t.id, ""),
             },
             visible,
@@ -592,13 +593,13 @@ impl BookingFinisher {
         }
         // One merchant lookup per booking: every part has the booking's text.
         let kind = self.merchants.bundled(&t.counterparty, &t.purpose).kind;
-        let pair_transfer = self.pair_transfers.contains(&t.id);
+        let pair = self.pair_transfers.get(&t.id).copied();
         let entries = parts
             .iter()
             .map(|p| {
                 let flow = known
                     .and_then(|c| c.part_flow(&p.uuid))
-                    .unwrap_or_else(|| self.part_flow(t, p, kind, pair_transfer, visible));
+                    .unwrap_or_else(|| self.part_flow(t, p, kind, pair, visible));
                 (p, flow)
             })
             .collect();
@@ -608,15 +609,15 @@ impl BookingFinisher {
 
     /// The flow of one part of the split booking `t`, which is not finished yet: the same
     /// rules as the whole booking with the part's amount and category. The booking's
-    /// facts the part shares: its merchant `kind` and `pair_transfer` (decided: an
-    /// uncategorised part of a bank ↔ payment-service transfer stays a transfer). Only
+    /// facts the part shares: its merchant `kind` and `pair` (decided: an
+    /// uncategorised part of a pair transfer stays a transfer). Only
     /// the part's own manual loan link counts, and only a part in a Salary category.
     fn part_flow(
         &self,
         t: &Booking,
         part: &SplitPart,
         kind: MerchantKind,
-        pair_transfer: bool,
+        pair: Option<TransferReason>,
         visible: Option<&[i64]>,
     ) -> FlowKind {
         // like `enrich` for the whole booking: the text decides first, the category after
@@ -633,7 +634,7 @@ impl BookingFinisher {
             part.category_id,
             EntryFacts {
                 salary_part: false,
-                pair_transfer,
+                pair,
                 loan,
             },
             visible,
@@ -735,18 +736,18 @@ impl BookingFinisher {
                     let iban = normalize_iban(&t.counterparty_iban);
                     !iban.is_empty() && self.own_ibans.contains(&iban)
                 });
-        let pair_transfer = facts.pair_transfer
-            && category_id.is_none()
-            && !matches!(flow, FlowKind::Investment | FlowKind::Perk);
-        if own_transfer || pair_transfer {
+        let pair = facts.pair.filter(|_| {
+            category_id.is_none() && !matches!(flow, FlowKind::Investment | FlowKind::Perk)
+        });
+        if own_transfer || pair.is_some() {
             flow = FlowKind::Transfer;
-            transfer_reason = Some(if transfer_category {
-                TransferReason::NeutralCategory
+            transfer_reason = if transfer_category {
+                Some(TransferReason::NeutralCategory)
             } else if own_transfer {
-                TransferReason::OwnAccount
+                Some(TransferReason::OwnAccount)
             } else {
-                TransferReason::PaymentServicePair
-            });
+                pair
+            };
         }
         // like loan links: with `visible` accounts only links to visible loans count
         if let Some(loan) = facts.loan {

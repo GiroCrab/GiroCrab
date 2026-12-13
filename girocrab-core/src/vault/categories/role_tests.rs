@@ -915,7 +915,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
 
         let merchants = v.merchant_rules(&db).unwrap();
         let own_ibans = Vault::own_ibans(&db).unwrap();
-        let pair_transfers = Vault::payment_service_transfer_ids(&db).unwrap();
+        let pair_transfers = Vault::pair_transfers(&db).unwrap();
         let loan_links = crate::loans::link_map(&db).unwrap();
         drop(db);
 
@@ -977,7 +977,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                 let is_own = transfer_cat
                     || (cat_id.is_none()
                         && !matches!(legacy, FlowKind::Investment | FlowKind::Perk)
-                        && (own_iban || pair_transfers.contains(&b.id)));
+                        && (own_iban || pair_transfers.contains_key(&b.id)));
                 if is_own {
                     legacy = FlowKind::Transfer;
                 }
