@@ -1,6 +1,8 @@
 // The print sheet of the Linux app (#931): `AppModel.printSource` hands the bookings it
-// loaded, with their KPI shares, to `printReportOf`; the totals block names the other
-// currencies (#569); the export preview count loads no shares.
+// loaded, with their KPI shares, to `printReportOf`; the export preview count loads no shares;
+// print and PDF export share one `printJob` slot.
+// The printout itself, with its totals block (#569), comes from the core (#3066,
+// girocrab-core/src/export/print/tests.rs).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -29,17 +31,12 @@ const booking = (id, cents, currency = "EUR") => ({
 const share = (id, currency, income, expense) => ({ booking_id: id, currency, income_cents: income, expense_cents: expense });
 const shares = [share(1, "EUR", 0, -1200), share(2, "EUR", 0, 300), share(3, "USD", 0, -500)];
 
-/// PrintReport.qml as a plain object: the functions the totals block needs.
+/// PrintReport.qml as a plain object: the functions the print sheet needs.
 function reportObject() {
-    const s = vm.createContext({ qsTr, esc: x => String(x), Fmt: { money: (c, cur) => `${c / 100} ${cur}` } });
-    // `extraCurrencies` is absent before #569: a test then fails on what it checks
-    const extra = reportQml.includes("function extraCurrencies(")
-        ? `extraCurrencies(list, primary) {${bodyAfter("function extraCurrencies(list, primary)", reportQml)}},` : "";
+    const s = vm.createContext({ qsTr });
     vm.runInContext(`var PrintReport = {
         rowFromBooking(b) {${bodyAfter("function rowFromBooking(b)", reportQml)}},
         totals(list, currency) {${bodyAfter("function totals(list, currency)", reportQml)}},
-        ${extra}
-        totalsBlock(t, currency, label, rows) {${bodyAfter("function totalsBlock(", reportQml)}},
     }`, s);
     return s.PrintReport;
 }
@@ -73,19 +70,6 @@ test("the print sheet gets the bookings with the KPI share of each (ADR 0003)", 
     assert.equal(s.got.period_label, "November 2026");
 });
 
-test("the totals block names every other currency in its own line (#569)", () => {
-    const P = reportObject();
-    const rows = [booking(1, -1200), booking(2, 300), booking(3, -500, "USD")]
-        .map(b => P.rowFromBooking(Object.assign(b, { kpi: shares.find(x => x.booking_id === b.id) })));
-    const h = P.totalsBlock(P.totals(rows, "EUR"), "EUR", "Summe", rows);
-    assert.match(h, /Zusätzlich: USD<\/td><td class="amount">-5 USD/);
-    assert.doesNotMatch(h, /Zusätzlich: EUR/);
-    // before the "Summe" row; a currency adding nothing is not named
-    assert.ok(h.indexOf("Zusätzlich: USD") < h.indexOf("Summe"));
-    const even = [booking(1, -500, "USD"), booking(2, 500, "USD")].map(P.rowFromBooking);
-    assert.doesNotMatch(P.totalsBlock(P.totals(even, "EUR"), "EUR", "Summe", even), /Zusätzlich/);
-});
-
 test("the export preview count loads no KPI shares", () => {
     const { s, calls } = appModel();
     vm.runInContext(`function loadExportBookings(accountIDs, preset, bookingIDs, o, ignoreListFilters, done, failed, withBalances, withKpi) {${bodyAfter("    function loadExportBookings(", exportQml)}}
@@ -95,4 +79,31 @@ test("the export preview count loads no KPI shares", () => {
     vm.runInContext("loadExportBookings(null, 'current', null, {}, false, b => { got = b }, () => {}, false, false)", s);
     assert.equal(s.got.length, 3);
     assert.deepEqual(calls, ["list_transactions"]);
+});
+
+test("print and PDF export share one slot: a second job is refused with a message", () => {
+    const calls = [];
+    const s = vm.createContext({
+        exportAllowed: true, vaultGeneration: 3, printRequests: 0, errorTitle: "", errorMessage: "",
+        qsTr, PrintReport: { pageEstimate: n => n },
+        printJob: { pages: 1, done: () => {} },   // a PDF export holds the slot
+        printPdfSupported: () => true,
+        printRequest: () => ({}),
+        coreAsync: m => calls.push(m),
+        printBusyMessage: () => "busy",
+    });
+    vm.runInContext(`function printReport(report, options) {${bodyAfter("function printReport(report, options)", model)}}`, s);
+    vm.runInContext("printReport({ rows: [{ id: 1 }], filter: {} }, {})", s);
+    assert.equal(s.errorMessage, "busy");
+    assert.deepEqual(calls, [], "no core call for a refused print");
+    assert.ok(s.printJob.done, "the export keeps its slot");
+
+    // the PDF export's report arrives while a print holds the slot: it ends with the message
+    const held = { pages: 2, token: 1 };
+    const e = vm.createContext({ AppModel: { printJob: held, printBusyMessage: () => "busy" }, qsTr });
+    vm.runInContext(`function renderPdf(report, done, failed) {${bodyAfter("function renderPdf(report, done, failed)", exportQml)}}`, e);
+    e.failed = null;
+    vm.runInContext("renderPdf({ html: 'x', booking_count: 1 }, () => { failed = 'done' }, m => { failed = m })", e);
+    assert.equal(e.failed, "busy");
+    assert.equal(e.AppModel.printJob, held, "the print keeps its slot");
 });

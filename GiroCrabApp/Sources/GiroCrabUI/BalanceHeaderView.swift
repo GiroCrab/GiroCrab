@@ -69,6 +69,9 @@ enum BookingHeaderCopyAccess {
 #endif
 
 struct StreamHeaderCard: View {
+    /// macOS draws the card in two parts: the figures lie on the header band, the filter row below it.
+    enum Part { case all, figures, filters }
+    var part = Part.all
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
@@ -340,6 +343,16 @@ struct StreamHeaderCard: View {
     }
 
     var body: some View {
+        if part == .filters {
+            // an area of its own: a soft accent tint, whatever colour the band above has
+            filterRow.flatSection(vertical: 8).background(Theme.accent.opacity(0.1))
+        } else {
+            figures
+        }
+    }
+
+    @ViewBuilder
+    private var figures: some View {
         @Bindable var model = model
         let balance = model.headerBalance
         #if os(iOS)
@@ -440,14 +453,9 @@ struct StreamHeaderCard: View {
                 kpis
             }
 
-            #if os(macOS)
-            VStack(spacing: 6) {
-                Divider()
+            if part == .all {
                 filterRow
             }
-            #else
-            filterRow
-            #endif
         }
         .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
     }

@@ -139,6 +139,7 @@
   "Eigenes Konto anlegen": "Create Own Account",
   "Ein Tag bleibt und übernimmt die Buchungen der anderen. Um einen anderen zu behalten, klicken Sie ihn an.": "One tag stays and takes over the bookings of the others. To keep a different one, click it.",
   "Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.": "A backup is in progress. Please wait until it has finished.",
+  "Ein Druck oder PDF-Export läuft gerade. Bitte warten Sie, bis er fertig ist.": "A print or PDF export is in progress. Please wait until it has finished.",
   "Einrichtung läuft …": "Setting up…",
   "Einstellungen konnten nicht geladen werden.": "Could not load settings.",
   "Einstellungen konnten nicht geladen werden: %1": "Could not load settings: %1",

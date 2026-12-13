@@ -314,6 +314,7 @@ struct BookingStreamView: View {
 
     @ViewBuilder
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
+                VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                     if model.demoActive && LaunchOptions.current.screenshotPath == nil {
@@ -327,7 +328,11 @@ struct BookingStreamView: View {
                     .pickerStyle(.segmented)
                     #endif
                     if !emptyVault {
+                        #if os(macOS)
+                        StreamHeaderCard(part: .figures)
+                        #else
                         StreamHeaderCard()
+                        #endif
                     }
                 }
                 #if os(iOS)
@@ -342,13 +347,20 @@ struct BookingStreamView: View {
                 #endif
                 .frame(maxWidth: .infinity)
                 #if os(macOS)
-                // Header band: chart, figures and filters sit apart from the list (`HeaderBand`).
+                // Header band: chart and figures (`HeaderBand`); the filter row below keeps the page's tone.
                 .headerBand()
                 #endif
                 // Full-width line between the pinned header and the scroll content.
                 #if os(macOS)
                 .overlay(alignment: .bottom) { Divider() }
                 #endif
+                #if os(macOS)
+                if !emptyVault {
+                    StreamHeaderCard(part: .filters)
+                        .overlay(alignment: .bottom) { Divider() }
+                }
+                #endif
+                }
                 .padding(.trailing, scrollerInset)
     }
 
@@ -423,8 +435,7 @@ private struct StreamAnalysisCards: View {
                     BudgetProgressCard().transition(Motion.slide(.top))
                 }
             }
-            // continues the header band above it: one flat block from edge to edge, then the list
-            .headerBand(topBleed: 2 * ViewLayout.cardGap)
+            // below the filter row, on the page like it: one flat block from edge to edge, then the list
             .overlay(alignment: .bottom) { Divider() }
             #endif
         }
@@ -2268,6 +2279,7 @@ struct MainToolbar: ViewModifier {
         #else
         let layout = ToolbarLayoutStore.shared.layout
         content.toolbar {
+            NavigationToolbar()
             // one centred item: two separate ones touch and read as a single segmented control.
             // Without a filter there is no item at all: an empty one still keeps the buttons from the left edge (#2558)
             if layout.showsScope || layout.showsDirection {

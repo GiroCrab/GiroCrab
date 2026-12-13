@@ -305,13 +305,13 @@ Sheet {
             }, true)
             return
         }
-        BookingExport.loadExportBookings(accountIDs, preset, bookingIDs, o, BookingExport.isCamt(o.format), (bookings, balances, tagNote) => {
+        BookingExport.loadExportBookings(accountIDs, preset, bookingIDs, o, BookingExport.isCamt(o.format), bookings => {
             if (gen !== previewGeneration) return
-            previewCount = BookingExport.exportReport(bookings, accountIDs, preset, bookingIDs, o, tagNote).rows.length
+            previewCount = bookings.length
         }, () => {
             if (gen !== previewGeneration) return
             previewCount = 0
-        }, false, false)
+        })
     }
 
     /// A CAMT.053 refusal of the core (InvalidInput) arrives as its plain message (dispatch.rs).

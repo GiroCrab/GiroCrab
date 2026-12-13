@@ -2101,6 +2101,7 @@ dependencies = [
  "clipboard-win",
  "girocrab-core",
  "image",
+ "jiff",
  "keyring",
  "rfd",
  "serde",

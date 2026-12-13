@@ -3,10 +3,10 @@ import QtQuick
 import QtCore
 
 // BookingExport.swift + AppModel+Printing.swift (Umsatz-Export, GitHub #53 / #372 / #401):
-// formats, period presets, remembered options, file names, the white-label Umsatzliste
-// (PrintReport.qml with `statement_style`) and saving. CSV and CAMT.053 are written by the
-// core (`export_csv`, `camt053_export`); the PDF is laid out by QtWebEngine
-// (WebPrinter.qml via AppModel.printJob), with the Mac's stylesheet and paginator.
+// formats, period presets, remembered options, file names and saving. CSV, CAMT.053 and the
+// white-label Umsatzliste are written by the core (`export_booking_csv`, `camt053_export`,
+// `print_booking_report` with `statement_style`); the PDF is laid out by QtWebEngine
+// (WebPrinter.qml via AppModel.printJob).
 QtObject {
     id: ex
 
@@ -147,27 +147,6 @@ QtObject {
         return accountPart + "-" + range + "." + format(formatId).ext
     }
 
-    /// Title, period range and IBAN notes for a white-label Umsatzliste.
-    function prepareStatement(report) {
-        const out = Object.assign({}, report)
-        const used = usedAccounts(report.accounts, report.rows)
-        const dates = report.rows.map(r => r.date).filter(d => !!d).sort()
-        if (dates.length) {
-            const from = dates[0], to = dates[dates.length - 1]
-            out.period_label = from === to ? PrintReport.statementDate(from)
-                             : PrintReport.statementDate(from) + " – " + PrintReport.statementDate(to)
-        }
-        if (used.length === 1) {
-            out.title = used[0].name
-            // the tag note stays even when the account name is part of it („Auto“ in „Tags: Auto-Kosten“)
-            const tagNote = report.tag_note || ""
-            out.filter_notes = (out.filter_notes || []).filter(n => n === tagNote || n.indexOf(used[0].name) < 0)
-        } else {
-            out.title = qsTr("Umsätze")
-        }
-        return out
-    }
-
     /// CAMT.053 cannot state a balance after today: the core caps the end date,
     /// so the file name uses the same bound (`camtRange` passes it on).
     function camtEndDate(requested, today) {
@@ -232,15 +211,10 @@ QtObject {
         return filter
     }
 
-    /// Bookings for an export, read on a worker thread (`list_transactions` enriches every row).
-    /// `withBalances` (loadExportPage, #577): also the balance after each booking for the CSV „Saldo“
-    /// column, only for a selection of accounts, as in the list; `done(rows, { bookingID: cents }, tagNote)`.
-    /// `withKpi`: the KPI shares, a second core pass (ADR 0003); a mere count needs none.
-    function loadExportBookings(accountIDs, preset, bookingIDs, o, ignoreListFilters, done, failed, withBalances, withKpi) {
+    /// Bookings for an export, read on a worker thread (`list_transactions` enriches every row):
+    /// the CAMT.053 file name and the sheet's count; `done(rows)`.
+    function loadExportBookings(accountIDs, preset, bookingIDs, o, ignoreListFilters, done, failed) {
         const filter = exportFilter(accountIDs, preset, o, ignoreListFilters)
-        filter.with_balances = !!withBalances
-        // the tag note of exactly this query, taken when it starts (`exportReport`)
-        const tagNote = TagFilter.noteFor(filter)
         // a reply from a vault that is no longer shown makes no file; `failed("")` ends the
         // caller's busy state without a message (the switch was the user's)
         const generation = AppModel.vaultGeneration
@@ -248,10 +222,7 @@ QtObject {
             if (generation !== AppModel.vaultGeneration) { failed(""); return }
             let rows = page.transactions
             if (bookingIDs) rows = rows.filter(b => bookingIDs.indexOf(b.id) >= 0)
-            const balances = {}
-            for (const b of page.running_balances || []) balances[b.booking_id] = b.balance_cents
-            if (withKpi) AppModel.withKpi(rows, generation, withKpi => done(withKpi, balances, tagNote), failed)
-            else done(rows, balances, tagNote)
+            done(rows)
         }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
@@ -263,26 +234,6 @@ QtObject {
         if (preset === "sinceSalary" && AppModel.salaryCycle)
             return qsTr("Seit Gehalt am %1").arg(PrintReport.statementDate(AppModel.salaryCycle.last_date))
         return presetTitle(preset)
-    }
-
-    /// Report for already loaded export bookings (cheap: no vault access).
-    /// `tagNote`: from `loadExportBookings`, the tag filter its query applied.
-    function exportReport(bookings, accountIDs, preset, bookingIDs, o, tagNote) {
-        const accounts = AppModel.allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
-                                                          balance_date: a.balance_date, currency: a.currency, owner: a.owner }))
-        let title = AppModel.title
-        if (accountIDs && accountIDs.length === 1) {
-            const a = AppModel.account(accountIDs[0])
-            if (a) title = a.name
-        }
-        // The list's own income/expense filter is named in the printout header.
-        const notes = AppModel.directionFilter === "Income" ? [PrintReport.directionTitle("income")]
-                    : AppModel.directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
-        // and the tag filter (#228)
-        if (tagNote) notes.push(tagNote)
-        return { title: title, period_label: exportPeriodLabel(preset, bookingIDs, o),
-                 rows: bookings.map(b => PrintReport.rowFromBooking(b)), accounts: accounts, daily_balances: ({}),
-                 generated_at: new Date(), filter_notes: notes, tag_note: tagNote || "" }
     }
 
     // MARK: - ExportSheet › buildFileOptional
@@ -297,34 +248,47 @@ QtObject {
             }, failed)
             return
         }
-        const camt = isCamt(o.format)
-        loadExportBookings(accountIDs.length ? accountIDs : null, preset, bookingIDs, o, camt, (bookings, balances, tagNote) => {
+        if (o.format === "pdf") {
+            statementPdf(accountIDs, preset, bookingIDs, o, done, failed)
+            return
+        }
+        // CAMT.053
+        loadExportBookings(accountIDs.length ? accountIDs : null, preset, bookingIDs, o, true, bookings => {
             if (!bookings.length) { done(null); return }
             try {
-                let report = exportReport(bookings, accountIDs, preset, bookingIDs, o, tagNote)
-                report.running_balances = balances
-                report.generated_at = new Date()
-                report = prepareStatement(report)
-                // CAMT.053: the core reads the booked balances itself (#483)
-                const needsDaily = o.format === "pdf"
-                if (needsDaily && report.rows.length) {
-                    const earliest = report.rows.map(r => r.date).reduce((a, b) => (a < b ? a : b))
-                    const ids = Object.keys(report.rows.reduce((m, r) => { m[r.account_id] = true; return m }, {}))
-                        .map(Number).sort((a, b) => a - b)
-                    report.daily_balances = AppModel.printDailyBalances(ids, earliest)
-                }
+                const rows = bookings.map(b => ({ account_id: b.account_id, date: b.booking_date }))
                 const range = camtRange(accountIDs, preset, bookingIDs, o)
-                const filename = defaultFilename(report.accounts, report.rows, o.format, report.title,
+                const filename = defaultFilename(AppModel.allAccounts, rows, o.format, AppModel.title,
                                                  range ? range.from : null, range ? range.to : null)
-                if (camt) {
-                    done({ format: o.format, filename: filename, text: camtXML(accountIDs, preset, bookingIDs, o) })
-                } else {
-                    renderPdf(report, o, path => done({ format: o.format, filename: filename, from_path: path }), failed)
-                }
+                done({ format: o.format, filename: filename, text: camtXML(accountIDs, preset, bookingIDs, o) })
             } catch (e) {
                 failed(e.message)
             }
-        }, failed, o.format === "csv" && o.showRunningBalance, true)
+        }, failed)
+    }
+
+    /// The Umsatzliste as PDF: the core writes it (`print_booking_report` with `statement_style`,
+    /// title and period from the bookings), WebPrinter.qml lays it out (QtWebEngine, A4 portrait)
+    /// into a temp file. No bookings: `done(null)`, no file.
+    function statementPdf(accountIDs, preset, bookingIDs, o, done, failed) {
+        const filter = exportFilter(accountIDs.length ? accountIDs : null, preset, o, false)
+        // The list's own income/expense filter and the tag filter (#228) are named in the header.
+        const notes = AppModel.directionFilter === "Income" ? [PrintReport.directionTitle("income")]
+                    : AppModel.directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
+        const tagNote = TagFilter.noteFor(filter)
+        if (tagNote) notes.push(tagNote)
+        const request = AppModel.printRequest(filter, bookingIDs, asPrintOptions(o), AppModel.title,
+                                              exportPeriodLabel(preset, bookingIDs, o), notes, null)
+        const generation = AppModel.vaultGeneration
+        AppModel.coreAsync("print_booking_report", { request: request }, report => {
+            if (generation !== AppModel.vaultGeneration) { failed(""); return }
+            if (!report.account_ids.length) { done(null); return }
+            // the accounts and days of the bookings, as the rows would give them
+            const rows = report.account_ids.map(id => ({ account_id: id, date: report.first_day }))
+            rows.push({ account_id: report.account_ids[0], date: report.last_day })
+            const filename = defaultFilename(AppModel.allAccounts, rows, o.format, report.title, null, null)
+            renderPdf(report, path => done({ format: o.format, filename: filename, from_path: path }), failed)
+        }, e => failed(generation !== AppModel.vaultGeneration ? "" : e))
     }
 
     /// ExportSheet.swift › camtRange: period the core states for a CAMT.053 export (`null` for
@@ -345,14 +309,15 @@ QtObject {
             accountIDs[0], o.format, range ? range.from : null, range ? range.to : null, bookingIDs) })
     }
 
-    /// HTMLPDFRenderer: the Umsatzliste through WebPrinter.qml (QtWebEngine, A4 portrait) into a temp file.
-    function renderPdf(report, o, done, failed) {
-        const assets = AppModel.core("print_web_assets")
+    /// HTMLPDFRenderer: the core's Umsatzliste through WebPrinter.qml (QtWebEngine, A4 portrait) into a temp file.
+    /// A print or another PDF holding the slot since the request went out: this one ends with a message.
+    function renderPdf(report, done, failed) {
+        if (AppModel.printJob) { failed(AppModel.printBusyMessage()); return }
         const tmp = AppModel.localPath(StandardPaths.writableLocation(StandardPaths.TempLocation))
         AppModel.printJob = {
             // the rows the PDF holds: the income / expense choice leaves the others out
-            pages: PrintReport.pageEstimate(report.rows.filter(r => PrintReport.includes(o.direction, r.amount_cents)).length),
-            html: PrintReport.html(report, asPrintOptions(o), "", assets),
+            pages: PrintReport.pageEstimate(report.booking_count),
+            html: report.html,
             path: tmp + "/girocrab-export-" + Date.now() + ".pdf",
             job_name: "",
             generation: AppModel.vaultGeneration,
