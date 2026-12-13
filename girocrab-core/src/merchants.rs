@@ -1836,7 +1836,18 @@ pub(crate) fn classify_with_reason(
     if category_role == Some(CategoryRole::Neutral) {
         return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
     }
-    if contains_any(&t, &["kreditkartenabrechnung"]) {
+    // comdirect (#3086): "Visa-Kartenabrechnung" on the card, "Summe Monatsabrechnung
+    // Visa-Karte" on the current account. A bare "kartenabrechnung" / "monatsabrechnung"
+    // would also catch fuel cards and utility bills.
+    if contains_any(
+        &t,
+        &[
+            "kreditkartenabrechnung",
+            "visa-kartenabrechnung",
+            "visa kartenabrechnung",
+            "monatsabrechnung visa",
+        ],
+    ) {
         return (FlowKind::Transfer, Some(TransferReason::CardSettlement));
     }
     if contains_any(
