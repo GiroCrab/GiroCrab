@@ -164,7 +164,8 @@ Depot führt „Aktivitäten anzeigen“ (Kontextmenü) zur Aktivitätenliste, g
 
 **Vermögen › Wertpapiere** (`WealthSecuritiesTable.swift`): Die Tabelle aller Depots hat Suche, CSV-Export
 (wie angezeigt; im Privatmodus gesperrt) und die verkauften Positionen mit Depotnamen. Den Wertverlauf gibt es, wo genau
-ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … öffnen“ dorthin.
+ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … öffnen“ dorthin. Bei gewähltem Stichtag entfällt die Liste der
+verkauften Positionen (sie gilt für heute).
 
 Die Positionstabelle braucht 860 pt (mal Schriftgröße); darunter, etwa auf dem iPad im Hochformat, zeigt sie
 Listenzeilen.

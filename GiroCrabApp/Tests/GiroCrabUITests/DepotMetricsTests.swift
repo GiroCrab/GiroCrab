@@ -79,6 +79,7 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertTrue(a.matches(" emerging "))
         XCTAssertTrue(a.matches("ie00bkm"))
         XCTAssertFalse(a.matches("world"))
+        XCTAssertTrue(a.matches("emerging ie00bkm"))
     }
 
     // MARK: day change and cost price per position
@@ -100,6 +101,16 @@ final class DepotMetricsTests: XCTestCase {
                                                                asset(value: 900, prev: nil, cost: 800)]))[0]
         XCTAssertNil(partial.day)
         XCTAssertEqual(partial.holding.purchasePriceCents, 0)
+    }
+
+    func testMergedPositionWithDifferentCostPricesExportsNoPurchasePrice() {
+        var usd = holding("X", cost: 900)
+        usd.nativePurchasePriceCents = 950
+        var other = holding("X", cost: 800)
+        other.nativePurchasePriceCents = 850
+        let merged = DepotPosition.merged(DepotPosition.make([asset(usd), asset(other)]))[0]
+        XCTAssertNil(merged.holding.nativePurchasePriceCents)
+        XCTAssertEqual(DepotCSV.priceColumns(merged, accountCurrency: "EUR").purchase, "")
     }
 
     // MARK: ISIN search

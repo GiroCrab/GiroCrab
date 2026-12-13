@@ -110,10 +110,9 @@ struct SoldPosition: Identifiable {
     let value: ValuePosition
     var id: String { "\(accountId)-\(value.position)" }
 
-    /// The search of the tables: by name or key (ISIN).
+    /// The search of the tables: every word in the name or the key (ISIN).
     func matches(_ query: String) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty || value.name.localizedCaseInsensitiveContains(q) || value.position.localizedCaseInsensitiveContains(q)
+        DepotMetrics.matches(query: query, fields: [value.name, value.position])
     }
 }
 

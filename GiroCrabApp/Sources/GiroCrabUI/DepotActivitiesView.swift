@@ -95,6 +95,7 @@ struct DepotActivitiesView: View {
                 }
                 .fixedSize()
                 .buttonStyle(.borderless)
+                .disabled(!model.exportAllowed)
                 .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
                 .accessibilityLabel("Als CSV exportieren")
             }

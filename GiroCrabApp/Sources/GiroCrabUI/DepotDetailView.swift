@@ -196,6 +196,8 @@ struct DepotDetailView: View {
             planGridBack = 0
             Task { await reloadPlans() }
         }
+        // privacy mode turned on while the save panel is open: close it, nothing gets written
+        .onChange(of: model.exportAllowed) { if !model.exportAllowed { showCSVExporter = false; csvDocument = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $showCSVExporter, document: csvDocument, contentType: .commaSeparatedText,
                       defaultFilename: csvFilename) { result in
             if case .failure(let e) = result { model.showError(String(localized: "Export fehlgeschlagen"), e.localizedDescription) }
@@ -217,6 +219,7 @@ struct DepotDetailView: View {
     }
 
     private func exportCSV(_ data: DepotData) {
+        guard model.exportAllowed else { return }
         switch model.depotTab {
         case .positions:
             csvDocument = CSVFileDocument(data: Data(DepotCSV.positions(shownPositions(data), currency: currency).utf8))
@@ -235,6 +238,7 @@ struct DepotDetailView: View {
             Spacer()
             Button { exportCSV(data) } label: { Label("Als CSV exportieren …", systemImage: "square.and.arrow.up") }
                 .buttonStyle(.borderless)
+                .disabled(!model.exportAllowed)
                 .help("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
         }
     }

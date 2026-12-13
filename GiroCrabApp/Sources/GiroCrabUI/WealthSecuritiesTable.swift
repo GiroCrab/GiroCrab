@@ -12,6 +12,8 @@ struct WealthSecuritiesTable: View {
     let depots: [Account]
     let assets: [Int64: [ClassifiedAsset]]
     @Binding var sort: DepotSort
+    /// A Stichtag is shown: rows are what was held then, today's sold list does not belong to it.
+    let historical: Bool
     /// Slice picked in the composition card (nil: all).
     let compositionFilter: Set<String>?
     let wide: Bool
@@ -37,7 +39,7 @@ struct WealthSecuritiesTable: View {
     private func history(_ p: DepotPosition) -> PositionHistoryRequest? {
         let held = Self.holding(p, depots: depots, assets: assets)
         guard held.count == 1, let key = holdingPositionKey(isin: p.holding.isin, name: p.holding.name),
-              let value = histories[held[0].id]?.first(where: { $0.held && $0.position == key }) else { return nil }
+              let value = histories[held[0].id]?.first(where: { $0.position == key }) else { return nil }
         return PositionHistoryRequest(accountId: held[0].id, position: value)
     }
 
@@ -51,7 +53,7 @@ struct WealthSecuritiesTable: View {
 
     var body: some View {
         let shown = shown
-        let sold = compositionFilter == nil ? sold : []
+        let sold = compositionFilter == nil && !historical ? sold : []
         VStack(alignment: .leading, spacing: 8) {
             if !positions.isEmpty || !histories.values.allSatisfy(\.isEmpty) {
                 header(shown)
@@ -66,8 +68,10 @@ struct WealthSecuritiesTable: View {
                 }
             }
         }
-        .task(id: "\(model.vaultRevision)-" + depots.map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")) { await reload() }
+        .task(id: "\(model.vaultRevision)-\(model.totalsVersion)-" + depots.map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")) { await reload() }
         .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
+        // privacy mode turned on while the save panel is open: close it, nothing gets written
+        .onChange(of: model.exportAllowed) { if !model.exportAllowed { exporting = false; csv = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $exporting, document: csv, contentType: .commaSeparatedText,
                       defaultFilename: DepotCSV.filename(account: String(localized: "Alle Depots"), kind: "Positionen")) { result in
             if case .failure(let e) = result { model.showError(String(localized: "Export fehlgeschlagen"), e.localizedDescription) }
@@ -104,7 +108,9 @@ struct WealthSecuritiesTable: View {
             copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) },
             rowMenu: { p in
                 ForEach(Self.holding(p, depots: depots, assets: assets), id: \.id) { d in
-                    Button("Depot „\(d.name)“ öffnen", systemImage: "arrow.right.circle") { model.sidebarSelection = .account(d.id) }
+                    Button("Depot „\(redaction.masking(d.name))“ öffnen", systemImage: "arrow.right.circle") {
+                        model.interactiveSidebarSelection = .account(d.id)
+                    }
                 }
             })
         .depotLabel { p in

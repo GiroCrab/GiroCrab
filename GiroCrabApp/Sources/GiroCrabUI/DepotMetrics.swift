@@ -338,6 +338,7 @@ struct DepotPosition: Identifiable, Equatable {
             h.profitLossPrevDayCents = nil
             // one cost price for the row only where every depot has the same
             if group.contains(where: { $0.holding.purchasePriceCents != h.purchasePriceCents }) { h.purchasePriceCents = 0 }
+            if group.contains(where: { $0.holding.nativePurchasePriceCents != h.nativePurchasePriceCents }) { h.nativePurchasePriceCents = nil }
             let days = group.compactMap(\.day)
             let day = days.count != group.count ? nil : HoldingFigures.Day(
                 cents: days.reduce(0) { $0 + $1.cents }, previousValueCents: days.reduce(0) { $0 + $1.previousValueCents })
