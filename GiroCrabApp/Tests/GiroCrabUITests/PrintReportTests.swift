@@ -479,6 +479,38 @@ final class PrintReportTests: XCTestCase {
                                              symbolSeparator: "", datePattern: "MM/dd/yyyy", language: "en"))
     }
 
+    /// CodeRabbit #3099: the core reads only `dd`, `MM`, `yyyy` and plain text. Regions with
+    /// another calendar get their Gregorian pattern (no literal "y" or era), quoted text loses
+    /// its quotes.
+    func testFormatGivesTheCoreOnlyItsTokens() {
+        let cases = ["th_TH": "dd/MM/yyyy", "fa_IR": "yyyy/MM/dd", "en_SA": "dd/MM/yyyy",
+                     "bg_BG": "dd.MM.yyyy\u{202F}г.", "de_CH": "dd.MM.yyyy"]
+        for (id, pattern) in cases {
+            XCTAssertEqual(PrintReportBuilder.format(locale: Locale(identifier: id)).datePattern, pattern, id)
+        }
+        XCTAssertEqual(PrintReportBuilder.corePattern("dd/MM/y"), "dd/MM/yyyy")
+        XCTAssertEqual(PrintReportBuilder.corePattern("'o''clock' dd.MM.yyyy"), "o'clock dd.MM.yyyy")
+        XCTAssertNil(PrintReportBuilder.corePattern("G y-MM-dd"))
+        XCTAssertNil(PrintReportBuilder.corePattern("dd MMM y"))
+        XCTAssertNil(PrintReportBuilder.corePattern("dd.MM.yy"))
+    }
+
+    /// CodeRabbit #3099: the print and export dialogs hold the previous vault's filter and ticked
+    /// bookings. A vault swap closes them; the same vault again keeps them open.
+    func testVaultSwapClosesThePrintAndExportDialogs() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.showPrintSheet = true
+        model.showExportSheet = true
+        model.useVault(try XCTUnwrap(model.vault), demo: true)
+        XCTAssertTrue(model.showPrintSheet)
+        XCTAssertTrue(model.showExportSheet)
+
+        let other = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.useVault(try XCTUnwrap(other.vault), demo: true)
+        XCTAssertFalse(model.showPrintSheet)
+        XCTAssertFalse(model.showExportSheet)
+    }
+
     /// The demo vault printed through the core: the ticked bookings only, the list's title, a
     /// split booking with its part rows.
     func testDemoVaultPrintsThroughTheCore() async throws {

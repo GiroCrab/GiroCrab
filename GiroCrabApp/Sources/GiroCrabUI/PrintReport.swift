@@ -277,7 +277,8 @@ enum PrintReportBuilder {
 
     /// How `locale` writes amounts and days, for the core's report (#3066): the separators and
     /// the place of the currency symbol of a EUR amount, the day pattern `Money.format` and
-    /// `DateText.medium` use.
+    /// `DateText.medium` use. The core writes Gregorian days with Latin digits, so the pattern
+    /// is the region's in the Gregorian calendar (no era, no Buddhist or Persian year).
     static func format(locale: Locale = .autoupdatingCurrent) -> PrintReportFormat {
         let f = NumberFormatter()
         f.numberStyle = .currency
@@ -289,15 +290,52 @@ enum PrintReportBuilder {
         let separator = symbolBefore
             ? prefix.replacingOccurrences(of: symbol, with: "")
             : suffix.replacingOccurrences(of: symbol, with: "")
+        var gregorian = Locale.Components(locale: locale)
+        gregorian.calendar = .gregorian
         let d = DateFormatter()
-        d.locale = locale
+        d.locale = Locale(components: gregorian)
         d.setLocalizedDateFormatFromTemplate("ddMMyyyy")
         return PrintReportFormat(
             decimalSeparator: f.currencyDecimalSeparator ?? ",",
             groupingSeparator: f.currencyGroupingSeparator ?? ".",
             symbolBefore: symbolBefore, symbolSeparator: separator,
-            datePattern: d.dateFormat ?? "dd.MM.yyyy",
+            datePattern: d.dateFormat.flatMap(corePattern) ?? "dd.MM.yyyy",
             language: locale.language.languageCode?.identifier ?? "de")
+    }
+
+    /// An ICU day pattern in what the core's day format reads: the tokens `dd`, `MM` and
+    /// `yyyy` and plain text, quoted text unquoted ("dd.MM.yyyy 'г'." → "dd.MM.yyyy г.").
+    /// nil when the pattern needs more (an era, a month name, a two-digit year).
+    static func corePattern(_ icu: String) -> String? {
+        var out = "", quoted = false
+        var rest = Substring(icu)
+        while let c = rest.first {
+            if c == "'" {
+                // '' is a quote mark, inside quoted text as outside
+                if rest.dropFirst().first == "'" {
+                    out.append("'")
+                    rest = rest.dropFirst(2)
+                } else {
+                    quoted.toggle()
+                    rest = rest.dropFirst()
+                }
+                continue
+            }
+            guard !quoted, c.isASCII, c.isLetter else {
+                out.append(c)
+                rest = rest.dropFirst()
+                continue
+            }
+            let run = rest.prefix { $0 == c }
+            switch (c, run.count) {
+            case ("y", 1), ("y", 4): out += "yyyy"
+            case ("M", 2): out += "MM"
+            case ("d", 2): out += "dd"
+            default: return nil
+            }
+            rest = rest.dropFirst(run.count)
+        }
+        return out
     }
 
     /// The core request for a printout or PDF report (#3066). `generatedAt` gives the day and,
