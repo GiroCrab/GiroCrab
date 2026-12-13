@@ -25,6 +25,8 @@ struct CommandPaletteView: View {
         /// What the row shows instead of `title` (a name masked inside it);
         /// the search still matches `title`, so a capture keeps the list.
         var shownTitle: String?
+        /// Commands that may open a bank prompt start after the palette sheet closes.
+        var runsAfterDismiss = false
         let action: () -> Void
     }
 
@@ -49,6 +51,16 @@ struct CommandPaletteView: View {
         if !model.bankingBlocksAll {
             out.append(Item(title: String(localized: "Alle Konten abrufen"), subtitle: "\(action) · ⌘R", symbol: "arrow.triangle.2.circlepath") { model.requestSyncAll() })
         }
+        #if os(macOS)
+        if let accountID = model.selectedAccountForSync?.id {
+            let vaultRevision = model.vaultRevision
+            out.append(Item(title: String(localized: "Ausgewähltes Konto abrufen"), subtitle: "\(action) · ⇧⌘R",
+                            symbol: "arrow.clockwise", runsAfterDismiss: true) {
+                guard model.vaultRevision == vaultRevision else { return }
+                model.requestSelectedAccountSync(expectedAccountID: accountID)
+            })
+        }
+        #endif
         out.append(Item(title: String(localized: "Regeln bearbeiten"), subtitle: action, symbol: "wand.and.stars") { model.openRuleEditor() })
         out.append(Item(title: String(localized: "Umsätze exportieren"), subtitle: action, symbol: "square.and.arrow.up") {
             model.afterPaletteDismiss = { model.openBookingExport() }
@@ -195,7 +207,13 @@ struct CommandPaletteView: View {
 
     private func run(_ list: [Item]) {
         guard list.indices.contains(index) else { return }
-        let action = list[index].action
+        let item = list[index]
+        if item.runsAfterDismiss {
+            model.afterPaletteDismiss = item.action
+            dismiss()
+            return
+        }
+        let action = item.action
         dismiss()
         DispatchQueue.main.async { action() }
     }

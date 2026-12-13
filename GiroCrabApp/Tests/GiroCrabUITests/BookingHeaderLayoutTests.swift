@@ -29,6 +29,22 @@ final class BookingHeaderLayoutTests: XCTestCase {
         XCTAssertNil(CardAvailabilityPlacement(rawValue: "leading"))
     }
 
+    func testRefreshIsAddedToSavedLayoutsAndCanBeMovedAndHidden() throws {
+        let defaults = InMemoryDefaults()
+        let data = Data(#"{"order":["documents","categorySums"],"hidden":["analytics"],"hasSeparateDividers":true}"#.utf8)
+        defaults.set(data, forKey: BookingHeaderLayoutStore.defaultsKey)
+        let store = BookingHeaderLayoutStore(defaults: defaults)
+        let refresh = BookingHeaderLayout.Row.item(.refreshAccount)
+        XCTAssertTrue(store.layout.visibleRows.contains(refresh))
+        XCTAssertEqual(store.layout.rows.first, .item(.documents))
+        while store.layout.canMove(refresh, by: -1) { store.layout.move(refresh, by: -1) }
+        store.layout.setShown(false, for: .refreshAccount)
+        let reopened = BookingHeaderLayoutStore(defaults: defaults)
+        XCTAssertEqual(reopened.layout.rows.first, refresh)
+        XCTAssertFalse(reopened.layout.visibleRows.contains(refresh))
+        XCTAssertFalse(reopened.layout.visibleRows.contains(.item(.analytics)))
+    }
+
     func testRestoringDefaultsResetsAllAccountDetailsAndTheLayout() throws {
         let suite = testDefaultsSuite("BookingHeaderDefaults")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

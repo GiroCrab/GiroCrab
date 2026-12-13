@@ -8,6 +8,9 @@ struct BookingHeaderLayout: Equatable, Codable {
         #if os(iOS)
         case search, reset
         #endif
+        #if os(macOS)
+        case refreshAccount
+        #endif
         case documents, analytics
     }
 

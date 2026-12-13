@@ -1002,6 +1002,11 @@ struct StreamHeaderCard: View {
         case .search: naturalSearchChip
         case .reset: resetFiltersButton
         #endif
+        #if os(macOS)
+        case .refreshAccount:
+            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectedAccountSync() }
+                .disabled(model.selectedAccountForSync == nil)
+        #endif
         case .documents: documentsButton
         case .analytics: analyticsButton
         }

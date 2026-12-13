@@ -6,6 +6,32 @@ import GiroCrabCore
 /// every account of its login (#1572).
 @MainActor
 final class SyncAccountIndicatorTests: XCTestCase {
+    #if os(macOS)
+    func testSelectedAccountSyncFollowsSidebarAndRejectsUnsupportedSelections() throws {
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        let giro = try XCTUnwrap(model.allAccounts.first { $0.name == "Musterbank Girokonto" })
+        let savings = try XCTUnwrap(model.allAccounts.first { $0.name == "Tagesgeld Plus" })
+        let offline = try XCTUnwrap(model.allAccounts.first { $0.connectionId == nil })
+        model.sidebarSelection = .allAccounts
+        XCTAssertNil(model.selectedAccountForSync)
+        model.sidebarSelection = .account(giro.id)
+        XCTAssertEqual(model.selectedAccountForSync?.id, giro.id)
+        model.interactiveSidebarSelection = .account(savings.id)
+        XCTAssertEqual(model.selectedAccountForSync?.id, savings.id)
+        model.requestSelectedAccountSync(expectedAccountID: giro.id)
+        XCTAssertNil(model.syncingConnectionID)
+        model.requestSelectedAccountSync(expectedAccountID: savings.id)
+        XCTAssertTrue(model.isSyncing(savings))
+        XCTAssertFalse(model.isSyncing(giro))
+        XCTAssertNil(model.selectedAccountForSync)
+        model.cancelAllSync()
+        model.sidebarSelection = .account(offline.id)
+        XCTAssertNil(model.selectedAccountForSync)
+    }
+    #endif
+
     private var model: AppModel!
 
     override func setUp() async throws {

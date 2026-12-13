@@ -115,6 +115,7 @@ private extension BookingHeaderLayout.Item {
         case .amount: "Betrag"
         case .uncategorized: "Ohne Kategorie"
         case .unchecked: "Ungeprüft"
+        case .refreshAccount: "Aktualisieren"
         case .documents: "Dokumente"
         case .analytics: "Analyse"
         }

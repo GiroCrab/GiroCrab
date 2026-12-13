@@ -128,6 +128,46 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(account.creditLimitCents, 350_000)
         XCTAssertEqual(account.availableCreditCents, 301_276)
     }
+    func testSelectedCardRefreshRequiresTheSavedCardIdentity() async throws {
+        let original = try XCTUnwrap(flow)
+        let id = original.connection.id
+        let namespace = fake.profile.profileId
+        let bankAccountID = try XCTUnwrap(fake.accountID)
+        _ = try await pin.run { try $0.importAdvanziaCapture(connectionId: id,
+            bankAccountId: bankAccountID, profileId: namespace,
+            jsonBodies: [#"{"transactions":[]}"#], balanceJsonNumber: "0", targetAccountId: nil) }
+        let accounts = try await pin.run { try $0.listAccounts() }
+        let card = try XCTUnwrap(accounts.first { $0.connectionId == id })
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: id) }
+        original.cancel()
+        await model.advanziaDidImport(pin: pin)
+        model.sidebarSelection = .account(card.id)
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        XCTAssertEqual(model.selectedAccountForSync?.id, card.id)
+        let driver = FictionalAdvanziaSession(profile: profile)
+        driver.accountID = "00000000-0000-4000-8000-000000000002"
+        driver.ready = true
+        let job = AdvanziaWorkflow(connection: original.connection, model: model, pin: pin,
+            refreshAccountID: card.id, keychain: FakeAdvanziaKeychain().client, makeSession: { _, _, _ in driver })
+        model.advanziaWorkflow = job; flow = job
+        _ = try await started()
+        await job.advance()
+        XCTAssertEqual(job.phase, .failed)
+        XCTAssertEqual(driver.collected, 0)
+        let saved = try await pin.run { try $0.listAccounts().first { $0.id == card.id } }
+        XCTAssertEqual(saved?.balanceCents, 0)
+
+        driver.accountID = bankAccountID
+        job.resumeInBrowser()
+        await job.advance()
+        XCTAssertEqual(job.phase, .finished)
+        XCTAssertEqual(driver.collected, 1)
+        let updated = try await pin.run { try $0.listAccounts().first { $0.id == card.id } }
+        XCTAssertEqual(updated?.balanceCents, -1_234)
+    }
+
     func testMissingAccountChoicePreventsAutomaticImport() async throws {
         let job = try await started()
         job.target = -1; fake.ready = true

@@ -7,7 +7,7 @@ extension AppModel {
 
     /// Starts a sync (or the login it needs) once the banking policy is fresh
     /// and allows this login; otherwise explains why not.
-    func requestSync(_ connection: BankConnection) {
+    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
         // browser login, error), and none of it can appear over the Einstellungen sheet
         // (#1831). Close the sheet; the sync starts once it is gone.
@@ -29,7 +29,7 @@ extension AppModel {
                 self.statementsCountBefore = statementsBefore
                 self.postboxConnectionID = postbox
                 self.syncAccountID = accountOnly
-                self.requestSync(c)
+                self.requestSync(c, selectedAccountID: selectedAccountID)
             }
             showSettings = false
             return
@@ -37,7 +37,13 @@ extension AppModel {
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
         // closed window meanwhile must not start it afterwards (#2055 review).
         let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
+        let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
+            if let selectedAccountID {
+                guard vaultRevision == currentVaultRevision,
+                      let selected = selectedAccountForSync, selected.id == selectedAccountID,
+                      selected.connectionId == connection.id else { return }
+            }
             if let runGeneration {
                 guard syncGeneration == runGeneration,
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
@@ -62,7 +68,13 @@ extension AppModel {
                 }
                 return
             }
-            requestSyncChecked(connection)
+            if let selectedAccountID {
+                clearSyncTargets()
+                if connection.connector != .advanzia || isDemo || Self.isMagicDemoLogin(connection.loginName) {
+                    syncAccountID = selectedAccountID
+                }
+            }
+            requestSyncChecked(connection, selectedAccountID: selectedAccountID)
         }
     }
 
@@ -78,7 +90,7 @@ extension AppModel {
         }
     }
 
-    private func requestSyncChecked(_ connection: BankConnection) {
+    private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
         syncRun?.start(connection.id)
         // a new attempt: an import an earlier browser window reported does not count for it
         syncRunBrowserImports[connection.id] = nil
@@ -107,7 +119,8 @@ extension AppModel {
                 syncNextInQueue()
                 return
             }
-            startAdvanzia(connection); return
+            startAdvanzia(connection, refreshAccountID: selectedAccountID)
+            return
         }
         // Finpension: no sync, the export file is imported from the connection's sheet.
         if usesFileImport(connection) {
@@ -171,6 +184,31 @@ extension AppModel {
               let connection = connections.first(where: { $0.id == cid }) else { return }
         if supportsAccountSync(connection) { syncAccountID = account.id }
         requestSync(connection)
+    }
+
+    /// Both macOS entry points require a real single-account fetch. The sidebar
+    /// context menu may still open a login-wide portal, as it did before.
+    var selectedAccountForSync: Account? {
+        guard isUnlocked, syncingConnectionID == nil, syncRun == nil, !bankingPolicyChecking,
+              pendingLogin == nil, setupRequest == nil, webLoginConnection == nil,
+              activeChallenge == nil, !transferBusy, advanziaWorkflow == nil,
+              case .account(let id) = sidebarSelection, let account = account(for: id),
+              !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
+              let connection = connections.first(where: { $0.id == cid }),
+              bankingGate(for: connection) == nil else { return nil }
+        if connection.connector == .advanzia {
+            // A card login is scoped to one card. The portal workflow checks its
+            // saved bank identity again before allowing an account-only refresh.
+            return Self.refreshableAdvanziaCard(id, connectionID: cid, in: allAccounts) ? account : nil
+        }
+        return supportsAccountSync(connection) ? account : nil
+    }
+
+    func requestSelectedAccountSync(expectedAccountID: Int64? = nil) {
+        guard let account = selectedAccountForSync,
+              expectedAccountID == nil || account.id == expectedAccountID,
+              let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
+        requestSync(connection, selectedAccountID: account.id)
     }
 
     /// Logins with their own flow (web portal, file import, Advanzia) fetch
