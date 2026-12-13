@@ -247,12 +247,14 @@ fn state(v: &Vault) -> State {
 /// (`<bank>/<case>/`, `standard/<area>/<case>/`).
 fn case_dirs(root: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        if dir.join("case.json").is_file() {
+        let is_case = dir.join("case.json").is_file();
+        if is_case {
             out.push(dir.to_path_buf());
-            return;
         }
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             if entry.path().is_dir() {
+                // a case inside a case would never be run
+                assert!(!is_case, "{}: no folders inside a case", dir.display());
                 walk(&entry.path(), out);
             }
         }
@@ -266,7 +268,7 @@ fn case_dirs(root: &Path) -> Vec<PathBuf> {
 #[test]
 fn bank_data_fixtures_match_their_golden_files() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bankdata");
-    let update = std::env::var_os("BANKDATA_UPDATE").is_some();
+    let update = std::env::var("BANKDATA_UPDATE").is_ok_and(|v| v == "1");
     let dirs = case_dirs(&root);
     assert!(!dirs.is_empty(), "no fixtures under {}", root.display());
     let mut failed = Vec::new();
