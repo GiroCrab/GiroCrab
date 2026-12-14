@@ -135,6 +135,7 @@
 //! - 66: stable bank connection keys, login edit stamps and creation identities (#2864).
 //! - 67: account groups in different parents may share a name (#2627). Earlier builds
 //!   combine every pair of same-name groups on merge, so the schema version keeps them out.
+//! - 68: cover list amounts and currencies in `tx_date_id` (#3090).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -218,6 +219,7 @@ const STEPS: &[Step] = &[
     Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
     Step::Hook(bank_connection_origins), // 66 (#2864)
     Step::Sql(""), // 67: compatibility fence for same-name groups (#2627)
+    Step::Sql(TX_DATE_ID_AMOUNTS), // 68 (#3090)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -574,6 +576,12 @@ fn builtin_roles(conn: &Connection) -> CoreResult<()> {
 const TX_DATE_ID_COVERING: &str = "
 DROP INDEX IF EXISTS tx_date_id;
 CREATE INDEX tx_date_id ON transactions(booking_date DESC, id DESC, deleted_ms, account_id, category_id);
+";
+
+/// Step 68. Read the ordered list and its sums without fetching each transaction.
+const TX_DATE_ID_AMOUNTS: &str = "
+DROP INDEX IF EXISTS tx_date_id;
+CREATE INDEX tx_date_id ON transactions(booking_date DESC, id DESC, deleted_ms, account_id, category_id, amount_cents, currency);
 ";
 
 /// Step 25. Not partial on `deleted_ms IS NULL`: SQLite then picked it for
@@ -1638,7 +1646,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 67);
+        assert_eq!(SCHEMA_VERSION, 68);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
