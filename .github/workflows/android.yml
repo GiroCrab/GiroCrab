@@ -46,12 +46,13 @@ jobs:
           fetch-depth: 0
 
       # Version der APK in die Umgebung stemmen (Obtainium-Update-Erkennung):
-      # versionName aus dem letzten v*-Tag, versionCode aus der Commit-Anzahl — beide
-      # wachsen streng, Obtainium sieht echte Updates statt Reinstall. Fallbacks
-      # (kein Tag) landen wieder bei 0.1.0 / 1.
+      # versionName bevorzugt aus `GIROCRAB_VERSION` (der Release-Aufruf exportiert das
+      # Release-Tag, BEVOR der Tag existiert — ein `git describe` würde den VORGÄNGER
+      # stempeln, #3197 review); sonst aus dem letzten v*-Tag. versionCode aus der
+      # Commit-Anzahl — beide wachsen streng. Fallbacks (kein Tag) landen bei 0.1.0 / 1.
       - name: Stamp APK version
         run: |
-          TAG="$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)"
+          TAG="${GIROCRAB_VERSION:-$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)}"
           NAME="${TAG#v}"
           CODE="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
           [ -n "$NAME" ] || NAME="0.1.0"
