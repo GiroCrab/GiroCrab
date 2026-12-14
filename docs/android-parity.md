@@ -52,7 +52,8 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   Zeile danach sagt das auch.
 - **Offen.** Der Rest von Stufe 3 (Quiet-Sync, Abruf je Konto, Zugang ändern, Sonder-Konnektoren),
   manuelle Buchungen/Loans/Sachwerte (nur Demo), das Schreiben von Daueraufträgen/Mandaten/Krediten
-  (3.2b), die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging, 3.4 Analysesummen
+  (3.2b), die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging, 3.4
+  Analysesummen über den Kern (#3148)
   und das Lesen des Snapshots außerhalb des Main-Threads. Der Gesamtvergleich der Oberflächen
   (iOS 44 Views gegen Android 7 Screens) steht unten unter „Funktionelle Lücken gegen iOS".
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
@@ -130,7 +131,7 @@ Snapshot**, solche Änderungen verschwinden also beim nächsten über den Kern g
 Vier Stufen statt „Android wie macOS" als ein Ziel. Jede Stufe ist für sich benutzbar.
 
 **Stufe 1 — native Schicht und Lesepfad.** *Erledigt bis auf 3.2b, 3.3 und 3.4 (#1427, #1428,
-#1429 über #1688).* Build-Skript,
+#1429 über #1688; 3.4 als #3148 gefasst).* Build-Skript,
 NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresorschlüssel,
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
@@ -238,6 +239,42 @@ sind Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entsche
 Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
 -> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
 
+**3.4 Analysesummen über den Kern (#3148).** Die Auswertungs-Screens rechnen in Kotlin selbst aus
+den Beträgen: Monatssummen nach Vorzeichen (`BookingStreamScreen.kt:113-114`), Cashflow
+(`AnalyticsScreen.kt:124-133`), Kategorie- (`:137`) und Tag-Summen (`:154`), Budgetfortschritt nach
+der Kategorie der Buchung (`:308`). Deshalb wirken Umbuchungen zwischen eigenen Konten als Einnahme
+und Ausgabe, die Rollen der Kategorien (#931) greifen nicht, und Budgets übersehen Splitbuchungen
+(Kategorie steht nur an den Teilen). Der Kern liefert die Summen fertig — `selection_flow`,
+`cashflow_by_period`, `list_categories_filtered_amount`, `tag_totals`,
+`list_category_budget_progress` und `booking_kpi_shares`. Drei Einschränkungen, die der Schritt
+fassen muss:
+- **Tag-Spalten:** `tag_totals` liefert eine **Netto**-Summe je Tag (`TagTotal.sum_cents`,
+  `girocrab-core/src/tags/totals.rs:19-25`); die Android-Karte zeigt Einnahme und Ausgabe
+  getrennt (`AnalyticsScreen.kt:159-160`). Zwei richtungsgefilterte Aufrufe klassifizieren
+  nach Buchungsbetrag statt Kategorie-Rolle (#931) — für die getrennten Spalten braucht es
+  eine rollenbewusste Aggregation (Kern-Erweiterung oder bewusste Netto-Anzeige).
+- **Budget-Scope:** die Budget-Karte filtert auf die gewählten Konten
+  (`scopeBookings(state)`, `AnalyticsScreen.kt:84`), `list_category_budget_progress`
+  (`planning.rs:172-185`) kennt keinen Konto-Scope und summiert den ganzen Tresor — hier
+  braucht der Kern eine scope-bewusste Abfrage, „keine Kern-Änderung" stimmt für Budgets
+  so nicht.
+- **Demo-Modus:** `demoSnapshot()` liefert einen Speicher-Snapshot ohne `Vault`-Handle
+  (`CoreBridge.kt`); die Kernaufrufe brauchen ein Handle. Die Demo-Auswertung behält
+  daher ihre eigene Rechnung, oder der Demo-Tresor bekommt einen Kern — bis dahin
+  zweigleisig fahren, wie bei den Schreibpfaden (Demo bucht lokal).
+In denselben Zug gehören die Kategorie-Wahl an einer Splitbuchung (Nachfrage statt
+Fehlermeldung, `replace_split_with_category`) und das Split-Bild in der Liste:
+`Booking.shown_cents` (`BookingStreamScreen.kt:605`) setzt der Kern nur, wenn die Query
+weniger Teile behält als die Buchung hat (`bookings.rs:2413`) — die Kategorie-Ansicht braucht
+also die **kategoriegefilterte** Kern-Query, nicht den ungefilterten Snapshot, und fällt nur
+auf `amount_cents` zurück, wenn `shown_cents` nicht gesetzt ist. Und der Budget-Editor
+speichert heute nur in eine lokale Map (`AnalyticsScreen.kt:345-351`); damit die Karte
+bestandene Budgets zeigt, geht das Speichern über `set_category_budget`
+(`planning.rs:148`) mit anschließendem Neuladen.
+Vorher-Fassung des Plans: iOS rechnet die Summen
+ebenfalls teils selbst — Android liegt bei Umbuchungen/Rollen/Splits aber daneben, der Schritt ist
+also nicht Stilkorrektur, sondern falsche Zahlen.
+
 ## Offene Entscheidungen
 
 **Wiederherstellung für einen auf dem Gerät angelegten Tresor.** Der Import deckt nur Tresore, deren
@@ -294,7 +331,8 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
 
 - **Stufe 1a — native Schicht** (5 Aufgaben): erledigt. → Issue #1427
 - **Stufe 1b — Tresor und Schlüssel** (6 Aufgaben): erledigt. → Issue #1428
-- **Stufe 1c — Datenabbildung** (5 Aufgaben): erledigt bis auf 3.2b, 3.3 und 3.4. → Issue #1429
+- **Stufe 1c — Datenabbildung** (5 Aufgaben): erledigt bis auf 3.2b, 3.3 und 3.4 (3.4 als
+  #3148 gefasst). → Issue #1429
 - **Stufe 2 — Schreibpfade** (4 Aufgaben): umgesetzt — Buchungsfelder, Tag-/Kategorieverwaltung,
   Regeln und Überweisungen laufen über den Kern, Splits (#2656) und Einstellungen (#2657) liegen
   als PR vor, ebenso die Rollenauswahl der Kategorien (#931): `category_role_choices` liefert die
@@ -342,15 +380,26 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    Verbrauch mit dem Tresor. Der Schritt braucht daher auch eine begrenzte Lade- oder
    Haltestrategie (z. B. seitenweise Verarbeiten statt Gesamtsnapshot), sonst tauscht der
    Plan nur den harten Deckel gegen unbegrenztes Wachstum.
-5. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
+5. **Analysesummen über den Kern (3.4, #3148).** Die Auswertungs-Screens holen die Summen aus
+   `selection_flow`, `cashflow_by_period`, `list_categories_filtered_amount`, `tag_totals`,
+   `list_category_budget_progress` und `booking_kpi_shares` statt eigener Vorzeichen-Rechnung in
+   Kotlin; dazu Kategorie-Wahl an Splitbuchungen (`replace_split_with_category`, Nachfrage statt
+   Fehlermeldung), die kategoriegefilterte Kern-Query für `Booking.shown_cents` in der Liste und
+   der Budget-Schreibpfad über `set_category_budget` mit Neuladen. Der Kotlin-Teil ist
+   Bugfix-Größe (heute stehen falsche Zahlen dastehen); **zwei Kern-Erweiterungen** gehören
+   dazu — die rollenbewusste Tag-Aggregation (Einnahme/Ausgabe getrennt, `tag_totals` liefert
+   nur Netto) und der Konto-Scope für `list_category_budget_progress` — und der Demo-Modus
+   behält bis auf Weiteres seine eigene Rechnung (kein `Vault`-Handle). Details unter
+   „Funktionelle Lücken gegen iOS" › 3.4.
+6. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
-6. **Blöcke 4.1–4.8 aus „Funktionelle Lücken gegen iOS"**, in der Reihenfolge Nutzen je Aufwand:
+7. **Blöcke 4.1–4.8 aus „Funktionelle Lücken gegen iOS"**, in der Reihenfolge Nutzen je Aufwand:
    4.2 (Konten pflegen) und 4.4 (Vorlagen/Sammel/Lastschrift/Dauerauftrag) haben die beste
    Balance aus Nutzen und geringem Risiko, weil die Kern-Methoden stehen und die TAN-Schiene aus
    #2660 wiederverwendet wird. 4.1 (Dokumente) ist der größte Block und braucht eigene
    Oberflächen — erst danach anfangen, wenn die Pflegeblöcke sitzen.
-7. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
+8. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
    Unabhängig von der Parität; kann jederzeit vorgezogen werden.
 
 ## Belege nachprüfen
