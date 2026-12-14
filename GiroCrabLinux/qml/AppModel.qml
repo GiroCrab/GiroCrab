@@ -6096,6 +6096,14 @@ QtObject {
             if (selectedBookingID === null && bookings.length) selectedBookingID = bookings[0].id
             showCategorizer = true
             break
+        case "delete-bookings": {
+            // the question before deleting two bookings (#2502)
+            const ids = {}
+            for (const b of bookings.slice(0, 2)) ids[b.id] = true
+            selectedBookingIDs = ids
+            BookingDeletion.askSelected()
+            break
+        }
         case "error":
             // the sync error alert of a rejected FinTS registration (product-ID alternatives)
             if (!connections.length) break

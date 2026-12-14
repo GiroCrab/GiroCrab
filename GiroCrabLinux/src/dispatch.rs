@@ -2390,6 +2390,8 @@ vault_methods! {
     // --- Offline-Konten und manuelle Buchungen (OfflineAccountsUI.swift, #679, #81) ---
     create_offline_account(name, kind, currency, opening_cents)
     save_manual_booking(account_id, booking_id, setup) delete_manual_booking(booking_id)
+    // Buchungen löschen (BookingDeletion.swift, #2502)
+    delete_bookings(booking_ids)
     mirror_booking_to_offline_account(booking_id, account_id)
     correct_offline_balance(account_id, target_cents)
     // Offline-Darlehen mit manueller Tilgung (#1981)
@@ -4571,6 +4573,44 @@ mod tests {
         );
         call("delete_manual_booking", json!({ "booking_id": booking }));
         assert_eq!(balance(&id), 10400);
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Buchungen löschen (#2502, BookingDeletion.qml): the selection goes in one call, the
+    /// answer is the count; unknown or already deleted ids are skipped.
+    #[test]
+    fn delete_bookings_call() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-delete-bookings-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let ids: Vec<i64> = v
+            .list_transactions(Default::default())
+            .unwrap()
+            .transactions
+            .iter()
+            .take(2)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            call("delete_bookings", json!({ "booking_ids": ids })),
+            json!(2)
+        );
+        let left = call("list_bookings_by_ids", json!({ "ids": ids }));
+        assert_eq!(left.as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            call("delete_bookings", json!({ "booking_ids": ids })),
+            json!(0)
+        );
         drop(v);
         let _ = std::fs::remove_file(&path);
     }
