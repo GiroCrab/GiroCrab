@@ -1009,6 +1009,15 @@ fn call(method: &str, a: &Value) -> R {
                 .map_err(|e| core_error_json(&e))?;
             ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
         }
+        // "<Konto> abrufen" (AppModel+Sync.swift › requestSyncAccount, #1124): the same
+        // SyncSession, limited to one account of the login.
+        "begin_account_sync" => {
+            let v = vault()?;
+            let s = v
+                .begin_account_sync(arg(a, "account_id")?, arg(a, "secret")?, arg(a, "demo")?)
+                .map_err(|e| core_error_json(&e))?;
+            ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
+        }
         // Automatischer Abruf (AutoSync.qml, PSD2Consent.swift › autoSyncTick, #546): the same
         // SyncSession without anything that needs a new approval (no comdirect Postbox, #838).
         "begin_quiet_sync" => {
@@ -3178,6 +3187,36 @@ mod tests {
             crate::sessions::get(id).is_err(),
             "the session left the registry"
         );
+    }
+
+    /// "<Konto> abrufen" (#1124, AppModel.qml › requestSyncAccount): an account of a login
+    /// starts a sync session of its own; an account without a login is refused.
+    #[test]
+    fn begin_account_sync_of_one_account() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let linked = accounts
+            .iter()
+            .find(|a| !a["connection_id"].is_null())
+            .expect("the demo has accounts of a login");
+        let id = call_ok(
+            "begin_account_sync",
+            json!({ "account_id": linked["id"], "secret": "demo", "demo": true }),
+        );
+        let id = id.as_u64().expect("a session handle");
+        call_ok("session_cancel", json!({ "session": id }));
+        let offline = accounts
+            .iter()
+            .find(|a| a["connection_id"].is_null())
+            .expect("the demo has an account without a login");
+        let r: Value = serde_json::from_str(&call_json(
+            "begin_account_sync",
+            &json!({ "account_id": offline["id"], "secret": "demo", "demo": true }).to_string(),
+        ))
+        .unwrap();
+        assert!(r.get("err").is_some(), "{r}");
     }
 
     /// Belege & Postbox (#934): read status, the sidebar's unread count and the export of

@@ -245,7 +245,7 @@ Sheet {
         selection.saveIfChanged((ok, message) => {
             if (ok) {
                 const c = AppModel.connections.find(x => x.id === id)
-                if (thenSync && c) AppModel.requestSync(c)
+                if (thenSync && c) AppModel.requestFullSync(c)
             } else {
                 AppModel.errorTitle = qsTr("Kontenauswahl nicht gespeichert")
                 AppModel.errorMessage = message
