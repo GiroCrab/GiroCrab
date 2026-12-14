@@ -53,7 +53,17 @@ export global SettingsImportState {
     in-out property <bool> col-balance: false;
     in-out property <bool> col-iban: false;
     in-out property <bool> col-running-balance: false;
+    // Wertstellung & Bank (#2400): off by default, like the macOS export sheet.
+    in-out property <bool> col-value-date: false;
+    in-out property <bool> col-bank: false;
     in-out property <bool> per-account: false;
+    // Multi-account scope preselected by a sidebar right-click (#2400); empty = account dropdown.
+    in property <string> scope-label;
+    in property <int> scope-count;
+    in property <bool> scope-has-archived: false;
+    in property <bool> any-archived: false;
+    in-out property <bool> include-archived: true;
+    callback scope-clear();
     in property <[string]> camt-versions;
     in-out property <int> camt-version: 1;
     callback export-csv();
@@ -79,6 +89,14 @@ export global SettingsImportState {
     callback mode-changed(int);
     in-out property <bool> net-refunds: false;
     callback net-refunds-changed(bool);
+    // „TAN-Verfahren“ of a FinTS login (#2047): login, „Automatisch“ + the bank's methods, hint
+    in property <[string]> tan-logins;
+    in-out property <int> tan-login: 0;
+    in property <[string]> tan-names;
+    in-out property <int> tan-choice: 0;
+    in property <string> tan-hint;
+    callback tan-login-changed(int);
+    callback tan-choice-changed(int);
     // ---- Abrufprotokoll
     in property <[SiRow]> log;
     in property <string> log-summary;
@@ -233,9 +251,23 @@ export component SettingsImportPanel inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             Caption { text: "Konto"; ink: root.muted; }
-            ComboBox { horizontal-stretch: 1; model: SettingsImportState.acc-names; current-index <=> SettingsImportState.acc; }
+            if SettingsImportState.scope-label == "": ComboBox { horizontal-stretch: 1; model: SettingsImportState.acc-names; current-index <=> SettingsImportState.acc; }
+            if SettingsImportState.scope-label != "": Rectangle {
+                horizontal-stretch: 1;
+                border-width: 1px;
+                border-color: root.line;
+                border-radius: 6px;
+                Text { x: 10px; width: parent.width - 20px; text: (root.privacy ? "••••" : SettingsImportState.scope-label) + " (" + SettingsImportState.scope-count + " Konten)"; color: root.ink; font-size: 12px; vertical-alignment: center; overflow: elide; }
+            }
+            if SettingsImportState.scope-label != "": Button { text: "Konto wählen"; clicked => { SettingsImportState.scope-clear(); } }
             Caption { text: "Zeitraum"; ink: root.muted; }
             ComboBox { horizontal-stretch: 1; model: ["Dieser Monat", "Dieses Jahr", "Alles", "Eigener Zeitraum", "Aktuelle Auswahl"]; current-index <=> SettingsImportState.export-period; selected(v) => { SettingsImportState.period-changed(); } }
+        }
+        if SettingsImportState.scope-label != "": Info { text: "Alle Konten der Auswahl werden gemeinsam in eine Datei exportiert."; ink: root.muted; }
+        if (SettingsImportState.scope-label != "" && SettingsImportState.scope-has-archived)
+            || (SettingsImportState.scope-label == "" && SettingsImportState.per-account && SettingsImportState.any-archived): CheckBox {
+            text: "Archivierte Konten einbeziehen";
+            checked <=> SettingsImportState.include-archived;
         }
         if SettingsImportState.export-period == 3: HorizontalLayout {
             spacing: 8px;
@@ -250,21 +282,23 @@ export component SettingsImportPanel inherits VerticalLayout {
         HorizontalLayout {
             spacing: 12px;
             CheckBox { text: "Kategorie"; checked <=> SettingsImportState.col-category; }
-            CheckBox { text: "Notiz"; checked <=> SettingsImportState.col-note; }
+            CheckBox { text: "Notizen einschließen"; checked <=> SettingsImportState.col-note; }
             CheckBox { text: "Kontostand (Kopfzeile)"; checked <=> SettingsImportState.col-balance; }
         }
         HorizontalLayout {
             spacing: 12px;
             CheckBox { text: "Gegen-IBAN"; checked <=> SettingsImportState.col-iban; }
             CheckBox { text: "Saldo (mitlaufend)"; checked <=> SettingsImportState.col-running-balance; }
-            CheckBox { text: "Pro Konto eine Datei"; checked <=> SettingsImportState.per-account; }
+            CheckBox { text: "Wertstellung"; checked <=> SettingsImportState.col-value-date; }
+            CheckBox { text: "Bank"; checked <=> SettingsImportState.col-bank; }
         }
         HorizontalLayout {
             spacing: 12px;
+            CheckBox { text: "Pro Konto eine Datei"; checked <=> SettingsImportState.per-account; }
             Rectangle { horizontal-stretch: 1; }
             Button { text: "CSV speichern …"; primary: true; enabled: !SettingsImportState.busy && SettingsImportState.period-hint == ""; clicked => { SettingsImportState.export-csv(); } }
         }
-        if SettingsImportState.per-account: Info { text: "Pro Konto eine Datei: Alle Konten werden exportiert, die Konto-Auswahl gilt nur für CAMT.053."; ink: root.muted; }
+        if SettingsImportState.per-account: Info { text: SettingsImportState.scope-label == "" ? "Pro Konto eine Datei: Alle Konten werden exportiert, die Konto-Auswahl gilt nur für CAMT.053." : "Pro Konto eine Datei: Jedes Konto der Auswahl wird in eine eigene Datei exportiert."; ink: root.muted; }
         Text { text: "CAMT.053 (Kontoauszug)"; color: root.ink; font-size: 13px; font-weight: 600; }
         HorizontalLayout {
             spacing: 8px;
@@ -307,6 +341,20 @@ export component SettingsImportPanel inherits VerticalLayout {
             ComboBox { horizontal-stretch: 1; model: SettingsImportState.mode-names; current-index <=> SettingsImportState.mode; selected(_) => { SettingsImportState.mode-changed(SettingsImportState.mode); } }
         }
         Info { text: SettingsImportState.mode-source; ink: root.muted; }
+        // Mac: ConnectionEditSheet › „TAN-Verfahren“, here per FinTS login; filled after the first sync
+        if SettingsImportState.tan-logins.length > 0: HorizontalLayout {
+            spacing: 8px;
+            Caption { text: "TAN-Verfahren"; ink: root.muted; }
+            ComboBox { horizontal-stretch: 1; model: SettingsImportState.tan-logins; current-index <=> SettingsImportState.tan-login; selected(_) => { SettingsImportState.tan-login-changed(SettingsImportState.tan-login); } }
+            ComboBox {
+                horizontal-stretch: 1;
+                model: SettingsImportState.tan-names;
+                current-index <=> SettingsImportState.tan-choice;
+                enabled: SettingsImportState.tan-names.length > 1 && !SettingsImportState.busy;
+                selected(_) => { SettingsImportState.tan-choice-changed(SettingsImportState.tan-choice); }
+            }
+        }
+        if SettingsImportState.tan-logins.length > 0: Info { text: SettingsImportState.tan-hint; ink: root.muted; }
         Rows {
             list-height: 150px;
             line: root.line; ink: root.ink; muted: root.muted; accent: root.accent;

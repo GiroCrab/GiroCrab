@@ -126,9 +126,11 @@ extension AppModel {
         isSidebarAccountSearching || !collapsedUserGroups.contains(g.uuid)
     }
 
-    /// Bank key for sidebar grouping: `bankName`, else the connection name.
+    /// Bank key for sidebar grouping (#3082): the account's own bank label (#1467; hidden = "Ohne Bank"),
+    /// else `bankName`, else the connection name.
     func bankGroupKey(for account: Account) -> String {
-        let name = account.bankName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = account.sidebarBankName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if account.bankLabel != nil { return name }
         if !name.isEmpty { return name }
         if let cid = account.connectionId,
            let conn = connections.first(where: { $0.id == cid }) {

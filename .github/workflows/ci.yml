@@ -9,6 +9,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Merge queue: the same checks on the PR merged into the current `main`; the jobs below treat it
+  # like a PR (diff against the base, lean matrices).
+  merge_group:
   workflow_dispatch:
   # Weekly: new advisories appear without any change in this repository.
   schedule:
@@ -60,10 +63,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           files=""; all=true
           if [ "$EVENT" = "pull_request" ]; then
             files=$(git diff --name-only "origin/$BASE_REF...HEAD") && all=false
+          elif [ "$EVENT" = "merge_group" ] && [ -n "$MERGE_BASE" ]; then
+            files=$(git diff --name-only "$MERGE_BASE" HEAD 2>/dev/null) && all=false
           elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && ! echo "$BEFORE" | grep -qE '^0+$'; then
             # A force-push can leave the old head unavailable: then run everything.
             files=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null) && all=false
@@ -96,7 +102,7 @@ jobs:
             # Windows front end (also builds the core)
             flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$toolchain|$ci'"
             # Windows release build + installer (2-10 min): on main/manual runs or when packaging scripts change
-            flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && touched '^GiroCrabWindows/|$toolchain') || touched '^scripts/package-windows\.ps1$|$ci'"
+            flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && [ \"$EVENT\" != \"merge_group\" ] && touched '^GiroCrabWindows/|$toolchain') || touched '^scripts/package-windows\.ps1$|$ci'"
             # Linux port (Qt, Debian): its sources, the core and the shared string catalog
             flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'"
             # Flatpak: packaging and dependencies; core sources are built by the Debian job
@@ -114,7 +120,7 @@ jobs:
           persist-credentials: false
       # Prebuilt binary instead of `cargo install` (compiling it took 2.5-3 min on every run).
       - name: Install cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
         with:
           tool: cargo-audit
       - name: cargo audit
@@ -132,7 +138,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-deny
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
         with:
           tool: cargo-deny
       - name: cargo deny (core workspace)
@@ -177,7 +183,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: cargo fmt --all -- --check
@@ -231,6 +237,12 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
+      - name: Test the bank logos in the sidebar of the Linux app (#2614)
+        run: node --test GiroCrabLinux/scripts/test-account-logos.mjs
+      - name: Test the cashflow bar details of the Linux app (#2272)
+        run: node --test GiroCrabLinux/scripts/test-cashflow-detail.mjs
+      - name: Test the header band colours of the Linux app
+        run: node --test GiroCrabLinux/scripts/test-header-band.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
@@ -253,6 +265,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-mm-import-issues.mjs
       - name: Test the print sheet totals of the Linux app (#931)
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
+      - name: Test the TAN method of a FinTS login in the Linux app (#2047)
+        run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
@@ -293,7 +307,7 @@ jobs:
           scripts/lint-no-obfuscation.sh --compiled --features serde
       - name: Install cargo-nextest
         if: needs.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
         with:
           tool: nextest
       # Tests run with their own TMPDIR and must leave it empty: leaked test vaults filled the
@@ -365,6 +379,24 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+
+  # Sammelcheck für Matrix-Jobs: Ein per `if` übersprungener Matrix-Job meldet nur einen Check mit dem
+  # unaufgelösten Namen (`windows-app`, `Debian 13 (${{ matrix.arch }})`), nie die aufgelösten
+  # (`windows-app (windows-latest)`, `Debian 13 (amd64)`). Als Pflichtcheck eingetragen bleibt der
+  # PR dann ewig BLOCKED. Diesen Job (läuft immer) als Pflichtcheck eintragen statt der Matrix-Namen.
+  matrix-checks:
+    name: Matrix-Checks
+    needs: [windows-app, debian]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Matrix-Jobs erfolgreich oder übersprungen?
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Ergebnisse: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac
 
   swift:
     needs: changes
@@ -471,7 +503,7 @@ jobs:
       fail-fast: false
       matrix:
         # arm64 (the slowest job, ~19 min) only on main / manual runs; PRs build amd64.
-        include: ${{ fromJSON(github.event_name == 'pull_request'
+        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
           && '[{"runner":"ubuntu-24.04","arch":"amd64"}]'
           || '[{"runner":"ubuntu-24.04","arch":"amd64"},{"runner":"ubuntu-24.04-arm","arch":"arm64"}]') }}
     runs-on: ${{ matrix.runner }}
@@ -552,7 +584,7 @@ jobs:
       fail-fast: false
       matrix:
         # aarch64 only on main / manual runs; PRs build x86_64.
-        include: ${{ fromJSON(github.event_name == 'pull_request'
+        include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
           && '[{"runner":"ubuntu-24.04","arch":"x86_64"}]'
           || '[{"runner":"ubuntu-24.04","arch":"x86_64"},{"runner":"ubuntu-24.04-arm","arch":"aarch64"}]') }}
     runs-on: ${{ matrix.runner }}

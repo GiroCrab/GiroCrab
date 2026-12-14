@@ -402,6 +402,9 @@ struct WealthView: View {
         activeSnapshot?.lacksAllGrossData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds) ?? false
     }
     @State private var coverageShown = false
+    /// Year of the distributions page (nil: every year); its own, not the depot period.
+    @State private var distributionYear: Int? = DistributionData.year(of: Date())
+    @State private var distributionState = DistributionsState()
 
     @State private var ownerFilter = WealthOwnerFilter.all
     /// Every live counted account: what is loaded, and what the owner choices are built from.
@@ -409,7 +412,8 @@ struct WealthView: View {
         WealthSummary(accounts: model.allAccounts, tangibleIds: tangibleAccountIds)
     }
     private var ownerOptions: [WealthOwnerFilter] {
-        WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) })
+        WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) }
+                                  + (showsDistributions ? foreignDepots : []))
     }
     /// An owner that no longer exists (renamed, account archived) shows everybody.
     private var activeOwner: WealthOwnerFilter { ownerOptions.contains(ownerFilter) ? ownerFilter : .all }
@@ -447,7 +451,8 @@ struct WealthView: View {
         let tangibleIds = Set(liveAccounts.map(\.id).filter { model.isTangible($0) })
         let allSummary = WealthSummary(accounts: liveAccounts, tangibleIds: tangibleIds)
         let coverageDepotIds = WealthSummary.coverageDepotIds(liveAccounts, tangibleIds: tangibleIds)
-        let ownerOptions = WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) })
+        let ownerOptions = WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) }
+                                                     + (showsDistributions ? foreignDepots : []))
         let activeOwner = ownerOptions.contains(ownerFilter) ? ownerFilter : .all
         let liveOwnerAccounts = activeOwner == .all ? liveAccounts : liveAccounts.filter(activeOwner.keeps)
         let liveFullSummary = WealthSummary(accounts: liveOwnerAccounts, tangibleIds: tangibleIds)
@@ -511,14 +516,16 @@ struct WealthView: View {
             VStack(alignment: .leading, spacing: 16) {
                 #if os(iOS)
                 // title above the picker: side by side the word breaks letter by letter on the iPhone
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
                     Text("Vermögen").appFont(.title2, weight: .semibold).lineLimit(1)
                     WealthScopePicker()
+                    if scope == .securities { securitiesPagePicker }
                 }
                 #else
                 HStack {
                     Text("Vermögen").appFont(.title2, weight: .semibold)
                     Spacer()
+                    if scope == .securities { securitiesPagePicker }
                 }
                 #endif
                 if displayMode.showsBreakdown {
@@ -528,7 +535,11 @@ struct WealthView: View {
                 if case .failedHistorical(let message) = displayMode {
                     snapshotFailedCard(message)
                 }
-                wealthContent(s, d, liveScope: d.liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
+                if !showsDistributions {
+                    wealthContent(s, d, liveScope: d.liveScope, slice: slice, showsBreakdown: displayMode.showsBreakdown)
+                } else if displayMode.showsBreakdown {
+                    distributionsPage(d)
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -541,7 +552,7 @@ struct WealthView: View {
         // positions and transactions can change while the depot total stays the same: a finished
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
-        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots, tangibles: d.allSummary.tangibles) }
+        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots + foreignDepots, tangibles: d.allSummary.tangibles) }
         #if os(macOS)
         .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: d.coverageDepotIds).environment(model) }
         #endif
@@ -953,6 +964,44 @@ struct WealthView: View {
             .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
+    // MARK: distributions
+
+    private var showsDistributions: Bool { scope == .securities && model.wealthShowsDistributions }
+
+    /// "Bestand" or "Ausschüttungen" in the securities tab, like the tabs of a depot.
+    private var securitiesPagePicker: some View {
+        Picker("Seite", selection: Binding(get: { model.wealthShowsDistributions }, set: { model.wealthShowsDistributions = $0 })) {
+            Text("Bestand").tag(false)
+            Text("Ausschüttungen").tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
+    /// Counted depots in another currency: in no total, but the distributions page needs their positions.
+    private var foreignDepots: [Account] {
+        let ids = Set(WealthSummary.coverageDepotIds(model.allAccounts, tangibleIds: tangibleAccountIds))
+        return model.allAccounts.filter { ids.contains($0.id) && $0.inTotal && $0.currency != "EUR" }
+    }
+
+    /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
+    private func distributionDepots(_ d: Derived) -> [Account] {
+        let accounts = activeSnapshot.map { $0.accounts + $0.missingAccounts } ?? model.allAccounts.filter { $0.archivedUnix == nil }
+        let depotIds = Set(WealthSummary.coverageDepotIds(accounts.map { var a = $0; a.archivedUnix = nil; return a },
+                                                          tangibleIds: tangibleAccountIds))
+        return accounts.filter { depotIds.contains($0.id) && $0.inTotal && (d.activeOwner == .all || d.activeOwner.keeps($0)) }
+    }
+
+    private func distributionsPage(_ d: Derived) -> some View {
+        let depots = distributionDepots(d)
+        let complete = DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
+                                                        transactions: securityTransactions, stichtag: activeSnapshot?.date,
+                                                        incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
+        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: securityTransactions),
+                                 until: activeSnapshot?.date,
+                                 assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],
+                                 state: distributionState, listsSilent: true, wide: wide, yearPick: $distributionYear)
+    }
+
     // MARK: owner filter
 
     /// One chip per owner with that owner's share of the shown total; hidden while there is nobody to tell apart.
@@ -989,9 +1038,11 @@ struct WealthView: View {
                                     }
                                 }
                                 .appFont(.callout, weight: .semibold)
-                                Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
-                                    .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
-                                    .contentTransition(.numericText())
+                                if showsOwnerTotals {
+                                    Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
+                                        .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
+                                        .contentTransition(.numericText())
+                                }
                             }
                             .padding(.horizontal, 12).padding(.vertical, 7)
                             .background(option == selected ? Theme.accent.opacity(0.14) : Theme.neutralTile,
@@ -1010,6 +1061,15 @@ struct WealthView: View {
             }
             .accessibilityLabel("Inhaber")
         }
+    }
+
+    /// The chips' figures are depot values: on the iPhone's Ausschüttungen page they only crowd the head.
+    private var showsOwnerTotals: Bool {
+        #if os(iOS)
+        !(showsDistributions && UIDevice.current.userInterfaceIdiom == .phone)
+        #else
+        true
+        #endif
     }
 
     private struct HistoryTaskKey: Equatable {
@@ -1037,7 +1097,7 @@ struct WealthView: View {
     }
 
     private func positionsKey(_ s: WealthSummary) -> String {
-        let depots = (s.depots + s.tangibles).map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")
+        let depots = (s.depots + foreignDepots + s.tangibles).map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")
         return depots + "|" + syncStamp
     }
 
@@ -1573,7 +1633,8 @@ struct WealthView: View {
             let (from, to) = model.depotPeriodRange
             DepotMetricGrid(
                 tiles: DepotKPIs.securities(assets: heldAssets(d), transactions: securityTransactions.filter { ids.contains($0.accountId) },
-                                            currency: "EUR", periodTitle: model.depotPeriodTitle, from: from, to: to),
+                                            currency: "EUR", periodTitle: model.depotPeriodTitle, from: from, to: to,
+                                            showDistributions: { model.wealthShowsDistributions = true }),
                 wide: wide)
         } else if scope == .tangibles {
             DepotMetricGrid(
@@ -1583,30 +1644,11 @@ struct WealthView: View {
     }
 
     /// Positions of all shown depots in one table; the same security in several depots is one row.
-    @ViewBuilder
     private func securitiesTable(_ d: Derived) -> some View {
-        let positions = WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot)
-        // which depot(s) hold a position: the same security in two depots names both
-        let depotNames: [String: String] = {
-            var names: [String: [String]] = [:]
-            for depot in d.summary.depots {
-                for a in d.selection.assets[depot.id] ?? [] {
-                    let key = DepotComposition.key(a.holding)
-                    if !(names[key]?.contains(depot.name) ?? false) { names[key, default: []].append(depot.name) }
-                }
-            }
-            return names.mapValues { $0.joined(separator: ", ") }
-        }()
-        if !positions.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Positionen aller Depots").appFont(.headline)
-                DepotPositionsTable(
-                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
-                    wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
-                    copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                .depotLabel { p in depotNames[DepotComposition.key(p.holding)] }
-            }
-        }
+        WealthSecuritiesTable(
+            positions: WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot),
+            depots: d.summary.depots, assets: d.selection.assets, sort: $positionsSort,
+            historical: activeSnapshot != nil, compositionFilter: compositionFilter, wide: wide, onClassify: { editingClassification = $0 })
     }
 
     /// Held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor.

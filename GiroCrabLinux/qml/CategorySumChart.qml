@@ -139,6 +139,7 @@ Item {
     onHeightChanged: canvas.requestPaint()
     onHoveredChanged: canvas.requestPaint()
     Connections { target: Theme; function onDarkChanged() { canvas.requestPaint() } }
+    Connections { target: HeaderBand; function onColorChanged() { canvas.requestPaint() } }
 
     Canvas {
         id: canvas
@@ -149,7 +150,7 @@ Item {
             if (!chart.bars.length || chart.plotWidth <= 0) return
             // AxisGridLine: dashed, tertiary at 45 %
             ctx.save()
-            ctx.strokeStyle = Theme.withAlpha(Theme.tertiary, 0.45); ctx.lineWidth = 0.5
+            ctx.strokeStyle = Theme.withAlpha(HeaderBand.tertiary, 0.45); ctx.lineWidth = 0.5
             ctx.setLineDash([2, 3])
             for (const v of chart.axis.ticks) {
                 const y = Math.round(chart.yAt(v)) + 0.5
@@ -162,14 +163,14 @@ Item {
                 const pts = chart.bars.map(b => ({ x: chart.slotX(b.slot + 0.5), y: chart.yAt(chart.value(b)) }))
                 if (chart.hovered >= 0) {
                     const x = pts[chart.hovered].x
-                    ctx.strokeStyle = Theme.withAlpha(Theme.secondary, 0.45); ctx.lineWidth = 1
+                    ctx.strokeStyle = Theme.withAlpha(HeaderBand.secondary, 0.45); ctx.lineWidth = 1
                     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, chart.height - chart.axisHeight); ctx.stroke()
                 }
                 ctx.beginPath()
                 chart.traceMonotone(ctx, pts)
-                ctx.strokeStyle = Theme.withAlpha(Theme.accent, 0.8); ctx.lineWidth = 1.5; ctx.stroke()
+                ctx.strokeStyle = Theme.withAlpha(HeaderBand.chart, 0.8); ctx.lineWidth = 1.5; ctx.stroke()
                 chart.bars.forEach((b, i) => {
-                    ctx.fillStyle = b.cents < 0 && !chart.flip ? Theme.outflow : Theme.accent
+                    ctx.fillStyle = b.cents < 0 && !chart.flip ? HeaderBand.outflow : HeaderBand.chart
                     ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, chart.hovered === i ? 3.4 : 1.8, 0, 2 * Math.PI); ctx.fill()
                 })
                 return
@@ -180,7 +181,7 @@ Item {
             chart.bars.forEach((b, i) => {
                 const v = chart.value(b)
                 // expense-only: accent; mixed: outflow below zero, inflow above
-                const tint = b.cents < 0 && !chart.flip ? Theme.outflow : (b.cents < 0 ? Theme.accent : Theme.inflow)
+                const tint = b.cents < 0 && !chart.flip ? HeaderBand.outflow : (b.cents < 0 ? HeaderBand.chart : HeaderBand.inflow)
                 ctx.fillStyle = Theme.withAlpha(tint, chart.hovered < 0 || chart.hovered === i ? 0.85 : 0.35)
                 const x = chart.slotX(b.slot) + (slotWidth - barWidth) / 2
                 const y = chart.yAt(v)
@@ -205,7 +206,7 @@ Item {
         Text {
             required property var modelData
             text: chart.tickText(modelData)
-            font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: Theme.tertiary
+            font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: HeaderBand.tertiary
             x: chart.plotWidth + 4
             y: Math.max(0, Math.min(chart.height - chart.axisHeight - height, chart.yAt(modelData) - height / 2))
             Sensitive { amounts: true }
@@ -225,7 +226,7 @@ Item {
         Text {
             required property var modelData
             text: modelData.text
-            font.pixelSize: Theme.caption2; color: Theme.tertiary
+            font.pixelSize: Theme.caption2; color: HeaderBand.tertiary
             y: chart.height - chart.axisHeight + 2
             x: Math.max(0, Math.min(chart.plotWidth - width, chart.slotX(modelData.slot + 0.5) - width / 2))
         }

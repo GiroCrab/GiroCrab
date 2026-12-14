@@ -3,12 +3,12 @@
 //! bookings of the selected account and bank sync (FinTS PIN/TAN dialog, PSD2 browser redirect).
 
 mod amount_filter;
-#[cfg(test)]
-mod test_tmp;
 mod analytics;
 mod announcements;
 mod assets_loans;
 mod assets_loans_ui;
+#[cfg(test)]
+mod test_tmp;
 // Only the text builder so far; the „Problem melden“ dialog wires it in #384 part 2.
 #[allow(dead_code)]
 mod bug_report;
@@ -2436,7 +2436,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Protokoll neben dem Tresor: ein Fensterstart zeigt kein stderr, und ein hängender Dialog
     // hinterlässt sonst keine Spur (siehe `diag`).
-    diag::init(vault_path().with_file_name("girocrab.log"));
+    diag::init(vault_path().with_file_name("girocrab.log")).install_panic_hook();
     diag::info(
         "app",
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
@@ -2746,21 +2746,37 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let weak = win.as_weak();
+        let (weak, handle) = (win.as_weak(), vault.clone());
         win.on_print_request(move || {
             let Some(win) = weak.upgrade() else { return };
-            if !win.get_unlocked() {
-                return; // gesperrt: nichts drucken
+            let vault = handle.lock().unwrap().clone();
+            if let Some(msg) = print_ui::refusal(privacy_on(&win), win.get_unlocked()) {
+                win.set_sync_status(msg.into());
+                return;
             }
-            let (rows, account, from_date) = with_state(|st| {
+            let Some(vault) = vault else {
+                win.set_sync_status(print_ui::LOCKED.into());
+                return;
+            };
+            let snap = with_state(|st| {
                 let shown: Vec<&Row> = st.shown.iter().map(|&i| &st.rows[i]).collect();
-                (
-                    print_ui::rows_of(&shown),
-                    print_ui::account_label(&shown),
-                    st.filter.from_date.clone(),
-                )
+                // The filter the list loaded with (target + amount filter in the core, see
+                // `load_rows`); the ids carry the client-side filters on top.
+                let mut filter = nav::booking_filter(st.rows_target);
+                st.amount.apply(&mut filter);
+                print_ui::ListSnapshot {
+                    filter,
+                    booking_ids: shown.iter().map(|r| r.id).collect(),
+                    title: print_ui::account_label(&shown),
+                    from_date: st.filter.from_date.clone(),
+                }
             });
-            print_ui::start(win.as_weak(), rows, account, from_date, privacy_on(&win));
+            if snap.booking_ids.is_empty() {
+                win.set_sync_status(print_ui::NOTHING.into());
+                return;
+            }
+            win.set_sync_status("Druckansicht wird erstellt …".into());
+            print_ui::start(win.as_weak(), vault, snap);
         });
     }
     {
@@ -3607,7 +3623,7 @@ mod depot_export_ui;
 /// "Umsätze exportieren" card: format 0 = PDF, 1 = CSV, 2 = CAMT.053; range 0 = month, 1 = year, 2 = all.
 fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
     let weak = win.as_weak();
-    win.on_export_statements(move |format, range, iban, tags| {
+    win.on_export_statements(move |format, range, iban, tags, value_date, bank| {
         let Some(win) = weak.upgrade() else { return };
         if privacy_on(&win) {
             win.set_sync_status("Export im Privatmodus nicht möglich".into());
@@ -3648,6 +3664,8 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
                         category: true,
                         iban,
                         tags,
+                        value_date,
+                        bank,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -3934,8 +3952,7 @@ mod tests {
 
     #[test]
     fn commit_load_takes_filter_and_drops_marks_of_hidden_rows() {
-        let path =
-            crate::test_tmp::path("commit.sqlite");
+        let path = crate::test_tmp::path("commit.sqlite");
         let vault = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
         vault.seed_demo_data().unwrap();
         let none = amount_filter::AmountFilter::default();

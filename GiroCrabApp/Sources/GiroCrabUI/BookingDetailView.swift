@@ -68,9 +68,14 @@ struct InspectorView: View {
                             }
                         }
                     }
+                    #if !os(macOS)
                     .padding(.horizontal, 4)
+                    #endif
                     .padding(.vertical, 8)
                 }
+                #if os(macOS)
+                .contentMargins(.vertical, 4, for: .scrollIndicators)
+                #endif
                 .onChange(of: model.pendingNoteFocus, initial: true) { _, requestedID in
                     guard let requestedID, requestedID == model.selectedBookingID else { return }
                     editingLayout = false

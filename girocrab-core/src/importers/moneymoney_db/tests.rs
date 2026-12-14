@@ -141,6 +141,17 @@ pub(crate) fn options_from(
     }
 }
 
+fn confirm_targets(v: &Vault, path: &str, options: &mut MoneyMoneyDbImportOptions) {
+    let preview = v
+        .preview_moneymoney_database(path.into(), PW.into(), None)
+        .unwrap();
+    for choice in &mut options.accounts {
+        if let Some(account) = preview.accounts.iter().find(|a| a.mm_id == choice.mm_id) {
+            choice.target_account_id = account.existing_account_id;
+        }
+    }
+}
+
 /// The Enable Banking option the preview offers for a bank, if any.
 fn eb_option(p: &MoneyMoneyDbPreview, bank: i64) -> Option<MoneyMoneyDbConnectionOption> {
     p.banks
@@ -313,6 +324,9 @@ fn source_file_bytes_unchanged_after_preview_and_import() {
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
     v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+        .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
     v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
         .unwrap();
@@ -541,18 +555,20 @@ fn reimport_is_idempotent() {
         .import_moneymoney_database(path.clone(), PW.into(), options_from(&p2, true))
         .unwrap();
     // … and a third one that still says "new account" everywhere
-    let third = v
-        .import_moneymoney_database(path, PW.into(), options_from(&p, true))
-        .unwrap();
-    for r in [&second, &third] {
-        assert_eq!((r.accounts_created, r.accounts_merged), (0, 5));
-        assert_eq!(
-            (r.bookings_new, r.bookings_duplicates),
-            (0, first.bookings_new)
-        );
-        assert_eq!((r.categories_created, r.connections_created), (0, 0));
-        assert_eq!(r.connections_existing, 2);
-    }
+    assert!(
+        v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+            .is_err()
+    );
+    assert_eq!((second.accounts_created, second.accounts_merged), (0, 5));
+    assert_eq!(
+        (second.bookings_new, second.bookings_duplicates),
+        (0, first.bookings_new)
+    );
+    assert_eq!(
+        (second.categories_created, second.connections_created),
+        (0, 0)
+    );
+    assert_eq!(second.connections_existing, 2);
     assert_eq!(count(&v), after_first);
     assert_eq!(
         account_by_name(&v, "Girokonto").balance_cents,
@@ -1677,8 +1693,13 @@ fn parts_that_do_not_add_up_wait_next_to_the_whole_booking() {
         assert!(split_lines(&v, whole).is_empty());
     };
 
-    // only one of the two parts is booked
+    // only one of the two parts is booked. Preview and import both keep it out.
     change("91", "booked = 1");
+    let preview = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let account = preview.accounts.iter().find(|a| a.mm_id == 1).unwrap();
+    assert_eq!(account.new_booking_count, 0);
     held(&import_with(&v, &path, |_| {}), vec![mismatch]);
 
     // both booked, but they do not add up
@@ -2961,6 +2982,9 @@ fn connections_for_supported_banks_only_and_never_a_pin() {
         assert!(!v.connection_status(c.id).unwrap().has_pin);
     }
     // a second run changes nothing and still stores no PIN
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let r = v
         .import_moneymoney_database(path, PW.into(), options_from(&p, true))
         .unwrap();
@@ -3326,6 +3350,9 @@ fn secret_columns_and_pins_are_never_read() {
     // the pin column and the pins table stay untouched, with or without connections
     v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
         .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
 }
@@ -3365,6 +3392,7 @@ fn kind_override_on_reimport() {
     o.accounts
         .iter_mut()
         .for_each(|c| c.kind = AccountKind::CreditCard);
+    confirm_targets(&v, &path, &mut o);
     v.import_moneymoney_database(path.clone(), PW.into(), o.clone())
         .unwrap();
     let visa = account_by_name(&v, "Visa-Karte");
@@ -4216,6 +4244,9 @@ fn statements_are_imported_from_the_moneymoney_folder() {
     assert_eq!(of_giro.len(), 1);
 
     // again: nothing twice; and without the option nothing at all
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let r = v
         .import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
         .unwrap();
@@ -4940,6 +4971,9 @@ fn import_takes_over_moneymoney_groups() {
         .unwrap()
         .id;
     v.move_account_to_group(giro, None, None).unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let r = v
         .import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
         .unwrap();
@@ -5014,6 +5048,9 @@ fn import_takes_over_nested_groups_in_moneymoney_order() {
     // re-import: nothing new, and a group the user moved stays where it is
     let heilbronn = groups[1].uuid.clone();
     v.set_user_group_parent(heilbronn, None).unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let r = v
         .import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
@@ -5158,6 +5195,9 @@ fn imports_category_rules() {
         "blank rule skipped"
     );
 
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let again = v
         .import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
@@ -5533,11 +5573,10 @@ fn categorised_deleted_bookings_keep_the_tree() {
     }
 }
 
-/// An account imported without categories, then deleted: importing it again
-/// with categories revives its bookings with their manual categories, and
-/// the starter categories and rules they belong to stay (#1992).
+/// A fresh import after deletion preserves starter categories and rules
+/// even though the old account and its booking stay deleted (#1992).
 #[test]
-fn revived_account_keeps_manual_categories_and_rules() {
+fn fresh_account_keeps_starter_categories_and_rules() {
     let v = vault();
     v.seed_starter_categories().unwrap();
     let p = v
@@ -5576,17 +5615,16 @@ fn revived_account_keeps_manual_categories_and_rules() {
     assert!(!p.replaces_starter_categories);
     v.import_moneymoney_database(fake_db(), PW.into(), options_from(&p, false))
         .unwrap();
-    let (category, source): (Option<i64>, String) = v
+    let old_deleted: bool = v
         .db()
         .unwrap()
         .query_row(
-            "SELECT category_id, category_source FROM transactions
-              WHERE id = ?1 AND deleted_ms IS NULL",
+            "SELECT deleted_ms IS NOT NULL FROM transactions WHERE id = ?1",
             [booking],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .unwrap();
-    assert_eq!((category, source.as_str()), (Some(cafe), "manual"));
+    assert!(old_deleted);
     assert!(
         v.list_categories(None, None)
             .unwrap()
@@ -5627,6 +5665,9 @@ fn import_stamps_manual_category_and_note() {
         // pretend the bookings existed without category and note: the re-import enriches them
         db.execute("UPDATE transactions SET category_id = NULL, category_source = 'none', note = '', category_ms = 0, note_ms = 0", []).unwrap();
     }
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
     let db = v.db().unwrap();
@@ -5647,54 +5688,205 @@ fn import_stamps_manual_category_and_note() {
 }
 
 #[test]
-fn reimport_revives_deleted_account_with_its_cascade_bookings_only() {
+fn reimport_creates_a_fresh_account_and_keeps_old_bookings_deleted() {
     let v = vault();
     let path = fake_db();
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
-    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, true))
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
         .unwrap();
-    let giro = account_by_name(&v, "Girokonto").id;
-    let live = |v: &Vault| -> i64 {
-        v.db()
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
-                [giro],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
-    let total = live(&v);
-    assert!(total >= 2);
-    v.db()
-        .unwrap()
-        .execute(
-            "UPDATE transactions SET deleted_ms = 5 WHERE id = (SELECT min(id) FROM transactions WHERE account_id = ?1)",
-            [giro],
-        )
-        .unwrap();
-    v.set_account_archived(giro, true).unwrap();
-    v.delete_account(giro).unwrap();
-    assert_eq!(live(&v), 0);
+    let old = account_by_name(&v, "Girokonto").id;
+    v.set_account_archived(old, true).unwrap();
+    v.delete_account(old).unwrap();
+    change_db(&path, "DELETE FROM transactions WHERE rowid = 1");
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
-    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+    let giro = p.accounts.iter().find(|a| a.mm_id == 1).unwrap();
+    assert!(giro.existing_account_id.is_none());
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
-    assert_eq!(
-        v.list_accounts()
-            .unwrap()
-            .iter()
-            .filter(|a| a.id == giro)
-            .count(),
-        1
+    let new = account_by_name(&v, "Girokonto").id;
+    assert_ne!(old, new);
+    let db = v.db().unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
+            [old],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    let restored: i64 = db
+        .query_row(
+            "SELECT count(*) FROM transactions WHERE account_id = ?1 AND purpose = 'Gehalt Januar'",
+            [new],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(restored, 0);
+}
+
+#[test]
+fn reimport_updates_source_text_and_requires_an_explicit_existing_account() {
+    let v = vault();
+    let path = fake_db();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path.clone(), PW.into(), options_from(&p, false))
+        .unwrap();
+    change_db(
+        &path,
+        "UPDATE transactions SET unformatted_purpose = 'Einkauf korrigiert' WHERE rowid = 2",
     );
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let giro = p.accounts.iter().find(|a| a.mm_id == 1).unwrap();
+    assert_eq!((giro.changed_booking_count, giro.new_booking_count), (1, 0));
+    let mut opts = options_from(&p, false);
+    opts.accounts
+        .iter_mut()
+        .find(|a| a.mm_id == 1)
+        .unwrap()
+        .target_account_id = None;
+    assert!(
+        v.import_moneymoney_database(path.clone(), PW.into(), opts)
+            .is_err()
+    );
+    let account = giro.existing_account_id.unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET note = 'Lokale Notiz'
+         WHERE account_id = ?1 AND end_to_end_id = 'E2E-1'",
+            [account],
+        )
+        .unwrap();
+    let report = v
+        .import_moneymoney_database(path, PW.into(), options_from(&p, false))
+        .unwrap();
+    assert_eq!(report.bookings_new, 0);
+    let (purpose, note): (String, String) = v.db().unwrap().query_row(
+        "SELECT purpose, note FROM transactions WHERE account_id = ?1 AND end_to_end_id = 'E2E-1'",
+        [account], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert!(purpose.contains("Einkauf korrigiert"));
+    assert_eq!(note, "Lokale Notiz");
+}
+
+#[test]
+fn reimport_after_upgrade_keeps_locally_edited_text_and_does_not_duplicate() {
+    for legacy in [true, false] {
+        let v = vault();
+        let path = fake_db();
+        let preview = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        v.import_moneymoney_database(path.clone(), PW.into(), options_from(&preview, false))
+            .unwrap();
+        let giro = account_by_name(&v, "Girokonto").id;
+        let booking: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE account_id = ?1 AND end_to_end_id = 'E2E-1'",
+                [giro],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if legacy {
+            // The same vault before this change had no stored source associations.
+            v.db()
+                .unwrap()
+                .execute("DELETE FROM settings WHERE key LIKE 'mm_db_booking:%'", [])
+                .unwrap();
+        }
+        v.update_transaction_text(booking, "REWE Markt".into(), "Lokal bearbeitet".into())
+            .unwrap();
+        change_db(
+            &path,
+            "UPDATE transactions SET unformatted_purpose = 'Korrektur aus der Quelle' WHERE rowid = 2",
+        );
+        let preview = v
+            .preview_moneymoney_database(path.clone(), PW.into(), None)
+            .unwrap();
+        let target = preview.accounts.iter().find(|a| a.mm_id == 1).unwrap();
+        assert_eq!(
+            (target.changed_booking_count, target.new_booking_count),
+            (0, 0),
+            "legacy={legacy}"
+        );
+        let report = v
+            .import_moneymoney_database(path, PW.into(), options_from(&preview, false))
+            .unwrap();
+        assert_eq!(report.bookings_new, 0, "legacy={legacy}");
+        let rows: Vec<_> = bookings(&v, giro)
+            .into_iter()
+            .filter(|b| b.id == booking)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].purpose, "Lokal bearbeitet");
+    }
+}
+
+#[test]
+fn reimport_separates_bookings_with_colliding_old_source_hashes() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "
+        UPDATE accounts SET bankcode='12345678', account='0000000', iban='' WHERE rowid=1;
+        DELETE FROM transactions WHERE local_account_key=1;
+        INSERT INTO transactions(rowid, local_account_key, amount, currency, timestamp,
+                                 booked, unformatted_purpose, name) VALUES
+          (4405, 1, 1, 'EUR', 1700004405, 1, 'Alpha', 'Synthetic'),
+          (67546, 1, 1, 'EUR', 1700067546, 1, 'Beta', 'Synthetic');",
+    );
+    import_with(&v, &path, |_| {});
+    let r = import_with(&v, &path, |_| {});
+    assert_eq!(r.bookings_new, 0);
+    let account = account_by_name(&v, "Girokonto");
+    let mut purposes: Vec<_> = bookings(&v, account.id)
+        .into_iter()
+        .map(|b| b.purpose)
+        .collect();
+    purposes.sort();
+    assert_eq!(purposes, vec!["Alpha", "Beta"]);
+}
+
+#[test]
+fn account_check_uses_source_link_for_an_edited_booking_without_counterparty() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "
+        UPDATE transactions SET name='', account='', bankcode='', eref='', mref='', cred=''
+        WHERE rowid=3;",
+    );
+    import_with(&v, &path, |_| {});
+    let account = account_by_name(&v, "Girokonto");
+    let b = one_booking(&v, account.id, -1230);
+    v.update_transaction_text(b.id, String::new(), "Lokal bearbeitet".into())
+        .unwrap();
+    change_db(
+        &path,
+        "UPDATE transactions SET unformatted_purpose='Neu' WHERE rowid=3",
+    );
+    let r = import_with(&v, &path, |_| {});
+    let check = r
+        .account_checks
+        .iter()
+        .find(|c| c.account_id == account.id)
+        .unwrap();
+    assert_eq!(r.bookings_new, 0);
+    assert_eq!(check.found_bookings, check.mm_bookings);
+    assert!(check.ok);
     assert_eq!(
-        live(&v),
-        total - 1,
-        "individually deleted booking stays deleted"
+        one_booking(&v, account.id, -1230).purpose,
+        "Lokal bearbeitet"
     );
 }
 
@@ -5731,6 +5923,9 @@ fn account_checks_confirm_a_complete_import() {
             "UPDATE transactions SET deleted_ms = 1 WHERE id = (SELECT min(id) FROM transactions WHERE account_id = ?1)",
             [giro.account_id],
         )
+        .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
         .unwrap();
     let r = v
         .import_moneymoney_database(path, PW.into(), options_from(&p, false))
@@ -5869,6 +6064,7 @@ fn banks_without_own_connector_are_set_up_through_enable_banking() {
     );
 
     // second run: the same connection, nothing new
+    confirm_targets(&v, &path, &mut o);
     let r = v.import_moneymoney_database(path, PW.into(), o).unwrap();
     assert_eq!(r.psd2_connections.len(), 1);
     assert!(!r.psd2_connections[0].created);
@@ -7084,6 +7280,9 @@ fn transfer_templates_are_taken_over_once() {
     assert_eq!(templates_of(&v), expected);
 
     // second run: nothing new
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let r = v
         .import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
@@ -7287,6 +7486,9 @@ fn value_history_of_a_depot_is_imported_as_delivered_and_once() {
     );
 
     // a second run adds nothing
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
     let r2 = v
         .import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
@@ -7362,6 +7564,7 @@ fn order_import_defaults_off_and_keeps_explicit_opt_in_on_reimport() {
         for c in &mut options.accounts {
             c.kind = AccountKind::Order;
         }
+        confirm_targets(&v, &path, &mut options);
         v.import_moneymoney_database(path.clone(), PW.into(), options.clone())
             .unwrap();
         let account = account_by_name(&v, "Visa-Karte");
@@ -7683,17 +7886,14 @@ fn a_taken_over_account_without_imported_bookings_returns_when_its_source_is_ope
 }
 
 #[test]
-fn a_marked_account_revived_by_another_source_keeps_its_mark() {
-    // deleting a login deletes its accounts, marked ones too; another, closed MoneyMoney
-    // account imported into one of them brings it back, but its state is still for its own
-    // MoneyMoney account to give
+fn an_explicit_import_into_a_deleted_target_is_refused() {
     let v = vault();
     import_with(&v, &fake_db(), |o| o.create_connections = true);
     let giro = account_by_name(&v, "Girokonto");
     note_archive_unknown(&v.db().unwrap(), &[giro.id]).unwrap();
     v.delete_bank_connection(giro.connection_id.unwrap())
         .unwrap();
-    import_with(
+    let result = try_import_with(
         &v,
         &fake_db_with(false, "UPDATE accounts SET refresh = 16 WHERE rowid = 2;"),
         |o| {
@@ -7703,7 +7903,7 @@ fn a_marked_account_revived_by_another_source_keeps_its_mark() {
             }
         },
     );
-    assert_eq!(archived_unix(&v, giro.id), None);
+    assert!(matches!(result, Err(CoreError::NotFound { .. })));
     assert_eq!(archive_unknown(&v.db().unwrap()).unwrap(), vec![giro.id]);
 }
 
@@ -8848,16 +9048,16 @@ fn reimport_keeps_the_archive_state_of_existing_accounts() {
 
 #[test]
 fn deleted_closed_account_comes_back_archived() {
-    // archived, deleted and imported again: revived, but still closed in MoneyMoney
+    // A fresh import of a closed source account starts archived.
     let v = vault();
     import_with(&v, &fake_db_with(false, CARD_CLOSED), |_| {});
     let card = account_by_name(&v, "Visa-Karte").id;
     v.delete_account(card).unwrap();
     import_with(&v, &fake_db_with(false, CARD_CLOSED), |_| {});
     let revived = account_by_name(&v, "Visa-Karte");
-    assert_eq!(revived.id, card);
+    assert_ne!(revived.id, card);
     assert!(revived.archived_unix.is_some());
-    assert!(!bookings(&v, card).is_empty());
+    assert!(!bookings(&v, revived.id).is_empty());
 }
 
 #[test]

@@ -28,7 +28,7 @@ Fenster und Hinweise.
   er nur, wenn danach ein Abruf lief oder das Browser-Fenster einen Import gemeldet hat (FNZ);
   jedes andere Schließen ergibt „Browser-Fenster ohne Abruf geschlossen“.
 - **Fußzeile:** Während des Laufs „Alle abbrechen“ links. Rechts steht „Überspringen“, solange
-  keine Eingabe ein eigenes hat. Am Ende steht dort nur „Fertig“ (Standardtaste).
+  keine Eingabe ein eigenes hat. Am Ende steht dort nur „Fertig“ (Standardtaste). Ist alles ohne Fehler, Überspringen und Hinweis abgerufen, schließt sich das Fenster nach 1,5 s von selbst.
 
 ## Zustände eines Zugangs
 

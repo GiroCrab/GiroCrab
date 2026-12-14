@@ -10,6 +10,9 @@ use crate::error::CoreResult;
 use crate::models::{AccountKind, ConnectorKind};
 use crate::vault::Vault;
 
+mod depots;
+mod distributions;
+
 /// Documents across three accounts, with origin and booking link varied independently.
 fn demo_documents(conn: &Connection, today: Date) -> CoreResult<()> {
     // account, title, document type, days ago, bank document, linked counterparty
@@ -523,7 +526,7 @@ pub const DEMO_ACCOUNTS: &[DemoAccountSpec] = &[
         kind: AccountKind::Brokerage,
         iban: "",
         account_number: "",
-        opening_cents: 31_380_00,
+        opening_cents: 22_875_00,
         bank_name: "Musterbank",
         principal_cents: None,
     },
@@ -568,7 +571,7 @@ pub const DEMO_ACCOUNTS: &[DemoAccountSpec] = &[
         kind: AccountKind::Brokerage,
         iban: "",
         account_number: "",
-        opening_cents: 16_590_00,
+        opening_cents: 16_350_00,
         bank_name: "Musterbank",
         principal_cents: None,
     },
@@ -1278,30 +1281,6 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
         "Darlehensrate Zins & Tilgung Kto 4009988",
         "Darlehensrate Zins & Tilgung Kto 4009988",
         "LASTSCHRIFT",
-    ),
-    (
-        0,
-        53,
-        -50000,
-        "iShares Core MSCI World ETF",
-        "Sparplan",
-        "SPARPLAN",
-    ),
-    (
-        0,
-        23,
-        -50000,
-        "iShares Core MSCI World ETF",
-        "Sparplan",
-        "SPARPLAN",
-    ),
-    (
-        0,
-        24,
-        -25000,
-        "Vanguard FTSE All-World ETF",
-        "Sparplan",
-        "SPARPLAN",
     ),
     (
         0,
@@ -2122,102 +2101,29 @@ impl Vault {
                 ],
             )?;
         }
-        // Depot positions: the two savings plans and a money market ETF, summing to the balance
-        // of the ETF depot (31.380,00 EUR), and single securities in a depot of their own (16.590,00 EUR): five
-        // stocks, a federal bond and a gold ETC. So the "Positionen" cards are not empty in the
-        // demo and the wealth view has several asset classes and instruments to tell apart (#351).
-        for (isin, wkn, name, quantity, current, purchase, prev_day) in [
-            (
-                "IE00B4L5Y983",
-                "A0RPWH",
-                "iShares Core MSCI World UCITS ETF",
-                160.0_f64,
-                104_25_i64,
-                92_40_i64,
-                103_60_i64,
-            ),
-            (
-                "IE00BK5BQT80",
-                "A2PKXG",
-                "Vanguard FTSE All-World UCITS ETF",
-                110.0,
-                107_00,
-                98_10,
-                107_45,
-            ),
-            (
-                "LU0290358497",
-                "DBX0AN",
-                "Xtrackers II EUR Overnight Rate Swap UCITS ETF",
-                20.0,
-                146_50,
-                141_20,
-                146_48,
-            ),
-            (
-                "DE0007236101",
-                "723610",
-                "Siemens AG",
-                15.0,
-                180_00,
-                148_00,
-                181_30,
-            ),
-            (
-                "US0378331005",
-                "865985",
-                "Apple Inc.",
-                12.0,
-                210_00,
-                165_00,
-                208_40,
-            ),
-            (
-                "DE0007164600",
-                "716460",
-                "SAP SE",
-                10.0,
-                240_00,
-                131_00,
-                238_20,
-            ),
-            (
-                "US5949181045",
-                "870747",
-                "Microsoft Corp.",
-                6.0,
-                400_00,
-                310_00,
-                397_50,
-            ),
-            (
-                "DE0008404005",
-                "840400",
-                "Allianz SE",
-                8.0,
-                285_00,
-                232_50,
-                286_10,
-            ),
-            (
-                "DE0001102580",
-                "110258",
-                "Bundesrepublik Deutschland Anleihe 2032",
-                20.0,
-                97_50,
-                99_20,
-                97_35,
-            ),
-            (
-                "DE000A0S9GB0",
-                "A0S9GB",
-                "Xetra-Gold",
-                30.0,
-                78_00,
-                52_40,
-                77_60,
-            ),
-        ] {
+        // The market path of each depot, and the buys and sales priced on it (`depots`).
+        let paths = demo_depot_paths(today);
+        let prices: Vec<Vec<f64>> = depots::POSITIONS
+            .iter()
+            .map(|p| p.series(&paths[p.account]))
+            .collect();
+        let trades = depots::trades(today, &prices);
+        // Depot positions: the two savings plans and a money market ETF in the ETF depot, five
+        // stocks, a federal bond and a gold ETC in a depot of their own, Bitcoin and Ether (no ISIN,
+        // the ticker stands in the WKN column). Their values add up to each depot's balance. So the
+        // "Positionen" cards are not empty in the demo and the wealth view has several asset classes
+        // and instruments to tell apart (#351).
+        for (i, p) in depots::POSITIONS.iter().enumerate() {
+            if p.quantity == 0.0 {
+                continue;
+            }
+            let bought = trades.iter().filter(|t| t.pos == i && t.quantity > 0.0);
+            let (shares, cost) = bought.fold((0.0, 0.0), |(q, c), t| {
+                (q + t.quantity, c + t.quantity * t.price as f64)
+            });
+            let (current, purchase) = (p.price, (cost / shares).round() as i64);
+            let prev_day = prices[i][1].round() as i64;
+            let quantity = p.quantity;
             let value = (quantity * current as f64).round() as i64;
             let day = ((current - prev_day) as f64 * quantity).round() as i64;
             let gain = ((current - purchase) as f64 * quantity).round() as i64;
@@ -2228,14 +2134,10 @@ impl Vault {
                         profit_loss_prev_day_cents, profit_loss_prev_day_rel)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
-                    acc_ids[if name.contains("ETF") {
-                        "demo-depot"
-                    } else {
-                        "demo-einzeltitel"
-                    }],
-                    isin,
-                    wkn,
-                    name,
+                    acc_ids[p.account],
+                    p.isin,
+                    p.wkn,
+                    p.name,
                     quantity,
                     current,
                     purchase,
@@ -2257,147 +2159,42 @@ impl Vault {
              WHERE account_id = ?1 AND isin NOT IN ('DE0001102580', 'DE000A0S9GB0')",
             [acc_ids["demo-einzeltitel"]],
         )?;
-        // Crypto depot: no ISIN, the ticker stands in the WKN column; BTC 0,05 × 88.000 € and
-        // ETH 0,8 × 2.250 € add up to the account balance (6.200,00 EUR).
-        for (wkn, name, quantity, current, purchase, prev_day) in [
-            (
-                "BTC",
-                "Bitcoin",
-                0.05_f64,
-                88_000_00_i64,
-                61_000_00_i64,
-                87_100_00_i64,
-            ),
-            ("ETH", "Ethereum", 0.8, 2_250_00, 2_480_00, 2_270_00),
-        ] {
-            let value = (quantity * current as f64).round() as i64;
-            let day = ((current - prev_day) as f64 * quantity).round() as i64;
-            let gain = ((current - purchase) as f64 * quantity).round() as i64;
-            tx.execute(
-                "INSERT INTO holdings(account_id, isin, wkn, name, quantity, current_price_cents,
-                        purchase_price_cents, value_cents, prev_day_price_cents, prev_day_value_cents,
-                        profit_loss_purchase_cents, profit_loss_purchase_rel,
-                        profit_loss_prev_day_cents, profit_loss_prev_day_rel)
-                 VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    acc_ids["demo-krypto"],
-                    wkn,
-                    name,
-                    quantity,
-                    current,
-                    purchase,
-                    value,
-                    prev_day,
-                    value - day,
-                    gain,
-                    (current - purchase) as f64 / purchase as f64 * 100.0,
-                    day,
-                    (current - prev_day) as f64 / prev_day as f64 * 100.0
-                ],
-            )?;
-        }
         // The fixture explicitly models direct BTC/ETH custody; do not infer this from
         // an arbitrary WKN in real accounts.
         tx.execute("INSERT OR REPLACE INTO holding_classifications(holding_id,direct_crypto) SELECT id,1 FROM holdings WHERE account_id=?1", [acc_ids["demo-krypto"]])?;
-        // Securities transactions of the depot (#314): the two savings plans of the last
-        // twelve months, two distributions and one custody fee.
-        {
-            use crate::models::{SecurityDirection, SecurityTransaction};
-            let depot = acc_ids["demo-depot"];
-            let mut n = 0;
-            for months_ago in 0..12_i64 {
-                let day = today - crate::dates::days(months_ago * 30 + 3);
-                for (isin, name, price) in [
-                    (
-                        "IE00B4L5Y983",
-                        "iShares Core MSCI World UCITS ETF",
-                        98_00_i64,
-                    ),
-                    ("IE00BK5BQT80", "Vanguard FTSE All-World UCITS ETF", 102_00),
-                ] {
-                    n += 1;
-                    let value = 250_00_i64;
-                    crate::security_transactions::upsert(
-                        &tx,
-                        depot,
-                        &SecurityTransaction {
-                            external_id: format!("demo-st-{n}"),
-                            booking_date: crate::dates::iso(day),
-                            isin: isin.into(),
-                            name: name.into(),
-                            direction: SecurityDirection::Buy,
-                            quantity: value as f64 / price as f64,
-                            price_cents: price,
-                            currency: "EUR".into(),
-                            value_cents: value,
-                            booking_text: "Sparplan".into(),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-            }
-            for (months_ago, direction, value, text) in [
-                (
-                    2_i64,
-                    SecurityDirection::Dividend,
-                    38_40_i64,
-                    "Ausschüttung",
+        // Securities transactions of the depot (#314): one custody fee (the world ETFs accumulate).
+        crate::security_transactions::upsert(
+            &tx,
+            acc_ids["demo-depot"],
+            &crate::models::SecurityTransaction {
+                external_id: "demo-st-1".into(),
+                booking_date: crate::dates::iso(
+                    today - crate::dates::days(depots::settled(today, 161, 1)),
                 ),
-                (8, SecurityDirection::Dividend, 41_10, "Ausschüttung"),
-                (5, SecurityDirection::Fee, 12_50, "Depotentgelt"),
-            ] {
-                n += 1;
-                crate::security_transactions::upsert(
-                    &tx,
-                    depot,
-                    &SecurityTransaction {
-                        external_id: format!("demo-st-{n}"),
-                        booking_date: crate::dates::iso(
-                            today - crate::dates::days(months_ago * 30 + 10),
-                        ),
-                        isin: "IE00B4L5Y983".into(),
-                        name: "iShares Core MSCI World UCITS ETF".into(),
-                        direction,
-                        currency: "EUR".into(),
-                        value_cents: value,
-                        booking_text: text.into(),
-                        ..Default::default()
-                    },
-                )?;
-            }
-        }
+                isin: "IE00B4L5Y983".into(),
+                wkn: "A0RPWH".into(),
+                name: "iShares Core MSCI World UCITS ETF USD (Acc)".into(),
+                direction: crate::models::SecurityDirection::Fee,
+                currency: "EUR".into(),
+                value_cents: 12_50,
+                booking_text: "Depotentgelt".into(),
+                ..Default::default()
+            },
+        )?;
         // More securities activities for the demo (#314): the two depots show buys with fees,
         // sells, distributions with withholding tax, own fee/tax lines, a foreign-currency
-        // distribution and an other-kind line. Three world-depot savings-plan buys carry the
-        // amount and day of the Giro's "Sparplan" bookings, which they are linked to below.
+        // distribution and an other-kind line. The buys and sales come from `depots`; the Giro
+        // bookings that settle them are made below.
         {
             use crate::models::{SecurityDirection as D, SecurityTransaction};
             const ISHARES: (&str, &str, &str) = (
                 "IE00B4L5Y983",
                 "A0RPWH",
-                "iShares Core MSCI World UCITS ETF",
-            );
-            const VANGUARD: (&str, &str, &str) = (
-                "IE00BK5BQT80",
-                "A2PKXG",
-                "Vanguard FTSE All-World UCITS ETF",
-            );
-            const XTRACKERS: (&str, &str, &str) = (
-                "LU0290358497",
-                "DBX0AN",
-                "Xtrackers II EUR Overnight Rate Swap UCITS ETF",
+                "iShares Core MSCI World UCITS ETF USD (Acc)",
             );
             const SIEMENS: (&str, &str, &str) = ("DE0007236101", "723610", "Siemens AG");
             const APPLE: (&str, &str, &str) = ("US0378331005", "865985", "Apple Inc.");
-            const SAP: (&str, &str, &str) = ("DE0007164600", "716460", "SAP SE");
             const MICROSOFT: (&str, &str, &str) = ("US5949181045", "870747", "Microsoft Corp.");
-            const ALLIANZ: (&str, &str, &str) = ("DE0008404005", "840400", "Allianz SE");
-            const BUND: (&str, &str, &str) = (
-                "DE0001102580",
-                "110258",
-                "Bundesrepublik Deutschland Anleihe 2032",
-            );
-            const GOLD: (&str, &str, &str) = ("DE000A0S9GB0", "A0S9GB", "Xetra-Gold");
             struct Row {
                 account: &'static str,
                 days_ago: i64,
@@ -2441,94 +2238,7 @@ impl Vault {
             };
             let w = "demo-depot";
             let e = "demo-einzeltitel";
-            let mut rows = vec![
-                // savings-plan buys that match the Giro's bookings (linked to them below)
-                row(
-                    w,
-                    53,
-                    0,
-                    D::Buy,
-                    ISHARES,
-                    5.4,
-                    92_59,
-                    500_00,
-                    0,
-                    0,
-                    0,
-                    "Sparplan",
-                ),
-                row(
-                    w,
-                    23,
-                    0,
-                    D::Buy,
-                    ISHARES,
-                    4.8,
-                    104_17,
-                    500_00,
-                    0,
-                    0,
-                    0,
-                    "Sparplan",
-                ),
-                row(
-                    w,
-                    24,
-                    0,
-                    D::Buy,
-                    VANGUARD,
-                    2.3,
-                    108_70,
-                    250_00,
-                    0,
-                    0,
-                    0,
-                    "Sparplan",
-                ),
-                // world depot: a buy with a fee, a sale with fee and tax, a distribution with
-                // withholding tax, the annual advance lump-sum tax and an unlinked fee line
-                row(
-                    w,
-                    100,
-                    2,
-                    D::Buy,
-                    XTRACKERS,
-                    10.0,
-                    145_00,
-                    1_450_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                row(
-                    w,
-                    40,
-                    2,
-                    D::Sell,
-                    XTRACKERS,
-                    5.0,
-                    146_00,
-                    730_00,
-                    1_50,
-                    0,
-                    0,
-                    "Verkauf",
-                ),
-                row(
-                    w,
-                    62,
-                    0,
-                    D::Dividend,
-                    VANGUARD,
-                    0.0,
-                    0,
-                    62_00,
-                    0,
-                    16_35,
-                    0,
-                    "Ausschüttung",
-                ),
+            let rows = vec![
                 row(
                     w,
                     120,
@@ -2557,120 +2267,6 @@ impl Vault {
                     0,
                     "Fremdkostenpauschale",
                 ),
-                // single-stock depot: initial purchases at the demo cost prices
-                row(
-                    e,
-                    340,
-                    2,
-                    D::Buy,
-                    SIEMENS,
-                    15.0,
-                    148_00,
-                    2_220_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                row(
-                    e,
-                    300,
-                    2,
-                    D::Buy,
-                    APPLE,
-                    12.0,
-                    165_00,
-                    1_980_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                row(
-                    e,
-                    280,
-                    2,
-                    D::Buy,
-                    SAP,
-                    10.0,
-                    131_00,
-                    1_310_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                row(
-                    e,
-                    200,
-                    2,
-                    D::Buy,
-                    MICROSOFT,
-                    6.0,
-                    310_00,
-                    1_860_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                row(
-                    e,
-                    150,
-                    2,
-                    D::Buy,
-                    ALLIANZ,
-                    8.0,
-                    232_50,
-                    1_860_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                row(
-                    e,
-                    120,
-                    2,
-                    D::Buy,
-                    BUND,
-                    20.0,
-                    99_20,
-                    1_984_00,
-                    4_90,
-                    0,
-                    18_40,
-                    "Kauf",
-                ),
-                row(
-                    e,
-                    90,
-                    2,
-                    D::Buy,
-                    GOLD,
-                    30.0,
-                    52_40,
-                    1_572_00,
-                    4_90,
-                    0,
-                    0,
-                    "Kauf",
-                ),
-                // a partial sale with its own tax line, distributions, a custody fee
-                row(
-                    e,
-                    45,
-                    2,
-                    D::Sell,
-                    APPLE,
-                    3.0,
-                    205_00,
-                    615_00,
-                    4_90,
-                    0,
-                    0,
-                    "Verkauf",
-                ),
                 row(
                     e,
                     45,
@@ -2684,48 +2280,6 @@ impl Vault {
                     0,
                     0,
                     "Kapitalertragsteuer",
-                ),
-                row(
-                    e,
-                    255,
-                    0,
-                    D::Dividend,
-                    SIEMENS,
-                    15.0,
-                    4_70,
-                    70_50,
-                    0,
-                    18_59,
-                    0,
-                    "Dividende",
-                ),
-                row(
-                    e,
-                    190,
-                    0,
-                    D::Dividend,
-                    SAP,
-                    10.0,
-                    2_35,
-                    23_50,
-                    0,
-                    6_20,
-                    0,
-                    "Dividende",
-                ),
-                row(
-                    e,
-                    175,
-                    0,
-                    D::Dividend,
-                    ALLIANZ,
-                    8.0,
-                    13_80,
-                    110_40,
-                    0,
-                    29_12,
-                    0,
-                    "Dividende",
                 ),
                 row(
                     e,
@@ -2756,35 +2310,19 @@ impl Vault {
                     "Kapitalmaßnahme",
                 ),
             ];
-            // a foreign-currency distribution: shown, but never summed into the euro figures
-            let mut usd = row(
-                e,
-                70,
-                0,
-                D::Dividend,
-                MICROSOFT,
-                6.0,
-                83,
-                4_98,
-                0,
-                0,
-                0,
-                "Dividende",
-            );
-            usd.currency = "USD";
-            rows.push(usd);
             let mut n = 1000;
             for r in rows {
                 n += 1;
                 let day = |d: i64| crate::dates::iso(today - crate::dates::days(d));
+                let ago = depots::settled(today, r.days_ago + 1, 1);
                 crate::security_transactions::upsert(
                     &tx,
                     acc_ids[r.account],
                     &SecurityTransaction {
                         external_id: format!("demo-st-{n}"),
-                        booking_date: day(r.days_ago),
+                        booking_date: day(ago),
                         settlement_date: if r.settle_after > 0 {
-                            day(r.days_ago - r.settle_after)
+                            day(depots::settled(today, ago, r.settle_after))
                         } else {
                             String::new()
                         },
@@ -2805,139 +2343,172 @@ impl Vault {
                     },
                 )?;
             }
+            for (n, t) in trades.iter().enumerate() {
+                let p = &depots::POSITIONS[t.pos];
+                let day = |d: i64| crate::dates::iso(today - crate::dates::days(d));
+                crate::security_transactions::upsert(
+                    &tx,
+                    acc_ids[p.account],
+                    &SecurityTransaction {
+                        external_id: format!("demo-trade-{n}"),
+                        booking_date: day(t.ago),
+                        settlement_date: if t.settle_after > 0 {
+                            day(depots::settled(today, t.ago, t.settle_after))
+                        } else {
+                            String::new()
+                        },
+                        isin: p.isin.into(),
+                        wkn: p.wkn.into(),
+                        name: p.name.into(),
+                        direction: if t.quantity < 0.0 { D::Sell } else { D::Buy },
+                        quantity: t.quantity.abs(),
+                        price_cents: t.price,
+                        currency: "EUR".into(),
+                        value_cents: t.value,
+                        fees_cents: t.fees,
+                        booking_text: t.text.into(),
+                        ..Default::default()
+                    },
+                )?;
+            }
         }
+        distributions::seed(&tx, &acc_ids, today, &trades)?;
         // Valuation history of the three depots (`depot_observations`, derived into
-        // `depot_values`), deterministic. Each depot shows a case the chart has to handle:
-        // - Welt-Depot: a year of fetched values, no gaps, with the history of its positions and
-        //   of one position sold 60 days ago.
-        // - Einzeltitel-Depot: connected only 120 days ago, so the sum of the depots is partial
-        //   before that ("2 von 3 Depots") and the line breaks where it joins.
-        // - Krypto-Depot: a few gaps of one to seven days (the last value carries on), and an older
-        //   stretch from an import; the fetched values win where both exist.
+        // `depot_values`), deterministic: each position is worth the shares it held on the day
+        // (its buys and sales above) at the day's price, from its first buy; the depot total is
+        // the sum of everything held, also on days a position is not reported. Each depot also shows a case the chart has to handle:
+        // - Welt-Depot: fetched values for every day since its first buy, with the history of its
+        //   positions and of one position sold 60 days ago; one position is not reported for three
+        //   weeks.
+        // - Einzeltitel-Depot: its first buy is younger, so the sum of the depots is partial before
+        //   ("1 von 3 Depots"); connected a little over a year ago, the years before are imported.
+        //   Its last holding is never reported.
+        // - Krypto-Depot: joins last; a few gaps of one to seven days (the last value carries on),
+        //   and an older stretch from an import; the fetched values win where both exist.
         {
             use crate::depot_values::observations::{
                 KIND_POSITION, KIND_TOTAL, ObservedValue, SOURCE_FETCH, SOURCE_IMPORT, record_as,
             };
-            let noon = |d: &str| {
-                Date::strptime("%Y-%m-%d", d)
-                    .ok()
-                    .and_then(|d| jiff::tz::TimeZone::UTC.to_timestamp(d.at(12, 0, 0, 0)).ok())
-                    .map_or(0, |t| t.as_millisecond())
+            // each day of the history and its noon, when the observations are taken
+            let days: Vec<(String, i64)> = (0..=depots::HISTORY_DAYS as i64)
+                .map(|ago| {
+                    let date = today - crate::dates::days(ago);
+                    let noon = jiff::tz::TimeZone::UTC.to_timestamp(date.at(12, 0, 0, 0));
+                    (
+                        crate::dates::iso(date),
+                        noon.map_or(0, |t| t.as_millisecond()),
+                    )
+                })
+                .collect();
+            let value = |kind, position: &str, name: &str, ago: i64, cents: i64| ObservedValue {
+                kind,
+                position: position.into(),
+                source_ref: String::new(),
+                name: name.into(),
+                currency: "EUR".into(),
+                observed_ms: days[ago as usize].1,
+                value_date: days[ago as usize].0.clone(),
+                value_cents: cents,
             };
-            let value =
-                |kind, position: &str, name: &str, date: String, cents: i64| ObservedValue {
-                    kind,
-                    position: position.into(),
-                    source_ref: String::new(),
-                    name: name.into(),
-                    currency: "EUR".into(),
-                    observed_ms: noon(&date),
-                    value_date: date,
-                    value_cents: cents,
-                };
-            for (key, start, vol, weekends, seed) in [
-                ("demo-depot", 0.55_f64, 0.0065_f64, false, 0x51F1_5EED_u64),
-                ("demo-einzeltitel", 0.72, 0.011, false, 0xA11C_E5ED),
-                ("demo-krypto", 0.60, 0.03, true, 0xC0FF_EE5D),
-            ] {
+            let held = depots::held(&trades);
+            for key in ["demo-depot", "demo-einzeltitel", "demo-krypto"] {
                 let id = acc_ids[key];
-                let end: i64 = tx.query_row(
-                    "SELECT balance_cents FROM accounts WHERE id = ?1",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                let positions: Vec<(String, String, i64)> = {
-                    let mut q = tx.prepare(
-                        "SELECT isin, name, value_cents FROM holdings WHERE account_id = ?1 ORDER BY id",
-                    )?;
-                    let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-                    rows.collect::<Result<_, _>>()?
-                };
-                let levels = demo_depot_levels(seed, start, vol, weekends, today);
-                let value_at =
-                    |ago: i64| -> i64 { (end as f64 * levels[ago as usize]).round() as i64 };
-                let day = |ago: i64| crate::dates::iso(today - crate::dates::days(ago));
+                let levels = &paths[key];
+                let positions: Vec<usize> = (0..depots::POSITIONS.len())
+                    .filter(|&i| depots::POSITIONS[i].account == key)
+                    .collect();
+                let first = trades
+                    .iter()
+                    .filter(|t| depots::POSITIONS[t.pos].account == key)
+                    .map(|t| t.ago)
+                    .max()
+                    .unwrap_or(0);
                 let (mut fetched, mut imported) = (Vec::new(), Vec::new());
-                for ago in (0..=365_i64).rev() {
-                    match key {
-                        "demo-einzeltitel" if ago > 120 => continue,
-                        // a few gaps: prices are only recorded when the user refreshes them
-                        // (three days, one day, two days, a week in the imported stretch)
-                        "demo-krypto"
-                            if (41..=43).contains(&ago)
-                                || ago == 96
-                                || (150..=151).contains(&ago)
-                                || (261..=267).contains(&ago) =>
+                for ago in (0..=first).rev() {
+                    // a few gaps: prices are only recorded when the user refreshes them
+                    // (three days, one day, two days, a week in the imported stretch)
+                    if key == "demo-krypto"
+                        && ((41..=43).contains(&ago)
+                            || ago == 96
+                            || (150..=151).contains(&ago)
+                            || (261..=267).contains(&ago))
+                    {
+                        continue;
+                    }
+                    // no values on weekends, except for crypto; on an exchange holiday the price
+                    // stands still but is recorded (the coverage view knows no holidays)
+                    let weekend = matches!(
+                        (today - crate::dates::days(ago)).weekday(),
+                        jiff::civil::Weekday::Saturday | jiff::civil::Weekday::Sunday
+                    );
+                    if key != "demo-krypto" && ago > 0 && weekend {
+                        continue;
+                    }
+                    let out = match key {
+                        "demo-krypto" if ago > 200 => &mut imported,
+                        "demo-einzeltitel" if ago > depots::SINGLES_CONNECTED => &mut imported,
+                        _ => &mut fetched,
+                    };
+                    let mut total = 0_i64;
+                    for (k, &i) in positions.iter().enumerate() {
+                        let shares = held[i][ago as usize];
+                        // coverage view: one position of the Welt-Depot is not reported for
+                        // three weeks and one share (SAP) for two, the last holding of the
+                        // Einzeltitel-Depot never
+                        if shares == 0.0 && (ago == 0 || held[i][ago as usize + 1] == 0.0) {
+                            continue;
+                        }
+                        let p = &depots::POSITIONS[i];
+                        // a position sold on the day reports a 0, ending its history
+                        let v = (shares * prices[i][ago as usize]).round() as i64;
+                        // the total covers everything held, itemized or not
+                        total += v;
+                        if (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
+                            || (depots::POSITIONS[i].code() == "DE0007164600"
+                                && (115..=128).contains(&ago))
+                            || (key == "demo-einzeltitel" && k + 1 == positions.len())
                         {
                             continue;
                         }
-                        _ => {}
-                    }
-                    if key == "demo-krypto" && ago > 200 {
-                        // imported history; deliberately a little off where it overlaps the fetches
-                        imported.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
-                        continue;
-                    }
-                    if key == "demo-krypto" {
-                        fetched.push(value(KIND_TOTAL, "", "", day(ago), value_at(ago)));
-                    } else {
-                        // the positions move with the depot, each a little on its own;
-                        // the depot total on each historical day is their exact sum (including
-                        // the sold ETF while held), keeping `ago == 0` equal to `end`.
-                        let mut day_sum = 0_i64;
-                        for (k, (isin, name, cents)) in positions.iter().enumerate() {
-                            // coverage view: one position of the Welt-Depot is not reported for
-                            // three weeks, the last holding of the Einzeltitel-Depot never
-                            if (key == "demo-depot" && k == 1 && (70..=90).contains(&ago))
-                                || (key == "demo-einzeltitel" && k + 1 == positions.len())
-                            {
-                                continue;
-                            }
-                            let wobble = 1.0
-                                + 0.015 * ((ago as f64 * 0.4 + k as f64).sin() - (k as f64).sin());
-                            let v = (*cents as f64 * levels[ago as usize] * wobble).round() as i64;
-                            day_sum += v;
-                            fetched.push(value(KIND_POSITION, isin, name, day(ago), v));
+                        if key != "demo-krypto" {
+                            out.push(value(KIND_POSITION, p.code(), p.name, ago, v));
                         }
-                        if key == "demo-depot" && ago >= 60 {
-                            // a position sold 60 days ago: its history ends with a 0
-                            let v = if ago == 60 {
-                                0
-                            } else {
-                                (180_000.0 * levels[ago as usize]).round() as i64
-                            };
-                            day_sum += v;
-                            fetched.push(value(
-                                KIND_POSITION,
-                                "IE00BKM4GZ66",
-                                "iShares Core MSCI EM IMI UCITS ETF",
-                                day(ago),
-                                v,
-                            ));
-                        }
-                        let total = if ago == 0 { end } else { day_sum };
-                        fetched.push(value(KIND_TOTAL, "", "", day(ago), total));
                     }
+                    if ago == 0 {
+                        // today: the balance, also of what is not itemized
+                        total = tx.query_row(
+                            "SELECT balance_cents FROM accounts WHERE id = ?1",
+                            [id],
+                            |r| r.get(0),
+                        )?;
+                    }
+                    out.push(value(KIND_TOTAL, "", "", ago, total));
                 }
                 if key == "demo-depot" {
-                    // a position in USD, imported and no longer held, and the USD total of the
+                    // an ETF held in USD, imported and no longer held, and the USD total of the
                     // same import (kept apart from the EUR depot total)
                     for ago in (300..=330_i64).rev() {
                         let usd = |kind, position: &str, name: &str, cents: i64| ObservedValue {
                             currency: "USD".into(),
-                            ..value(kind, position, name, day(ago), cents)
+                            ..value(kind, position, name, ago, cents)
                         };
                         let n = (120_000.0 * levels[ago as usize]).round() as i64;
-                        imported.push(usd(KIND_POSITION, "US0378331005", "Apple Inc.", n));
+                        let name = "iShares MSCI World UCITS ETF USD (Dist)";
+                        imported.push(usd(KIND_POSITION, "IE00B0M62Q58", name, n));
                         imported.push(usd(KIND_TOTAL, "", "", n));
                     }
                 }
                 if key == "demo-krypto" {
                     // overlap: import values 2 % higher for the days 200..=190 that fetches also cover
-                    for ago in 190..=200_i64 {
-                        let v = (value_at(ago) as f64 * 1.02).round() as i64;
-                        imported.push(value(KIND_TOTAL, "", "", day(ago), v));
-                    }
+                    let overlap: Vec<ObservedValue> = (190..=200_i64)
+                        .filter_map(|ago| {
+                            let v = value(KIND_TOTAL, "", "", ago, 0);
+                            let f = fetched.iter().find(|f| f.value_date == v.value_date)?;
+                            let value_cents = (f.value_cents as f64 * 1.02).round() as i64;
+                            Some(ObservedValue { value_cents, ..v })
+                        })
+                        .collect();
+                    imported.extend(overlap);
                 }
                 record_as(&tx, id, SOURCE_FETCH, &fetched)?;
                 record_as(&tx, id, SOURCE_IMPORT, &imported)?;
@@ -3004,7 +2575,9 @@ impl Vault {
             )?;
             for (i, t) in txs.iter().enumerate() {
                 let date = crate::dates::iso(t.date);
-                let checked = crate::dates::days_between(t.date, today) > 10;
+                // the savings plans are carried out by the depot: nothing new for the user to check
+                let checked =
+                    crate::dates::days_between(t.date, today) > 10 || t.booking_text == "SPARPLAN";
                 ins.execute(params![
                     acc_ids[t.account],
                     format!("demo-{i}"),
@@ -3065,18 +2638,91 @@ impl Vault {
             .find(|s| s.external_ref == "demo-visa")
             .map_or(0, |s| s.opening_cents);
         crate::opening_balance::calibrate_in(&tx, visa, card)?;
-        // The three savings-plan buys above meet the Giro's "Sparplan" bookings (same amount and
-        // day). The depot sits on its own login, which the automatic matching does not cross, so
-        // the demo sets the link the way a connector with a cash reference does.
-        tx.execute(
-            "UPDATE security_transactions SET cash_transaction_id = (
-                 SELECT t.id FROM transactions t
-                  WHERE t.account_id = ?1 AND t.booking_date = security_transactions.booking_date
-                    AND t.amount_cents = -(security_transactions.value_cents + security_transactions.fees_cents)
-                    AND t.purpose = 'Sparplan' LIMIT 1)
-             WHERE account_id = ?2 AND external_id IN ('demo-st-1001', 'demo-st-1002', 'demo-st-1003')",
-            params![acc_ids["demo-giro"], acc_ids["demo-depot"]],
-        )?;
+        // The depots are settled against the Giro: each buy, sale, distribution, fee and tax line
+        // of the three depots has its booking there (the day it was settled, its amount with fees
+        // and tax, in euros), linked to it. The depot sits on its own login, which the automatic
+        // matching does not cross, so the demo sets the link the way a connector with a cash
+        // reference does.
+        {
+            use crate::models::SecurityDirection as D;
+            let giro = acc_ids["demo-giro"];
+            let mut ins = tx.prepare(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
+                                          counterparty, counterparty_iban, purpose, booking_text, checked)
+                 VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, '', ?6, ?7, 1)",
+            )?;
+            for depot in ["demo-depot", "demo-einzeltitel", "demo-krypto"] {
+                for t in crate::security_transactions::list(&tx, acc_ids[depot])? {
+                    let eur = |cents: i64| match t.fx_rate {
+                        Some(fx) if t.currency != "EUR" => (cents as f64 / fx).round() as i64,
+                        _ => cents,
+                    };
+                    let cents = match t.direction {
+                        D::Buy => -(t.value_cents + t.fees_cents + t.accrued_interest_cents),
+                        D::Sell => t.value_cents - t.fees_cents - t.taxes_cents,
+                        D::Dividend => eur(t.value_cents - t.taxes_cents),
+                        D::Fee => -(t.value_cents + t.fees_cents),
+                        D::Tax => -(t.value_cents + t.taxes_cents),
+                        _ => 0,
+                    };
+                    if cents == 0 {
+                        continue;
+                    }
+                    let code = if t.isin.is_empty() { &t.wkn } else { &t.isin };
+                    let qty = format!("{} Stk", t.quantity);
+                    let (counterparty, purpose, text) = match t.direction {
+                        D::Buy if t.booking_text == "Sparplan" => {
+                            (t.name.clone(), "Sparplan".to_string(), "SPARPLAN")
+                        }
+                        D::Buy => (
+                            t.name.clone(),
+                            format!("Wertpapierkauf {code} {qty}"),
+                            "WERTPAPIERE",
+                        ),
+                        D::Sell => (
+                            t.name.clone(),
+                            format!("Wertpapierverkauf {code} {qty}"),
+                            "WERTPAPIERE",
+                        ),
+                        D::Dividend => (
+                            // a fund's name as counterparty would classify the credit as an
+                            // investment, not as income
+                            if t.booking_text == "Ausschüttung" {
+                                "Musterbank Depot".to_string()
+                            } else {
+                                t.name.clone()
+                            },
+                            format!("{} {code} {qty}", t.booking_text),
+                            "ERTRAG",
+                        ),
+                        _ => (
+                            "Musterbank Depot".to_string(),
+                            format!("{} {}", t.booking_text, t.name),
+                            "ENTGELT",
+                        ),
+                    };
+                    let date = if t.settlement_date.is_empty() {
+                        &t.booking_date
+                    } else {
+                        &t.settlement_date
+                    };
+                    ins.execute(params![
+                        giro,
+                        format!("demo-depot-{}", t.id),
+                        date,
+                        cents,
+                        counterparty,
+                        purpose,
+                        text
+                    ])?;
+                    n += 1;
+                    tx.execute(
+                        "UPDATE security_transactions SET cash_transaction_id = ?1 WHERE id = ?2",
+                        params![tx.last_insert_rowid(), t.id],
+                    )?;
+                }
+            }
+        }
         // Offline account (#679, #81): cash kept by hand, no bank connection. Its balance is the
         // Startsaldo plus the bookings below.
         let cash = crate::offline::create_in(&tx, "Bargeld", AccountKind::Cash, "EUR", 120_00)?;
@@ -3118,13 +2764,37 @@ impl Vault {
     }
 }
 
-/// A deterministic, natural-looking path of a depot's value over the last 365 days: `levels[ago]` is
-/// the value `ago` days back relative to today (`levels[0]` is 1.0, so the history ends exactly at
-/// the depot's balance). Daily moves are random with a volatility that changes every few weeks,
-/// now and then a sharp drop that recovers a little, a drift towards today's value (`start` is the
-/// share of today's value a year back), and standing values on weekends unless `weekends`.
-fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Date) -> Vec<f64> {
-    use jiff::civil::Weekday;
+/// A deterministic, natural-looking path of a depot's value over the demo history
+/// (`depots::HISTORY_DAYS`): `levels[ago]` is the value `ago` days back relative to today
+/// (`levels[0]` is 1.0, so the history ends exactly at the depot's balance). Daily moves are random
+/// with a volatility that changes every few weeks, now and then a sharp drop that recovers a little,
+/// a weak stretch of some months (`dip`: how deep, in log terms) and its recovery, a drift so the
+/// path starts at exactly `start` of today's value, and standing values on weekends unless `weekends`.
+/// The market path of each depot (start, volatility, depth of the weak stretch, weekends, seed).
+fn demo_depot_paths(today: Date) -> std::collections::HashMap<&'static str, Vec<f64>> {
+    [
+        ("demo-depot", 0.70, 0.0065, 0.22, false, 0x51F1_5EED_u64),
+        ("demo-einzeltitel", 0.62, 0.011, 0.28, false, 0xA11C_E5ED),
+        ("demo-krypto", 0.25, 0.03, 0.45, true, 0xC0FF_EE5D),
+    ]
+    .into_iter()
+    .map(|(key, start, vol, dip, weekends, seed)| {
+        (
+            key,
+            demo_depot_levels(seed, start, vol, dip, weekends, today),
+        )
+    })
+    .collect()
+}
+
+fn demo_depot_levels(
+    seed: u64,
+    start: f64,
+    vol: f64,
+    dip: f64,
+    weekends: bool,
+    today: Date,
+) -> Vec<f64> {
     let mut state = seed;
     let mut next = move || -> f64 {
         // splitmix64: small, deterministic, good enough for demo data
@@ -3135,19 +2805,31 @@ fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Dat
         z ^= z >> 31;
         (z >> 11) as f64 / (1u64 << 53) as f64
     };
-    const DAYS: usize = 365;
-    let trades = |ago: usize| {
-        weekends
-            || !matches!(
-                (today - crate::dates::days(ago as i64)).weekday(),
-                Weekday::Saturday | Weekday::Sunday
-            )
+    const DAYS: usize = depots::HISTORY_DAYS;
+    let open: Vec<bool> = (0..=DAYS)
+        .map(|ago| weekends || depots::is_trading_day(today - crate::dates::days(ago as i64)))
+        .collect();
+    let trades = |ago: usize| open[ago];
+    // the weak stretch: falling from 840 to 720 days back, recovered 470 days back (0 to 1)
+    let weak = |ago: usize| {
+        let a = ago as f64;
+        let x = if !(470.0..840.0).contains(&a) {
+            0.0
+        } else if a >= 720.0 {
+            (840.0 - a) / 120.0
+        } else {
+            (a - 470.0) / 250.0
+        };
+        x * x * (3.0 - 2.0 * x)
     };
-    let active = (0..=DAYS).filter(|&a| trades(a)).count().max(1);
+    let active = (0..DAYS).filter(|&a| trades(a)).count().max(1);
     let drift = -start.ln() / active as f64;
-    // log value from a year back (index DAYS) to today (index 0), before scaling
+    // log value from the start (index DAYS) to today (index 0), before scaling
     let mut w = vec![0.0_f64; DAYS + 1];
-    let (mut regime, mut regime_left, mut rebound) = (1.0_f64, 0_u32, 0_u32);
+    let (mut regime, mut regime_left, mut rebound, mut weak_before) = (1.0_f64, 0_u32, 0_u32, 0.0);
+    // the random part is pulled back towards the trend a little each day, so over the years the
+    // path wanders around it instead of away from it
+    let (mut trend, mut noise) = (0.0_f64, 0.0_f64);
     for ago in (0..DAYS).rev() {
         let mut r = 0.0;
         if trades(ago) {
@@ -3157,16 +2839,31 @@ fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Dat
             }
             regime_left -= 1;
             let gauss = (next() + next() + next() + next() - 2.0) * 3.0_f64.sqrt();
-            r = drift + regime * vol * gauss;
+            let mut step = regime * vol * gauss - 0.02 * noise;
             if next() < 0.007 {
-                r -= (3.0 + 4.0 * next()) * vol;
+                step -= (3.0 + 4.0 * next()) * vol;
                 rebound = 6;
             } else if rebound > 0 {
-                r += 0.5 * vol;
+                step += 0.5 * vol;
                 rebound -= 1;
             }
+            // no day moves by more than about a seventh, also on the volatile crypto path
+            r = (drift + step).clamp(-0.15, 0.15) - dip * (weak(ago) - weak_before);
+            weak_before = weak(ago);
+            trend += drift;
+            noise = w[ago + 1] + r + dip * weak(ago) - trend;
         }
         w[ago] = w[ago + 1] + r;
+    }
+    // pin the start: spread the miss over the trading days, so the path begins at exactly `start`
+    // of today's value and weekends stay flat
+    let miss = start.ln() - (w[DAYS] - w[0]);
+    let mut seen = 0_usize;
+    for ago in (0..DAYS).rev() {
+        if trades(ago) {
+            seen += 1;
+        }
+        w[ago] -= miss * seen as f64 / active as f64;
     }
     let today_log = w[0];
     w.iter().map(|x| (x - today_log).exp()).collect()
@@ -3175,6 +2872,11 @@ fn demo_depot_levels(seed: u64, start: f64, vol: f64, weekends: bool, today: Dat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::ToSpan;
+
+    fn today_iso(d: Date) -> String {
+        crate::dates::iso(d)
+    }
     use crate::merchants::FlowKind;
     use crate::models::BookingFilter;
 
@@ -3535,48 +3237,268 @@ mod tests {
         let singles = v
             .list_security_transactions(id("Einzeltitel-Depot"))
             .unwrap();
-        for list in [&world, &singles] {
-            for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
-                assert!(list.iter().any(|t| t.direction == d), "{d:?}");
-            }
+        for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
+            assert!(world.iter().any(|t| t.direction == d), "{d:?}");
+        }
+        for d in [D::Buy, D::Sell, D::Dividend, D::Fee, D::Tax] {
+            assert!(singles.iter().any(|t| t.direction == d), "{d:?}");
         }
         assert!(singles.iter().any(|t| t.currency == "USD"));
         assert!(singles.iter().any(|t| t.direction == D::Other));
-        // exactly the three matching savings-plan buys point to a Giro booking
-        assert_eq!(
+        // everything the depots settle points to its Giro booking (checked in detail below)
+        assert!(
             world
                 .iter()
-                .filter(|t| t.cash_transaction_id.is_some())
-                .count(),
-            3
+                .filter(|t| matches!(
+                    t.direction,
+                    D::Buy | D::Sell | D::Dividend | D::Fee | D::Tax
+                ))
+                .all(|t| t.cash_transaction_id.is_some())
         );
-        assert!(singles.iter().all(|t| t.cash_transaction_id.is_none()));
+        assert!(
+            singles.iter().any(|t| t.cash_transaction_id.is_none()),
+            "the zero line"
+        );
+    }
+
+    /// The depots are settled against the Giro: one booking for each buy, sale, distribution, fee
+    /// and tax line, and none without such a line.
+    #[test]
+    fn demo_depot_activities_have_their_booking_on_the_giro() {
+        use crate::models::SecurityDirection as D;
+        let dir = crate::test_support::TempDir::new("demo-giro-settlement");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let accounts = v.list_accounts().unwrap();
+        let giro = accounts
+            .iter()
+            .find(|a| a.name.starts_with("Giro"))
+            .map(|a| a.id);
+        let lists: Vec<(&str, Vec<crate::models::SecurityTransaction>)> =
+            ["Welt-Depot ETF", "Einzeltitel-Depot", "Krypto-Depot"]
+                .into_iter()
+                .map(|name| {
+                    let acc = accounts.iter().find(|a| a.name == name).unwrap();
+                    (name, v.list_security_transactions(acc.id).unwrap())
+                })
+                .collect();
+        let db = v.db().unwrap();
+        let giro = giro.unwrap_or_else(|| {
+            db.query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'demo-giro'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        let booking = |id: i64| -> (String, i64, String, String, String) {
+            db.query_row(
+                "SELECT booking_date, amount_cents, purpose, booking_text, counterparty FROM transactions
+                 WHERE id = ?1 AND account_id = ?2",
+                [id, giro],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+        };
+        let mut linked = std::collections::HashSet::new();
+        for (name, list) in lists {
+            for t in list {
+                let fx = |cents: i64| match t.fx_rate {
+                    Some(fx) if t.currency != "EUR" => (cents as f64 / fx).round() as i64,
+                    _ => cents,
+                };
+                // sign and amount: what was paid or credited in euros, with fees and tax
+                let expected = match t.direction {
+                    D::Buy => -(t.value_cents + t.fees_cents),
+                    D::Sell => t.value_cents - t.fees_cents - t.taxes_cents,
+                    D::Dividend => fx(t.value_cents - t.taxes_cents),
+                    D::Fee => -(t.value_cents + t.fees_cents),
+                    D::Tax => -(t.value_cents + t.taxes_cents),
+                    _ => 0,
+                };
+                let Some(id) = t.cash_transaction_id else {
+                    assert_eq!(expected, 0, "{name} {} {:?}", t.booking_date, t.direction);
+                    continue;
+                };
+                let (date, cents, purpose, text, who) = booking(id);
+                assert!(linked.insert(id), "one booking for two activities");
+                assert_eq!(
+                    cents, expected,
+                    "{name} {} {:?}",
+                    t.booking_date, t.direction
+                );
+                // booked on the settlement day, else the trading day
+                let day = if t.settlement_date.is_empty() {
+                    &t.booking_date
+                } else {
+                    &t.settlement_date
+                };
+                assert_eq!(&date, day, "{name} {:?}", t.direction);
+                assert!(who == t.name || who == "Musterbank Depot");
+                match (t.direction, t.booking_text.as_str()) {
+                    (D::Buy, "Sparplan") => assert!(purpose == "Sparplan" && text == "SPARPLAN"),
+                    (D::Buy, _) | (D::Sell, _) => {
+                        let code = if t.isin.is_empty() { &t.wkn } else { &t.isin };
+                        assert!(purpose.contains(code.as_str()), "{purpose}");
+                        assert!(
+                            purpose.contains(&format!("{} Stk", t.quantity)),
+                            "{purpose}"
+                        );
+                        assert!(purpose.starts_with(if t.direction == D::Buy {
+                            "Wertpapierkauf"
+                        } else {
+                            "Wertpapierverkauf"
+                        }));
+                    }
+                    _ => assert!(purpose.contains(&t.booking_text), "{purpose}"),
+                }
+            }
+        }
+        // distributions and dividends count as income, buys and sales as investments
+        drop(db);
+        let page = v
+            .list_transactions(BookingFilter {
+                account_ids: vec![giro],
+                limit: 10_000,
+                ..Default::default()
+            })
+            .unwrap();
+        for t in &page.transactions {
+            match t.booking_text.as_str() {
+                "ERTRAG" => assert_eq!(t.flow, FlowKind::Income, "{}", t.purpose),
+                "SPARPLAN" => assert_eq!(t.flow, FlowKind::Investment, "{}", t.purpose),
+                // the fund whose distributions are income: its sale stays an investment
+                "WERTPAPIERE" if t.purpose.contains("IE00B3RBWM25") => {
+                    assert_eq!(t.flow, FlowKind::Investment, "{}", t.purpose)
+                }
+                _ => {}
+            }
+        }
+        let db = v.db().unwrap();
+        // no securities booking on the Giro without an activity
+        let all: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transactions WHERE account_id = ?1
+                   AND booking_text IN ('SPARPLAN', 'WERTPAPIERE', 'ERTRAG', 'ENTGELT')",
+                [giro],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(all as usize, linked.len());
+    }
+
+    /// Every distributing security pays in each of its months of every year it was held, on the
+    /// shares held that day; accumulating ETFs, the bond, gold and crypto pay nothing.
+    #[test]
+    fn demo_distributions_cover_every_year_the_security_was_held() {
+        use crate::models::SecurityDirection as D;
+        let dir = crate::test_support::TempDir::new("demo-distributions");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let today = crate::dates::today();
+        let list: Vec<_> = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.name.ends_with("Depot") || a.name.ends_with("Depot ETF"))
+            .flat_map(|a| v.list_security_transactions(a.id).unwrap())
+            .collect();
+        let schedule: [(&str, &[i8]); 6] = [
+            ("IE00B3RBWM25", &[3, 6, 9, 12]),
+            ("DE0007236101", &[2]),
+            ("DE0007164600", &[5]),
+            ("DE0008404005", &[5]),
+            ("US5949181045", &[3, 6, 9, 12]),
+            ("US0378331005", &[2, 5, 8, 11]),
+        ];
+        assert!(
+            list.iter()
+                .filter(|t| t.direction == D::Dividend)
+                .all(|t| schedule.iter().any(|s| s.0 == t.isin))
+        );
+        for (isin, months) in schedule {
+            let mine: Vec<_> = list.iter().filter(|t| t.isin == isin).collect();
+            let paid: Vec<_> = mine.iter().filter(|t| t.direction == D::Dividend).collect();
+            let first = mine
+                .iter()
+                .filter(|t| t.direction == D::Buy)
+                .map(|t| crate::dates::parse_iso(&t.booking_date).unwrap())
+                .min()
+                .unwrap();
+            // every scheduled month between the month of the first buy and this month
+            let mut month = first.first_of_month();
+            let mut expected = 0;
+            loop {
+                month = month.checked_add(1.month()).unwrap();
+                if month >= today.first_of_month() {
+                    break;
+                }
+                if !months.contains(&month.month()) {
+                    continue;
+                }
+                expected += 1;
+                let prefix = &crate::dates::iso(month)[..7];
+                let found = paid.iter().filter(|t| t.booking_date.starts_with(prefix));
+                assert_eq!(found.count(), 1, "{isin} {prefix}");
+            }
+            assert!(expected > 0 && paid.len() >= expected, "{isin}");
+            for t in paid {
+                let held: f64 = mine
+                    .iter()
+                    .filter(|u| u.booking_date <= t.booking_date)
+                    .map(|u| match u.direction {
+                        D::Buy => u.quantity,
+                        D::Sell => -u.quantity,
+                        _ => 0.0,
+                    })
+                    .sum();
+                assert!(held > 0.0, "{isin} {}", t.booking_date);
+                assert!(
+                    (t.quantity - held).abs() < 1e-3,
+                    "{isin} {}",
+                    t.booking_date
+                );
+                let gross = (t.quantity * t.price_cents as f64).round() as i64;
+                assert_eq!(t.value_cents, gross, "{isin} {}", t.booking_date);
+                assert_eq!(t.currency == "USD", isin.starts_with("US"), "{isin}");
+                assert!(t.booking_date <= crate::dates::iso(today));
+            }
+        }
     }
 
     #[test]
     fn the_demo_value_paths_end_at_today_and_look_like_markets() {
         let today = jiff::civil::date(2026, 11, 17); // a Tuesday
-        let calm = demo_depot_levels(7, 0.55, 0.0065, false, today);
-        assert_eq!(calm.len(), 366);
+        let calm = demo_depot_levels(7, 0.55, 0.0065, 0.2, false, today);
+        let n = depots::HISTORY_DAYS;
+        assert_eq!(calm.len(), n + 1);
         assert_eq!(calm[0], 1.0, "ends exactly at today's value");
         assert_eq!(
             calm,
-            demo_depot_levels(7, 0.55, 0.0065, false, today),
+            demo_depot_levels(7, 0.55, 0.0065, 0.2, false, today),
             "deterministic"
         );
         // standing values on weekends (13 Nov 2026 is a Friday: 14th and 15th repeat it)
         assert_eq!(calm[3], calm[4]);
         assert_eq!(calm[2], calm[3]);
         // no market on weekends is a stretch of equal values; crypto trades every day
-        let crypto = demo_depot_levels(9, 0.6, 0.03, true, today);
+        let crypto = demo_depot_levels(9, 0.6, 0.03, 0.4, true, today);
         assert_ne!(crypto[3], crypto[4]);
         // it moves: many changes of direction, no jump of a fifth in one day, a plausible start
         for path in [&calm, &crypto] {
             let moves: Vec<f64> = path.windows(2).map(|w| w[0].ln() - w[1].ln()).collect();
             let turns = moves.windows(2).filter(|m| m[0] * m[1] < 0.0).count();
-            assert!(turns > 80, "{turns} turns");
+            assert!(turns > 400, "{turns} turns");
             assert!(moves.iter().all(|m| m.abs() < 0.2));
-            assert!(path[365] > 0.2 && path[365] < 1.5, "start {}", path[365]);
+        }
+        // it starts where asked, and has a weak stretch of some months that recovers
+        assert!((calm[n] - 0.55).abs() < 1e-9 && (crypto[n] - 0.6).abs() < 1e-9);
+        for path in [&calm, &crypto] {
+            let (before, low, after) = (path[860], path[720], path[450]);
+            assert!(
+                low < before * 0.9 && low < after * 0.9,
+                "{before} {low} {after}"
+            );
         }
     }
 
@@ -3602,24 +3524,23 @@ mod tests {
             id("Einzeltitel-Depot"),
             id("Krypto-Depot"),
         );
-        // all three: the last value is today's, the history starts with the first known day
-        let all = v.depot_value_history(vec![], 400).unwrap();
+        // all three: the last value is today's, the history starts with the first purchase
+        let span = depots::HISTORY_DAYS as u32 + 1;
+        let all = v.depot_value_history(vec![], span).unwrap();
         assert_eq!(
             all.first().unwrap().covered_depots,
-            2,
-            "partial before the third joins"
+            1,
+            "partial before the others join"
         );
         assert_eq!(all.last().unwrap().covered_depots, 3);
         assert!(all.iter().all(|p| p.total_depots == 3));
-        // the Einzeltitel-Depot joins 120 days ago: coverage rises by one exactly there
+        // the Einzeltitel- and then the Krypto-Depot join with their first purchase
         let joins = all
             .windows(2)
             .filter(|w| w[1].covered_depots > w[0].covered_depots)
             .count();
-        assert_eq!(joins, 1);
-        let alone = v.depot_value_history(vec![einzel], 400).unwrap();
-        assert_eq!(alone.len(), 121);
-        // each depot ends at its balance
+        assert_eq!(joins, 2);
+        let today = crate::dates::today();
         for (name, depot) in [("Welt", welt), ("Einzeltitel", einzel), ("Krypto", krypto)] {
             let acc = v
                 .list_accounts()
@@ -3627,12 +3548,22 @@ mod tests {
                 .into_iter()
                 .find(|a| a.id == depot)
                 .unwrap();
-            let h = v.depot_value_history(vec![depot], 400).unwrap();
+            let first = v
+                .list_security_transactions(depot)
+                .unwrap()
+                .iter()
+                .filter_map(|t| crate::dates::parse_iso(&t.booking_date))
+                .min()
+                .unwrap();
+            // a value for every day from the first purchase (carried on over gaps and weekends),
+            // ending at the balance
+            let h = v.depot_value_history(vec![depot], span).unwrap();
+            assert_eq!(h.first().unwrap().date, crate::dates::iso(first), "{name}");
+            let days = crate::dates::days_between(first, today) as usize + 1;
+            assert_eq!(h.len(), days, "{name}");
             assert_eq!(h.last().unwrap().value_cents, acc.balance_cents, "{name}");
         }
-        // the Welt-Depot has a value for every day of the year, the Krypto-Depot has gaps in its
-        // fetched stretch (the history still carries the last value on)
-        assert_eq!(v.depot_value_history(vec![welt], 400).unwrap().len(), 366);
+        // the Krypto-Depot has gaps in its fetched stretch
         let db = v.db().unwrap();
         let fetched: i64 = db
             .query_row(
@@ -3653,6 +3584,538 @@ mod tests {
             "gaps in the fetched stretch: {fetched}"
         );
         assert!(imported > 100, "an imported stretch exists: {imported}");
+    }
+
+    #[test]
+    fn demo_depots_hold_what_they_bought_and_are_valued_from_the_first_buy() {
+        use crate::models::SecurityDirection as D;
+        use jiff::civil::Weekday;
+        let dir = crate::test_support::TempDir::new("demo-consistent");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        v.seed_demo_data().unwrap();
+        let date = |s: &str| crate::dates::parse_iso(s).unwrap();
+        for name in ["Welt-Depot ETF", "Einzeltitel-Depot", "Krypto-Depot"] {
+            let acc = v
+                .list_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.name == name)
+                .unwrap();
+            let list = v.list_security_transactions(acc.id).unwrap();
+            let code = |isin: &str, wkn: &str| if isin.is_empty() { wkn } else { isin }.to_string();
+            let trades = |c: &str| -> Vec<_> {
+                list.iter()
+                    .filter(|t| matches!(t.direction, D::Buy | D::Sell))
+                    .filter(|t| code(&t.isin, &t.wkn) == c)
+                    .collect()
+            };
+            // buys and sales add up to the holdings
+            for h in v.list_holdings(acc.id).unwrap() {
+                let c = code(&h.isin, &h.wkn);
+                let held: f64 = trades(&c)
+                    .iter()
+                    .map(|t| match t.direction {
+                        D::Sell => -t.quantity,
+                        _ => t.quantity,
+                    })
+                    .sum();
+                assert!((held - h.quantity).abs() < 1e-6, "{name} {c}: {held}");
+            }
+            // stocks and ETFs trade on weekdays, never before the security was issued
+            let traded = |t: &&crate::models::SecurityTransaction| {
+                !t.isin.is_empty() && matches!(t.direction, D::Buy | D::Sell)
+            };
+            for t in list.iter().filter(traded) {
+                let d = date(&t.booking_date);
+                assert!(!matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday));
+                let issued = match t.isin.as_str() {
+                    "DE0001102580" => "2022-01-14",
+                    _ => "2014-12-31",
+                };
+                assert!(
+                    t.booking_date.as_str() > issued,
+                    "{} {}",
+                    t.isin,
+                    t.booking_date
+                );
+            }
+            // each position is valued from its first buy, at the shares bought times their price
+            for p in v.depot_value_positions(acc.id).unwrap() {
+                let bought = trades(&p.position);
+                let Some(first) = bought.iter().min_by_key(|t| t.booking_date.clone()) else {
+                    continue; // the USD import, no longer held
+                };
+                assert_eq!(p.first_date, first.booking_date, "{name} {}", p.position);
+                let h = v
+                    .position_value_history(acc.id, p.position.clone())
+                    .unwrap();
+                let bought = first.quantity * first.price_cents as f64;
+                let diff = (h[0].value_cents as f64 - bought).abs();
+                assert!(diff <= first.quantity.max(1.0), "{}: {diff}", p.position);
+            }
+        }
+        // the savings plans: on the 1st or 15th (the next trading day), 50, 100 and then 250 euros,
+        // paused for three months; a one-off investment and a partial sale besides
+        let welt = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Welt-Depot ETF")
+            .unwrap();
+        let list = v.list_security_transactions(welt.id).unwrap();
+        let plans: Vec<_> = list
+            .iter()
+            .filter(|t| t.booking_text == "Sparplan")
+            .collect();
+        assert!(
+            plans
+                .iter()
+                .all(|t| matches!(date(&t.booking_date).day(), 1..=5 | 15..=19))
+        );
+        for euros in [50_00, 100_00, 250_00] {
+            assert!(plans.iter().any(|t| t.value_cents == euros), "{euros}");
+        }
+        let mut ishares: Vec<_> = plans
+            .iter()
+            .filter(|t| t.isin == "IE00B4L5Y983")
+            .map(|t| date(&t.booking_date))
+            .collect();
+        ishares.sort();
+        let pauses = ishares
+            .windows(2)
+            .filter(|w| crate::dates::days_between(w[0], w[1]) > 100)
+            .count();
+        assert_eq!(pauses, 1);
+        for text in ["Einmalanlage", "Teilverkauf"] {
+            assert!(list.iter().any(|t| t.booking_text == text), "{text}");
+        }
+        // the Einzeltitel-Depot: Siemens and Allianz are bought by plan (Siemens' ended long ago)
+        // and one-off, the other stocks only one-off
+        let einzel = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Einzeltitel-Depot")
+            .unwrap();
+        let list = v.list_security_transactions(einzel.id).unwrap();
+        let last_plan = |isin: &str| {
+            list.iter()
+                .filter(|t| t.isin == isin && t.booking_text == "Sparplan")
+                .map(|t| date(&t.booking_date))
+                .max()
+        };
+        let siemens = last_plan("DE0007236101").unwrap();
+        assert!(crate::dates::days_between(siemens, crate::dates::today()) > 40);
+        let allianz = last_plan("DE0008404005").unwrap();
+        assert!(crate::dates::days_between(allianz, crate::dates::today()) <= 40);
+        for isin in ["DE0007236101", "DE0008404005"] {
+            assert!(
+                list.iter()
+                    .any(|t| t.isin == isin && t.booking_text == "Kauf")
+            );
+        }
+        assert!(
+            list.iter()
+                .filter(|t| t.booking_text == "Sparplan")
+                .all(|t| { matches!(t.isin.as_str(), "DE0007236101" | "DE0008404005") })
+        );
+    }
+
+    /// The demo depots against each other: prices, buys, sales, holdings and value history.
+    #[test]
+    fn demo_depots_are_consistent_in_prices_activities_and_values() {
+        use crate::models::SecurityDirection as D;
+        use jiff::civil::Weekday;
+        use std::collections::{BTreeMap, BTreeSet};
+        let dir = crate::test_support::TempDir::new("demo-consistency");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let today = crate::dates::today();
+        let paths = demo_depot_paths(today);
+        let ago = |d: &str| crate::dates::days_between(crate::dates::parse_iso(d).unwrap(), today);
+        let weekday = |d: &str| {
+            !matches!(
+                crate::dates::parse_iso(d).unwrap().weekday(),
+                Weekday::Saturday | Weekday::Sunday
+            )
+        };
+        let open = |d: &str| depots::is_trading_day(crate::dates::parse_iso(d).unwrap());
+        // every activity is booked and valued on a trading day (crypto trades any day)
+        for acc in v.list_accounts().unwrap() {
+            if acc.name == "Welt-Depot ETF" || acc.name == "Einzeltitel-Depot" {
+                for t in v.list_security_transactions(acc.id).unwrap() {
+                    assert!(open(&t.booking_date), "{} {}", t.name, t.booking_date);
+                    let value = &t.settlement_date;
+                    assert!(value.is_empty() || open(value), "{} {value}", t.name);
+                }
+            }
+        }
+        let issued = |isin: &str| match isin {
+            "DE0001102580" => "2022-01-14",
+            _ => "2014-12-31",
+        };
+        for name in ["Welt-Depot ETF", "Einzeltitel-Depot", "Krypto-Depot"] {
+            let acc = v
+                .list_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.name == name)
+                .unwrap();
+            let crypto = name == "Krypto-Depot";
+            let list = v.list_security_transactions(acc.id).unwrap();
+            let mut totals: BTreeMap<String, i64> = BTreeMap::new();
+            // shares held times price of everything held, per day
+            let mut held_worth: BTreeMap<String, i64> = BTreeMap::new();
+            for (i, p) in depots::POSITIONS.iter().enumerate().filter(|(_, p)| {
+                p.account
+                    == ["demo-depot", "demo-einzeltitel", "demo-krypto"][[
+                        "Welt-Depot ETF",
+                        "Einzeltitel-Depot",
+                        "Krypto-Depot",
+                    ]
+                    .iter()
+                    .position(|n| *n == name)
+                    .unwrap()]
+            }) {
+                let code = p.code();
+                let prices = p.series(&paths[p.account]);
+                let mine: Vec<_> = list
+                    .iter()
+                    .filter(|t| matches!(t.direction, D::Buy | D::Sell))
+                    .filter(|t| (if t.isin.is_empty() { &t.wkn } else { &t.isin }) == code)
+                    .collect();
+                // the activities: trading days (crypto any day), after the issue, priced like the
+                // day in the price history (1 cent), shares times price = amount (2 cents: the
+                // shares of a savings plan are rounded to four digits), fees apart, in EUR
+                for t in &mine {
+                    assert!(
+                        crypto || weekday(&t.booking_date),
+                        "{code} {}",
+                        t.booking_date
+                    );
+                    assert!(
+                        t.booking_date.as_str() > issued(&t.isin),
+                        "{code} {}",
+                        t.booking_date
+                    );
+                    let price = prices[ago(&t.booking_date) as usize];
+                    assert!(
+                        (t.price_cents as f64 - price).abs() <= 1.0,
+                        "{code} {}: {price}",
+                        t.booking_date
+                    );
+                    let value = t.quantity * t.price_cents as f64;
+                    assert!(
+                        (value - t.value_cents as f64).abs() <= 2.0,
+                        "{code} {}",
+                        t.booking_date
+                    );
+                    assert_eq!(t.currency, "EUR", "{code}");
+                    // savings plans carry the marker, single buys do not
+                    let first_plan = mine
+                        .iter()
+                        .filter(|u| u.booking_text == "Sparplan")
+                        .map(|u| u.booking_date.clone())
+                        .min();
+                    let plan = depots::PLANS.iter().any(|pl| pl.pos == i);
+                    match (t.direction, t.booking_text.as_str()) {
+                        (D::Buy, "Sparplan") => {
+                            assert!(
+                                plan && (t.value_cents % 25_00 == 0
+                                    || Some(&t.booking_date) == first_plan.as_ref()),
+                                "{code} {}",
+                                t.booking_date
+                            )
+                        }
+                        (D::Buy, "Kauf" | "Einmalanlage")
+                        | (D::Sell, "Verkauf" | "Teilverkauf") => {
+                            // single buys of shares and coins are whole shares (the first plan
+                            // execution makes up the exact holding)
+                            assert!(
+                                crypto
+                                    || p.isin.is_empty()
+                                    || t.quantity.fract() == 0.0
+                                    || t.booking_text == "Einmalanlage"
+                                    || p.account == "demo-depot",
+                                "{code} {}",
+                                t.booking_date
+                            );
+                        }
+                        (d, text) => panic!("{code} {d:?} {text}"),
+                    }
+                }
+                // the holdings day by day: never negative, a sale never above them, today's
+                // holdings are the buys minus the sales
+                let mut order = mine.clone();
+                order.sort_by_key(|t| (t.booking_date.clone(), t.direction == D::Sell));
+                let mut held = 0.0_f64;
+                let mut on: BTreeMap<String, f64> = BTreeMap::new();
+                for t in &order {
+                    held += if t.direction == D::Sell {
+                        -t.quantity
+                    } else {
+                        t.quantity
+                    };
+                    assert!(held > -1e-6, "{code} {}", t.booking_date);
+                    on.insert(t.booking_date.clone(), held);
+                }
+                let holding = v
+                    .list_holdings(acc.id)
+                    .unwrap()
+                    .into_iter()
+                    .find(|h| (if h.isin.is_empty() { &h.wkn } else { &h.isin }) == code);
+                assert!(
+                    (held - holding.as_ref().map_or(0.0, |h| h.quantity)).abs() < 1e-6,
+                    "{code}"
+                );
+                // the cost price: the buys' prices weighted by their shares
+                if let Some(h) = holding {
+                    let buys: Vec<_> = mine.iter().filter(|t| t.direction == D::Buy).collect();
+                    let cost = buys
+                        .iter()
+                        .map(|t| t.quantity * t.price_cents as f64)
+                        .sum::<f64>()
+                        / buys.iter().map(|t| t.quantity).sum::<f64>();
+                    assert!(
+                        (h.purchase_price_cents as f64 - cost).abs() <= 1.0,
+                        "{code}"
+                    );
+                }
+                if crypto {
+                    continue; // crypto positions have no value history of their own
+                }
+                for a in 0..=depots::HISTORY_DAYS as i64 {
+                    let d = today_iso(today - crate::dates::days(a));
+                    let shares = on.range(..=d.clone()).next_back().map_or(0.0, |x| *x.1);
+                    if shares > 1e-6 {
+                        *held_worth.entry(d).or_default() +=
+                            (shares * prices[a as usize]).round() as i64;
+                    }
+                }
+                // the value history: every trading day from the first buy to the last day held
+                // (to the sale for a sold one), no day missing but the planned gaps, the value
+                // the shares held times the price of the day
+                let known: BTreeSet<String> = {
+                    let db = v.db().unwrap();
+                    let mut st = db
+                        .prepare(
+                            "SELECT value_date, value_cents, currency FROM depot_observations
+                             WHERE account_id = ?1 AND kind = 'position' AND position = ?2",
+                        )
+                        .unwrap();
+                    let rows: Vec<(String, i64, String)> = st
+                        .query_map(rusqlite::params![acc.id, code], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })
+                        .unwrap()
+                        .map(Result::unwrap)
+                        .collect();
+                    for (d, cents, cur) in &rows {
+                        if cur != "EUR" {
+                            continue;
+                        }
+                        assert!(d.as_str() > issued(code), "{code} {d}");
+                        let shares = on.range(..=d.clone()).next_back().map_or(0.0, |x| *x.1);
+                        let expected = (shares * prices[ago(d) as usize]).round() as i64;
+                        assert_eq!(*cents, expected, "{code} {d}");
+                    }
+                    rows.into_iter()
+                        .filter(|r| r.2 == "EUR")
+                        .map(|r| r.0)
+                        .collect()
+                };
+                let first = order.first().unwrap().booking_date.clone();
+                let last = if held > 0.0 {
+                    today_iso(today)
+                } else {
+                    order.last().unwrap().booking_date.clone()
+                };
+                // the Einzeltitel-Depot's last position (gold) is never reported
+                if known.is_empty() {
+                    assert_eq!(code, "DE000A0S9GB0");
+                    continue;
+                }
+                let mut missing = Vec::new();
+                for a in (ago(&last)..=ago(&first)).rev() {
+                    let d = today_iso(today - crate::dates::days(a));
+                    if weekday(&d) && !known.contains(&d) {
+                        missing.push(a);
+                    }
+                }
+                let allowed = |a: i64| {
+                    (code == "IE00B3RBWM25" && (70..=90).contains(&a))
+                        || (code == "DE0007164600" && (115..=128).contains(&a))
+                };
+                assert!(missing.iter().all(|&a| allowed(a)), "{code}: {missing:?}");
+            }
+            // the depot total is the worth of everything held, also what is not reported
+            if !crypto {
+                let db = v.db().unwrap();
+                let mut st = db
+                    .prepare(
+                        "SELECT value_date, value_cents FROM depot_observations
+                         WHERE account_id = ?1 AND kind = 'total' AND currency = 'EUR'",
+                    )
+                    .unwrap();
+                for r in st
+                    .query_map([acc.id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                    })
+                    .unwrap()
+                {
+                    let (d, cents) = r.unwrap();
+                    totals.insert(d, cents);
+                }
+                for (d, cents) in totals.iter().filter(|(d, _)| ago(d) > 0) {
+                    assert_eq!(held_worth.get(d), Some(cents), "{name} {d}");
+                }
+            }
+        }
+    }
+
+    /// The trades depend on the day the demo is created: every day of three years must work.
+    #[test]
+    fn demo_trades_work_on_every_seed_date() {
+        for n in 0..3 * 365 {
+            let today = jiff::civil::date(2026, 12, 12) + crate::dates::days(n);
+            let paths = demo_depot_paths(today);
+            let prices: Vec<Vec<f64>> = depots::POSITIONS
+                .iter()
+                .map(|p| p.series(&paths[p.account]))
+                .collect();
+            let trades = depots::trades(today, &prices);
+            for t in &trades {
+                let code = depots::POSITIONS[t.pos].code();
+                let sale = matches!(t.text, "Verkauf" | "Teilverkauf");
+                assert_eq!(t.quantity < 0.0, sale, "{today} {code} {}", t.quantity);
+                assert!(t.value > 0, "{today} {code}");
+            }
+            let held = depots::held(&trades);
+            assert!(held.iter().flatten().all(|&q| q >= 0.0), "{today}");
+        }
+    }
+
+    #[test]
+    fn demo_prices_move_like_their_kind_of_security() {
+        let today = jiff::civil::date(2026, 11, 17);
+        let paths = demo_depot_paths(today);
+        for p in depots::POSITIONS {
+            let s = p.series(&paths[p.account]);
+            assert_eq!(s.len(), depots::HISTORY_DAYS + 1);
+            assert!((s[0] - p.price as f64).abs() < 1e-6, "{}", p.name);
+            // no day moves by more than 15 %, except on the crypto path
+            let jump = s
+                .windows(2)
+                .map(|w| (w[0] / w[1] - 1.0).abs())
+                .fold(0.0, f64::max);
+            let limit = if p.account == "demo-krypto" {
+                0.30
+            } else {
+                0.15
+            };
+            assert!(jump < limit, "{}: {jump}", p.name);
+        }
+        let by = |isin: &str| {
+            let p = depots::POSITIONS
+                .iter()
+                .find(|p| p.isin == isin || p.wkn == isin)
+                .unwrap();
+            p.series(&paths[p.account])
+        };
+        // the money market fund only climbs, 2 to 3 % a year
+        let money = by("LU0290358497");
+        assert!(money.windows(2).all(|w| w[0] >= w[1]));
+        let years = depots::HISTORY_DAYS as f64 / 365.0;
+        let yearly = (money[0] / money[depots::HISTORY_DAYS]).powf(1.0 / years) - 1.0;
+        assert!((0.015..0.035).contains(&yearly), "{yearly}");
+        // the bond hardly moves, gold climbs calmly, bitcoin falls deep at least once
+        let range = |s: &[f64]| {
+            let (lo, hi) = s
+                .iter()
+                .fold((f64::MAX, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
+            hi / lo - 1.0
+        };
+        let bond = by("DE0001102580");
+        assert!(range(&bond) < 0.12);
+        // its level over the last 52 weeks, as quoted for this issue
+        assert!(bond[..=364].iter().all(|p| (8_300.0..=8_700.0).contains(p)));
+        let gold = by("DE000A0S9GB0");
+        assert!(gold[0] > gold[depots::HISTORY_DAYS] * 1.3 && range(&gold) < 0.8);
+        let btc = by("BTC");
+        let mut top = 0.0_f64;
+        let drawdown = btc.iter().rev().fold(0.0_f64, |d, &x| {
+            top = top.max(x);
+            d.max(1.0 - x / top)
+        });
+        assert!(drawdown > 0.4, "{drawdown}");
+        // shares in the same depot do not move in step
+        let (siemens, sap) = (by("DE0007236101"), by("DE0007164600"));
+        let diff = |a: &[f64], b: &[f64]| {
+            (0..a.len())
+                .map(|i| (a[i] / b[i]).ln())
+                .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)))
+        };
+        let (lo, hi) = diff(&siemens, &sap);
+        assert!(hi - lo > 0.3, "{}", hi - lo);
+    }
+
+    /// The demo keeps three gaps on purpose (an ETF, a share, the crypto depot): something to
+    /// fill in later. Only the daily values are missing; buys, distributions and Giro bookings stay.
+    #[test]
+    fn demo_data_has_three_deliberate_gaps() {
+        use jiff::civil::Weekday;
+        let dir = crate::test_support::TempDir::new("demo-gaps");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let today = crate::dates::today();
+        let accounts = v.list_accounts().unwrap();
+        let db = v.db().unwrap();
+        // the days of the last 300 without a value of this series
+        let missing = |account: &str, kind: &str, position: &str, crypto: bool| -> Vec<i64> {
+            let id = accounts.iter().find(|a| a.name == account).unwrap().id;
+            (1..=300_i64)
+                .filter(|&ago| {
+                    let day = today - crate::dates::days(ago);
+                    if !crypto && matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday) {
+                        return false;
+                    }
+                    let found: bool = db
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM depot_observations
+                             WHERE account_id = ?1 AND kind = ?2 AND position = ?3
+                               AND currency = 'EUR' AND value_date = ?4)",
+                            rusqlite::params![id, kind, position, crate::dates::iso(day)],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    !found
+                })
+                .collect()
+        };
+        let weekdays = |range: std::ops::RangeInclusive<i64>| -> Vec<i64> {
+            range
+                .filter(|&ago| {
+                    let day = today - crate::dates::days(ago);
+                    !matches!(day.weekday(), Weekday::Saturday | Weekday::Sunday)
+                })
+                .collect()
+        };
+        assert_eq!(
+            missing("Welt-Depot ETF", "position", "IE00B3RBWM25", false),
+            weekdays(70..=90)
+        );
+        assert_eq!(
+            missing("Einzeltitel-Depot", "position", "DE0007164600", false),
+            weekdays(115..=128)
+        );
+        assert_eq!(
+            missing("Krypto-Depot", "total", "", true),
+            [41, 42, 43, 96, 150, 151, 261, 262, 263, 264, 265, 266, 267]
+        );
     }
 
     #[test]

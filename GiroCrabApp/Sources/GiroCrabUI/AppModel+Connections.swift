@@ -465,6 +465,8 @@ extension AppModel {
             deleted = true
         }
         if deleted, sidebarSelection == .account(id) { sidebarSelection = .allAccounts }
+        // the last account takes its login along, and with it the login's portal session (#3001)
+        if deleted { Task { await removeDeletedPortalStores() } }
         reloadAll()
     }
 
@@ -475,7 +477,10 @@ extension AppModel {
         if connections.first(where: { $0.id == id })?.connector == .tradeRepublic {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
-        runCore { try vault.deleteBankConnection(connectionId: id) }
+        var deleted = false
+        runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
+        // its own portal session (#3001): the core listed the store with the deletion
+        if deleted { Task { await removeDeletedPortalStores() } }
         reloadAll()
     }
 

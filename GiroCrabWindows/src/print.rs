@@ -1,12 +1,11 @@
 //! Druckansicht der Buchungsliste: eigenständiges HTML, das der Standardbrowser druckt.
-//! Reine Logik ohne Slint- und Vault-Bezug, damit sie auf jeder Plattform testbar ist.
+//! Den Bericht selbst baut der Core (`Vault::print_booking_report`, #3066); hier nur Format,
+//! Blattgröße, Temp-Datei und Browserstart, ohne Slint- und Vault-Bezug (auf jeder Plattform testbar).
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Platzhalter für verdeckte Werte im Privatmodus.
-pub const MASK: &str = "••••••";
+use girocrab_core::export::{PrintReportFormat, PrintReportPaper};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paper {
@@ -17,9 +16,7 @@ pub enum Paper {
 impl Paper {
     /// Letter für die Regionen US und CA (`en_US.UTF-8`, `fr-CA`), unabhängig von der Sprache, sonst A4.
     pub fn from_locale(locale: &str) -> Self {
-        let base = locale.split(['.', '@']).next().unwrap_or("");
-        let region = base.split(['_', '-']).skip(1).find(|p| p.len() == 2);
-        match region {
+        match region(locale) {
             Some(r) if r.eq_ignore_ascii_case("US") || r.eq_ignore_ascii_case("CA") => {
                 Paper::Letter
             }
@@ -27,176 +24,109 @@ impl Paper {
         }
     }
 
-    fn css(self) -> &'static str {
+    /// Blattgröße in Millimetern, wie der Bericht des Core sie erwartet.
+    pub fn mm(self) -> PrintReportPaper {
         match self {
-            Paper::A4 => "A4",
-            Paper::Letter => "Letter",
+            Paper::A4 => PrintReportPaper {
+                width_mm: 210.0,
+                height_mm: 297.0,
+            },
+            Paper::Letter => PrintReportPaper {
+                width_mm: 215.9,
+                height_mm: 279.4,
+            },
         }
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Row {
-    pub date: String,
-    pub counterparty: String,
-    pub purpose: String,
-    pub amount_cents: i64,
-    pub currency: String,
-    /// Income / expense tile share by the core's classification (ADR 0003); expense negative
-    /// for spending, positive for a refund.
-    pub kpi_income_cents: i64,
-    pub kpi_expense_cents: i64,
+/// `de_DE.UTF-8@euro` → `de_DE`.
+fn base(locale: &str) -> &str {
+    locale.split(['.', '@']).next().unwrap_or("")
 }
 
-#[derive(Clone, Debug)]
-pub struct Report {
-    pub account: String,
-    pub period: String,
-    pub rows: Vec<Row>,
-    pub privacy: bool,
-    pub paper: Paper,
+fn region(locale: &str) -> Option<&str> {
+    base(locale)
+        .split(['_', '-'])
+        .skip(1)
+        .find(|p| p.len() == 2)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Total {
-    pub currency: String,
-    pub income: i64,
-    pub expense: i64,
-    /// Sum of the amounts: the movement of the account, whatever the classification.
-    pub movement: i64,
+fn language(locale: &str) -> &str {
+    base(locale).split(['_', '-']).next().unwrap_or("")
 }
-impl Total {
-    pub fn net(&self) -> i64 {
-        self.movement
+
+/// Zahlen- und Datumsformat der Region für den Bericht. Kleine Tabelle: Deutsch (auch als
+/// Rückfall), Englisch (USA mit Monat zuerst, sonst Tag zuerst) und Französisch.
+/// `language` ist die Sprache der Berichtstexte (die des Core), nicht die der Region.
+pub fn format_for_locale(locale: &str, language_code: &str) -> PrintReportFormat {
+    let us = region(locale).is_some_and(|r| r.eq_ignore_ascii_case("US"));
+    let mut f = match language(locale).to_ascii_lowercase().as_str() {
+        "en" => PrintReportFormat {
+            decimal_separator: ".".into(),
+            grouping_separator: ",".into(),
+            symbol_before: true,
+            symbol_separator: String::new(),
+            date_pattern: if us { "MM/dd/yyyy" } else { "dd/MM/yyyy" }.into(),
+            language: String::new(),
+        },
+        "fr" => PrintReportFormat {
+            decimal_separator: ",".into(),
+            grouping_separator: "\u{202f}".into(),
+            symbol_before: false,
+            symbol_separator: "\u{a0}".into(),
+            date_pattern: "dd/MM/yyyy".into(),
+            language: String::new(),
+        },
+        _ => PrintReportFormat::german(),
+    };
+    f.language = language_code.into();
+    f
+}
+
+/// ISO-Tag (`2026-03-01`) im Muster des Formats (`dd.MM.yyyy`); unlesbar bleibt er wie er ist.
+pub fn day_label(iso: &str, f: &PrintReportFormat) -> String {
+    let mut parts = iso.splitn(3, '-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return iso.to_string();
+    };
+    f.date_pattern
+        .replace("yyyy", y)
+        .replace("MM", m)
+        .replace("dd", d)
+}
+
+/// Zeitraum im Kopf: „ab 01.03.2026“ für den Zeitfilter der Liste, ohne ihn „Gesamter Zeitraum“
+/// (wie der Mac den ganzen Zeitraum nennt). In der Sprache der Berichtstexte (`f.language`),
+/// Englisch mit den Texten der Apple-App („since %@“, „All Time“); das Datum folgt der Region.
+pub fn period_label(from_date: &str, f: &PrintReportFormat) -> String {
+    let en = f.language == "en";
+    match (from_date.is_empty(), en) {
+        (true, false) => "Gesamter Zeitraum".to_string(),
+        (true, true) => "All Time".to_string(),
+        (false, false) => format!("ab {}", day_label(from_date, f)),
+        (false, true) => format!("since {}", day_label(from_date, f)),
     }
 }
 
-pub fn html_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// `-1.234,56 EUR`
-pub fn format_amount(cents: i64, currency: &str) -> String {
-    let abs = cents.unsigned_abs();
-    let digits = (abs / 100).to_string();
-    let mut grouped = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push('.');
-        }
-        grouped.push(ch);
-    }
-    let sign = if cents < 0 { "-" } else { "" };
-    format!("{sign}{grouped},{:02} {currency}", abs % 100)
-}
-
-/// Summen je Währung (#569): nie über Währungen hinweg addieren, EUR zuerst.
-pub fn totals(rows: &[Row]) -> Vec<Total> {
-    let mut map: BTreeMap<&str, (i64, i64, i64)> = BTreeMap::new();
-    for r in rows {
-        let e = map.entry(r.currency.as_str()).or_default();
-        e.0 = e.0.saturating_add(r.kpi_income_cents);
-        e.1 = e.1.saturating_add(r.kpi_expense_cents);
-        e.2 = e.2.saturating_add(r.amount_cents);
-    }
-    let mut out: Vec<Total> = map
-        .into_iter()
-        .map(|(c, (income, expense, movement))| Total {
-            currency: c.to_string(),
-            income,
-            expense,
-            movement,
-        })
-        .collect();
-    out.sort_by_key(|t| t.currency != "EUR"); // stabil: EUR vorne, Rest alphabetisch
-    out
-}
-
-pub fn period_label(from: Option<&str>, to: Option<&str>) -> String {
-    match (from, to) {
-        (Some(f), Some(t)) => format!("{f} bis {t}"),
-        (Some(f), None) => format!("ab {f}"),
-        (None, Some(t)) => format!("bis {t}"),
-        (None, None) => "Gesamter Zeitraum".to_string(),
-    }
-}
-
-fn shown(privacy: bool, text: &str) -> String {
-    if privacy {
-        MASK.to_string()
+/// Uhrzeit für „Erstellt am … um …“: in den USA `9:05 PM`, sonst `21:05`.
+pub fn time_label(hour: i8, minute: i8, locale: &str) -> String {
+    if region(locale).is_some_and(|r| r.eq_ignore_ascii_case("US")) {
+        let h12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+        let suffix = if hour < 12 { "AM" } else { "PM" };
+        format!("{h12}:{minute:02} {suffix}")
     } else {
-        html_escape(text)
+        format!("{hour:02}:{minute:02}")
     }
 }
 
-/// Im Privatmodus bleibt der Währungscode sichtbar, nur der Betrag wird verdeckt.
-fn money(privacy: bool, cents: i64, currency: &str) -> String {
-    if privacy {
-        format!("{MASK} {}", html_escape(currency))
-    } else {
-        html_escape(&format_amount(cents, currency))
-    }
-}
-
-pub fn render_html(r: &Report) -> String {
-    let p = r.privacy;
-    let mut h = format!(
-        "<!DOCTYPE html>\n<html lang=\"de\"><head><meta charset=\"utf-8\">\
-<title>GiroCrab – Buchungen</title><style>\
-@page {{ size: {}; margin: 15mm }}\
-body{{font:10pt sans-serif;color:#000}}h1{{font-size:14pt;margin:0 0 4pt}}\
-table{{border-collapse:collapse;width:100%;margin:8pt 0}}\
-th,td{{border-bottom:1px solid #bbb;padding:2pt 4pt;text-align:left;vertical-align:top}}\
-.n{{text-align:right;white-space:nowrap}}thead{{display:table-header-group}}\
-tr{{page-break-inside:avoid}}</style></head><body>\n",
-        r.paper.css()
-    );
-    h.push_str(&format!(
-        "<h1>Buchungen</h1><p>Konto: {}<br>Zeitraum: {}<br>{} Buchungen</p>\n",
-        shown(p, &r.account),
-        html_escape(&r.period),
-        r.rows.len()
-    ));
-    h.push_str(
-        "<h2>Summen je Währung</h2><table><thead><tr><th>Währung</th>\
-<th class=\"n\">Einnahmen</th><th class=\"n\">Ausgaben</th><th class=\"n\">Saldo</th></tr></thead><tbody>\n",
-    );
-    for t in totals(&r.rows) {
-        let c = &t.currency;
-        h.push_str(&format!(
-            "<tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td></tr>\n",
-            html_escape(c),
-            money(p, t.income, c),
-            money(p, t.expense, c),
-            money(p, t.net(), c)
-        ));
-    }
-    h.push_str(
-        "</tbody></table><table><thead><tr><th>Datum</th><th>Gegenpartei</th>\
-<th>Verwendungszweck</th><th class=\"n\">Betrag</th></tr></thead><tbody>\n",
-    );
-    for row in &r.rows {
-        h.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"n\">{}</td></tr>\n",
-            html_escape(&row.date),
-            shown(p, &row.counterparty),
-            shown(p, &row.purpose),
-            money(p, row.amount_cents, &row.currency)
-        ));
-    }
-    h.push_str("</tbody></table></body></html>\n");
-    h
+/// App-Symbol als `data:`-URL für das Logo im Kopf (dasselbe Bild, das das Fenster zeigt).
+pub fn logo_data_url() -> String {
+    use base64::Engine as _;
+    const ICON: &[u8] = include_bytes!("../../docs/assets/app-icon.png");
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(ICON)
+    )
 }
 
 /// Schreibt das HTML in eine neue, eindeutig benannte Datei im Temp-Verzeichnis.
@@ -264,61 +194,8 @@ pub fn open_in_browser(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn row(cents: i64, cur: &str) -> Row {
-        Row {
-            date: "2026-03-01".into(),
-            counterparty: "Müller & <Söhne>".into(),
-            purpose: "Rechnung \"42\"".into(),
-            amount_cents: cents,
-            currency: cur.into(),
-            kpi_income_cents: cents.max(0),
-            kpi_expense_cents: cents.min(0),
-        }
-    }
-
-    /// ADR 0003: the totals follow the KPI share the core gives, not the sign of the amount.
     #[test]
-    fn totals_follow_the_role_not_the_sign() {
-        let rows = [
-            Row {
-                kpi_income_cents: 0,
-                kpi_expense_cents: -500,
-                ..row(500, "EUR")
-            },
-            Row {
-                kpi_income_cents: -700,
-                kpi_expense_cents: 0,
-                ..row(-700, "EUR")
-            },
-        ];
-        let t = totals(&rows);
-        assert_eq!((t[0].income, t[0].expense, t[0].net()), (-700, -500, -200));
-    }
-
-    fn report(privacy: bool, paper: Paper, rows: Vec<Row>) -> Report {
-        Report {
-            account: "Privatkonto".into(),
-            period: "ab 2026-03-01".into(),
-            rows,
-            privacy,
-            paper,
-        }
-    }
-
-    #[test]
-    fn escapes_html_in_user_fields() {
-        assert_eq!(
-            html_escape("<a href=\"x\">&'"),
-            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
-        );
-        let html = render_html(&report(false, Paper::A4, vec![row(-1000, "EUR")]));
-        assert!(html.contains("Müller &amp; &lt;Söhne&gt;"));
-        assert!(html.contains("Rechnung &quot;42&quot;"));
-        assert!(!html.contains("<Söhne>"));
-    }
-
-    #[test]
-    fn paper_sets_page_size() {
+    fn paper_follows_the_region_in_mm() {
         assert_eq!(Paper::from_locale("en_US.UTF-8"), Paper::Letter);
         assert_eq!(Paper::from_locale("en-CA"), Paper::Letter);
         assert_eq!(Paper::from_locale("fr_CA"), Paper::Letter);
@@ -328,39 +205,71 @@ mod tests {
         assert_eq!(Paper::from_locale("en_GB@euro"), Paper::A4);
         assert_eq!(Paper::from_locale("C"), Paper::A4);
         assert_eq!(Paper::from_locale(""), Paper::A4);
-        assert!(render_html(&report(false, Paper::A4, vec![])).contains("size: A4"));
-        assert!(render_html(&report(false, Paper::Letter, vec![])).contains("size: Letter"));
-    }
-
-    #[test]
-    fn totals_are_separate_per_currency_with_eur_first() {
-        let rows = [
-            row(-500, "USD"),
-            row(250_000, "EUR"),
-            row(-12_345, "EUR"),
-            row(100, "USD"),
-        ];
-        let t = totals(&rows);
-        assert_eq!(t.len(), 2);
-        assert_eq!(t[0].currency, "EUR");
         assert_eq!(
-            (t[0].income, t[0].expense, t[0].net()),
-            (250_000, -12_345, 237_655)
+            (Paper::A4.mm().width_mm, Paper::A4.mm().height_mm),
+            (210.0, 297.0)
         );
-        assert_eq!((t[1].currency.as_str(), t[1].net()), ("USD", -400));
-        assert_eq!(format_amount(-123_456_789, "EUR"), "-1.234.567,89 EUR");
-        assert_eq!(format_amount(5, "EUR"), "0,05 EUR");
+        assert_eq!(
+            (Paper::Letter.mm().width_mm, Paper::Letter.mm().height_mm),
+            (215.9, 279.4)
+        );
     }
 
     #[test]
-    fn privacy_mode_masks_personal_fields_and_amounts() {
-        let html = render_html(&report(true, Paper::A4, vec![row(-4711, "EUR")]));
-        assert!(html.contains(MASK));
-        for secret in ["Müller", "Rechnung", "47,11", "Privatkonto"] {
-            assert!(!html.contains(secret), "{secret} leaked");
-        }
-        assert!(html.contains("2026-03-01"));
-        assert!(html.contains(&format!("{MASK} EUR")));
+    fn locale_maps_to_the_report_format() {
+        assert_eq!(
+            format_for_locale("de-DE", "de"),
+            PrintReportFormat::german()
+        );
+        // Unknown regions and an empty locale fall back to German numbers and dates.
+        assert_eq!(format_for_locale("", "de"), PrintReportFormat::german());
+        assert_eq!(
+            format_for_locale("pl-PL", "de"),
+            PrintReportFormat::german()
+        );
+        let us = format_for_locale("en-US", "en");
+        assert_eq!(
+            (
+                us.decimal_separator.as_str(),
+                us.grouping_separator.as_str(),
+                us.symbol_before,
+                us.symbol_separator.as_str(),
+                us.date_pattern.as_str(),
+                us.language.as_str()
+            ),
+            (".", ",", true, "", "MM/dd/yyyy", "en")
+        );
+        assert_eq!(
+            format_for_locale("en_GB.UTF-8", "en").date_pattern,
+            "dd/MM/yyyy"
+        );
+        let fr = format_for_locale("fr-FR", "de");
+        assert_eq!(
+            (fr.decimal_separator.as_str(), fr.symbol_before),
+            (",", false)
+        );
+        // The language of the texts is the core's, whatever the region.
+        assert_eq!(format_for_locale("en-US", "de").language, "de");
+    }
+
+    #[test]
+    fn day_period_and_time_labels() {
+        let de = PrintReportFormat::german();
+        let us = format_for_locale("en-US", "en");
+        assert_eq!(day_label("2026-03-01", &de), "01.03.2026");
+        assert_eq!(day_label("2026-03-01", &us), "03/01/2026");
+        assert_eq!(day_label("bad", &de), "bad");
+        assert_eq!(period_label("2026-03-01", &de), "ab 01.03.2026");
+        assert_eq!(period_label("", &de), "Gesamter Zeitraum");
+        assert_eq!(period_label("2026-03-01", &us), "since 03/01/2026");
+        assert_eq!(period_label("", &us), "All Time");
+        // German texts with a US region: German words, US date order.
+        let us_de = format_for_locale("en-US", "de");
+        assert_eq!(period_label("2026-03-01", &us_de), "ab 03/01/2026");
+        assert_eq!(time_label(21, 5, "de-DE"), "21:05");
+        assert_eq!(time_label(21, 5, "en-US"), "9:05 PM");
+        assert_eq!(time_label(0, 30, "en_US.UTF-8"), "12:30 AM");
+        assert!(logo_data_url().starts_with("data:image/png;base64,iVBOR"));
     }
 
     #[test]
@@ -376,9 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn period_label_and_temp_file() {
-        assert_eq!(period_label(None, None), "Gesamter Zeitraum");
-        assert_eq!(period_label(Some("2026-01-01"), None), "ab 2026-01-01");
+    fn temp_file() {
         let p = write_temp("<html></html>").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "<html></html>");
         let _ = std::fs::remove_file(p);

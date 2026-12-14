@@ -68,9 +68,15 @@ extension AppModel {
     /// The logo of the website of a bank connection's provider, from the vault cache or the selected
     /// provider (the same setting and cache as merchant logos). Nil while online logos are off (also for
     /// ones cached earlier), unknown or on failure: the group keeps its symbol.
-    func institutionLogo(domain: String) async -> Image? {
+    /// `localOnly`: from memory or the vault cache, the provider is never asked.
+    func institutionLogo(domain: String, localOnly: Bool = false) async -> Image? {
         guard onlineLogos, let vault else { return nil }
         if let hit = institutionLogoCache[domain] { return hit }
+        if localOnly {
+            return try? await Self.offMain {
+                (try? vault.getMerchantLogoPng(domain: domain)).flatMap { Self.decodeLogo($0)?.image }
+            }
+        }
         if let running = institutionLogoInflight[domain], running.vault === vault { return await running.task.value }
         let task = Task<Image?, Never> {
             let cached = try? await Self.offMain { () -> Image? in

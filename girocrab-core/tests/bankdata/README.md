@@ -1,0 +1,82 @@
+# Bank data fixtures
+
+Standard cases and anonymised booking patterns of real banks as regression tests
+(ADR 0009, proposed in #3043; plan in #3042).
+The runner (`src/connectors/tests/bankdata.rs`) replays every case through
+`store_fetch` into an empty vault and compares the vault after each fetch
+with `expected.json`.
+
+```
+standard/<area>/<case>/        standard cases derived from use cases, fetch sequences, edge cases
+<bank>/<case>/                 anonymised patterns from real fetches
+
+<...>/<case>/case.json         connector, description, fetches in order
+<...>/<case>/expected.json     golden file: accounts and bookings after each fetch
+```
+
+Run: `cargo test -p girocrab-core --lib bankdata`.
+After an intended change: `BANKDATA_UPDATE=1 cargo test -p girocrab-core --lib bankdata`,
+then a reviewer of that bank checks the diff of `expected.json`.
+
+## Starting state and environment
+
+`case.json` holds only the input. The rest is fixed by the runner (`run()` in
+`bankdata.rs`) and is the same for every case:
+
+- **Vault:** a new vault with the current schema, the starter categories and
+  rules (`seed_starter_categories`, as the apps create them when a new vault
+  is first opened) and one bank connection of the case's `connector` (empty
+  name, login `login`). No accounts or bookings.
+- **Built-in defaults:** whatever a new vault brings, e.g. the bundled merchant
+  table and default settings. A change to them shows up as a diff in
+  `expected.json`; the reviewer checks whether it is intended.
+- **Clock:** not fixed. `store_fetch` reads the real date and time
+  (`dates::today()`, `dates::now_ms()`) and the system time zone.
+  `expected.json` leaves out timestamps, so the current cases do not depend on
+  the clock. Cases whose result depends on today's date (bookings dated in the
+  future, the open balance of a card, holds across the date) cannot be added
+  yet.
+- **Not supported yet:** a vault prepared before the first fetch (own rules,
+  settings, bookings from an earlier import).
+
+## Adding a case
+
+1. Create `<bank>/<case>/case.json`. `connector` is the connector id
+   (`fints`, `comdirect`, `ayvens`, …), `description` says what the case shows
+   and where it comes from (issue, access path). Unknown fields are rejected.
+   `store_fetch` has paths of its own for some connectors, so a case always
+   names one. A standard case uses `fints`, unless it protects such a path:
+   then it uses that connector and says so in `description`.
+2. Run with `BANKDATA_UPDATE=1`. This records what the code does, not what is
+   right: compare every field of `expected.json` with the expected result
+   (for a standard case the property named in `description`, for a bank
+   pattern what the app shows). Do not commit a difference whose cause is
+   unclear; find the cause first.
+3. One pattern per case, a few bookings, not a whole account history.
+
+## Anonymisation: keep the structure, remove the identity
+
+| Field | Treatment |
+|---|---|
+| Names of private persons | pseudonyms, the same person gets the same pseudonym everywhere in the case |
+| Merchants, companies, banks, brokers, securities | keep: replaced names are no longer recognised and `expected.json` no longer shows what the app shows. Exception: a name that points to the person (employer, doctor's practice, place of a small shop) |
+| IBAN, account number, mandate and creditor id | valid test IBANs or pseudo ids, consistent within the case |
+| Purpose | keep keywords and layout (`EREF+`, `SVWZ+`, "Sparplan", …), replace personal parts |
+| Amounts | scale consistently; keep signs and equal amounts equal. Choose a new factor for each case; amounts in the purpose move along |
+| Dates | shift consistently; keep weekdays and distances. Choose a new shift for each case: a known price or a fixed date (e.g. the advance lump sum tax in January) would reveal the real values; balance dates and dates in the purpose move along |
+| GVC, purpose code, booking text, end-to-end id layout | keep |
+| Credentials, sessions, TANs | never |
+
+Further rules:
+
+- **Anonymise all fetches of a case the same way.** Otherwise the same booking
+  looks new in the second fetch, and the case records duplicates as correct.
+  After `BANKDATA_UPDATE=1`, check the number of bookings.
+- **Ratios stay visible after scaling.** Gross amount and tax deduction of a
+  distribution, for example, show whether church tax is paid. Leave such
+  bookings out.
+- **Check for personal leftovers:** first the submitter, who alone recognises
+  their own data, then a reviewer of the bank. Small cases (two to five
+  bookings) keep this readable.
+
+Data that cannot be anonymised safely does not belong here.

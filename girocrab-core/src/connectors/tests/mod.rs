@@ -1068,6 +1068,13 @@ fn card_open_balance_since_settlement() {
         ),
     ];
     assert_eq!(open_card_balance(&paid), Some(0));
+    // comdirect until 2025 (#3112)
+    let summed = vec![
+        r("2025-01-10", -2500, "Shop"),
+        r("2025-01-20", 2500, "SUMME MONATSABRECHNUNG VISA"),
+        r("2025-01-22", -700, "Cafe"),
+    ];
+    assert_eq!(open_card_balance(&summed), Some(-700));
     assert_eq!(open_card_balance(&[]), None);
 }
 
@@ -1848,6 +1855,260 @@ fn pending_batch_booking_is_replaced_by_the_banks_booking_whatever_its_iban() {
     // Only the matching one is gone; the other batch is still pending.
     assert_eq!(pending(), 1);
     std::fs::remove_file(path).ok();
+}
+
+/// #3056: a FinTS account with one optimistic transfer booking per `send`, and fetches
+/// that report holds.
+struct HoldCase {
+    v: Arc<Vault>,
+    path: std::path::PathBuf,
+    conn: i64,
+    account_id: i64,
+    acc: RemoteAccount,
+}
+
+const HOLD_RECIPIENT: &str = "DE89370400440532013000";
+
+impl HoldCase {
+    fn new() -> Self {
+        let (v, path) = demo_vault();
+        let conn = v
+            .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+            .unwrap();
+        let acc = RemoteAccount {
+            external_ref: "f:1".into(),
+            name: "Giro".into(),
+            owner: String::new(),
+            iban: "DE02120300000000202051".into(),
+            account_number: String::new(),
+            currency: "EUR".into(),
+            kind: AccountKind::Checking,
+            balance_cents: 0,
+            balance_date: "2026-11-10".into(),
+        };
+        let mut case = HoldCase {
+            v,
+            path,
+            conn,
+            account_id: 0,
+            acc,
+        };
+        case.fetch(vec![]);
+        case.account_id = case
+            .v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'f:1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        case
+    }
+
+    fn send(&self, e2e: &str, booking_text: &str) {
+        let job = TransferJob {
+            source_iban: self.acc.iban.clone(),
+            source_owner: "A".into(),
+            recipient_name: "B".into(),
+            recipient_iban: HOLD_RECIPIENT.into(),
+            recipient_bic: None,
+            amount_cents: 100,
+            purpose: "Test".into(),
+            instant: false,
+            execution_date: None,
+            end_to_end_id: e2e.into(),
+        };
+        self.v
+            .record_pending_transfer(self.account_id, &job, booking_text)
+            .unwrap();
+    }
+
+    /// A hold as FinTS reports it (`pending-hold-fints-<n>`).
+    fn hold(n: u32, cents: i64, iban: &str, e2e: &str) -> RemoteTransaction {
+        let today = crate::dates::today().to_string();
+        RemoteTransaction {
+            account_ref: "f:1".into(),
+            external_id: format!("{}{n}", crate::connectors::fints::camt::HOLD_PREFIX),
+            booking_date: today.clone(),
+            value_date: today,
+            amount_cents: -cents,
+            currency: "EUR".into(),
+            counterparty: "B".into(),
+            counterparty_iban: iban.into(),
+            purpose: "Test".into(),
+            end_to_end_id: e2e.into(),
+            ..Default::default()
+        }
+    }
+
+    fn fetch(&self, txs: Vec<RemoteTransaction>) {
+        let data = FetchResult {
+            accounts: vec![self.acc.clone()],
+            transactions: txs,
+            hold_prefix: Some(crate::connectors::fints::camt::HOLD_PREFIX.into()),
+            ..Default::default()
+        };
+        store_fetch(&self.v, ConnectorKind::FinTsGeneric, self.conn, data).unwrap();
+    }
+
+    /// The optimistic bookings still shown (holds left out).
+    fn sent(&self) -> Vec<String> {
+        let db = self.v.db().unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT external_id FROM transactions
+                  WHERE account_id = ?1 AND deleted_ms IS NULL
+                    AND external_id LIKE 'pending-%' AND external_id NOT LIKE 'pending-hold-%'
+                  ORDER BY external_id",
+            )
+            .unwrap();
+        q.query_map([self.account_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+impl Drop for HoldCase {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
+/// #3056: the bank reports a sent transfer as a hold before it books it. That hold
+/// replaces the optimistic booking, so the list does not show the transfer twice.
+#[test]
+fn a_banks_hold_replaces_the_optimistic_transfer_booking() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "")]);
+    assert!(c.sent().is_empty());
+}
+
+#[test]
+fn a_hold_for_another_recipient_or_amount_keeps_the_optimistic_booking() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.fetch(vec![
+        HoldCase::hold(1, 100, "DE44500105175407324931", ""),
+        HoldCase::hold(2, 200, HOLD_RECIPIENT, ""),
+        HoldCase::hold(3, 100, "", ""),
+    ]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+}
+
+/// A hold replaces one optimistic booking, only in the fetch that first reports it:
+/// a later transfer of the same amount to the same recipient stays until the bank
+/// reports that one too.
+#[test]
+fn a_hold_does_not_take_a_later_transfer_of_the_same_amount() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "")]);
+    assert!(c.sent().is_empty());
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "")]);
+    assert_eq!(c.sent(), vec!["pending-E2E2".to_string()]);
+    c.fetch(vec![
+        HoldCase::hold(1, 100, HOLD_RECIPIENT, ""),
+        HoldCase::hold(2, 100, HOLD_RECIPIENT, ""),
+    ]);
+    assert!(c.sent().is_empty());
+}
+
+/// Two equal transfers and one hold so far: one of them is still shown.
+#[test]
+fn one_hold_replaces_one_of_two_equal_transfers() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "")]);
+    assert_eq!(c.sent().len(), 1);
+}
+
+/// An order with an unclear outcome keeps its marker until the bank books it: a hold
+/// of another order must not make it look as if it had not gone through.
+#[test]
+fn a_hold_leaves_an_order_of_unclear_status_alone() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (Status unklar)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "")]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+}
+
+/// A hold that carries the end-to-end id of an order matches that order.
+#[test]
+fn a_hold_with_an_end_to_end_id_matches_only_its_own_order() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    // the id of the second order, without a recipient IBAN
+    c.fetch(vec![HoldCase::hold(1, 100, "", "E2E2")]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+}
+
+/// A hold with an end-to-end id that is none of ours belongs to another payment
+/// (online banking, a standing order): it leaves the app's order alone.
+#[test]
+fn a_hold_with_a_foreign_end_to_end_id_keeps_the_order() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "BANKREF7")]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+}
+
+/// A hold carrying the end-to-end id of an order of unclear status proves that the
+/// bank received it: it replaces that marker, and no other order to the recipient.
+#[test]
+fn the_hold_of_an_unclear_order_settles_that_order_only() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (Status unklar)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "E2E1")]);
+    assert_eq!(c.sent(), vec!["pending-E2E2".to_string()]);
+}
+
+/// A hold that names an order goes first: a hold without an id in the same fetch
+/// must not take that order away from it.
+#[test]
+fn a_hold_naming_an_order_goes_before_one_without_an_id() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![
+        HoldCase::hold(1, 100, HOLD_RECIPIENT, ""),
+        HoldCase::hold(2, 100, HOLD_RECIPIENT, "E2E1"),
+    ]);
+    assert!(c.sent().is_empty());
+}
+
+/// A batch keeps its optimistic booking until the bank books it, also when a hold
+/// carries its end-to-end id.
+#[test]
+fn a_hold_leaves_a_batch_alone() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Sammelüberweisung (vorgemerkt)");
+    c.fetch(vec![HoldCase::hold(1, 100, HOLD_RECIPIENT, "E2E1")]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+}
+
+/// The bank may date the hold before the day the order was placed (previous
+/// business day): it still replaces the order.
+#[test]
+fn a_hold_dated_before_the_order_still_replaces_it() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    let mut hold = HoldCase::hold(1, 100, HOLD_RECIPIENT, "");
+    hold.booking_date = crate::dates::today()
+        .checked_sub(jiff::ToSpan::days(1))
+        .unwrap()
+        .to_string();
+    hold.value_date = hold.booking_date.clone();
+    c.fetch(vec![hold]);
+    assert!(c.sent().is_empty());
 }
 
 #[test]
@@ -3085,6 +3346,13 @@ async fn account_sync_after_switching_takes_the_account_over() {
             .unwrap()
     };
     let old = ext(&v);
+    assert!(v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(!v.account_has_scoped_sync(giro.id, conn.id + 1).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id + 1, "pin".into(), true)
+            .is_err()
+    );
     // as "Abrufweg umstellen" leaves it: the account under the marked ref
     v.db()
         .unwrap()
@@ -3093,6 +3361,12 @@ async fn account_sync_after_switching_takes_the_account_over() {
             params![format!("moneymoney-db:switch:{old}"), giro.id],
         )
         .unwrap();
+    assert!(!v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id, "pin".into(), true)
+            .is_err()
+    );
     let s = v
         .clone()
         .begin_account_sync(giro.id, "pin".into(), true)
@@ -3106,6 +3380,12 @@ async fn account_sync_after_switching_takes_the_account_over() {
     };
     // the whole login was synced: the account is taken over and gets its booking
     assert_eq!(ext(&v), old);
+    assert!(v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id, "pin".into(), true)
+            .is_ok()
+    );
     assert_eq!(summary.transactions_imported, 1);
     let _ = std::fs::remove_file(path);
 }
@@ -3648,6 +3928,7 @@ fn amazon_accounts_start_outside_the_totals_only_on_creation() {
 
 mod account_selection;
 mod bank_name;
+mod bankdata;
 mod banking_gate;
 mod batch_transfer;
 mod body_limit;
@@ -3662,9 +3943,11 @@ mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
 mod scalable_activities;
+mod scalable_day_change;
 mod standing_order;
 mod statements_auto;
 mod transfer_cancel;
+mod uberspace_pages;
 
 /// Local server answering every request with a redirect to `location(port)`;
 /// returns (port, request counter).

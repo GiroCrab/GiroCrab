@@ -49,6 +49,7 @@ struct AppMenuCommands: Commands {
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
     var body: some Commands {
+        CommandGroup(after: .sidebar) { NavigationMenuItems(model: model) }
         CommandGroup(replacing: .appSettings) {
             Button("Einstellungen …") { model.showSettings = true }
                 .keyboardShortcut(",", modifiers: .command)
