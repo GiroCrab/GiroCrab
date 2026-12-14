@@ -38,8 +38,7 @@ For lasting architecture decisions, see [how to submit an ADR](docs/adr/README.m
 
 ## Adding a bank in 3 steps
 
-The [ADR 0001 proposal](docs/adr/0001-connector-architecture.md) describes the
-division of work between the connector, core and front end.
+> **FinTS & PSD2 banks don't need a new connector.** German FinTS 3.0 banks already work out of the box via `FinTsGeneric` + `girocrab-core/data/fints_directory.tsv` (optional login hints go in `connectors/fints_presets.rs`; once live-tested, verified capabilities go in `docs/<bank>-connector.md` — registered in `CONNECTOR_DOCS` in `scripts/sync_docs.py` — plus a `kind: None` row in `BANK_MATRIX`, followed by `python3 scripts/sync_docs.py readme . --version <vX.Y.Z>` or `notes .`). European PSD2 banks work via `EnableBanking` + `psd2_catalog()` in `connectors/bank_directory.rs`. Only follow the 3 steps below when a bank, broker, or card needs a dedicated `ConnectorKind` — see [docs/connectors.md](docs/connectors.md) and [ADR 0001](docs/adr/0001-connector-architecture.md).
 
 1. **Copy the template.** `cp girocrab-core/src/connectors/template.rs girocrab-core/src/connectors/<bank>.rs`
    and implement `begin` (login / challenge), `respond` (TAN/poll) and `fetch` (accounts + bookings).

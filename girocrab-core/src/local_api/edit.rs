@@ -8,7 +8,8 @@
 //!   the app): rules no longer change it. A category the user set by hand is
 //!   kept unless the request says `overwrite_manual`; one a rule set is
 //!   replaced. Split bookings keep their parts' categories.
-//! - Tags are added by name (created when missing) and removed by name.
+//! - Tags are added by name (created when missing) and removed by name. Split
+//!   bookings keep their parts' tags (#2773), like their categories.
 //! - Every edit of a request runs in one transaction and stamps the booking
 //!   like the app does, so the iCloud merge carries it to other devices.
 
@@ -34,7 +35,7 @@ pub struct ApiTag {
 pub struct ApiEditResult {
     pub id: i64,
     /// `changed`, `unchanged`, `skipped_manual` (category set by the user, see
-    /// `overwrite_manual`), `split` (the category belongs to the parts) or
+    /// `overwrite_manual`), `split` (category or tags belong to the parts) or
     /// `not_found`.
     pub status: &'static str,
     /// Category and its source before the request (`set_category` only, not
@@ -188,7 +189,7 @@ impl Vault {
         let mut stmt = db
             .prepare(&format!(
                 "SELECT g.id, g.name,
-                        (SELECT count(*) FROM transaction_tags x
+                        (SELECT count(DISTINCT x.transaction_id) FROM transaction_tags x
                            JOIN transactions t ON t.id = x.transaction_id
                           WHERE x.tag_id = g.id AND t.deleted_ms IS NULL AND {in_shared})
                    FROM tags g
@@ -297,10 +298,11 @@ impl Vault {
         }
         let db = self.db()?;
         let targets = targets(&db, scope, &ids)?;
+        // a split booking's tags belong to its parts (#2773)
         let live: Vec<i64> = ids
             .iter()
             .copied()
-            .filter(|id| targets.contains_key(id))
+            .filter(|id| targets.get(id).is_some_and(|t| !t.split))
             .collect();
         let tx = db.unchecked_transaction().map_err(CoreError::from)?;
         // A bad name (empty, too long) is the caller's mistake, not an internal error.
@@ -313,12 +315,14 @@ impl Vault {
         let results = ids
             .into_iter()
             .map(|id| {
-                if !targets.contains_key(&id) {
+                let Some(target) = targets.get(&id) else {
                     return not_found(id);
-                }
+                };
                 ApiEditResult {
                     id,
-                    status: if changed.contains(&id) {
+                    status: if target.split {
+                        "split"
+                    } else if changed.contains(&id) {
                         "changed"
                     } else {
                         "unchanged"

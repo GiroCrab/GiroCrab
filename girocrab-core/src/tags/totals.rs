@@ -1,8 +1,9 @@
 //! Tag totals (#228, part 3): bookings and sums per tag under the booking
-//! list's filter, and a tag's bookings per account. The filter's ids and shares
-//! come from SQL (the parts SQL can't apply, scope, merchant and "Ohne
+//! list's filter, and a tag's bookings per account. The filter's entries and
+//! shares come from SQL (the parts SQL can't apply, scope, merchant and "Ohne
 //! Kategorie", from the cached booking classes, like `count_transactions`); the
-//! tags from one pass over their links.
+//! tags from one pass over their links. A split booking's parts carry their own
+//! tags (#2773).
 
 use std::collections::HashMap;
 
@@ -11,7 +12,6 @@ use rusqlite::params_from_iter;
 use crate::error::CoreError;
 use crate::models::BookingFilter;
 use crate::vault::Vault;
-use crate::vault::bookings::{SumsScope, filters_by_class, sum_account_count};
 
 /// Bookings and their sum for one tag (or for the untagged bookings).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -20,8 +20,9 @@ pub struct TagTotal {
     /// `None` = bookings without any tag.
     pub tag_id: Option<i64>,
     pub booking_count: u32,
-    /// Net sum (negative = outflow); with a category filter only the split
-    /// parts of that category, like the list's sums.
+    /// Net sum (negative = outflow); of a split booking only the parts that
+    /// carry the tag (#2773), with a category filter only those of that category,
+    /// like the list's sums.
     pub sum_cents: i64,
 }
 
@@ -44,8 +45,9 @@ impl Vault {
     /// Per tag: the bookings `filter` keeps and their net sum, with the
     /// filter's own tag choice (`tag_ids`, `untagged_only`) left out, so every
     /// tag shows what ticking it would add up to. One row with `tag_id = None`
-    /// counts the untagged bookings. A booking with several tags counts for
-    /// each of them; tags without matching bookings have no row. Rows are
+    /// counts the untagged bookings (a split booking: its parts without a tag).
+    /// A booking with several tags counts for each of them, once even when
+    /// several parts carry the tag; tags without matching bookings have no row. Rows are
     /// ordered by tag id, the untagged row last.
     pub fn tag_totals(&self, filter: BookingFilter) -> Result<Vec<TagTotal>, CoreError> {
         let filter = BookingFilter {
@@ -57,35 +59,11 @@ impl Vault {
             ..filter
         };
         let db = self.db()?;
-        // Ids and shares of the filter, then one pass over the tag links: no lookup of a
-        // booking row per link (that read ~200 ms on 41k bookings with a third tagged).
-        // Loan views also take `kept_shares` so split bookings count only their linked part(s)
-        // and loan + category filters check that the same part matches (#2345).
-        let kept = if filters_by_class(&filter)
-            || crate::vault::bookings::has_loan_account(&db, &filter.account_ids)?
-        {
-            self.kept_shares(&db, &filter)?
-        } else {
-            let (cte, where_sql, args, share_sql) = self.filter_clauses(&db, &filter)?;
-            let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
-            let mut stmt = db.prepare(&format!(
-                "{cte}SELECT t.id, {share_sql}, t.currency {FROM_SQL} WHERE {where_sql}"
-            ))?;
-            let rows = stmt.query_map(params_from_iter(args.iter().map(|b| b.as_ref())), |r| {
-                let id: i64 = r.get(0)?;
-                let share: i64 = r.get(1)?;
-                let currency: String = r.get(2)?;
-                // counts stay complete (matching `BookingPage.total_count`); sums skip
-                // non-EUR currencies over multi-account selections (#569, #2335).
-                let sum_share = if scope.counts_currency(&currency) {
-                    share
-                } else {
-                    0
-                };
-                Ok((id, sum_share))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        // Entries and shares of the filter, then one pass over the tag links: no lookup of a
+        // booking row per link (that read ~200 ms on 41k bookings with a third tagged). A split
+        // booking counts by the parts the filter keeps (loan views: only the linked ones, #2345;
+        // with a category filter only that category's), each under its own tags (#2773).
+        let kept = self.kept_entries(&db, &filter)?;
         totals_of(&db, kept)
     }
 
@@ -97,10 +75,10 @@ impl Vault {
     pub fn tag_account_counts(&self, tag_id: i64) -> Result<Vec<TagAccountCount>, CoreError> {
         let db = self.db()?;
         let mut stmt = db.prepare(
-            "SELECT t.account_id, COUNT(*) FROM transaction_tags x \
+            "SELECT t.account_id, COUNT(DISTINCT t.id) FROM transaction_tags x \
              JOIN transactions t ON t.id = x.transaction_id \
              WHERE x.tag_id = ?1 AND t.deleted_ms IS NULL \
-             GROUP BY t.account_id ORDER BY COUNT(*) DESC, t.account_id",
+             GROUP BY t.account_id ORDER BY COUNT(DISTINCT t.id) DESC, t.account_id",
         )?;
         let rows = stmt.query_map([tag_id], |r| {
             Ok(TagAccountCount {
@@ -125,7 +103,7 @@ impl Vault {
                 tag_ids: vec![tag_id],
                 ..Default::default()
             };
-            let (cte, where_sql, mut args, _) = self.filter_clauses(&db, &filter)?;
+            let (cte, where_sql, mut args) = self.filter_clauses_by_part(&db, &filter)?;
             args.push(Box::new(loan));
             let not_own = args.len();
             args.push(Box::new(tag_id));
@@ -153,32 +131,60 @@ impl Vault {
     }
 }
 
-/// Bookings and sum per tag of the `(booking id, share)` rows `kept`, plus the
-/// untagged row; one pass over the live tags' links.
-fn totals_of(db: &rusqlite::Connection, kept: Vec<(i64, i64)>) -> Result<Vec<TagTotal>, CoreError> {
-    let mut links: HashMap<i64, Vec<i64>> = HashMap::new();
+/// Bookings and sum per tag of the `(booking id, part uuid, share)` entries `kept` (those of
+/// one booking next to each other), plus the untagged row; one pass over the live tags' links.
+fn totals_of(
+    db: &rusqlite::Connection,
+    kept: Vec<(i64, String, i64)>,
+) -> Result<Vec<TagTotal>, CoreError> {
+    // booking -> (part uuid, tag) of its live tags
+    let mut links: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
     let mut stmt = db.prepare(
-        "SELECT x.transaction_id, x.tag_id FROM transaction_tags x \
+        "SELECT x.transaction_id, x.part_uuid, x.tag_id FROM transaction_tags x \
          JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL",
     )?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
-        let (booking, tag) = row?;
-        links.entry(booking).or_default().push(tag);
+    for row in stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (booking, part, tag) = row?;
+        links.entry(booking).or_default().push((part, tag));
     }
     let mut per_tag: HashMap<i64, (u32, i64)> = HashMap::new();
     let (mut untagged_count, mut untagged_sum) = (0u32, 0i64);
-    for (id, share) in kept {
-        match links.get(&id) {
-            Some(tags) => {
-                for tag in tags {
-                    let e = per_tag.entry(*tag).or_default();
-                    e.0 += 1;
-                    e.1 = e.1.saturating_add(share);
-                }
+    // this booking's sum per tag (`None` = its entries without a tag), reused
+    let mut sums: Vec<(Option<i64>, i64)> = Vec::new();
+    let mut entries = kept.into_iter().peekable();
+    while let Some((id, part, share)) = entries.next() {
+        let tags = links.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let mut add = |part: &str, share: i64| {
+            let mut tagged = false;
+            for (_, tag) in tags.iter().filter(|(p, _)| p == part) {
+                tagged = true;
+                add_to(&mut sums, Some(*tag), share);
             }
-            None => {
-                untagged_count += 1;
-                untagged_sum = untagged_sum.saturating_add(share);
+            if !tagged {
+                add_to(&mut sums, None, share);
+            }
+        };
+        add(&part, share);
+        while let Some((_, part, share)) = entries.next_if(|e| e.0 == id) {
+            add(&part, share);
+        }
+        for (tag, sum) in sums.drain(..) {
+            match tag {
+                Some(tag) => {
+                    let e = per_tag.entry(tag).or_default();
+                    e.0 += 1;
+                    e.1 = e.1.saturating_add(sum);
+                }
+                None => {
+                    untagged_count += 1;
+                    untagged_sum = untagged_sum.saturating_add(sum);
+                }
             }
         }
     }
@@ -199,4 +205,12 @@ fn totals_of(db: &rusqlite::Connection, kept: Vec<(i64, i64)>) -> Result<Vec<Tag
         });
     }
     Ok(out)
+}
+
+/// Adds `share` to the sum of `tag` in `sums` (a booking's few tags: a linear search).
+fn add_to(sums: &mut Vec<(Option<i64>, i64)>, tag: Option<i64>, share: i64) {
+    match sums.iter_mut().find(|(t, _)| *t == tag) {
+        Some((_, sum)) => *sum = sum.saturating_add(share),
+        None => sums.push((tag, share)),
+    }
 }

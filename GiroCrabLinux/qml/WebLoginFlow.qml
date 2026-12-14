@@ -6,7 +6,8 @@ import QtQuick.Layouts
 // PortalWebLoginFlow (PortalUI.swift), AmazonWebLoginFlow (AmazonUI.swift),
 // FnzWebLoginFlow (FnzUI.swift), QuirionWebLoginFlow (QuirionUI.swift),
 // SchwaebischHallWebLoginFlow (SchwaebischHallUI.swift), EquatePlusWebLoginFlow (EquatePlusUI.swift),
-// AdvanziaWebLoginFlow (AdvanziaWorkflow.swift, AdvanziaUI.swift).
+// AdvanziaWebLoginFlow (AdvanziaWorkflow.swift, AdvanziaUI.swift),
+// PostboxWebLoginFlow (PostboxDownloadUI.swift).
 RowLayout {
     /// The sheet (browser API: load, evaluate, runAsync, currentURL, onPortal, …).
     property var browser
@@ -39,6 +40,11 @@ RowLayout {
     /// Shown over the browser while `covering` (Amex card switch, Advanzia account choice).
     property Component cover: null
     property bool covering: false
+    /// Downloads of the portal are taken (Postfach, #2379): WebLoginSheet asks `fromPortal`
+    /// and hands each finished file to `downloaded(path)`; otherwise downloads are refused.
+    property bool takesDownloads: false
+    function fromPortal(url) { return false }
+    function downloaded(path) {}
 
     /// Esc / window close.
     function cancel() { AppModel.closeWebLogin() }

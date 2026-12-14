@@ -1,0 +1,71 @@
+{
+  "connector": "fints",
+  "description": "comdirect per FinTS (camt), echtes Muster, anonymisiert. Girokonto und Visa-Kreditkarte. Kauf und Ausgleich auf der Karte, dazu die Abbuchung vom Girokonto in der heutigen Schreibweise „Summe Monatsabrechnung Visa-Karte“ und in der älteren „SUMME MONATSABRECHNUNG VISA“ (#3086). Ausgleich und beide Abbuchungen sind Umbuchungen (CardSettlement), nur der Kauf ist Konsum. Händler ersetzt.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "0220649888",
+          "balance_cents": 506513,
+          "balance_date": "2025-02-13",
+          "currency": "EUR",
+          "external_ref": "ACC19499167",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto",
+          "owner": "Lo. Tev Pogefoka"
+        },
+        {
+          "account_number": "4286419813405757",
+          "balance_cents": -144780,
+          "balance_date": "2025-02-13",
+          "currency": "EUR",
+          "external_ref": "ACC61800078",
+          "kind": "credit_card",
+          "name": "Visa-Karte (Kreditkarte)",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -6718,
+          "booking_date": "2024-11-11",
+          "counterparty": "COMDIRECT VISA-MONATSABRECH NUNG",
+          "currency": "EUR",
+          "external_id": "camt:GZ20229692799047/466317",
+          "purpose": "SUMME MONATSABRECHNUNG VISA 6,0756181 3374901740",
+          "value_date": "2024-11-11"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -127881,
+          "booking_date": "2025-02-13",
+          "counterparty": "COMDIRECT",
+          "currency": "EUR",
+          "external_id": "camt:0W3B91PT4QWI0CRZ/42731",
+          "purpose": "Summe Monatsabrechnung Visa-Karte 7 61677ukelzd5759 Tev Pogefoka Piwu-K B: 4289031586047791 End-to-End-Ref.: DO-151842915102354194 CORE / Mandatsref.: UBBRHMMMYG9574XJAYKH9DTKS1DU2XVD Gläubiger-ID: DE65ZZZ00690899535",
+          "value_date": "2025-02-13"
+        },
+        {
+          "account_ref": "ACC61800078",
+          "amount_cents": 127881,
+          "booking_date": "2025-02-09",
+          "booking_text": "Kartenumsatz",
+          "counterparty": "Visa-Kartenabrechnung",
+          "currency": "EUR",
+          "value_date": "2025-02-09"
+        },
+        {
+          "account_ref": "ACC61800078",
+          "amount_cents": -127881,
+          "booking_date": "2025-01-18",
+          "booking_text": "Kartenumsatz",
+          "counterparty": "Foto-Beispiel Musterstadt",
+          "currency": "EUR",
+          "value_date": "2025-01-18"
+        }
+      ]
+    }
+  ]
+}
