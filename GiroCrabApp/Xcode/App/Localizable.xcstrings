@@ -2077,6 +2077,28 @@
         }
       }
     },
+    "%lld aufgeteilte Buchungen bleiben unverändert: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld split bookings stay unchanged: their parts have their own tags."
+          }
+        }
+      }
+    },
+    "%lld aufgeteilte Buchungen übersprungen: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skipped %lld split bookings: their parts have their own tags."
+          }
+        }
+      }
+    },
     "%lld bereits übernommen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3498,6 +3520,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1 payment"
+          }
+        }
+      }
+    },
+    "1 aufgeteilte Buchung bleibt unverändert: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 split booking stays unchanged: its parts have their own tags."
+          }
+        }
+      }
+    },
+    "1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skipped 1 split booking: its parts have their own tags."
           }
         }
       }
@@ -14258,6 +14302,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This booking is split, and its parts have their own categories. Giving it the category “%@” removes the split."
+          }
+        }
+      }
+    },
+    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Tags. Ändern Sie sie in der Detailansicht an den Teilen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The booking is split, its parts have their own tags. Change them on the parts in the detail view."
           }
         }
       }

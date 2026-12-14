@@ -28,8 +28,9 @@ final class TagsModelTests: XCTestCase {
         return try XCTUnwrap(page.transactions.first { $0.id == id }).tags.map(\.name)
     }
 
+    /// Untagged bookings that are not split (a split booking's tags are on its parts, #2773).
     private func untagged(_ n: Int) throws -> [Booking] {
-        let found = Array(model.bookings.filter(\.tags.isEmpty).prefix(n))
+        let found = Array(model.bookings.filter { $0.tags.isEmpty && $0.splitCount == 0 }.prefix(n))
         XCTAssertEqual(found.count, n)
         return found
     }
@@ -139,4 +140,67 @@ final class TagsModelTests: XCTestCase {
         let plain = try untagged(1)[0]
         XCTAssertNil(BookingInlineDetails.fields(for: plain).first { $0.id == "tags" })
     }
+
+    // MARK: Split bookings (#2773): their tags are on their parts
+
+    private func splitRow() throws -> Booking {
+        try XCTUnwrap(model.bookings.first { $0.splitCount > 1 && $0.parts.count == Int($0.splitCount) })
+    }
+
+    func testWholeBookingChangesLeaveASplitBookingAloneAndSaySo() throws {
+        let split = try splitRow()
+        let plain = try untagged(1)[0]
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.addTag(auto.id, to: [split.id, plain.id])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 2))
+        XCTAssertFalse(try row(split.id).tags.contains { $0.id == auto.id })
+        XCTAssertTrue(try row(plain.id).tags.contains { $0.id == auto.id })
+
+        // only the split booking: the core changes nothing, no alert
+        model.toast = nil
+        model.toggleTag(auto.id, on: [try row(split.id)])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 1))
+        XCTAssertFalse(try stored(split.id).contains("Auto"))
+    }
+
+    func testAPartTagShowsOnThatPartAndOnTheBooking() throws {
+        let split = try splitRow()
+        let part = split.parts[0]
+        model.addPartTag(named: "Steuer", to: part, of: split)
+        XCTAssertNil(model.errorMessage)
+        let tagged = try row(split.id)
+        XCTAssertEqual(tagged.parts.first { $0.uuid == part.uuid }?.tags.contains { $0.name == "Steuer" }, true)
+        XCTAssertFalse(tagged.parts.contains { $0.uuid != part.uuid && $0.tags.contains { $0.name == "Steuer" } })
+        XCTAssertTrue(tagged.tags.contains { $0.name == "Steuer" }, "the booking shows the tags of its parts")
+        XCTAssertTrue(try stored(split.id).contains("Steuer"))
+
+        let steuer = try XCTUnwrap(model.tags.first { $0.name == "Steuer" })
+        let taggedPart = try XCTUnwrap(tagged.parts.first { $0.uuid == part.uuid })
+        model.removePartTag(steuer.id, from: taggedPart, of: tagged)
+        XCTAssertFalse(try row(split.id).tags.contains { $0.name == "Steuer" })
+        XCTAssertFalse(try stored(split.id).contains("Steuer"))
+    }
+
+
+    func testNoNewTagWhenEveryTargetIsSplit() throws {
+        let split = try splitRow()
+        let count = model.tags.count
+        model.addTag(named: "Nur Teile", to: [split])
+        XCTAssertEqual(model.tags.count, count, "no tag that nothing would carry")
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 1))
+    }
+
+    func testATypedNewTagReachesTheOthersOfAMixedSelection() throws {
+        let split = try splitRow()
+        let plain = try untagged(1)[0]
+        model.addTag(named: " Ausflug ", to: [split, plain])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 2))
+        XCTAssertTrue(model.tags.contains { $0.name == "Ausflug" })
+        XCTAssertTrue(try row(plain.id).tags.contains { $0.name == "Ausflug" }, "the row shows the new tag at once")
+        XCTAssertFalse(try stored(split.id).contains("Ausflug"))
+    }
+
 }
