@@ -1314,6 +1314,16 @@ impl MerchantRules {
         MerchantInfo::clone(&self.lookup(counterparty, purpose).info)
     }
 
+    /// Borrow the cached display fields without cloning logos and other UI data.
+    pub(crate) fn for_classification(
+        &self,
+        counterparty: &str,
+        purpose: &str,
+    ) -> (Arc<MerchantInfo>, MerchantKind) {
+        let hit = self.lookup(counterparty, purpose);
+        (hit.info, hit.bundled.kind)
+    }
+
     /// [`resolve`](Self::resolve) and what the bundled table alone says.
     pub(crate) fn resolve_with_bundled(
         &self,
