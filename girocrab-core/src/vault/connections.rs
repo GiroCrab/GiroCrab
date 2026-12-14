@@ -2968,8 +2968,8 @@ mod tests {
         let db = v.db().unwrap();
         let add = |ext: &str| {
             db.execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
-                 VALUES (?1, ?2, '2026-11-19', -2500, 'SHOP, Berlin 19.11. comdirect Visa-Debitkarte')",
+                "INSERT INTO transactions(account_id, external_id, import_fp, booking_date, amount_cents, purpose)
+                 VALUES (?1, ?2, ?2, '2026-11-19', -2500, 'SHOP, Berlin 19.11. comdirect Visa-Debitkarte')",
                 params![giro, ext],
             )
             .unwrap();

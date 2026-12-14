@@ -2469,7 +2469,46 @@ fn find_twin(
             hits.push(t);
         }
     }
-    Ok(pick_twin(&hits))
+    let found = pick_twin(&hits);
+    // A twin on another day is a guess. When the bank has another booking of this amount
+    // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
+    // row on the 14th), the row is that booking's twin: taking it here would move a
+    // booking to the wrong day.
+    if let TwinSearch::Found(id) = found
+        && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
+        && bank_booking_closer(conn, account_id, exclude_id, &twin.date, twin.days, cents)?
+    {
+        return Ok(TwinSearch::NoCandidate);
+    }
+    Ok(found)
+}
+
+/// Another live bank booking (no imported row, adopted or not, and no hold) of amount
+/// `cents` in the account, `exclude_id` aside, less than `days` days away from `twin_date`.
+fn bank_booking_closer(
+    conn: &Connection,
+    account_id: i64,
+    exclude_id: Option<i64>,
+    twin_date: &str,
+    days: i64,
+    cents: i64,
+) -> CoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM transactions
+              WHERE account_id = ?1 AND amount_cents = ?2 AND id != ?3 AND deleted_ms IS NULL
+                AND external_id NOT LIKE 'mm-%' AND external_id NOT LIKE 'pending-%'
+                AND import_fp = ''
+                AND booking_date BETWEEN date(?4, '-2 days') AND date(?4, '+2 days')
+                AND abs(julianday(booking_date) - julianday(?4)) < ?5",
+        )?
+        .exists(params![
+            account_id,
+            cents,
+            exclude_id.unwrap_or(-1),
+            twin_date,
+            days
+        ])?)
 }
 
 /// Imported rows of amount `?2` within two days of `?4`. The BETWEEN bounds, a
@@ -4198,6 +4237,54 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         v.import_moneymoney_data(csv.into_bytes(), "t.csv".into(), Some(acc), true, true)
             .unwrap();
         assert_eq!(live(&v.db().unwrap(), acc).len(), 3);
+    }
+
+    /// Daily interest: the same amount on several days, the import ends on the 14th.
+    #[test]
+    fn recurring_amount_is_merged_with_its_own_day_only() {
+        let (_dir, v) = vault();
+        let acc = mm_acct(
+            &v,
+            "13.11.2026;Sparkonto;Zinsen;1,23;;\n14.11.2026;Sparkonto;Zinsen;1,23;;\n",
+        );
+        let db = v.db().unwrap();
+        let bank = |day: u32, cents: i64| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, ?2, ?3, ?4, 'Sparkonto', 'Zinsen')",
+                params![acc, format!("b{day}"), format!("2026-11-{day}"), cents],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let ids: Vec<(u32, i64)> = [(13, 123), (14, 123), (15, 124), (16, 123), (17, 123)]
+            .into_iter()
+            .map(|(day, cents)| (day, bank(day, cents)))
+            .collect();
+        // newest first, as a bank may list them: the 16th must not take the row of the 14th
+        let mut merged = Vec::new();
+        for (day, id) in ids.iter().rev() {
+            let cents = if *day == 15 { 124 } else { 123 };
+            let date = format!("2026-11-{day}");
+            if merge_synced_twin(&db, *id, &date, cents, "", "Sparkonto", "Zinsen").unwrap() {
+                merged.push(*day);
+            }
+        }
+        assert_eq!(merged, [14, 13]);
+        let rows: Vec<(String, String)> = db
+            .prepare("SELECT booking_date, external_id FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY booking_date")
+            .unwrap()
+            .query_map([acc], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected: Vec<(String, String)> = (13..=17)
+            .map(|d| (format!("2026-11-{d}"), format!("b{d}")))
+            .collect();
+        assert_eq!(
+            rows, expected,
+            "one booking a day, each under the bank's id"
+        );
     }
 
     #[test]
