@@ -491,7 +491,7 @@ extension AppModel {
     }
 
     func exportConnectionCapabilities(_ id: Int64) -> String? {
-        guard let vault else { return nil }
+        guard exportAllowed, let vault else { return nil }
         do {
             return try vault.exportConnectionCapabilities(connectionId: id)
         } catch {

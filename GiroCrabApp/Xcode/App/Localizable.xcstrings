@@ -26338,12 +26338,12 @@
         }
       }
     },
-    "Kopiert unterstützte Bank-Funktionen ohne persönliche Daten (für GitHub-Issues)." : {
+    "Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen)." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copies supported bank features without personal data (for GitHub issues)."
+            "value" : "Copies supported bank features (omits credentials/IBANs; please review before sharing)."
           }
         }
       }

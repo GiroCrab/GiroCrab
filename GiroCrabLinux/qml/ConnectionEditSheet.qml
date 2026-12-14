@@ -709,11 +709,13 @@ Sheet {
                     }
                     IconButton {
                         visible: sheet.connection !== null
+                        enabled: !PrivacyMode.enabled
                         symbol: sheet.capabilitiesCopied ? "checkmark" : "doc.on.doc"
                         text: sheet.capabilitiesCopied ? qsTr("Bank-Fähigkeiten kopiert") : qsTr("Bank-Fähigkeiten kopieren")
                         tint: Theme.accent
-                        ToolTip.text: qsTr("Kopiert unterstützte Bank-Funktionen ohne persönliche Daten (für GitHub-Issues).")
+                        ToolTip.text: qsTr("Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen).")
                         onClicked: {
+                            if (PrivacyMode.enabled) return
                             const report = AppModel.exportConnectionCapabilities(sheet.connection.id)
                             if (report !== null) {
                                 AppModel.copyToClipboard(report)

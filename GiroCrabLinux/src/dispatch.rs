@@ -3049,6 +3049,20 @@ mod tests {
         let id = fints["id"].clone();
         assert_eq!(
             call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([{ "code": "946", "name": "SecureGo plus" }])
+        );
+        // An unseeded FinTS login without a cached BPD offers no TAN methods.
+        let unseeded = call_ok(
+            "add_bank_connection",
+            json!({
+                "kind": "FinTsGeneric",
+                "display_name": "Unseeded FinTS",
+                "login_name": "demo-unseeded",
+                "bank_code": "10010010"
+            }),
+        );
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": unseeded })),
             json!([])
         );
         let unknown: Value = serde_json::from_str(&call_json(

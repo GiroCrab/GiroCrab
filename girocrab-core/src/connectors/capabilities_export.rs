@@ -57,6 +57,7 @@ struct FinTsBpdView {
     caz_storage_days: i64,
     kku_storage_days: i64,
     single_step: bool,
+    is_demo: bool,
     // Defense-in-depth redaction only — never rendered:
     tan_medium: String,
     system_id: String,
@@ -136,9 +137,7 @@ impl FinTsBpdView {
                         .filter_map(Value::as_str)
                         .map(str::to_string)
                         .collect();
-                    if !fmts.is_empty() {
-                        hkeka_formats.insert(ver, fmts);
-                    }
+                    hkeka_formats.insert(ver, fmts);
                 }
             }
         }
@@ -203,6 +202,7 @@ impl FinTsBpdView {
             caz_storage_days: get_i64("caz_storage_days"),
             kku_storage_days: get_i64("kku_storage_days"),
             single_step: get_bool("single_step"),
+            is_demo: get_bool("demo"),
             tan_medium: get_str("tan_medium"),
             system_id: get_str("system_id"),
         }
@@ -252,7 +252,7 @@ pub(crate) fn export_connection_capabilities(
         add_term(&mut known_terms, &bpd.system_id);
         render_fints_report(db, kind, &connector_key, &bank_code, &bpd, &known_terms)?
     } else {
-        render_non_fints_report(db, connection_id, kind, &connector_key)?
+        render_non_fints_report(db, connection_id, kind, &connector_key, &known_terms)?
     };
 
     // Never let a personal term that happens to equal the public bank name redact the bank name.
@@ -310,7 +310,16 @@ fn render_fints_report(
     let mut slots: Vec<(&'static str, String)> = Vec::new();
 
     let mut out = String::new();
-    let _ = writeln!(out, "### Bank Capabilities Report (FinTS)");
+    if bpd.is_demo {
+        let _ = writeln!(out, "### Bank Capabilities Report (FinTS · Demo)");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "> **Demo data:** Fictional BPD fixture from `--demo-seed` (not from a live bank sync)."
+        );
+    } else {
+        let _ = writeln!(out, "### Bank Capabilities Report (FinTS)");
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "- **Exported:** `{}`", crate::dates::today_iso());
     let _ = writeln!(out, "- **GiroCrab:** `v{}`", env!("CARGO_PKG_VERSION"));
@@ -322,11 +331,13 @@ fn render_fints_report(
         let _ = writeln!(out, "- **BLZ:** `{}`", clean_inline(&blz));
     }
     let _ = writeln!(out, "- **Interface:** {protocol}");
-    if let Some(dir) = matched_directory_url {
-        slots.push((SLOT_URL, dir));
-        let _ = writeln!(out, "- **FinTS URL:** `{SLOT_URL}`");
-    } else if stored_url.is_some() {
-        let _ = writeln!(out, "- **FinTS URL:** (custom URL)");
+    if !is_rah10 {
+        if let Some(dir) = matched_directory_url {
+            slots.push((SLOT_URL, dir));
+            let _ = writeln!(out, "- **FinTS URL:** `{SLOT_URL}`");
+        } else if stored_url.is_some() {
+            let _ = writeln!(out, "- **FinTS URL:** (custom URL)");
+        }
     }
 
     let has_bpd =
@@ -487,6 +498,7 @@ fn render_fints_report(
             &caps,
             Status::TestingWanted,
             &[],
+            known_terms,
         );
         let _ = writeln!(out, "```");
     }
@@ -523,6 +535,7 @@ fn render_non_fints_report(
     connection_id: i64,
     kind: ConnectorKind,
     connector_key: &str,
+    known_terms: &[String],
 ) -> CoreResult<(String, String, Vec<(&'static str, String)>)> {
     let desc = descriptor(kind);
 
@@ -675,6 +688,7 @@ fn render_non_fints_report(
             capabilities,
             snippet_status,
             issues,
+            known_terms,
         );
         let _ = writeln!(out, "```");
     }
@@ -720,7 +734,7 @@ fn map_fints_capabilities(bpd: &FinTsBpdView) -> Vec<Capability> {
     if has("HKWPD") {
         caps.push(Capability::Securities);
     }
-    if has("HKCCS") || has("HKIPZ") {
+    if has("HKCCS") || has("HKIPZ") || has("HKCSE") || has("HKCCM") || has("HKCUM") {
         caps.push(Capability::Transfers);
     }
     if has("HKCDB") || has("HKCDE") || has("HKCDN") || has("HKCDL") {
@@ -847,6 +861,7 @@ fn format_code_list(items: &[String]) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn append_matrix_entry_snippet(
     out: &mut String,
     name: &str,
@@ -856,8 +871,16 @@ fn append_matrix_entry_snippet(
     capabilities: &[Capability],
     status: Status,
     issues: &[u32],
+    known_terms: &[String],
 ) {
-    let escaped_name = name.replace('\\', "\\\\").replace('"', "\\\"");
+    let bank_lower = name.to_lowercase();
+    let filtered_terms: Vec<String> = known_terms
+        .iter()
+        .filter(|t| t.to_lowercase() != bank_lower)
+        .cloned()
+        .collect();
+    let safe_name = sanitize_report_text(name.to_string(), filtered_terms);
+    let escaped_name = safe_name.replace('\\', "\\\\").replace('"', "\\\"");
     let _ = writeln!(out, "MatrixEntry {{");
     let _ = writeln!(out, "    name: \"{escaped_name}\",");
     match kind {
@@ -964,7 +987,24 @@ fn sanitize_report_lines(
     slots: &[(&'static str, String)],
 ) -> String {
     let mut out_lines = Vec::new();
+    let mut in_rust_snippet = false;
     for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == "```rust" {
+            in_rust_snippet = true;
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if in_rust_snippet {
+            if trimmed == "```" {
+                in_rust_snippet = false;
+            }
+            // Fixed Rust MatrixEntry template: interpolated `name` was already sanitized
+            // individually in `append_matrix_entry_snippet`, so field names like `name:`
+            // are never mangled by personal-term replacement.
+            out_lines.push(line.to_string());
+            continue;
+        }
         let indent = line.len() - line.trim_start_matches(' ').len();
         let body = &line[indent..];
         if body.is_empty() {
@@ -1616,5 +1656,74 @@ mod tests {
             "{null_report}"
         );
         assert!(!null_report.contains("SecretDeviceName"), "{null_report}");
+    }
+
+    #[test]
+    fn rah10_empty_hkeka_hkcse_demo_and_rust_field_names() {
+        let (_dir, v) = test_vault();
+
+        // 1. Empty HKEKA format list (e.g. v5 HIEKAS with flags but no formats) must NOT map Documents.
+        let id_empty_hkeka = insert_connection(
+            &v,
+            "fints:10010010",
+            "name",
+            "user1",
+            "10010010",
+            &serde_json::json!({
+                "bpd_version": "7",
+                "versions": { "HKSAL": [7], "HKEKA": [5], "HKCSE": [1] },
+                "hkeka_formats": { "5": [] }
+            })
+            .to_string(),
+        );
+        let rep = v.export_connection_capabilities(id_empty_hkeka).unwrap();
+        assert!(!rep.contains("Capability::Documents"), "{rep}");
+        // HKCSE v1 maps Transfers even without HKCCS/HKIPZ.
+        assert!(rep.contains("Capability::Transfers"), "{rep}");
+        // Connection display_name == "name" must not mangle the Rust `name:` field in MatrixEntry.
+        assert!(rep.contains("    name: \""), "{rep}");
+
+        // 2. RAH-10 connection must omit FinTS URL even when fints.url.<blz> exists.
+        v.set_setting(
+            "fints.url.52090000".into(),
+            "https://fints1.atruvia.de/cgi-bin/hbciservlet".into(),
+        )
+        .unwrap();
+        let id_rah10 = insert_connection(
+            &v,
+            "fints:52090000:rah10",
+            "Volksbank RAH-10",
+            "user2",
+            "52090000",
+            &serde_json::json!({
+                "bpd_version": "10",
+                "versions": { "HKSAL": [7] }
+            })
+            .to_string(),
+        );
+        let rep_rah10 = v.export_connection_capabilities(id_rah10).unwrap();
+        assert!(
+            rep_rah10.contains("FinTS 3.0 RAH-10 (keyfile)"),
+            "{rep_rah10}"
+        );
+        assert!(!rep_rah10.contains("**FinTS URL:**"), "{rep_rah10}");
+
+        // 3. Demo BPD fixture carries a clear Demo marker.
+        let id_demo = insert_connection(
+            &v,
+            "fints:52090000",
+            "Demo Bank",
+            "demo-user",
+            "52090000",
+            &serde_json::json!({
+                "demo": true,
+                "bpd_version": "42",
+                "versions": { "HKSAL": [7] }
+            })
+            .to_string(),
+        );
+        let rep_demo = v.export_connection_capabilities(id_demo).unwrap();
+        assert!(rep_demo.contains("(FinTS · Demo)"), "{rep_demo}");
+        assert!(rep_demo.contains("Fictional BPD fixture"), "{rep_demo}");
     }
 }

@@ -1785,6 +1785,10 @@ impl Vault {
             (ConnectorKind::AmericanExpress, "demo-visa"),
         ];
         let demo_fints_state = serde_json::json!({
+            "demo": true,
+            "system_id": "0",
+            "sec_func": "946",
+            "tan_method_name": "SecureGo plus",
             "bpd_version": "42",
             "versions": {
                 "HKSAL": [7],
@@ -1808,7 +1812,15 @@ impl Vault {
                 "HKIPZ": ["urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"]
             },
             "tan_functions": [["946", "SecureGo plus"]],
-            "tan_methods": { "946": "SECUREGO" },
+            "tan_methods": {
+                "946": {
+                    "dk_method": "Decoupled",
+                    "max_polls": 60,
+                    "first_wait": 2,
+                    "next_wait": 2,
+                    "single_process": false
+                }
+            },
             "tan_function_versions": { "946": 7 },
             "tan_required": { "HKSAL": false, "HKCAZ": false, "HKCCS": true, "HKIPZ": true },
             "vop_orders": ["HKCCS", "HKIPZ"],

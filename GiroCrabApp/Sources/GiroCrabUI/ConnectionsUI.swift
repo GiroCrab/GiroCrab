@@ -713,7 +713,8 @@ struct ConnectionEditSheet: View {
                             systemImage: capabilitiesCopied ? "checkmark" : "doc.on.doc"
                         )
                     }
-                    .help("Kopiert unterstützte Bank-Funktionen ohne persönliche Daten (für GitHub-Issues).")
+                    .disabled(!model.exportAllowed)
+                    .help("Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen).")
                 } header: { Text("Status").appSectionHeader() }
             }
             .formStyle(.grouped)
