@@ -19,6 +19,36 @@ final class PrintReportTests: XCTestCase {
                  counterparty: "Café", purpose: "Kartenzahlung", expenseCents: -1_200),
     ]
 
+    func testPrintSelectionWithoutMultipleMarksChecksAllRows() {
+        let report = PrintReport(title: "Giro", periodLabel: "", rows: rows)
+        XCTAssertEqual(report.initialSelection(markedIDs: []), [1, 2, 3])
+        XCTAssertEqual(report.initialSelection(markedIDs: [2]), [1, 2, 3])
+        XCTAssertEqual(report.initialSelection(markedIDs: [2, 99]), [2])
+        XCTAssertEqual(report.initialSelection(markedIDs: [98, 99]), [])
+    }
+
+    func testPrintMultiSelectionKeepsOtherRowsAvailableAndTotalsOnlyCheckedRows() {
+        let bookings = [Int64(5_000), -2_000, -1_000].enumerated().map { index, amount in
+            PrintRow(id: Int64(index + 1), accountId: 10, accountName: "Giro", date: "2025-03-01",
+                     amountCents: amount, counterparty: "Demo", purpose: "",
+                     incomeCents: max(amount, 0), expenseCents: min(amount, 0))
+        }
+        let report = PrintReport(title: "Giro", periodLabel: "", rows: bookings)
+        var checked = report.initialSelection(markedIDs: [1, 3])
+        let visible = PrintReportBuilder.rows(report.rows, options: PrintOptions())
+        XCTAssertEqual(visible.count, 3)
+        let selected = visible.filter { checked.contains($0.id) }
+        XCTAssertEqual(selected.map(\.id), [3, 1])
+        let totals = PrintReportBuilder.totals(selected, currency: "EUR")
+        XCTAssertEqual(totals.incomeCents, 5_000)
+        XCTAssertEqual(totals.expenseCents, -1_000)
+        XCTAssertEqual(totals.netCents, 4_000)
+
+        checked.remove(3)
+        checked.insert(2)
+        XCTAssertEqual(visible.filter { checked.contains($0.id) }.map(\.id), [2, 1])
+    }
+
     func testDirectionFilterAndSortOrder() {
         var o = PrintOptions()
         XCTAssertEqual(PrintReportBuilder.rows(rows, options: o).map(\.id), [3, 2, 1])
@@ -530,7 +560,9 @@ final class PrintReportTests: XCTestCase {
         let loaded = await model.loadPrintSource()
         let source = try XCTUnwrap(loaded)
         let other = try XCTUnwrap(source.rows.first { $0.id != booking.id && $0.date != booking.bookingDate })
-        let request = try XCTUnwrap(source.request(bookingIDs: [booking.id, other.id], options: PrintOptions(),
+        let checked = source.initialSelection(markedIDs: [booking.id, other.id])
+        let ids = PrintReportBuilder.rows(source.rows, options: PrintOptions()).filter { checked.contains($0.id) }.map(\.id)
+        let request = try XCTUnwrap(source.request(bookingIDs: ids, options: PrintOptions(),
                                                    paper: .a4, logoURL: nil, generatedAt: Date()))
         let printed = try await model.loadPrintReport(request)
         let report = try XCTUnwrap(printed)
