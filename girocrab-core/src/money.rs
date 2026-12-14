@@ -170,6 +170,13 @@ pub fn json_number_to_cents_rounded(v: &serde_json::Value) -> CoreResult<i64> {
         .ok_or_else(|| not_an_amount(v))
 }
 
+/// [`json_decimal`] unrounded, for figures that are combined before rounding to cents.
+pub fn json_number_to_f64(v: &serde_json::Value) -> Option<f64> {
+    json_decimal(v)
+        .and_then(|d| d.to_f64())
+        .filter(|x| x.is_finite())
+}
+
 fn not_an_amount(v: &serde_json::Value) -> CoreError {
     CoreError::Protocol {
         message: format!("expected amount, got {v}"),

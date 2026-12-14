@@ -42,6 +42,7 @@ Sheet {
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) return true
         if (fullHistory !== initialFullHistory) return true
         if (syncSchedule !== initialSyncSchedule) return true
+        if (isFinTs && tanChoice !== initialTanChoice) return true
         return selection.hasChanges
     }
     readonly property bool isFinTs: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
@@ -51,6 +52,11 @@ Sheet {
     /// Full fetch at the next sync (#1043): `max`, days, or "" for none.
     property string fullHistory: ""
     property string initialFullHistory: ""
+    /// ConnectionsUI.swift › „TAN-Verfahren“ (#2047): the bank's methods from the last sync and
+    /// the choice ("" = automatic).
+    property var tanFunctions: []
+    property string tanChoice: ""
+    property string initialTanChoice: ""
 
     readonly property string kind: connection ? connection.connector : ""
     readonly property var descriptor: connection ? AppModel.descriptor(kind) : null
@@ -137,6 +143,9 @@ Sheet {
         initialFullHistory = fullHistory
         syncSchedule = AutoSync.schedule(connection)
         initialSyncSchedule = syncSchedule
+        tanFunctions = isFinTs ? AppModel.finTsTanFunctions(connection.id) : []
+        tanChoice = isFinTs ? AppModel.finTsTanChoice(connection.id, tanFunctions) : ""
+        initialTanChoice = tanChoice
         revealed = ({})
         showAdvanced = false
         const v = {}
@@ -166,9 +175,20 @@ Sheet {
         initialFullHistory = fullHistory
         return true
     }
-    /// False when the period of the next fetch or the document retrieval was not stored (the error
-    /// is shown, nothing else saved): „Speichern & abrufen“ must not fetch with the previous switch.
+    /// ConnectionsUI.swift › saveTanChoiceIfChanged (#2047): if the TAN method is not stored, the
+    /// draft stays and „Speichern & abrufen“ does not fetch with the previous one. It goes before
+    /// everything else, so a failed write leaves the rest (also the period) unchanged.
+    function saveTanChoiceIfChanged() {
+        if (!isFinTs || tanChoice === initialTanChoice) return true
+        if (!AppModel.setFinTsTanChoice(connection.id, tanChoice)) return false
+        initialTanChoice = tanChoice
+        return true
+    }
+    /// False when the period of the next fetch, the TAN method or the document retrieval was not
+    /// stored (the error is shown, nothing else saved): „Speichern & abrufen“ must not fetch with
+    /// the previous switch.
     function save() {
+        if (!saveTanChoiceIfChanged()) return false
         if (!saveFullHistoryIfChanged(false)) return false
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
             if (!AppModel.setDocumentsFetch(connection.id, documentsFetch)) return false
@@ -218,6 +238,7 @@ Sheet {
     /// saved together; a fetch only starts after the selection is stored (a switched-off
     /// account must not be fetched).
     function saveAll(thenSync) {
+        if (!saveTanChoiceIfChanged()) return
         if (thenSync && !saveFullHistoryIfChanged(true)) return
         if (!save()) return
         const id = connection.id
@@ -238,6 +259,7 @@ Sheet {
     /// `fetches`: the action starts a fetch, so the shown period is stored even when unchanged
     /// (like `saveAll(true)`); the statement import fetches nothing and passes false.
     function saveThen(action, fetches) {
+        if (!saveTanChoiceIfChanged()) return
         if (fetches && !saveFullHistoryIfChanged(true)) return
         if (!save()) return
         const id = connection.id
@@ -404,6 +426,31 @@ Sheet {
                         echoMode: TextInput.Password
                         text: sheet.pin; onTextEdited: sheet.pin = text
                         placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte PIN (leer = unverändert)") : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
+                    }
+                    // ConnectionsUI.swift › „TAN-Verfahren“ (#2047): the bank's methods are known after
+                    // the first sync; a key file login has no TAN.
+                    SettingsFormRow {
+                        visible: sheet.isFinTs && !sheet.isRah10
+                        label: qsTr("TAN-Verfahren")
+                        AppComboBox {
+                            readonly property var options: [{ code: "", name: qsTr("Automatisch") }].concat(sheet.tanFunctions)
+                            Layout.fillWidth: true; Layout.preferredWidth: 300
+                            Accessible.name: qsTr("TAN-Verfahren")
+                            model: options
+                            textRole: "name"; valueRole: "code"
+                            currentIndex: Math.max(0, options.findIndex(f => f.code === sheet.tanChoice))
+                            enabled: sheet.tanFunctions.length > 0
+                            onActivated: sheet.tanChoice = currentValue
+                            ToolTip.visible: hovered; ToolTip.delay: 600
+                            ToolTip.text: qsTr("Automatisch: GiroCrab wählt das Verfahren. Ein gewähltes Verfahren gilt, solange die Bank es anbietet.")
+                        }
+                    }
+                    Text {
+                        visible: sheet.isFinTs && !sheet.isRah10 && sheet.tanFunctions.length === 0
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                        text: sheet.connection && sheet.connection.last_sync_unix !== null
+                            ? qsTr("Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste.")
+                            : qsTr("Nach dem ersten Abruf wählbar.")
                     }
                     // #954: only for banks that deliver documents; applied with „Speichern“
                     CheckBox {

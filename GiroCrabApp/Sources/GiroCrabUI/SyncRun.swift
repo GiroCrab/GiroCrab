@@ -49,6 +49,13 @@ struct SyncRun: Equatable {
     var skippedCount: Int { entries.filter { if case .skipped = $0.status { true } else { false } }.count }
     var failedCount: Int { entries.filter { if case .failed = $0.status { true } else { false } }.count }
 
+    /// Over, and everything was fetched without a note: nothing is left to read, so the
+    /// window may close by itself. Failures, skips and notes after a fetch keep it open.
+    var closesItself: Bool {
+        isFinished && failedCount == 0 && skippedCount == 0
+            && !entries.contains { if case .done(_, let d?) = $0.status { !d.isEmpty } else { false } }
+    }
+
     func contains(_ id: Int64) -> Bool { entries.contains { $0.connectionID == id } }
     func status(of id: Int64) -> SyncRunEntry.Status? { entries.first { $0.connectionID == id }?.status }
 

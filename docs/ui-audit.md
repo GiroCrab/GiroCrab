@@ -156,6 +156,13 @@ rg -n 'withAnimation\(|\.animation\(' "$TARGET"              # Bewegung reduzier
 
 ## Screenshots
 
+Bei Rahmen- oder Materialfehlern auf macOS beide Fensterzustände prüfen: mit
+`GIROCRAB_SCREENSHOT_NATIVE=1` das aktive Fenster aufnehmen; zusätzlich
+`GIROCRAB_SCREENSHOT_INACTIVE=1` setzt es für die Aufnahme in den Hintergrund.
+Die Ausgabe nennt getrennt den tatsächlichen Key-/Main-Zustand des aufgenommenen Zielfensters
+(gegebenenfalls eines Sheets) und seines Elternfensters. Nur Bilder mit dem passenden Zustand
+als Nachweis verwenden; Fokuswechsel durch andere Fenster können eine Aufnahme beeinflussen.
+
 Immer mit Demo-Daten und ohne Banner aufnehmen. Die Projektmitteilungen lassen sich auf dem Mac unter „Einstellungen › Updates › Mitteilungen“ und auf iPhone/iPad unter „Einstellungen › Allgemein › Mitteilungen“ ausschalten. `--screenshot` blendet den Demo-Hinweis aus. `--pick <Text>`
 wählt die erste Buchung, deren Händler oder Gegenpartei den Text enthält, `--select <Konto>` ein Konto.
 Einzelaufnahmen des Ausgangszustands können in der Beschreibung des Audit-PRs stehen. Vorher/Nachher-Paare

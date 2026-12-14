@@ -3,8 +3,8 @@ import SwiftUI
 import AppKit
 #endif
 
-/// Colour of the booking list's header band on the Mac (title, balance chart, figures, filters,
-/// cash flow and budgets): the colour style's band by default (`AppSurfaceStyle`, light in light
+/// Colour of the booking list's header band on the Mac (title, balance chart, figures;
+/// the filter row, cash flow and budgets below are not on it): the colour style's band by default (`AppSurfaceStyle`, light in light
 /// mode, dark in dark mode), or a colour the user picks with the palette button in the chart row.
 /// A dark band gets light text and a white chart; a light band keeps the normal colours. Design page: `docs/BUCHUNGSLISTE_UI.md`.
 enum HeaderBand {
@@ -80,20 +80,25 @@ struct HeaderBandStyle: ViewModifier {
     @AppStorage(HeaderBand.defaultsKey) private var hex = ""
     @Environment(\.colorScheme) private var outside
     @Environment(\.surfaceStyle) private var style
+    /// A minimised header leaves no coloured area behind.
+    @AppStorage(ViewLayout.compactHeaderKey) private var off = false
     @State private var frameID = UUID()
     var horizontalBleed: CGFloat = 0
     var topBleed: CGFloat = 0
 
     func body(content: Content) -> some View {
-        let dark = HeaderBand.isDark(hex: hex, scheme: outside)
+        let dark = !off && HeaderBand.isDark(hex: hex, scheme: outside)
         content
-            .environment(\.colorScheme, dark ? .dark : .light)
-            .environment(\.headerBandTone, dark ? .dark : .light)
+            .environment(\.colorScheme, off ? outside : dark ? .dark : .light)
+            .environment(\.headerBandTone, off ? nil : dark ? .dark : .light)
             .environment(\.onHeaderBand, dark)
-            .environment(\.schemeOutsideHeaderBand, outside)
-            .background(HeaderBand.color(hex: hex, style: style).padding(.horizontal, -horizontalBleed).padding(.top, -topBleed))
+            .environment(\.schemeOutsideHeaderBand, off ? nil : outside)
+            .background((off ? Color.clear : HeaderBand.color(hex: hex, style: style))
+                .padding(.horizontal, -horizontalBleed).padding(.top, -topBleed))
             #if os(macOS)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { HeaderBandFrames.frames[frameID] = $0 }
+            .onGeometryChange(for: CGRect.self) { [off] in off ? .zero : $0.frame(in: .global) } action: {
+                HeaderBandFrames.frames[frameID] = $0 == .zero ? nil : $0
+            }
             .onDisappear { HeaderBandFrames.frames[frameID] = nil }
             #endif
     }

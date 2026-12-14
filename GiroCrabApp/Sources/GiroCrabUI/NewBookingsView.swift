@@ -1,10 +1,9 @@
 import SwiftUI
 import GiroCrabCore
 
-/// „Neue Umsätze“ (GitHub #352): one card per account with unreviewed bookings,
-/// each listing only those. Shown inside `BookingStreamView` in place of the
-/// day cards, so toolbar, keyboard, inspector sheet, print and paging are the
-/// booking list's own (`currentFilter` asks for unchecked bookings).
+/// „Neue Umsätze“ (#352) keeps its account headings, but each heading and
+/// booking is an individual child of the stream's lazy stack. A keyboard jump
+/// can resolve a distant row directly, even before its account is on screen.
 struct NewBookingsCards: View {
     @Environment(AppModel.self) private var model
 
@@ -18,13 +17,17 @@ struct NewBookingsCards: View {
             )
             .frame(maxWidth: .infinity)
             .padding(.top, 40)
+            .macStreamInset()
         }
-        ForEach(sections) { section in
-            NewBookingsCardHeader(section: section)
-                .padding(.top, 14)
-            ForEach(section.bookings) { b in
-                DayCardRow(booking: b, isLast: b.id == section.bookings.last?.id)
-                    .id(StreamSlot.newBooking(b.id))
+        ForEach(NewBookingsStreamItem.flatten(sections)) { item in
+            switch item {
+            case .heading(let section):
+                NewBookingsCardHeader(section: section)
+                    .padding(.top, 14)
+                    .macStreamInset()
+            case .row(let booking, let isLast):
+                DayCardRow(booking: booking, isLast: isLast)
+                    .macStreamInset()
             }
         }
     }

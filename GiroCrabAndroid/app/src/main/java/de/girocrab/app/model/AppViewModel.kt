@@ -928,7 +928,15 @@ class AppViewModel(
                 // The earlier "cancel not confirmed" notice only ends when this run really began: a
                 // refused start leaves it standing (#2311 review).
                 _state.update { it.copy(transferCancelNotice = null) }
-                driveTransfer(run, run.start(), vault, generation)
+                // UniFFI bridge calls block their Kotlin caller while they poll the Rust future,
+                // and that future drives TLS: rustls-platform-verifier's Kotlin half fetches CRLs
+                // over HTTP inside verifyCertificateChain. On the main thread this throws
+                // NetworkOnMainThreadException — reproduced on the emulator with any bank whose
+                // certificate chain has CRL distribution points (e.g. Hamburger Sparkasse,
+                // banking-hh7.s-fints-pt-hh.de), while DKB's chain needs no CRL fetch and worked.
+                // Only the bridge call leaves the main thread: state updates, identity checks and
+                // reload publication below stay on Main so they cannot race vault adoption.
+                driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -945,7 +953,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, run.submitCode(code), ownVault, generation)
+                driveTransfer(run, withContext(Dispatchers.IO) { run.submitCode(code) }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -961,7 +969,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                driveTransfer(run, run.confirmPayee(), ownVault, generation)
+                driveTransfer(run, withContext(Dispatchers.IO) { run.confirmPayee() }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -980,7 +988,7 @@ class AppViewModel(
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
             try {
-                when (val outcome = run.cancel()) {
+                when (val outcome = withContext(Dispatchers.IO) { run.cancel() }) {
                     is TransferCancel.Cancelled -> {
                         closeTransfer()
                         _state.update {
@@ -1087,7 +1095,7 @@ class AppViewModel(
             // Ask before looking at the clock (#2311 review): the core's last poll is where an
             // approval becomes Finished, InstantDeclined or OutcomeUnknown. Expiring before it would
             // tell the user to start again although the bank may have taken the order.
-            val step = run.poll()
+            val step = withContext(Dispatchers.IO) { run.poll() }
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
@@ -1915,7 +1923,9 @@ class AppViewModel(
                         }
                         // Nach dem try/catch ist run gesetzt (Abbruch wirft oben).
                         val started = run ?: error("Sync-Handle nach dem Start verloren")
-                        val summary = finishQuietRun(started, started.start(), generation)
+                        // See launchSync: only the bridge call leaves the main thread — the drive
+                        // loop and its state publication stay on Main.
+                        val summary = finishQuietRun(started, withContext(Dispatchers.IO) { started.start() }, generation)
                         if (generation != syncGeneration) break
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
@@ -2035,7 +2045,8 @@ class AppViewModel(
                     return@launch
                 }
                 activeSync = opened
-                driveSync(opened, opened.start(), vault, generation)
+                // Only the bridge call leaves the main thread (see launchSync).
+                driveSync(opened, withContext(Dispatchers.IO) { opened.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 runCatching { opened?.close() }
                 throw e
@@ -2056,7 +2067,8 @@ class AppViewModel(
         val generation = syncGeneration
         lastSync = viewModelScope.launch {
             try {
-                driveSync(run, run.submitCode(code), ownVault, generation)
+                // Same rule as launchSync: only the bridge call leaves the main thread.
+                driveSync(run, withContext(Dispatchers.IO) { run.submitCode(code) }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2078,7 +2090,8 @@ class AppViewModel(
         val generation = syncGeneration
         lastSync = viewModelScope.launch {
             try {
-                driveSync(run, run.skip(), ownVault, generation)
+                // Same rule as launchSync: only the bridge call leaves the main thread.
+                driveSync(run, withContext(Dispatchers.IO) { run.skip() }, ownVault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2177,7 +2190,7 @@ class AppViewModel(
             delay(interval)
             // Erst fragen, dann auf die Uhr sehen: die letzte Antwort des Kerns entscheidet, ob die
             // Freigabe kam. Ein Ablaufen davor hieße „neu starten", obwohl der Abruf schon lief.
-            val step = run.poll()
+            val step = withContext(Dispatchers.IO) { run.poll() }
             if (step !is SyncStep.StillWaiting) return step
             // Eine Antwort kann die Anmeldefreigabe abschließen und im selben Aufruf schon die
             // nächste (Abruf-)Freigabe melden. Deren Frist gilt, nicht die der vorigen

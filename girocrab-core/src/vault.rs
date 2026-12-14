@@ -34,6 +34,7 @@ pub(crate) mod enable_banking_apps;
 mod holdings;
 mod merge;
 pub(crate) mod paypal_logins;
+mod print;
 mod rah10;
 mod rules;
 mod settings;

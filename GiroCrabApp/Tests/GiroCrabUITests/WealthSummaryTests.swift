@@ -784,18 +784,21 @@ final class WealthSummaryTests: XCTestCase {
         let data65 = WealthSnapshotViewData(snapshot: snap65, liveAccounts: model.allAccounts)
         let heldIsins65 = Set(data65.classified.values.flatMap { $0 }.map(\.holding.isin))
         XCTAssertTrue(heldIsins65.contains("IE00BKM4GZ66"), "since-sold ETF must appear in historical snapshot")
-        // (a Sachwerte account with gold the vault has no price for is partial, the depots are not)
-        XCTAssertTrue(snap65.partiallyItemizedDepotIds.allSatisfy(tangible.contains), "itemized demo depots must match their totals")
+        // (partial: a Sachwerte account with gold the vault has no price for, and the Einzeltitel-Depot,
+        // whose total covers the Xetra-Gold it never itemizes; the other depots match their totals)
+        let einzeltitel = try XCTUnwrap(model.allAccounts.first { $0.name == "Einzeltitel-Depot" }).id
+        XCTAssertTrue(snap65.partiallyItemizedDepotIds.contains(einzeltitel))
+        XCTAssertTrue(snap65.partiallyItemizedDepotIds.allSatisfy { $0 == einzeltitel || tangible.contains($0) },
+                      "itemized demo depots must match their totals")
 
-        // 180 days ago: Einzeltitel-Depot (started 120 days ago) must be flagged missing
-        let d180 = DateText.iso(Calendar.current.date(byAdding: .day, value: -180, to: Date())!)
+        // 1550 days ago: Einzeltitel-Depot (first buy about 1470 days ago, the Welt-Depot already runs) must be flagged missing
+        let d180 = DateText.iso(Calendar.current.date(byAdding: .day, value: -1550, to: Date())!)
         let raw180 = try await model.vaultOffMain { try $0.wealthSnapshotOn(date: d180, accountIds: []) }
         let snap180 = try XCTUnwrap(raw180)
         XCTAssertTrue(snap180.partiallyItemizedDepotIds.allSatisfy(tangible.contains), "itemized demo depots must match their totals")
         let data180 = WealthSnapshotViewData(snapshot: snap180, liveAccounts: model.allAccounts)
         let missingDepots180 = data180.visibleMissingAccounts(owner: .all, scope: .securities, tangibleIds: tangible)
-        let einzeltitel = try XCTUnwrap(model.allAccounts.first { $0.name == "Einzeltitel-Depot" }).id
-        XCTAssertTrue(missingDepots180.contains { $0.id == einzeltitel }, "depot without observations 180d ago must be flagged missing")
+        XCTAssertTrue(missingDepots180.contains { $0.id == einzeltitel }, "depot without observations 1550d ago must be flagged missing")
         let summary180 = WealthSummary(accounts: data180.accounts, tangibleIds: tangible)
         XCTAssertFalse(summary180.depots.contains { $0.id == einzeltitel }, "a missing depot must not enter the totals")
         XCTAssertTrue(summary180.depots.allSatisfy { d in !missingDepots180.contains(where: { $0.id == d.id }) })

@@ -795,3 +795,197 @@ fn merge_takes_over_split_part_loan_links_and_exclusions() {
         950_00
     );
 }
+
+/// The balance history of a manual loan follows its linked rates from the anchor day on
+/// instead of repeating today's balance (#3016), in the detail chart and in aggregates.
+#[test]
+fn balance_history_of_a_manual_loan_follows_its_linked_rates() {
+    let (v, _dir) = temp_vault();
+    let today = crate::dates::today();
+    let ago = |n: i64| crate::dates::iso(today - crate::dates::days(n));
+    let rates: Vec<i64> = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+            .unwrap();
+        let g = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (?1, 'giro', 'Giro', 'checking')",
+            [g],
+        )
+        .unwrap();
+        let giro = db.last_insert_rowid();
+        [20, 10]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, ?2, ?3, -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
+                    params![giro, format!("r{i}"), ago(n)],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            })
+            .collect()
+    };
+    let loan = v
+        .create_manual_loan(setup(&ago(30), 8_400_00, None, "Autobank"))
+        .unwrap();
+    let on =
+        |h: &[DailyBalance], n: i64| h.iter().find(|p| p.date == ago(n)).map(|p| p.balance_cents);
+
+    for hist in [
+        v.balance_history(vec![loan], 40).unwrap(),
+        v.balance_history_aggregate(vec![loan], 40).unwrap(),
+    ] {
+        // no value before the anchor day: the course starts there
+        assert_eq!(hist.first().map(|p| p.date.clone()), Some(ago(30)));
+        assert_eq!(hist.len(), 31);
+        assert_eq!(on(&hist, 30), Some(-8_400_00));
+        assert_eq!(on(&hist, 21), Some(-8_400_00));
+        assert_eq!(on(&hist, 20), Some(-8_100_00));
+        assert_eq!(on(&hist, 11), Some(-8_100_00));
+        assert_eq!(on(&hist, 10), Some(-7_800_00));
+        assert_eq!(on(&hist, 0), Some(-7_800_00));
+    }
+
+    // the course is computed, never stored: unlinking a rate changes it at once
+    v.set_booking_loan(rates[1], None).unwrap();
+    let hist = v.balance_history(vec![loan], 40).unwrap();
+    assert_eq!(on(&hist, 20), Some(-8_100_00));
+    assert_eq!(on(&hist, 0), Some(-8_100_00));
+}
+
+/// A manual loan that kept an own booking (kind change round trip) still starts its full
+/// history at the anchor when that booking is later (#3016).
+#[test]
+fn full_history_of_a_manual_loan_starts_at_the_anchor_before_an_own_booking() {
+    let (v, _dir) = temp_vault();
+    let today = crate::dates::today();
+    let ago = |n: i64| crate::dates::iso(today - crate::dates::days(n));
+    let loan = v
+        .create_manual_loan(setup(&ago(30), 8_400_00, None, "Autobank"))
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, 'own', ?2, -1000, 'Bar', 'Eigene Buchung')",
+            params![loan, ago(10)],
+        )
+        .unwrap();
+
+    for hist in [
+        v.balance_history(vec![loan], 0).unwrap(),
+        v.balance_history_aggregate(vec![loan], 0).unwrap(),
+    ] {
+        assert_eq!(hist.first().map(|p| p.date.clone()), Some(ago(30)));
+    }
+}
+
+/// Another account whose balance is only known from a later opening date does not cut off
+/// the course of a manual loan (#3016).
+#[test]
+fn a_later_opening_of_another_account_keeps_the_history_of_a_manual_loan() {
+    let (v, _dir) = temp_vault();
+    let today = crate::dates::today();
+    let ago = |n: i64| crate::dates::iso(today - crate::dates::days(n));
+    let loan = v
+        .create_manual_loan(setup(&ago(30), 8_400_00, None, "Autobank"))
+        .unwrap();
+    let cash = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO account_groups(name) VALUES ('Bar')", [])
+            .unwrap();
+        let g = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, balance_derived)
+             VALUES (?1, 'cash', 'Bargeld', 'cash', 1)",
+            params![g],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO opening_balances(account_id, opening_date, opening_cents) VALUES (?1, ?2, 0)",
+            params![id, ago(5)],
+        )
+        .unwrap();
+        id
+    };
+    let on =
+        |h: &[DailyBalance], n: i64| h.iter().find(|p| p.date == ago(n)).map(|p| p.balance_cents);
+
+    for hist in [
+        v.balance_history(vec![loan, cash], 40).unwrap(),
+        v.balance_history_aggregate(vec![loan, cash], 40).unwrap(),
+    ] {
+        assert_eq!(hist.first().map(|p| p.date.clone()), Some(ago(30)));
+        assert_eq!(on(&hist, 30), Some(-8_400_00));
+        assert_eq!(on(&hist, 10), Some(-8_400_00));
+        assert_eq!(on(&hist, 0), Some(-8_400_00));
+    }
+}
+
+/// Both public setters keep their own rules, and `link_map` holds each entry's
+/// link: a whole-booking link stays under `""` after the booking was split.
+#[test]
+fn one_link_map_keeps_whole_and_part_entries_apart() {
+    let (v, _p) = temp_vault();
+    let (_, rates, rewe) = seed(&v);
+    let loan_a = v
+        .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
+        .unwrap();
+
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rewe, vec![part(-30_00), part(-20_00)])
+        .unwrap();
+    let p1 = v.list_transaction_splits(rewe).unwrap()[0].uuid.clone();
+    v.set_split_part_loan(rewe, p1.clone(), Some(loan_a))
+        .unwrap();
+
+    // a split booking is refused as a whole, its unknown part is not found
+    let err = v.set_booking_loan(rewe, Some(loan_a)).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+    assert!(err.to_string().contains("Aufgeteilte Buchungen"));
+    let err = v
+        .set_split_part_loan(rewe, "does-not-exist".into(), Some(loan_a))
+        .unwrap_err();
+    assert!(matches!(err, CoreError::NotFound { .. }), "{err:?}");
+    // a blank part uuid names no part, and never the whole booking
+    let err = v
+        .set_split_part_loan(rates[0], "  ".into(), Some(loan_a))
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+    assert!(
+        !v.list_loan_links()
+            .unwrap()
+            .iter()
+            .any(|l| l.transaction_id == rates[0] && !l.by_rule)
+    );
+
+    // a whole-booking link of a booking split later (bypassing the guard) stays
+    // the booking's own and is not dropped from the map
+    v.set_booking_loan(rates[0], Some(loan_a)).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position)
+             VALUES (?1, -150_00, 'r1', 0), (?1, -150_00, 'r2', 1)",
+            [rates[0]],
+        )
+        .unwrap();
+    let links = link_map(&v.db().unwrap()).unwrap();
+    let linked = |id: i64, uuid: &str| {
+        links
+            .get(&id)
+            .is_some_and(|l| l.contains(&(uuid.to_string(), loan_a)))
+    };
+    assert!(linked(rates[0], ""));
+    assert!(!linked(rewe, ""));
+    assert!(linked(rewe, &p1));
+}
