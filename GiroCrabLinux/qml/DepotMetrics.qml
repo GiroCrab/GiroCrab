@@ -143,6 +143,8 @@ QtObject {
     }
 
     // MARK: DepotSort { key: value | gain | name, ascending }
+    /// HoldingFigures.Day.percent (#3096): the change against the previous day's value.
+    function dayPercent(d) { return d.cents / d.previousValueCents * 100 }
     function toggledSort(sort, key) {
         return sort.key === key ? { key: key, ascending: !sort.ascending } : { key: key, ascending: key === "name" }
     }
@@ -164,7 +166,9 @@ QtObject {
                      basis: priceBasis(h, isBond(a)), gain: gainFn ? gainFn(a) : assetGain(a),
                      share: hidesValue ? null : share(h.value_cents, total), hidesPrice: hidesPriceFn ? hidesPriceFn(a) : false,
                      hidesQuantity: hidesQuantityFn ? hidesQuantityFn(a) : false, hidesValue: hidesValue,
-                     isOwnItem: has(a.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn }
+                     isOwnItem: has(a.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn,
+                     // change against the previous day (#3096); null where unknown
+                     day: hidesValue ? null : dayChange(h) }
         })
     }
     /// One row per security across several depots: quantity, value, share and gain add up. A figure
@@ -193,6 +197,13 @@ QtObject {
             if (!sameNative) h.native_price_cents = null
             h.prev_day_value_cents = null
             h.profit_loss_purchase_cents = null
+            h.profit_loss_prev_day_cents = null
+            // one cost price for the row only where every depot has the same (#3096)
+            if (group.some(p => p.holding.purchase_price_cents !== h.purchase_price_cents)) h.purchase_price_cents = 0
+            if (group.some(p => p.holding.native_purchase_price_cents !== h.native_purchase_price_cents)) h.native_purchase_price_cents = null
+            const days = group.map(p => p.day).filter(d => d)
+            const day = days.length !== group.length ? null
+                : { cents: days.reduce((t, d) => t + d.cents, 0), previousValueCents: days.reduce((t, d) => t + d.previousValueCents, 0) }
             const gains = group.map(p => p.gain).filter(g => g)
             const gain = gains.length === 0 ? null : makeGain(gains.reduce((t, g) => t + g.cents, 0), gains.reduce((t, g) => t + g.costCents, 0),
                                                              gains.length === group.length && gains.every(g => g.reported))
@@ -201,7 +212,7 @@ QtObject {
             out.push({ id: key, asset: asset, holding: h, basis: lead.basis, gain: gain,
                        share: shares.length ? shares.reduce((t, s) => t + s, 0) : null, hidesPrice: group.some(p => p.hidesPrice),
                        hidesQuantity: group.some(p => p.hidesQuantity), hidesValue: group.some(p => p.hidesValue),
-                       isOwnItem: has(lead.asset.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn })
+                       isOwnItem: has(lead.asset.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn, day: day })
         }
         return out
     }
@@ -228,7 +239,10 @@ QtObject {
     function compareNames(a, b) { return a.displayName.localeCompare(b.displayName, undefined, { numeric: true, sensitivity: "base" }) }
     /// Positions without a figure always come last, whatever the direction.
     function sortedPositions(items, sort) {
-        const field = sort.key === "gain" ? (p => p.gain ? p.gain.cents : null) : (p => p.hidesValue ? null : p.holding.value_cents)
+        // by percent for the previous day, the figure the column shows
+        const field = sort.key === "gain" ? (p => p.gain ? p.gain.cents : null)
+            : sort.key === "day" ? (p => p.day ? dayPercent(p.day) : null)
+            : (p => p.hidesValue ? null : p.holding.value_cents)
         return items.slice().sort((a, b) => {
             if (sort.key === "name") return sort.ascending ? compareNames(a, b) : compareNames(b, a)
             const x = field(a), y = field(b)

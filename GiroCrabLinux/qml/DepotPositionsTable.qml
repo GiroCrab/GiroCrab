@@ -90,6 +90,15 @@ Rectangle {
         return Fmt.money(p.holding.value_cents, currency)
     }
     function shareText(p) { return p.share !== null ? DepotMetrics.percent(p.share * 100, false, 1) : "–" }
+    /// "82,26 €", "" without a cost price; a percentage for bonds, like the price (#3096).
+    function costText(p) {
+        const cents = p.holding.purchase_price_cents
+        if (!(cents > 0) || p.hidesPrice) return ""
+        return p.basis === "percentOfNominal" ? DepotMetrics.percent(cents / 100) : Fmt.money(cents, currency)
+    }
+    function dayText(d) { return DepotMetrics.signedMoney(d.cents, currency) + " · " + DepotMetrics.percent(DepotMetrics.dayPercent(d), true) }
+    readonly property bool anyDay: positions.some(p => !!p.day)
+    function sortTitle(key) { return key === "gain" ? qsTr("GuV") : key === "day" ? qsTr("Vortag") : key === "name" ? qsTr("Name") : qsTr("Marktwert") }
     function gainText(p) {
         return p.gain ? [DepotMetrics.signedMoney(p.gain.cents, currency), p.gain.percent !== null ? DepotMetrics.percent(p.gain.percent, true) : null].filter(x => x).join(" · ") : ""
     }
@@ -127,7 +136,9 @@ Rectangle {
             SortHeader { title: qsTr("Position"); key: "name"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
             HeadLabel { title: qsTr("Menge / Einheit"); Layout.preferredWidth: table.qtyW }
             HeadLabel { title: qsTr("Kurs"); Layout.preferredWidth: table.priceW }
-            SortHeader { title: qsTr("Marktwert"); key: "value"; trailing: true; Layout.preferredWidth: table.valueW }
+            ColumnLayout { spacing: 1; Layout.preferredWidth: table.valueW; Layout.fillWidth: false
+                SortHeader { title: qsTr("Marktwert"); key: "value"; trailing: true; Layout.fillWidth: true }
+                SortHeader { visible: table.anyDay; title: qsTr("Vortag"); key: "day"; trailing: true; Layout.fillWidth: true } }
             HeadLabel { title: qsTr("Anteil"); Layout.preferredWidth: table.shareW }
             SortHeader { title: qsTr("GuV € / %"); key: "gain"; trailing: true; Layout.preferredWidth: table.gainW }
             Item { Layout.preferredWidth: table.editW }
@@ -152,14 +163,15 @@ Rectangle {
                 Accessible.onPressAction: sortMenu.popup()
                 RowLayout { id: sortRow; spacing: 4
                     SFIcon { symbol: "chevron.down"; rotation: table.sort.ascending ? 180 : 0; size: 9; color: Theme.text }
-                    Text { text: table.sort.key === "gain" ? qsTr("GuV") : table.sort.key === "name" ? qsTr("Name") : qsTr("Marktwert")
+                    Text { text: table.sortTitle(table.sort.key)
                            font.pixelSize: Theme.caption; font.weight: Font.Medium; color: Theme.text } }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sortMenu.popup() }
                 AppMenu {
                     id: sortMenu
                     AppMenuSeparator { contentItem: Text { text: qsTr("Sortieren nach"); font.pixelSize: Theme.caption; color: Theme.secondary; leftPadding: 8 } }
                     Repeater {
-                        model: [{ id: "value", title: qsTr("Marktwert") }, { id: "gain", title: qsTr("GuV") }, { id: "name", title: qsTr("Name") }]
+                        model: [{ id: "value", title: qsTr("Marktwert") }, { id: "gain", title: qsTr("GuV") }]
+                            .concat(table.anyDay ? [{ id: "day", title: qsTr("Vortag") }] : []).concat([{ id: "name", title: qsTr("Name") }])
                         AppMenuItem { required property var modelData; text: modelData.title; checkable: true; checked: table.sort.key === modelData.id
                                       onTriggered: table.sortRequested({ key: modelData.id, ascending: modelData.id === "name" }) }
                     }
@@ -228,15 +240,33 @@ Rectangle {
                             Text { Layout.alignment: Qt.AlignRight; visible: !rowBox.p.hidesQuantity; text: table.quantityText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
                                    Sensitive { amounts: true } }
                             Text { Layout.alignment: Qt.AlignRight; visible: !rowBox.p.hidesQuantity; text: table.unitText(rowBox.p); font.pixelSize: Theme.caption2; color: Theme.tertiary } }
-                        Text { Layout.preferredWidth: table.priceW; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
-                               text: table.priceText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
-                               Sensitive { amounts: true } }
-                        Text { Layout.preferredWidth: table.valueW; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
-                               text: table.valueText(rowBox.p); font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }
-                               color: rowBox.p.hidesValue ? Theme.tertiary : Theme.text
-                               HoverHandler { id: valueHover; enabled: !!rowBox.p.hidesValue }
-                               ToolTip.visible: valueHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Keine historischen Daten")
-                               Sensitive { amounts: true } }
+                        ColumnLayout { spacing: 1; Layout.preferredWidth: table.priceW; Layout.fillWidth: false
+                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
+                                   text: table.priceText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.text
+                                   Sensitive { amounts: true } }
+                            // the cost price under the price (#3096)
+                            Text { readonly property string cost: table.costText(rowBox.p)
+                                   visible: cost !== ""; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
+                                   text: qsTr("EK %1").arg(cost); font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: Theme.tertiary
+                                   HoverHandler { id: costHover }
+                                   ToolTip.visible: costHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Einstandskurs")
+                                   Sensitive { amounts: true } } }
+                        ColumnLayout { spacing: 1; Layout.preferredWidth: table.valueW; Layout.fillWidth: false
+                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideLeft
+                                   text: table.valueText(rowBox.p); font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }
+                                   color: rowBox.p.hidesValue ? Theme.tertiary : Theme.text
+                                   HoverHandler { id: valueHover; enabled: !!rowBox.p.hidesValue }
+                                   ToolTip.visible: valueHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Keine historischen Daten")
+                                   Sensitive { amounts: true } }
+                            // the change against the previous day under the value (#3096)
+                            Text { visible: !!rowBox.p.day; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight
+                                   text: rowBox.p.day ? DepotMetrics.percent(DepotMetrics.dayPercent(rowBox.p.day), true) : ""
+                                   font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }
+                                   color: rowBox.p.day ? DepotMetrics.tint(rowBox.p.day.cents) : Theme.text
+                                   HoverHandler { id: dayHover }
+                                   ToolTip.visible: dayHover.hovered && !PrivacyMode.enabled; ToolTip.delay: 600
+                                   ToolTip.text: rowBox.p.day ? table.dayText(rowBox.p.day) : ""
+                                   Sensitive { amounts: true } } }
                         Text { Layout.preferredWidth: table.shareW; horizontalAlignment: Text.AlignRight
                                text: table.shareText(rowBox.p); font.pixelSize: Theme.callout; font.features: { "tnum": 1 }; color: Theme.secondary
                                Sensitive { amounts: true } }
@@ -310,6 +340,9 @@ Rectangle {
                                 title: qsTr("Marktwert (Handelswährung)")
                                 value: visible ? Fmt.money(rowBox.p.holding.native_value_cents, tradeCurrency) : ""
                             }
+                            DetailLine { visible: table.costText(rowBox.p) !== ""; title: qsTr("Einstandskurs"); value: table.costText(rowBox.p) }
+                            DetailLine { visible: !!rowBox.p.day; title: qsTr("Veränderung zum Vortag"); value: rowBox.p.day ? table.dayText(rowBox.p.day) : ""
+                                         tint: rowBox.p.day ? DepotMetrics.tint(rowBox.p.day.cents) : Theme.text }
                             DetailLine { title: qsTr("Anteil"); value: table.shareText(rowBox.p) }
                             DetailLine { visible: !!rowBox.p.gain; title: qsTr("GuV"); value: table.gainText(rowBox.p)
                                          tint: rowBox.p.gain ? DepotMetrics.tint(rowBox.p.gain.cents) : Theme.text }
