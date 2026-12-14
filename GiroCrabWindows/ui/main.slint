@@ -1248,6 +1248,8 @@ export component MainWindow inherits Window {
     callback batch-export();
     callback batch-clear();
     callback set-category(int);
+    in property <string> replace-category;
+    callback replace-answer(bool);
     callback set-checked(bool);
     callback save-note(string);
     callback apply-rules();
@@ -2289,7 +2291,7 @@ export component MainWindow inherits Window {
                                         background: on ? t.color.with-alpha(0.2) : tile-ta.has-hover ? Theme.text.with-alpha(0.05) : transparent;
                                         tile-ta := TouchArea {
                                             enabled: !root.inspector.read-only;
-                                            clicked => { root.inspector-category = t.index; root.set-category(t.index); }
+                                            clicked => { root.set-category(t.index); }
                                         }
                                         HorizontalLayout {
                                             padding-left: 8px;
@@ -2490,6 +2492,20 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    if root.replace-category != "" && root.unlocked && !root.privacy: Dialog {
+        Text { text: "Aufteilung entfernen und Kategorie setzen?"; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+        Text {
+            text: "Alle Teilbeträge und ihre Notizen werden entfernt. Für die ganze Buchung gilt danach „" + root.replace-category + "“.";
+            color: Theme.text; font-size: 13px; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Abbrechen"; clicked => { root.replace-answer(false); } }
+            Button { text: "Aufteilung entfernen"; clicked => { root.replace-answer(true); } }
         }
     }
 

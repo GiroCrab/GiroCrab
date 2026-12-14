@@ -355,6 +355,7 @@ struct State {
     filter: Filter,
     selected_booking: Option<i64>,
     reveal_limit: u32,
+    pending_category: Option<category_edit::Pending>,
     /// Bookings ticked for a batch action.
     marked: std::collections::HashSet<i64>,
     /// The marked export writes one fixed filename, so only one job may run.
@@ -1796,6 +1797,7 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
         return;
     }
     if with_state(|st| !std::ptr::eq(st.vault.as_ptr(), Arc::as_ptr(vault))) {
+        category_edit::cancel(win);
         // a direct switch (demo ↔ own vault) keeps the privacy toggle; only the first unlock (no
         // live vault before) starts with it off, so that paint shows real balances (CodeRabbit #1855)
         let switching = with_state(|st| st.vault.upgrade().is_some());
@@ -2429,6 +2431,7 @@ for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnl
 }
 
 mod cashflow_view;
+mod category_edit;
 
 fn main() -> Result<(), slint::PlatformError> {
     if let Ok(code) = std::env::var("GIROCRAB_LANGUAGE") {
@@ -2844,6 +2847,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // The named result of the last database import leaves the dialog for good, also
             // while the vault is locked: switching privacy off again must not bring names back.
             if privacy_on(&win) {
+                category_edit::cancel(&win);
                 win.global::<SettingsImportState>()
                     .set_db_info_named(slint::SharedString::new());
             }
@@ -2984,6 +2988,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, vault) = (win.as_weak(), vault.clone());
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
+            category_edit::cancel(&win);
             SESSION.store(0, Ordering::SeqCst);
             win.set_busy(false);
             refunds_ui::reset(&win);
@@ -3024,7 +3029,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         // Inspector edits: one-row updates, applied to the cache so the list needs no reload.
         let (weak, vault) = (win.as_weak(), vault.clone());
-        let category_slot = vault.clone();
+        category_edit::wire(&win);
         let edit = move |f: EditFn| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
@@ -3042,36 +3047,6 @@ fn main() -> Result<(), slint::PlatformError> {
             apply_filter(&win);
         };
         let edit = Arc::new(edit);
-        {
-            let edit = edit.clone();
-            let (weak, slot) = (win.as_weak(), category_slot);
-            win.on_set_category(move |index| {
-                edit(Box::new(move |v, id_| {
-                    let cat = with_state(|st| {
-                        (index > 0)
-                            .then(|| st.categories.get(index as usize - 1).cloned())
-                            .flatten()
-                    });
-                    v.set_transaction_category(id_, cat.as_ref().map(|c| c.id))
-                        .map_err(|e| e.to_string())?;
-                    with_state(|st| {
-                        if let Some(r) = st.rows.iter_mut().find(|r| r.id == id_) {
-                            r.category_id = cat.as_ref().map(|c| c.id);
-                            r.category_name =
-                                cat.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-                            r.category_color_hex = cat
-                                .as_ref()
-                                .map(|c| c.color_hex.clone())
-                                .unwrap_or_default();
-                        }
-                    });
-                    Ok(())
-                }));
-                if let (Some(win), Some(v)) = (weak.upgrade(), slot.lock().unwrap().clone()) {
-                    reload(&win, v);
-                }
-            });
-        }
         {
             let edit = edit.clone();
             win.on_set_checked(move |checked| {
@@ -3461,36 +3436,6 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                         .map_err(|e| e.to_string())
                 }),
                 Box::new(move |r| r.checked = checked),
-            );
-        });
-    }
-    {
-        let run = run.clone();
-        win.on_batch_category(move |index| {
-            let ids: Vec<i64> = with_state(|st| st.marked.iter().copied().collect());
-            let cat = with_state(|st| {
-                (index > 0)
-                    .then(|| st.categories.get(index as usize - 1).cloned())
-                    .flatten()
-            });
-            let cat2 = cat.clone();
-            run(
-                ids,
-                Box::new(move |v, ids| {
-                    for id in ids {
-                        v.set_transaction_category(*id, cat.as_ref().map(|c| c.id))
-                            .map_err(|e| e.to_string())?;
-                    }
-                    Ok(())
-                }),
-                Box::new(move |r| {
-                    r.category_id = cat2.as_ref().map(|c| c.id);
-                    r.category_name = cat2.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-                    r.category_color_hex = cat2
-                        .as_ref()
-                        .map(|c| c.color_hex.clone())
-                        .unwrap_or_default();
-                }),
             );
         });
     }
