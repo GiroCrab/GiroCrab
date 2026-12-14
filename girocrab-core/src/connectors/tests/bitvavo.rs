@@ -24,6 +24,57 @@ fn signs_the_exact_request_path_including_query() {
 }
 
 #[test]
+fn incomplete_first_fetch_never_reports_a_partial_depot_total() {
+    let dir = crate::test_support::TempDir::new("bitvavo-first");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let kind = ConnectorKind::Bitvavo;
+    let id = vault
+        .add_bank_connection(kind, "Bitvavo".into(), "fixture".into())
+        .unwrap();
+    let store = |eth: Option<&str>| {
+        let mut out = FetchResult::default();
+        let assets = BTreeMap::from([("BTC".into(), Decimal::ONE), ("ETH".into(), Decimal::ONE)]);
+        let prices = vec![
+            Ticker {
+                market: "BTC-EUR".into(),
+                price: Some("100".into()),
+            },
+            Ticker {
+                market: "ETH-EUR".into(),
+                price: eth.map(str::to_owned),
+            },
+        ];
+        add_depot(&mut out, assets, prices).unwrap();
+        super::super::persist::store_fetch(&vault, kind, id, out).unwrap();
+    };
+    store(None);
+    let depot = vault.list_accounts().unwrap().remove(0);
+    assert_eq!(vault.list_holdings(depot.id).unwrap().len(), 2);
+    assert!(
+        vault
+            .depot_value_history(vec![depot.id], 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(depot.balance_cents, 0);
+    assert!(depot.balance_date.is_empty());
+    store(Some("20"));
+    let complete = vault.list_accounts().unwrap().remove(0);
+    assert_eq!(complete.balance_cents, 12_000);
+    assert!(!complete.balance_date.is_empty());
+    let history = vault.depot_value_history(vec![depot.id], 1).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].value_cents, 12_000);
+    assert_eq!(history[0].covered_depots, 1);
+
+    let mut empty = FetchResult::default();
+    add_depot(&mut empty, BTreeMap::new(), vec![]).unwrap();
+    assert_eq!(empty.balances_reported, [DEPOT]);
+    assert_eq!(empty.accounts[0].balance_cents, 0);
+    assert!(!empty.accounts[0].balance_date.is_empty());
+}
+
+#[test]
 fn duplicate_fetch_and_missing_market_use_existing_storage_rules() {
     let dir = crate::test_support::TempDir::new("bitvavo");
     let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
@@ -82,6 +133,7 @@ fn duplicate_fetch_and_missing_market_use_existing_storage_rules() {
         .find(|row| row.kind == AccountKind::Brokerage)
         .unwrap();
     assert_eq!(depot.balance_cents, 720_001);
+    assert!(!depot.balance_date.is_empty());
     let zeroes: i64 = vault
         .db()
         .unwrap()

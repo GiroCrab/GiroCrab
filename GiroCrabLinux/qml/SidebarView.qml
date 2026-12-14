@@ -840,7 +840,8 @@ Rectangle {
                        text: qsTr("IBAN"); onTriggered: AppModel.copyToClipboard(accountMenu.a.iban) }
             AppMenuItem { visible: sidebar.menuBIC !== ""; height: visible ? implicitHeight : 0
                        text: qsTr("BIC"); onTriggered: AppModel.copyToClipboard(sidebar.menuBIC) }
-            AppMenuItem { text: qsTr("Kontostand"); onTriggered: AppModel.copyToClipboard(Fmt.clipboard(accountMenu.a.balance_cents)) }
+            AppMenuItem { text: qsTr("Kontostand"); enabled: !DepotMetrics.awaitingDepotValuation(accountMenu.a)
+                          onTriggered: AppModel.copyToClipboard(Fmt.clipboard(accountMenu.a.balance_cents)) }
         }
         AppMenuItem { text: qsTr("Belege anzeigen"); icon.name: SF.icon("doc.text.magnifyingglass")
                    onTriggered: { AppModel.documentsAccountFilter = accountMenu.a.id; AppModel.documentsConnectionFilter = null; AppModel.sidebarSelection = "documents" } }
