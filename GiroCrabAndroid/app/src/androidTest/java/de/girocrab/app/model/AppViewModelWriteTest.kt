@@ -384,6 +384,7 @@ class AppViewModelWriteTest {
         var analyticsCategories: List<CoreCategory> = emptyList()
         // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
         var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
+        var analyticsUncategorized: List<CoreCategory> = emptyList()
 
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
@@ -406,7 +407,8 @@ class AppViewModelWriteTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> {
-            calls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction)"
+            calls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction, untaggedOnly=$untaggedOnly)"
+            if (untaggedOnly) return analyticsUncategorized
             // Die Monats-Query beginnt am ersten des laufenden Monats (# CodeRabbit #3189 review).
             val monthList = dateFrom != null && dateFrom == LocalDate.now().withDayOfMonth(1).toString()
             return if (monthList) analyticsCategoriesMonth else analyticsCategories
@@ -1635,7 +1637,73 @@ class AppViewModelWriteTest {
         assertEquals(10000L, vm.state.value.analyticsCategoryAmounts.first().monthlyBudgetCents)
         assertEquals(5000L, vm.state.value.analyticsBudgetUsage["3"])
         assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
-        assertEquals(2, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        // „Ohne Kategorie" kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
+        // wie die Kategorie-Summen) und nicht als Differenz zum Cashflow (# CodeRabbit #3189 review).
+        assertEquals(3, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertTrue(vault.calls.any { it.contains("untaggedOnly=true") })
+    }
+
+    /** „Ohne Kategorie" folgt den Kernregeln: eine Erstattung im Cashflow verfälscht die Differenz. */
+    @Test
+    fun theUncategorizedSumUsesTheCoreNotTheCashflowDifference() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vault.analyticsCategories = listOf(
+            CoreCategory(
+                id = 3L, parentId = null, name = "Leben", editName = "Leben", sfSymbol = "",
+                colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Leben",
+                ownTotalCents = -10_000L, totalCents = -10_000L, transactionCount = 5u,
+                budgetCents = null, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        // Kern-Antwort für untaggedOnly: 50 € unkategorisiert, obwohl
+        // Cashflow(130) − Kategorien(100) = 30 ergeben würde (# CodeRabbit #3189 review).
+        vault.analyticsUncategorized = listOf(
+            CoreCategory(
+                id = 0L, parentId = null, name = "", editName = "", sfSymbol = "",
+                colorHex = "", sortOrder = 0, depth = 0u, path = "",
+                ownTotalCents = -5_000L, totalCents = -5_000L, transactionCount = 2u,
+                budgetCents = null, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        vm.reloadAnalytics(6)
+        val deadline = System.currentTimeMillis() + 15_000
+        while (vm.state.value.analyticsLoading && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100)
+        }
+        val uncategorized = vm.state.value.analyticsCategoryAmounts.first { it.id == "" }
+        assertEquals(5000L, uncategorized.amountCents)
+    }
+
+    /** Die Tresorübernahme stößt den Screen-Effekt an, auch bei gleichem Modus/Scope (# CodeRabbit). */
+    @Test
+    fun theVaultAdoptionBumpsTheAnalyticsEpoch() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        val before = vm.state.value.analyticsEpoch
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        assertEquals(before + 1, vm.state.value.analyticsEpoch)
+        assertTrue(vm.state.value.analyticsCashflow.isEmpty())
+    }
+
+    /** Nach einem Sync-Write lädt der Screen-Effekt die Auswertung neu (# CodeRabbit #3189 review). */
+    @Test
+    fun theSyncWriteBumpsTheAnalyticsEpoch() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        await(vm)
+        val before = vm.state.value.analyticsEpoch
+        vm.deleteBankConnection(7)
+        await(vm)
+        // Der Bankzugang-Löschzugriff läuft über `runBankWrite` und stößt die Auswertung an —
+        // der Screen-Effekt lädt danach neu (# CodeRabbit #3189 review).
+        assertEquals(before + 1, vm.state.value.analyticsEpoch)
     }
 
     /** 3.4 (#3148): das Budget-Speichern geht an den Kern, nicht in eine lokale Map. */

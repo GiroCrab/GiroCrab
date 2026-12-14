@@ -138,9 +138,9 @@ fun AnalyticsScreen(
     val all = remember(state.data, state.scope) { scopeBookings(state) }
     val inPeriod = remember(all, periodStart) { all.filter { !it.bookingDate.isBefore(periodStart) } }
 
-    // `vaultState` im Key: ein Modus-/Tresorwechsel (Demo ↔ eigener) muss neu laden, auch wenn
-    // scope und Monate gleich bleiben (# CodeRabbit #3189 review).
-    LaunchedEffect(months, state.scope, state.vaultState) { vm.reloadAnalytics(months) }
+    // `vaultState` und `analyticsEpoch` im Key: ein Modus-/Tresorwechsel und ein Bank-Write
+    // müssen neu laden, auch wenn scope und Monate gleich bleiben (# CodeRabbit #3189 review).
+    LaunchedEffect(months, state.scope, state.vaultState, state.analyticsEpoch) { vm.reloadAnalytics(months) }
 
     // Der Demo-Zweig zuerst: ein eigener-Tresor-Stand darf nicht unter dem Demo-Banner stehen
     // (# CodeRabbit #3189 review).
@@ -300,7 +300,11 @@ fun AnalyticsScreen(
                     Text("Ausgaben nach Kategorie", style = MaterialTheme.typography.titleMedium)
                     val total = categories.sumOf { it.cents }
                     if (categories.isEmpty()) {
-                        Text("Keine Ausgaben im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        // Ladezustand statt stiller Nullen (# CodeRabbit #3189 review).
+                        Text(
+                            if (state.analyticsLoading) "Auswertung wird geladen …" else "Keine Ausgaben im Zeitraum",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                     categories.forEach { c ->
                         ShareRow(
