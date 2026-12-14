@@ -157,7 +157,8 @@ final class TagManagementTests: XCTestCase {
 
     func testMergeMovesTheBookingsAndDropsTheSources() throws {
         let a = try XCTUnwrap(model.tag(named: "test-1")), b = try XCTUnwrap(model.tag(named: "test 1"))
-        let picked = Array(model.bookings.filter(\.tags.isEmpty).prefix(3))
+        // a split booking carries its tags on its parts (#2773): unsplit ones take them whole
+        let picked = Array(model.bookings.filter { $0.tags.isEmpty && $0.splitCount == 0 }.prefix(3))
         model.addTag(a.id, to: [picked[0].id, picked[1].id])
         model.addTag(b.id, to: [picked[1].id, picked[2].id])
         let target = try tag("Familie")
