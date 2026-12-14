@@ -189,6 +189,13 @@ struct PrintReport {
     /// The filter the rows were loaded with; the core reads the printed bookings with it.
     var filter: BookingFilter?
 
+    /// A single focused booking is not a multi-selection. Decide before intersecting
+    /// so missing bookings never broaden a multi-selection to the whole list (#3146).
+    func initialSelection(markedIDs: Set<Int64>) -> Set<Int64> {
+        let ids = rows.lazy.map(\.id)
+        return markedIDs.count > 1 ? markedIDs.intersection(ids) : Set(ids)
+    }
+
     /// The core request for printing the bookings `bookingIDs` of this report (#3066).
     /// `nil` without the filter the rows came from.
     func request(bookingIDs: [Int64], options: PrintOptions, paper: PrintReportBuilder.Paper,

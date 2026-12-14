@@ -191,6 +191,8 @@ Sheet {
             Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.callout + 1
                    // „Zeichen“: an IBAN may end in letters
                    text: qsTr("Bitte gleichen Sie Betrag und die letzten 4 Zeichen der Empfänger-IBAN vor der Freigabe auf Ihrem TAN-Gerät / Smartphone ab.") }
+            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.callout
+                   text: qsTr("Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.") }
         }
     }
     component ChallengeTexts: ColumnLayout {

@@ -1,0 +1,100 @@
+{
+  "connector": "fints",
+  "description": "comdirect per FinTS (camt), echtes Muster, anonymisiert. Girokonto. Zweimal zwei Visa-Debit-Zahlungen am selben Tag mit gleichem Betrag beim selben Händler, einmal mit zwei Karten, einmal mit völlig gleichem Text. Abruffolge nachgestellt: Der zweite Abruf überlappt und bringt die zweite Zahlung des zweiten Paars. Erwartet: Alle vier bleiben erhalten, keine wird doppelt angelegt. Ort und Verkehrsbetrieb ersetzt.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "0220649888",
+          "balance_cents": 550828,
+          "balance_date": "2026-06-25",
+          "currency": "EUR",
+          "external_ref": "ACC19499167",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -1760,
+          "booking_date": "2025-09-22",
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "currency": "EUR",
+          "external_id": "camt:5X7Q37TA1FUAAIEL/44947",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "value_date": "2025-09-22"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -1760,
+          "booking_date": "2025-09-22",
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "currency": "EUR",
+          "external_id": "camt:901J84CD6A34A720/82096",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 9325 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "value_date": "2025-09-22"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -1489,
+          "booking_date": "2026-06-25",
+          "counterparty": "ABC LOGPAY",
+          "currency": "EUR",
+          "external_id": "camt:OD5L72ZM6PCKTDI1/4202",
+          "purpose": "ABC LOGPAY, GAMOTURODED  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-06-23 00:00:00",
+          "value_date": "2026-06-25"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "account_number": "0220649888",
+          "balance_cents": 550828,
+          "balance_date": "2026-06-25",
+          "currency": "EUR",
+          "external_ref": "ACC19499167",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -1760,
+          "booking_date": "2025-09-22",
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "currency": "EUR",
+          "external_id": "camt:901J84CD6A34A720/82096",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 9325 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "value_date": "2025-09-22"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -1489,
+          "booking_date": "2026-06-25",
+          "counterparty": "ABC LOGPAY",
+          "currency": "EUR",
+          "external_id": "camt:OD5L72ZM6PCKTDI1/4202",
+          "purpose": "ABC LOGPAY, GAMOTURODED  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-06-23 00:00:00",
+          "value_date": "2026-06-25"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -1489,
+          "booking_date": "2026-06-25",
+          "counterparty": "ABC LOGPAY",
+          "currency": "EUR",
+          "external_id": "camt:CF2W23XQ6LHUGYR6/21559",
+          "purpose": "ABC LOGPAY, GAMOTURODED  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-06-23 00:00:00",
+          "value_date": "2026-06-25"
+        }
+      ]
+    }
+  ]
+}

@@ -102,7 +102,7 @@ class SyncDocs(unittest.TestCase):
         self.assertNotIn("| ING | FinTS 3.0 | ✓ | – | ✓ | ✓ |", de)
         self.assertIn("2.010 Institute", de)
         en = sd.matrix_text("en", m, 2010)
-        self.assertIn("| Amazon orders | Web-Portal |", en)
+        self.assertIn("| Amazon orders | Browser portal (unofficial) |", en)
         self.assertIn("⚠️ Limited [#1](", en)
         self.assertIn("2,010 institutions", en)
         self.assertEqual(de.count("\n|"), len(m) + 1)  # header + separator + rows
@@ -123,19 +123,28 @@ class SyncDocs(unittest.TestCase):
         self.assertIn("<td>A &lt;b&gt;&amp;&lt;/b&gt;</td>", out)
         self.assertNotIn("A <b>&</b>", out)
 
-    def test_matrix_sorts_within_interface_groups_for_markdown_and_html(self):
+    def test_matrix_sorts_bank_centrically_with_generic_rows_first(self):
         matrix = sd.parse_matrix(CATALOG)
-        # Interleave interfaces to verify grouping, and use mixed case names.
+        generic = dict(matrix[0], name="FinTS-Bank (BLZ + URL)")
         extra = dict(matrix[0], name="alpha Bank")
-        matrix = [matrix[0], matrix[2], matrix[1], extra]
+        matrix = [matrix[0], matrix[2], matrix[1], extra, generic]
         original_order = [e["name"] for e in matrix]
         for fmt in ("md", "html"):
             for lang in ("de", "en"):
                 out = sd.matrix_text(lang, matrix, 1, fmt)
-                names = ["alpha Bank", "ING", "Volksbank X", sd.NAMES[lang].get("Amazon Bestellungen", "Amazon Bestellungen")]
+                names = [
+                    sd.NAMES[lang]["FinTS-Bank (BLZ + URL)"],
+                    "alpha Bank",
+                    sd.NAMES[lang].get("Amazon Bestellungen", "Amazon Bestellungen"),
+                    "ING",
+                    "Volksbank X",
+                ]
                 offsets = [out.index(name) for name in names]
                 self.assertEqual(offsets, sorted(offsets))
         self.assertEqual([e["name"] for e in matrix], original_order)
+
+    def test_interfaces_languages_match(self):
+        self.assertEqual(set(sd.INTERFACES["de"]), set(sd.INTERFACES["en"]))
 
     def test_matrix_links_rows_with_a_connector_page(self):
         m = sd.parse_matrix(CATALOG_LINKED)
@@ -187,10 +196,10 @@ class SyncDocs(unittest.TestCase):
             # README: overview per interface group, no capability columns
             self.assertIn("**FinTS 3.0:** [Consorsbank](docs/consorsbank-connector.md), "
                           "[Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), ING, Volksbank X\n\n"
-                          "**Web-Portal:** Amazon Bestellungen\n\n", first)
-            self.assertIn("**Web-Portal:** Amazon orders\n\n", first)
-            self.assertIn("(1 Institute im FinTS-Verzeichnis)", first)
-            self.assertIn("(1 institutions in the FinTS directory)", first)
+                          "**Browser-Portal (inoffiziell):** Amazon Bestellungen\n\n", first)
+            self.assertIn("**Browser portal (unofficial):** Amazon orders\n\n", first)
+            self.assertIn("1 Institute im [FinTS-Verzeichnis](girocrab-core/data/fints_directory.tsv)", first)
+            self.assertIn("1 institutions in the [FinTS directory](girocrab-core/data/fints_directory.tsv)", first)
             self.assertIn("[docs/connectors.md](docs/connectors.md)", first)
             self.assertNotIn("| Volksbank X |", first)
             # docs/connectors.md: the full matrix, links relative to docs/
@@ -199,7 +208,7 @@ class SyncDocs(unittest.TestCase):
             self.assertIn("| [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | – | – | – | – | – | – | ✓ | ✅ Verifiziert |", details)
             self.assertIn("| [Consorsbank (Online-Archiv, inoffiziell)](consorsbank-connector.md) |", details)
             self.assertIn("| Volksbank X | FinTS 3.0 |", details)
-            self.assertIn("| Amazon orders | Web-Portal |", details)
+            self.assertIn("| Amazon orders | Browser portal (unofficial) |", details)
             self.assertNotIn("(docs/", details)
             self.assertTrue(details.rstrip().endswith(sd.DETAILS_END))
             sd.run_readme(root, "v0.2.0")
@@ -314,6 +323,12 @@ class RealRepo(unittest.TestCase):
             self.assertIn(key, sd.CONNECTOR_DOCS)
             for row in rows:
                 self.assertTrue(row in self.matrix, f"EXTRA_CAPABILITY_ROWS[{key!r}]: {row!r} not in BANK_MATRIX")
+
+    def test_extra_doc_links_exist_in_matrix_and_on_disk(self):
+        for entry, filename in sd.EXTRA_DOC_LINKS.items():
+            with self.subTest(entry):
+                self.assertIn(entry, self.matrix, f"EXTRA_DOC_LINKS[{entry!r}] not in BANK_MATRIX")
+                self.assertTrue((ROOT / "docs" / filename).is_file(), f"EXTRA_DOC_LINKS target missing: docs/{filename}")
 
     def test_every_connector_doc_has_current_note(self):
         for key, (entry, shown) in sd.CONNECTOR_DOCS.items():

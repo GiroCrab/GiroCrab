@@ -363,6 +363,70 @@ fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     })
 }
 
+/// Folders of the Postfach browser (#2379): one per download, in the temp dir, mode 0700.
+const POSTBOX_DIR_PREFIX: &str = "girocrab-postbox-";
+/// Largest download read (the core refuses documents above its own limit).
+const MAX_POSTBOX_FILE: u64 = 32 * 1024 * 1024;
+
+/// PostboxDownloadUI.swift › PortalDownloads: a private folder QtWebEngine writes one
+/// download of the Postfach into; `import_postbox_file` reads and removes it.
+fn postbox_download_dir() -> R {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("{POSTBOX_DIR_PREFIX}{}-{n}", std::process::id()));
+    // a folder left by an earlier run with the same pid is not reused
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| e.to_string())?;
+    ok(dir.display().to_string())
+}
+
+/// The folder itself when `path` is one of `postbox_download_dir`'s folders, else None.
+fn postbox_dir(path: &std::path::Path) -> Option<&std::path::Path> {
+    let name = path.file_name()?.to_str()?;
+    (name.starts_with(POSTBOX_DIR_PREFIX) && path.parent()? == std::env::temp_dir()).then_some(path)
+}
+
+/// One finished download of the Postfach: read from its folder (only there, a regular file),
+/// the folder removed, the PDF handed to the core. `vault_identity` binds it to the vault
+/// the window was opened for, like `import_finpension_file`. Returns false for a file stored before.
+fn import_postbox_file(v: &Arc<Vault>, a: &Value) -> R {
+    use std::io::Read;
+    let path: String = arg(a, "path")?;
+    let path = std::path::Path::new(&path);
+    let dir = path
+        .parent()
+        .and_then(postbox_dir)
+        .ok_or_else(|| "not a Postfach download".to_string())?;
+    let read = || -> Result<(String, Vec<u8>), String> {
+        if !std::fs::symlink_metadata(path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("not a file".into());
+        }
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_POSTBOX_FILE + 1).read_to_end(&mut data))
+            .map_err(|e| e.to_string())?;
+        if data.len() as u64 > MAX_POSTBOX_FILE {
+            return Err(crate::i18n::tr("Die Datei ist zu groß."));
+        }
+        Ok((file_name_of(&path.display().to_string()), data))
+    };
+    let file = read();
+    let _ = std::fs::remove_dir_all(dir);
+    let (name, bytes) = file?;
+    if !is_pinned_vault(v, &arg::<String>(a, "vault_identity")?) {
+        return Err(crate::i18n::tr("Tresor ist gesperrt"));
+    }
+    ok(v.clone()
+        .import_postbox_download(arg(a, "connection_id")?, name, bytes)
+        .map_err(|e| e.to_string())?)
+}
+
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
 const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
 
@@ -897,6 +961,21 @@ fn call(method: &str, a: &Value) -> R {
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
         // Finpension export (#975), a local file: no login, no network
         "import_finpension_file" => import_finpension_file(&vault()?, a),
+        // norisbank-Postfach im Browserfenster (#2379, WebLoginSheet.qml › PostboxWebLoginFlow)
+        "postbox_web_url" => ok(vault()?
+            .postbox_web_url(arg(a, "connection_id")?)
+            .map_err(|e| e.to_string())?),
+        "postbox_download_dir" => postbox_download_dir(),
+        "discard_postbox_dir" => {
+            // the folder, or a file in it
+            let path: String = arg(a, "path")?;
+            let path = std::path::Path::new(&path);
+            if let Some(dir) = postbox_dir(path).or_else(|| path.parent().and_then(postbox_dir)) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            ok(true)
+        }
+        "import_postbox_file" => import_postbox_file(&vault()?, a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
         // Konten › „Mögliche Doppel …“ (#1497, #2576)
@@ -2841,6 +2920,115 @@ mod tests {
         let e = r["err"].as_str().expect("a stale import is refused");
         assert!(!e.starts_with('\u{1}'), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A download of the Postfach browser (#2379): a private folder (0700) per file.
+    fn postbox_download(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = call_ok("postbox_download_dir", json!({}));
+        let dir = std::path::PathBuf::from(dir.as_str().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let file = dir.join(name);
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        (dir, file)
+    }
+
+    fn import_postbox(id: &Value, file: &std::path::Path, identity: &Value) -> Value {
+        serde_json::from_str(&call_json(
+            "import_postbox_file",
+            &json!({ "connection_id": id, "path": file.display().to_string(),
+                     "vault_identity": identity })
+            .to_string(),
+        ))
+        .unwrap()
+    }
+
+    /// Postfach downloads (#2379): only files in a Postfach folder are read, the folder goes
+    /// afterwards even when the core refuses the file; paths elsewhere are neither read nor
+    /// removed; a cancelled download's folder is discarded (given the folder or the file).
+    #[test]
+    fn postbox_download_folders() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let other = call_ok(
+            "add_bank_connection",
+            json!({ "connector": "Finpension", "display_name": "Finpension", "login_name": "3a" }),
+        );
+        assert_eq!(
+            call_ok("postbox_web_url", json!({ "connection_id": other })),
+            Value::Null
+        );
+        let identity = call_ok("refund_vault_identity", json!({}));
+        // a login without a Postfach: refused, the folder is still cleaned up
+        let (dir, file) = postbox_download("Kontoauszug_2026-11-30.pdf");
+        let r = import_postbox(&other, &file, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        assert!(!dir.exists(), "the download's folder is removed");
+        // a file outside the Postfach folders is neither read nor removed
+        let elsewhere =
+            std::env::temp_dir().join(format!("girocrab-elsewhere-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let stray = elsewhere.join("x.pdf");
+        std::fs::write(&stray, b"%PDF-1.4\n").unwrap();
+        let r = import_postbox(&other, &stray, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": elsewhere.display().to_string() }),
+        );
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": stray.display().to_string() }),
+        );
+        assert!(stray.exists(), "only Postfach folders are discarded");
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        // a cancelled download: its folder goes, given the folder or the file in it
+        let (dir, _) = postbox_download("a.pdf");
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": dir.display().to_string() }),
+        );
+        assert!(!dir.exists());
+        let (dir, file) = postbox_download("b.pdf");
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": file.display().to_string() }),
+        );
+        assert!(!dir.exists());
+    }
+
+    /// A norisbank FinTS login added like the app does has its online banking as Postfach; a
+    /// PDF downloaded there goes into the vault once, the same file again is "schon
+    /// vorhanden", and an import that reaches another vault is refused.
+    #[test]
+    #[ignore = "braucht den Core-Fix aus #3134 (postbox_web_url bei fints:<BLZ>)"]
+    fn postbox_downloads_go_into_the_vault() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok(
+            "add_fints_connection",
+            json!({ "blz": "10077777", "url": "https://fints.norisbank.de/",
+                    "display_name": "norisbank", "login_name": "demo", "tan_medium": "" }),
+        );
+        let web = call_ok("postbox_web_url", json!({ "connection_id": id }));
+        assert!(
+            web.as_str().is_some_and(|u| u.starts_with("https://")),
+            "{web}"
+        );
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let (dir, file) = postbox_download("Kontoauszug_2026-11-30.pdf");
+        assert_eq!(import_postbox(&id, &file, &identity)["ok"], json!(true));
+        assert!(!dir.exists());
+        let (_, file) = postbox_download("Kontoauszug_2026-11-30.pdf");
+        assert_eq!(import_postbox(&id, &file, &identity)["ok"], json!(false));
+        let (dir, file) = postbox_download("Kontoauszug_2026-10-31.pdf");
+        call_ok("open_demo", json!({}));
+        assert!(import_postbox(&id, &file, &identity)["err"].is_string());
+        assert!(!dir.exists());
     }
 
     /// „TAN-Verfahren“ in ConnectionEditSheet.qml (#2047): a FinTS login without a sync that
