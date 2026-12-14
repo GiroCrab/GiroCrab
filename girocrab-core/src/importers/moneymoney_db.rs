@@ -2040,6 +2040,8 @@ struct StatementFiles {
     extra_digests: HashMap<PathBuf, Option<String>>,
     /// Files handed out by `find`.
     used: HashSet<PathBuf>,
+    /// Told how many PDFs the checksum search has read (`documents_done` / `documents_total`).
+    observer: Option<Arc<dyn MoneyMoneyImportObserver>>,
 }
 
 impl StatementFiles {
@@ -2063,6 +2065,7 @@ impl StatementFiles {
             extra,
             extra_digests: HashMap::new(),
             used: HashSet::new(),
+            observer: None,
         }
     }
 
@@ -2125,7 +2128,17 @@ impl StatementFiles {
         if hit.is_none() && self.scan_checksums && !d.digest.is_empty() {
             if self.by_digest.is_none() {
                 let mut map = HashMap::new();
-                for f in self.all().to_vec() {
+                let all = self.all().to_vec();
+                let total = all.len() as u32;
+                for (i, f) in all.into_iter().enumerate() {
+                    if let Some(o) = &self.observer {
+                        // the answer is ignored: a preview has nothing to cancel
+                        o.progress(MoneyMoneyDbImportProgress {
+                            documents_done: i as u32,
+                            documents_total: total,
+                            ..Default::default()
+                        });
+                    }
                     if !self.safe_file(&f) {
                         continue;
                     }
@@ -5102,16 +5115,40 @@ impl Vault {
         extra_statement_files: Vec<String>,
         scan_checksums: bool,
     ) -> Result<MoneyMoneyDbPreview, CoreError> {
+        self.preview_moneymoney_database_with_progress(
+            path,
+            password,
+            statements_dir,
+            extra_statement_files,
+            scan_checksums,
+            None,
+        )
+    }
+
+    /// `preview_moneymoney_database_with_files` that tells `observer` how many
+    /// PDFs the checksum search has read (`documents_done` of `documents_total`).
+    pub fn preview_moneymoney_database_with_progress(
+        &self,
+        path: String,
+        password: String,
+        statements_dir: Option<String>,
+        extra_statement_files: Vec<String>,
+        scan_checksums: bool,
+        observer: Option<Arc<dyn MoneyMoneyImportObserver>>,
+    ) -> Result<MoneyMoneyDbPreview, CoreError> {
         let password = SecretString::new(password);
         let (db_path, found) = locate(&path)?;
         let src = read_source(&db_path, &password)?;
         drop(password);
-        let files = statement_files(
+        let mut files = statement_files(
             statements_dir,
             found,
             &extra_statement_files,
             scan_checksums,
         );
+        if let Some(f) = files.as_mut() {
+            f.observer = observer;
+        }
         let db = self.db()?;
         preview(&db, &src, db_path, files)
     }

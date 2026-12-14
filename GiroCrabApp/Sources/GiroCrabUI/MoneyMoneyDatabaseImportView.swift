@@ -120,6 +120,8 @@ struct MoneyMoneyDatabaseImportView: View {
     /// background once the accounts step shows.
     @State private var statementSearch = StatementSearch.idle
     @State private var statementSearchTask: Task<Void, Never>?
+    /// When the current phase of the search began, for the running clock in its row.
+    @State private var statementPhaseStart = Date()
     /// Changes with every new or stopped search, so an older one never writes its result.
     @State private var statementSearchID = UUID()
     /// PDFs the search found; the import takes them along (`extraStatementFiles`).
@@ -629,13 +631,23 @@ struct MoneyMoneyDatabaseImportView: View {
                         Text("\(progress.scanned) PDFs geprüft, \(progress.found) von \(p.missingStatementFilenames.count) fehlenden gefunden")
                             .appFont(.caption, monospacedDigit: true)
                             .foregroundStyle(Theme.secondary)
+                        elapsedHint(String(localized: "Läuft seit"), String(localized: "Die Suche endet spätestens nach 90 Sekunden."))
                     }
                 }
             }
         case .checking:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Gefundene Dateien werden geprüft …")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Gefundene Dateien werden geprüft …")
+                    let done = progress.value.documentsDone, total = progress.value.documentsTotal
+                    if total > 0 {
+                        Text("\(done) von \(total) PDFs gelesen")
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    elapsedHint(String(localized: "Läuft seit"), String(localized: "Jede PDF wird gelesen; bei vielen Dateien kann das einige Minuten dauern."))
+                }
             }
         case .done(let added):
             Text(added > 0
@@ -652,6 +664,19 @@ struct MoneyMoneyDatabaseImportView: View {
                     .foregroundStyle(Theme.secondary)
             }
         }
+    }
+
+    /// A running clock and a note, so a long phase without counts visibly lives.
+    private func elapsedHint(_ prefix: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            TimelineView(.periodic(from: statementPhaseStart, by: 1)) { context in
+                let secs = max(0, Int(context.date.timeIntervalSince(statementPhaseStart)))
+                Text(verbatim: "\(prefix) \(secs / 60):\(String(format: "%02d", secs % 60))")
+                    .appFont(.caption, monospacedDigit: true)
+            }
+            Text(note).appFont(.caption)
+        }
+        .foregroundStyle(Theme.secondary)
     }
 
     // MARK: - 3. Bank connections
@@ -1332,17 +1357,17 @@ struct MoneyMoneyDatabaseImportView: View {
         }
     }
 
-    private func readPreview(files: [String], scanChecksums: Bool, pin: VaultPin) async -> Result<MoneyMoneyDbPreview, Error> {
+    private func readPreview(files: [String], scanChecksums: Bool, pin: VaultPin, observer: ImportProgressRelay? = nil) async -> Result<MoneyMoneyDbPreview, Error> {
         guard let url = fileURL else { return .failure(CancellationError()) }
         let statements = statementsURL
         let pw = password
         return await Result(catchingAsync: {
             try await pin.run { vault in
                 try withSecurityScope(url, statements) {
-                    try vault.previewMoneymoneyDatabaseWithFiles(
+                    try vault.previewMoneymoneyDatabaseWithProgress(
                         path: url.path, password: pw,
                         statementsDir: (statements ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
-                        extraStatementFiles: files, scanChecksums: scanChecksums)
+                        extraStatementFiles: files, scanChecksums: scanChecksums, observer: observer)
                 }
             }
         })
@@ -1358,6 +1383,7 @@ struct MoneyMoneyDatabaseImportView: View {
         statementSearchID = id
         foundStatementFiles = []
         let before = p.statementsFound
+        statementPhaseStart = Date()
         statementSearch = .searching(.init())
         statementSearchTask = Task {
             let found = await MoneyMoneyStatementSearch.run(missing: p.missingStatementFilenames) { progress in
@@ -1365,10 +1391,12 @@ struct MoneyMoneyDatabaseImportView: View {
             }
             guard statementSearchID == id else { return }
             guard !Task.isCancelled else { statementSearch = .cancelled; return }
+            statementPhaseStart = Date()
             statementSearch = .checking
             let files = Array(Set(statementFiles + found)).sorted()
             foundStatementFiles = files
-            let result = await readPreview(files: files, scanChecksums: true, pin: pin)
+            progress.value = MoneyMoneyDbImportProgress(fraction: 0, accountIndex: 0, accountCount: 0, accountName: "", bookingsDone: 0, bookingsTotal: 0, documentsDone: 0, documentsTotal: 0)
+            let result = await readPreview(files: files, scanChecksums: true, pin: pin, observer: ImportProgressRelay(state: progress))
             guard statementSearchID == id, model.isCurrent(pin) else { return }
             guard !Task.isCancelled else { statementSearch = .cancelled; return }
             if case .success(let checked) = result {
