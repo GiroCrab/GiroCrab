@@ -80,6 +80,44 @@ struct MoneyMoneyCategoryTree: Equatable {
         entries[i].name = name
     }
 
+    /// Solves every conflict with a new name: the first of equal categories keeps its name, the
+    /// others (and one on the path of a group or an ambiguous path of the vault) get "Name (2)",
+    /// "Name (3)" … free in their group. Edits made before stay; the user can still change the names.
+    mutating func applySuggestions() {
+        let external = Set(externalPaths.map { Self.key(Self.split($0)) })
+        func clashesWithExternal(_ key: [String]) -> Bool {
+            (1...max(key.count, 1)).contains { external.contains(Array(key.prefix($0))) }
+        }
+        func groupKeys() -> Set<[String]> {
+            var keys = Set(groupPaths.map { Self.key(Self.trimmed($0)) })
+            for e in entries {
+                let p = Self.trimmed(e.path)
+                for n in 1..<max(p.count, 1) { keys.insert(Self.key(Array(p.prefix(n)))) }
+            }
+            return keys
+        }
+        for i in entries.indices {
+            let path = Self.trimmed(entries[i].path)
+            let k = Self.key(path)
+            let duplicate = entries[..<i].contains { Self.key(Self.trimmed($0.path)) == k }
+            guard path.contains("") || duplicate || groupKeys().contains(k) || clashesWithExternal(k) else { continue }
+            let base = entries[i].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = base.isEmpty ? String(localized: "Kategorie") : base
+            let others = Set(entries.indices.filter { $0 != i }.map { Self.key(Self.trimmed(entries[$0].path)) })
+            let groups = groupKeys()
+            var n = 2
+            while true {
+                let candidate = Self.trimmed(entries[i].group) + ["\(name) (\(n))"]
+                let ck = Self.key(candidate)
+                if !others.contains(ck) && !groups.contains(ck) && !clashesWithExternal(ck) {
+                    entries[i].name = "\(name) (\(n))"
+                    break
+                }
+                n += 1
+            }
+        }
+    }
+
     // MARK: - Reading
 
     /// Groups a category can go into: the database's groups and those of the current

@@ -2702,6 +2702,10 @@ export component MainWindow inherits Window {
                                     text: "Bitte gleichen Sie Betrag und die letzten 4 Zeichen der Empfänger-IBAN vor der Freigabe auf Ihrem TAN-Gerät / Smartphone ab.";
                                     color: Theme.text; font-size: 12px; wrap: word-wrap;
                                 }
+                                Text {
+                                    text: "Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.";
+                                    color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                                }
                                 if root.privacy: Text {
                                     text: "Privatmodus: Betrag und Empfänger-IBAN sind ausgeblendet (Strg+Umschalt+P blendet sie ein).";
                                     color: Theme.muted; font-size: 11px; wrap: word-wrap;
