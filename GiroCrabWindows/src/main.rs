@@ -327,29 +327,25 @@ fn load_rows(
         .map(|d| (d.date.clone(), d.balance_cents))
         .collect();
     let balances = daily::Balances::for_scope(single, &rows, running, days);
+    let shown: std::collections::HashMap<_, _> = page
+        .transactions
+        .iter()
+        .filter_map(|b| b.shown_cents.map(|c| (b.id, c)))
+        .collect();
     let summary = analytics::Page {
         totals: (page.income_cents, -page.expense_cents),
         truncated: page.total_count as usize > rows.len(),
-        filtered: if filter.category_id.is_some() || filter.uncategorized_only || single {
-            let ids: Vec<_> = page
-                .transactions
-                .iter()
-                .filter(|b| b.shown_cents.is_some())
-                .map(|b| b.id)
-                .collect();
-            if ids.is_empty() {
-                Default::default()
-            } else {
-                vault
-                    .booking_kpi_shares_for_filter(ids, filter)
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .map(|s| (s.booking_id, (s.income_cents, s.expense_cents)))
-                    .collect()
-            }
-        } else {
+        filtered: if shown.is_empty() {
             Default::default()
+        } else {
+            vault
+                .booking_kpi_shares_for_filter(shown.keys().copied().collect(), filter)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|s| (s.booking_id, (s.income_cents, s.expense_cents)))
+                .collect()
         },
+        shown,
     };
     Ok((rows, balances, summary))
 }
@@ -409,6 +405,7 @@ struct State {
     report: Option<analytics::Report>,
     report_request: u64,
     dashboard_request: u64,
+    budget: (Vec<cockpit::Budget>, String),
     /// Running/day balances of a one-account scope (#577); empty otherwise.
     balances: daily::Balances,
 }
@@ -585,7 +582,13 @@ fn refresh_analytics(win: &MainWindow) {
         let bar = &st.filter;
         if bar.with_documents || !bar.search.trim().is_empty() {
             let shown: Vec<_> = st.shown.iter().map(|&i| &st.rows[i]).collect();
-            st.report = Some(analytics::Report::visible(&shown, currency));
+            let category = match st.rows_target {
+                Target::Category(id) => st.categories.iter().find(|c| c.id == id),
+                _ => None,
+            };
+            st.report = Some(analytics::Report::visible(
+                &shown, currency, &st.page, category,
+            ));
             return None;
         }
         let tag = if bar.tag.is_empty() {
@@ -757,12 +760,7 @@ fn render_booking_rows(win: &MainWindow) {
             let sums = months
                 .entry(r.booking_date.get(..7).unwrap_or(""))
                 .or_default();
-            let (inc, exp) = st
-                .page
-                .filtered
-                .get(&r.id)
-                .copied()
-                .unwrap_or((r.kpi_income_cents, r.kpi_expense_cents));
+            let (inc, exp) = st.page.kpi(r);
             sums.0 += inc;
             sums.1 += exp;
         }
@@ -994,37 +992,54 @@ fn refresh_dashboard(win: &MainWindow, vault: Arc<Vault>) {
             } else {
                 "Größte Ausgaben".into()
             });
-            win.set_budget_lines(ModelRc::new(VecModel::from(
-                lines
-                    .into_iter()
-                    .map(|l| {
-                        let spent = daily::mask(&money(l.spent_cents, &currency), privacy);
-                        BudgetLine {
-                            name: daily::mask(&l.name, privacy).into(),
-                            amount: match l.limit_cents {
-                                Some(limit) if !privacy => format!(
-                                    "{} / {}",
-                                    money(l.spent_cents, &currency),
-                                    money(limit, "EUR")
-                                )
-                                .into(),
-                                _ => spent.into(),
-                            },
-                            progress: if privacy { 0.0 } else { l.progress },
-                            over: !privacy && l.limit_cents.is_some() && l.progress > 1.0,
-                            color: match l.limit_cents {
-                                Some(_) => tint(cockpit::budget_color_hex(l.progress)),
-                                None => tint(&l.color_hex),
-                            },
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            )));
+            with_state(|st| st.budget = (lines, currency));
+            render_budget(&win, privacy);
         });
     });
 }
 
-/// Re-applies the filter bar to the cached rows (no vault access) and redraws.
+/// Switching privacy must mask the card on the same frame as the chart.
+fn render_budget(win: &MainWindow, privacy: bool) {
+    let (lines, currency) = with_state(|st| st.budget.clone());
+    win.set_budget_lines(ModelRc::new(VecModel::from(
+        lines
+            .into_iter()
+            .map(|l| {
+                let spent = daily::mask(&money(l.spent_cents, &currency), privacy);
+                BudgetLine {
+                    name: daily::mask(&l.name, privacy).into(),
+                    amount: match l.limit_cents {
+                        Some(limit) if !privacy => format!(
+                            "{} / {}",
+                            money(l.spent_cents, &currency),
+                            money(limit, "EUR")
+                        )
+                        .into(),
+                        _ => spent.into(),
+                    },
+                    progress: if privacy { 0.0 } else { l.progress },
+                    over: !privacy && l.limit_cents.is_some() && l.progress > 1.0,
+                    color: match l.limit_cents {
+                        _ if privacy => Default::default(),
+                        Some(_) => tint(cockpit::budget_color_hex(l.progress)),
+                        None => tint(&l.color_hex),
+                    },
+                }
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+fn clear_dashboard(win: &MainWindow) {
+    win.set_analytics_expense_cats(Default::default());
+    win.set_analytics_income_cats(Default::default());
+    win.set_analytics_tags(Default::default());
+    win.set_analytics_summary(Default::default());
+    win.set_budget_lines(Default::default());
+    cashflow_view::set(win, vec![], vec![], true);
+}
+
+/// Re-apply local predicates now and request the matching aggregates off the UI thread.
 fn apply_filter(win: &MainWindow) {
     with_state(|st| {
         st.filter = Filter {
@@ -1948,11 +1963,14 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
             // nothing of the previous vault stands in for a failed read or stays actionable
             st.categories.clear();
             st.report = None;
+            st.page = Default::default();
+            st.budget = Default::default();
             st.marked.clear();
             st.rows.clear();
             st.shown.clear();
             st.balances = daily::Balances::default();
         });
+        clear_dashboard(win);
         REFUND_SHOWN.with(|k| k.set(None));
         if !switching {
             win.set_privacy(false);
@@ -3004,6 +3022,7 @@ fn main() -> Result<(), slint::PlatformError> {
             mandates_ui::render_batch(&win);
             // Diagramm synchron umstellen, nicht erst beim nächsten Laden des Dashboards.
             cashflow_view::render(&win, privacy_on(&win));
+            render_budget(&win, privacy_on(&win));
             apply_transfer_rule(&win, win.get_tr_account_index());
             offline_ui::sync_mask(&win);
         });
@@ -3148,6 +3167,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_amount_filter_open(false);
             win.set_amount_filter_error("".into());
             win.set_unlocked(false);
+            clear_dashboard(&win);
             win.set_days(ModelRc::new(VecModel::from(Vec::<DayGroup>::new())));
             // #949: the armed order comparison (amount, IBAN) must not outlive the vault either
             tan_comparison_ui::disarm_all();

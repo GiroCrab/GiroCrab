@@ -246,7 +246,7 @@ pub fn chart(periods: &[PeriodCashflow]) -> (Vec<Bars>, Vec<String>) {
 }
 
 /// A line of the budget card.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Budget {
     pub name: String,
     pub spent_cents: i64,

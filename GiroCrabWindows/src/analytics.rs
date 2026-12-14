@@ -15,6 +15,16 @@ pub struct Page {
     pub totals: (i64, i64),
     pub truncated: bool,
     pub filtered: HashMap<i64, (i64, i64)>,
+    pub shown: HashMap<i64, i64>,
+}
+
+impl Page {
+    pub fn kpi(&self, r: &Row) -> (i64, i64) {
+        self.filtered
+            .get(&r.id)
+            .copied()
+            .unwrap_or((r.kpi_income_cents, r.kpi_expense_cents))
+    }
 }
 
 #[derive(Default, Clone)]
@@ -30,22 +40,52 @@ pub struct Report {
 
 impl Report {
     /// Search and document presence are Windows-only predicates on the held rows.
-    pub fn visible(rows: &[&Row], currency: String) -> Self {
-        let rows: Vec<_> = rows
-            .iter()
-            .copied()
-            .filter(|r| r.currency == currency)
-            .collect();
-        let (income, expenses, _) = totals(&rows);
-        Self {
-            income,
-            expenses,
-            spending: categories(&rows, true, 6),
-            earnings: categories(&rows, false, 6),
-            by_tag: tags(&rows, 8),
+    pub fn visible(
+        rows: &[&Row],
+        currency: String,
+        page: &Page,
+        category: Option<&Category>,
+    ) -> Self {
+        let mut report = Self {
             currency,
             local: true,
+            ..Default::default()
+        };
+        let mut spending = vec![];
+        let mut earnings = vec![];
+        let mut by_tag = vec![];
+        for r in rows.iter().filter(|r| r.currency == report.currency) {
+            let (inc, exp) = page.kpi(r);
+            report.income += inc;
+            report.expenses -= exp;
+            // Keep the scope of the filtered shares. Without a category filter the
+            // core cannot break a local selection down by part, so show a separate group.
+            let (name, color) = if r.split_count > 0 {
+                category.map_or(("Aufteilungen", ""), |c| {
+                    (c.path.as_str(), c.color_hex.as_str())
+                })
+            } else if r.category_name.is_empty() {
+                ("Ohne Kategorie", "")
+            } else {
+                (r.category_name.as_str(), r.category_color_hex.as_str())
+            };
+            if inc != 0 {
+                add(&mut earnings, name, color, inc);
+            }
+            if exp != 0 {
+                add(&mut spending, name, color, -exp);
+            }
+            let amount = page.shown.get(&r.id).copied().unwrap_or(r.amount_cents);
+            for t in &r.tags {
+                add(&mut by_tag, &t.name, &t.color_hex, amount);
+            }
         }
+        spending.retain(|s| s.cents > 0);
+        earnings.retain(|s| s.cents > 0);
+        report.spending = finish(spending, 6);
+        report.earnings = finish(earnings, 6);
+        report.by_tag = finish_tags(by_tag, 8);
+        report
     }
 }
 
@@ -391,42 +431,6 @@ fn add(v: &mut Vec<Slice>, name: &str, color: &str, cents: i64) {
     }
 }
 
-/// Top categories of expenses (`expenses`) or income by the core's classification (ADR 0003):
-/// what each booking adds to the KPI tiles; transfers add nothing. Signed: a refund lowers
-/// its category's slice, a category that nets to nothing or a gain is left out.
-pub fn categories(rows: &[&Row], expenses: bool, n: usize) -> Vec<Slice> {
-    let mut v = Vec::new();
-    for r in rows {
-        let cents = if expenses {
-            -r.kpi_expense_cents
-        } else {
-            r.kpi_income_cents
-        };
-        if cents == 0 {
-            continue;
-        }
-        let name = if r.category_name.is_empty() {
-            "Ohne Kategorie"
-        } else {
-            &r.category_name
-        };
-        add(&mut v, name, &r.category_color_hex, cents);
-    }
-    v.retain(|s| s.cents > 0);
-    finish(v, n)
-}
-
-/// Net sum (income − expenses, in cents) per tag; share is relative to the sum of absolute values.
-pub fn tags(rows: &[&Row], n: usize) -> Vec<Slice> {
-    let mut v = Vec::new();
-    for r in rows.iter().filter(|r| !r.transfer) {
-        for t in &r.tags {
-            add(&mut v, &t.name, &t.color_hex, r.amount_cents);
-        }
-    }
-    finish_tags(v, n)
-}
-
 fn finish_tags(mut v: Vec<Slice>, n: usize) -> Vec<Slice> {
     let total: i64 = v.iter().map(|s| s.cents.abs()).sum();
     v.sort_by_key(|s| std::cmp::Reverse(s.cents.abs()));
@@ -439,14 +443,6 @@ fn finish_tags(mut v: Vec<Slice>, n: usize) -> Vec<Slice> {
         };
     }
     v
-}
-
-/// (income, expenses, net) cents of the rows by the core's classification (ADR 0003), the
-/// same figures as the KPI tiles; transfers add nothing.
-pub fn totals(rows: &[&Row]) -> (i64, i64, i64) {
-    let inc: i64 = rows.iter().map(|r| r.kpi_income_cents).sum();
-    let exp: i64 = rows.iter().map(|r| -r.kpi_expense_cents).sum();
-    (inc, exp, inc - exp)
 }
 
 #[cfg(test)]
@@ -486,10 +482,26 @@ mod tests {
             },
         ];
         let refs: Vec<&Row> = rows.iter().collect();
-        let c = categories(&refs, true, 5);
+        let report = Report::visible(&refs, "EUR".into(), &Page::default(), None);
+        let c = report.spending;
         assert_eq!((c.len(), c[0].name.as_str(), c[0].cents), (1, "A", 70));
-        assert!(categories(&refs, false, 5).is_empty());
-        assert_eq!(totals(&refs), (-700, 70, -770));
+        assert!(report.earnings.is_empty());
+        assert_eq!((report.income, report.expenses), (-700, 70));
+    }
+
+    #[test]
+    fn local_search_honours_the_displayed_share_without_changing_the_selection() {
+        let mut split = row(-8240, "Lebensmittel, Haushalt", &["Test"]);
+        split.split_count = 2;
+        let mut page = Page::default();
+        page.filtered.insert(split.id, (0, -5890));
+        page.shown.insert(split.id, -5890);
+        let report = Report::visible(&[&split], "EUR".into(), &page, None);
+        assert!(report.local);
+        assert_eq!(report.expenses, 5890);
+        assert_eq!(report.spending[0].cents, 5890);
+        assert_eq!(report.by_tag[0].cents, -5890);
+        assert_eq!(split.kpi_expense_cents, -8240);
     }
 
     #[test]
@@ -500,13 +512,14 @@ mod tests {
             row(500, "A", &[]),
         ];
         let refs: Vec<&Row> = rows.iter().collect();
-        let c = categories(&refs, true, 5);
+        let report = Report::visible(&refs, "EUR".into(), &Page::default(), None);
+        let c = report.spending;
         assert_eq!(c[0].name, "A");
         assert!((c[0].share - 0.75).abs() < 1e-6);
-        let t = tags(&refs, 5);
+        let t = report.by_tag;
         assert_eq!(t[0].name, "x");
         assert_eq!(t[0].count, 2);
         assert_eq!(t[0].cents, -400);
-        assert_eq!(totals(&refs), (500, 400, 100));
+        assert_eq!((report.income, report.expenses), (500, 400));
     }
 }
