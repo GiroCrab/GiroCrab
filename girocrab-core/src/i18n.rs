@@ -2393,6 +2393,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben." => {
             "This booking is split; its parts have their own categories. Remove the split to give it a category."
         }
+        "Die Buchung ist aufgeteilt; ihre Teile haben eigene Tags. Ändern Sie die Tags an den Teilen." => {
+            "This booking is split; its parts have their own tags. Change the tags on the parts."
+        }
         "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung." => {
             "A split booking can't be assigned to a loan. Remove the split first."
         }

@@ -33,7 +33,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`reqwest`** | `0.13.5` | `MIT OR Apache-2.0` | [https://github.com/seanmonstar/reqwest](https://github.com/seanmonstar/reqwest) |
 | **`rsa`** | `0.10.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/RSA](https://github.com/RustCrypto/RSA) |
 | **`ripemd`** (Bitcoin address hashing) | `0.2.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
-| **`rusqlite`** | `0.43.0` | `MIT` | [https://github.com/rusqlite/rusqlite](https://github.com/rusqlite/rusqlite) |
+| **`rusqlite`** | `0.44.0` | `MIT` | [https://github.com/rusqlite/rusqlite](https://github.com/rusqlite/rusqlite) |
 | **`rust_decimal`** | `1.43.0` | `MIT` | [https://github.com/paupino/rust-decimal](https://github.com/paupino/rust-decimal) |
 | **`rustls`** | `0.23.48` | `Apache-2.0 OR ISC OR MIT` | [https://github.com/rustls/rustls](https://github.com/rustls/rustls) |
 | **`rustls-platform-verifier`** | `0.7.1` | `MIT OR Apache-2.0` | [https://github.com/rustls/rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) |
@@ -112,7 +112,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 
 | Component | License | Notes |
 |---|---|---|
-| **SQLCipher 4.20.0 / SQLite 3.54.1** (via `rusqlite` feature `bundled-sqlcipher-vendored-openssl`, crate `sqlcipher-src`) | BSD-style (Zetetic LLC), SQLite public domain | Encrypted vault storage |
+| **SQLCipher 4.21.0 / SQLite 3.54.1** (via `rusqlite` feature `bundled-sqlcipher-vendored-openssl`, crate `sqlcipher-src`) | BSD-style (Zetetic LLC), SQLite public domain | Encrypted vault storage |
 | **OpenSSL** (crate `openssl-src`) | Apache-2.0 | Crypto backend for SQLCipher |
 | **Simple Icons** (via `simpleicons-rs`) | CC0-1.0 (icon data); brand logos remain trademarks of their owners | Merchant/bank icons |
 | **GraphQL query texts in `girocrab-core/src/connectors/scalable.rs`** (4 of 10 identical up to whitespace, the others adapted) | Apache-2.0 | Taken from `ScalableCapital/scalable-cli` v1.3.0 ([https://github.com/ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli); LICENSE there: "Copyright 2025 OpenAI"). Used for the Scalable Capital connector; changed and extended by GiroCrab. |
@@ -263,7 +263,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `k256` | `0.14.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/elliptic-curves) (RustCrypto Developers) |
 | `libc` | `0.2.191` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/libc) |
 | `libm` | `0.2.16` | `MIT` | [Repo](https://github.com/rust-lang/compiler-builtins) (Alex Crichton <alex@alexcrichton.com>, Amanieu d'Antras <ama) |
-| `libsqlite3-sys` | `0.40.0` | `MIT` | [Repo](https://github.com/rusqlite/rusqlite) (The rusqlite developers) |
+| `libsqlite3-sys` | `0.41.0` | `MIT` | [Repo](https://github.com/rusqlite/rusqlite) (The rusqlite developers) |
 | `linux-raw-sys` | `0.12.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | [Repo](https://github.com/sunfishcode/linux-raw-sys) (Dan Gohman <dev@sunfishcode.online>) |
 | `litemap` | `0.8.3` | `Unicode-3.0` | [Repo](https://github.com/unicode-org/icu4x) (The ICU4X Project Developers) |
 | `litrs` | `1.0.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/LukasKalbertodt/litrs) (Lukas Kalbertodt <lukas.kalbertodt@gmail.com>) |
@@ -328,7 +328,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `ripemd` | `0.2.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/RustCrypto/hashes) (RustCrypto Developers) |
 | `rsa` | `0.10.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/RustCrypto/RSA) (RustCrypto Developers, dignifiedquire <dignifiedquire@gmail.) |
 | `rsqlite-vfs` | `0.2.0` | `MIT` | [Repo](https://github.com/Spxg/sqlite-wasm-rs) |
-| `rusqlite` | `0.43.0` | `MIT` | [Repo](https://github.com/rusqlite/rusqlite) (The rusqlite developers) |
+| `rusqlite` | `0.44.0` | `MIT` | [Repo](https://github.com/rusqlite/rusqlite) (The rusqlite developers) |
 | `rust_decimal` | `1.43.0` | `MIT` | [Repo](https://github.com/paupino/rust-decimal) (Paul Mason <paul@form1.co.nz>) |
 | `rustc-hash` | `2.1.4` | `Apache-2.0 OR MIT` | [Repo](https://github.com/rust-lang/rustc-hash) (The Rust Project Developers) |
 | `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/djc/rustc-version-rs) |
@@ -371,8 +371,8 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `smawk` | `0.3.3` | `MIT` | [Repo](https://github.com/mgeisler/smawk) (Martin Geisler <martin@geisler.net>) |
 | `socket2` | `0.6.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/socket2) (Alex Crichton <alex@alexcrichton.com>, Thomas de Zeeuw <thom) |
 | `spki` | `0.8.1` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
-| `sqlcipher-src` | `420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2` | `MIT AND BSD-3-Clause AND blessing AND WTFPL` | [Repo](https://github.com/LucaCappelletti94/sqlcipher-src) |
-| `sqlite-wasm-rs` | `0.6.3` | `MIT` | [Repo](https://github.com/Spxg/sqlite-wasm-rs) (Spxg <noz@live.com>) |
+| `sqlcipher-src` | `421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2` | `MIT AND BSD-3-Clause AND blessing AND WTFPL` | [Repo](https://github.com/LucaCappelletti94/sqlcipher-src) |
+| `sqlite-wasm-rs` | `0.7.0` | `MIT` | [Repo](https://github.com/Spxg/sqlite-wasm-rs) (Spxg <noz@live.com>) |
 | `stable_deref_trait` | `1.2.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/storyyeller/stable_deref_trait) (Robert Grosse <n210241048576@gmail.com>) |
 | `static_assertions` | `1.1.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/nvzqz/static-assertions-rs) (Nikolai Vazquez) |
 | `strsim` | `0.11.1` | `MIT` | [Repo](https://github.com/rapidfuzz/strsim-rs) (Danny Guo <danny@dannyguo.com>, maxbachmann <oss@maxbachmann) |

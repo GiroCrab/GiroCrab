@@ -1,0 +1,101 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 605978
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:IB5J66J710AP851K/98696",
+          "booking_date": "2025-09-02",
+          "value_date": "2025-09-02",
+          "amount_cents": -10493,
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "purpose": "9834192529453/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 9834192529453 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:J79M46Z7838Z5PU2/92539",
+          "booking_date": "2025-09-02",
+          "value_date": "2025-09-02",
+          "amount_cents": -10493,
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "purpose": "8077436427648/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 8077436427648 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 605978
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:IB5J66J710AP851K/98696",
+          "booking_date": "2025-09-02",
+          "value_date": "2025-09-02",
+          "amount_cents": -10493,
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "purpose": "9834192529453/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 9834192529453 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:J79M46Z7838Z5PU2/92539",
+          "booking_date": "2025-09-02",
+          "value_date": "2025-09-02",
+          "amount_cents": -10493,
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "purpose": "8077436427648/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 8077436427648 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:TQ9H18CR97F2L3TQ/98735",
+          "booking_date": "2026-07-20",
+          "value_date": "2026-07-20",
+          "amount_cents": -2937,
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "purpose": "0374081626480/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 0374081626480 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

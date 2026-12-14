@@ -85,8 +85,9 @@ kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
 
 Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `perk`, `transfer` oder
 `loan`. Eine aufgeteilte Buchung hat keine eigene Art, sie nennt `split` und listet in `parts` jeden Teil
-mit `amount_cents`, `category_id`, `category_path` und seiner eigenen `flow`, so wie `summary` und die App
-ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung. `parts` enthält immer alle Teile, auch wenn
+mit `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow` und seinen `tags`, so wie
+`summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
+Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
 ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
 
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
@@ -112,7 +113,8 @@ geteilt) meldet `not_found`. Alle Änderungen einer Anfrage laufen in einer Tran
   `split` (die Kategorie gehört zu den Teilen). Sonst `changed` oder `unchanged`.
 - `set_tags`: Tags nach Namen, ohne Unterschied von Groß- und Kleinschreibung. Ein Tag aus `add`, den es
   noch nicht gibt, wird angelegt (`created_tags`); unbekannte Namen in `remove` werden übergangen. Derselbe
-  Tag in `add` und `remove` ist ein Fehler (`invalid_params`).
+  Tag in `add` und `remove` ist ein Fehler (`invalid_params`). Aufgeteilte Buchungen melden `split` (die
+  Tags gehören zu den Teilen). Sonst `changed` oder `unchanged`.
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
 

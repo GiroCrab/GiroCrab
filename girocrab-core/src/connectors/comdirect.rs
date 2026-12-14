@@ -741,9 +741,22 @@ fn map_transaction(t: &Value, account_ref: &str) -> RemoteTransaction {
     }
 }
 
+/// Gives an outgoing booking without counterparty the name in `remitter`. A
+/// transfer names its payee as `creditor`; for a direct debit or a cash
+/// withdrawal comdirect sends no `creditor` and names the payee as `remitter`.
+/// Call it after the id is set: content ids include the counterparty.
+fn fill_remitter(t: &mut RemoteTransaction, raw: &Value) {
+    if t.amount_cents < 0
+        && t.counterparty.trim().is_empty()
+        && let Some(name) = raw["remitter"]["holderName"].as_str()
+    {
+        t.counterparty = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+}
+
 /// A booked entry with its id: the bank's `reference`, else a content id.
-/// The card merchant is filled in only afterwards, so the id stays the one
-/// earlier versions stored (#1135).
+/// Card merchant and remitter are filled in only afterwards, so the id stays
+/// the one earlier versions stored (#1135).
 fn booked_transaction(
     t: &Value,
     account_ref: &str,
@@ -754,12 +767,13 @@ fn booked_transaction(
         rt.external_id = ids.next(&rt);
     }
     fill_card_merchant(&mut rt);
+    fill_remitter(&mut rt, t);
     rt
 }
 
 /// A not yet booked entry (card hold, pending transfer) with its hold id and a
-/// date and text to show. Like [`booked_transaction`], the card merchant comes
-/// after the id.
+/// date and text to show. Like [`booked_transaction`], card merchant and
+/// remitter come after the id.
 fn hold_transaction(
     t: &Value,
     account_ref: &str,
@@ -778,6 +792,7 @@ fn hold_transaction(
     }
     rt.external_id = format!("{HOLD_PREFIX}{}", ids.next(&rt));
     fill_card_merchant(&mut rt);
+    fill_remitter(&mut rt, t);
     rt
 }
 
@@ -1283,6 +1298,55 @@ mod tests {
         let named =
             super::booked_transaction(&card_payment("Muster Markt", &lines), "acc1", &mut ids);
         assert_eq!(named.counterparty, "Muster Markt");
+    }
+
+    /// comdirect names the payee of a direct debit and of a cash withdrawal in
+    /// `remitter`, without any `creditor`; a transfer has a `creditor`.
+    #[test]
+    fn direct_debit_gets_its_payee_from_the_remitter() {
+        let entry = |amount: &str, parties: serde_json::Value| {
+            let mut t = serde_json::json!({
+                "reference": "R1", "bookingDate": "2026-11-14", "valutaDate": "2026-11-14",
+                "amount": {"value": amount, "unit": "EUR"},
+                "directDebitCreditorId": "DE98ZZZ09999999999", "directDebitMandateId": "M-123",
+                "remittanceInfo": "01Abschlag Strom",
+                "transactionType": {"key": "DIRECT_DEBIT", "text": "Direct Debit"}
+            });
+            t.as_object_mut()
+                .unwrap()
+                .extend(parties.as_object().unwrap().clone());
+            t
+        };
+        let party = |t: &serde_json::Value| {
+            let mut ids = crate::connectors::ContentIds::default();
+            super::booked_transaction(t, "acc1", &mut ids).counterparty
+        };
+        let remitter = serde_json::json!({"remitter": {"holderName": "Stadtwerke  Musterstadt "}});
+        assert_eq!(party(&entry("-49.00", remitter)), "Stadtwerke Musterstadt");
+        // a transfer: the creditor is the payee
+        let both = serde_json::json!({
+            "creditor": {"holderName": "Vermieter"}, "remitter": {"holderName": "Max Muster"}
+        });
+        assert_eq!(party(&entry("-49.00", both)), "Vermieter");
+        assert_eq!(party(&entry("-49.00", serde_json::json!({}))), "");
+
+        // without the bank's reference the id stays the one stored before
+        let mut no_ref = entry(
+            "-49.00",
+            serde_json::json!({"remitter": {"holderName": "Stadtwerke"}}),
+        );
+        no_ref["reference"] = serde_json::Value::Null;
+        let before =
+            crate::connectors::ContentIds::default().next(&super::map_transaction(&no_ref, "acc1"));
+        let mut ids = crate::connectors::ContentIds::default();
+        let booked = super::booked_transaction(&no_ref, "acc1", &mut ids);
+        assert_eq!(
+            (booked.external_id, booked.counterparty),
+            (before, "Stadtwerke".into())
+        );
+        let mut ids = crate::connectors::ContentIds::default();
+        let hold = super::hold_transaction(&no_ref, "acc1", &mut ids);
+        assert_eq!(hold.counterparty, "Stadtwerke");
     }
 
     #[test]

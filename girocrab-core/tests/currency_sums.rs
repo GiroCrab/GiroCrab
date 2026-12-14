@@ -775,6 +775,8 @@ fn inject_usd_world(v: &Vault, a: &Anchors) -> i64 {
         "Aufgeteilt USD",
         None,
     );
+    // tagged before the split: every part takes the tag (#2773)
+    v.set_booking_tags(split_id, vec![a.demo_tag]).unwrap();
     v.set_transaction_splits(
         split_id,
         vec![
@@ -793,7 +795,6 @@ fn inject_usd_world(v: &Vault, a: &Anchors) -> i64 {
         ],
     )
     .unwrap();
-    v.set_booking_tags(split_id, vec![a.demo_tag]).unwrap();
 
     // 3. Booking with partial linked refund (both tagged, both in budgeted category).
     let orig_id = book(
