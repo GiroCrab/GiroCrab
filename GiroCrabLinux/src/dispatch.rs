@@ -2489,6 +2489,7 @@ vault_methods! {
     add_tag_named_to_bookings(booking_ids, name, color_hex)
     rename_tag(id, name) set_tag_color(id, color_hex) reorder_tags(ids) delete_tag(id)
     merge_tag_into(source, target) set_booking_tags(booking_id, tag_ids)
+    set_part_tags(booking_id, part_uuid, tag_ids)
     // --- Tag-Filter und Auswertung (AppModel+Tags, TagFilterUI, TagManagerView, #778) ---
     tag_totals(filter) tag_account_counts(tag_id)
     // --- Regeln vergeben Tags (AppModel+Tags, RuleEditorView, #580) ---
