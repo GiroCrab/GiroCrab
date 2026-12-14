@@ -16,9 +16,7 @@ pub struct Page {
     pub truncated: bool,
     pub partial_month: bool,
     pub tags: Vec<girocrab_core::tags::BookingTag>,
-    pub fully_categorized: HashSet<i64>,
     pub filtered: HashMap<i64, (i64, i64)>,
-    pub shown: HashMap<i64, i64>,
 }
 
 impl Page {
@@ -78,7 +76,7 @@ impl Report {
             if exp != 0 {
                 add(&mut spending, name, color, -exp);
             }
-            let amount = page.shown.get(&r.id).copied().unwrap_or(r.amount_cents);
+            let amount = r.shown_cents.unwrap_or(r.amount_cents);
             for t in &r.tags {
                 add(&mut by_tag, &t.name, &t.color_hex, amount);
             }
@@ -474,6 +472,27 @@ mod aggregate_tests {
                 .cents,
             -5890
         );
+        // A category-filtered day uses the visible part, even with no other rows.
+        let (rows, _, _) = crate::load_rows(
+            &v,
+            Target::Category(id),
+            crate::ROW_LIMIT,
+            Default::default(),
+        )
+        .unwrap();
+        let split = rows.iter().find(|r| r.id == b.id).unwrap();
+        assert_eq!(crate::cockpit::group_by_day(&[split])[0].sum_cents, -5890);
+        assert_eq!(
+            crate::daily::selection_summary([split]).main.movement,
+            -8240
+        );
+        assert!(
+            !Filter {
+                uncategorized_only: true,
+                ..Default::default()
+            }
+            .matches(split)
+        );
         let mut tagged = f;
         tagged.tag_ids = vec![tag.id];
         let report = load(&v, tagged.clone(), "EUR".into(), None).unwrap();
@@ -609,13 +628,24 @@ mod tests {
         split.split_count = 2;
         let mut page = Page::default();
         page.filtered.insert(split.id, (0, -5890));
-        page.shown.insert(split.id, -5890);
+        split.shown_cents = Some(-5890);
         let report = Report::visible(&[&split], "EUR".into(), &page, None);
         assert!(report.local);
         assert_eq!(report.expenses, 5890);
         assert_eq!(report.spending[0].cents, 5890);
         assert_eq!(report.by_tag[0].cents, -5890);
         assert_eq!(split.kpi_expense_cents, -8240);
+        let other = row(-110, "Supermarkt", &[]);
+        for rows in [[&split, &other], [&other, &split]] {
+            let days = crate::cockpit::group_by_day(&rows);
+            assert_eq!(days.len(), 1);
+            assert_eq!(days[0].sum_cents, -6000);
+        }
+        let selected = crate::daily::selection_summary([&split]);
+        assert_eq!(
+            (selected.main.movement, selected.main.expense),
+            (-8240, -8240)
+        );
     }
 
     #[test]

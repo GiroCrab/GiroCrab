@@ -327,10 +327,10 @@ fn load_rows(
         .map(|d| (d.date.clone(), d.balance_cents))
         .collect();
     let balances = daily::Balances::for_scope(single, &rows, running, days);
-    let shown: std::collections::HashMap<_, _> = page
-        .transactions
+    let filtered_ids: Vec<_> = rows
         .iter()
-        .filter_map(|b| b.shown_cents.map(|c| (b.id, c)))
+        .filter(|r| r.shown_cents.is_some())
+        .map(|r| r.id)
         .collect();
     let truncated = page.total_count as usize > rows.len();
     // A page ending exactly at a month boundary still has a complete final month.
@@ -363,23 +363,16 @@ fn load_rows(
         truncated,
         partial_month,
         tags,
-        fully_categorized: page
-            .transactions
-            .iter()
-            .filter(|b| !b.parts.is_empty() && b.parts.iter().all(|p| p.category_id.is_some()))
-            .map(|b| b.id)
-            .collect(),
-        filtered: if shown.is_empty() {
+        filtered: if filtered_ids.is_empty() {
             Default::default()
         } else {
             vault
-                .booking_kpi_shares_for_filter(shown.keys().copied().collect(), filter)
+                .booking_kpi_shares_for_filter(filtered_ids, filter)
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .map(|s| (s.booking_id, (s.income_cents, s.expense_cents)))
                 .collect()
         },
-        shown,
     };
     Ok((rows, balances, summary))
 }
@@ -1086,11 +1079,6 @@ fn apply_filter(win: &MainWindow) {
         } else {
             daily::visible(&st.rows, &st.filter)
         };
-        if st.filter.uncategorized_only {
-            st.shown.retain(|&i| {
-                !st.page.fully_categorized.contains(&st.rows[i].id) && !st.rows[i].transfer
-            });
-        }
         st.selected_booking = daily::keep_selection(&st.rows, &st.shown, st.selected_booking)
             .or_else(|| st.shown.first().map(|&i| st.rows[i].id));
     });

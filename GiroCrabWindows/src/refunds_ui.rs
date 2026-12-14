@@ -1467,12 +1467,12 @@ mod tests {
     fn inspector_jump_reaches_beyond_the_default_page() {
         let (_dir, v, f) = fixture();
         assert_eq!(reveal_count(&v, -1).unwrap(), None);
-        for _ in 0..crate::ROW_LIMIT {
+        for i in 0..crate::ROW_LIMIT {
             v.save_manual_booking(
                 f.account,
                 None,
                 girocrab_core::offline::ManualBookingSetup {
-                    booking_date: "2027-01-01".into(),
+                    booking_date: if i == 0 { "2027-01-02" } else { "2027-01-01" }.into(),
                     amount_cents: -1,
                     counterparty: "Later".into(),
                     purpose: String::new(),
@@ -1496,6 +1496,9 @@ mod tests {
         .unwrap();
         assert!(page.truncated);
         assert!(!page.partial_month, "all January rows fit exactly");
+        let (_, _, first_day) =
+            crate::load_rows(&v, crate::nav::Target::AllAccounts, 1, Default::default()).unwrap();
+        assert!(first_day.partial_month, "January 1 is still missing");
         let index = crate::amount_filter::tag_index(&page.tags, Some(tag.id));
         assert!(index > 0, "a tag beyond the page must remain selectable");
         let bar = crate::daily::Filter {

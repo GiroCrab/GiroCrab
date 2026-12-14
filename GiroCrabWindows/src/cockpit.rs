@@ -120,12 +120,12 @@ pub fn group_by_day(rows: &[&Row]) -> Vec<DayBucket> {
         match out.last_mut() {
             Some(day) if day.date == date => {
                 day.indices.push(i);
-                day.sum_cents += r.amount_cents;
+                day.sum_cents += r.shown_cents.unwrap_or(r.amount_cents);
             }
             _ => out.push(DayBucket {
                 date: date.to_string(),
                 indices: vec![i],
-                sum_cents: r.amount_cents,
+                sum_cents: r.shown_cents.unwrap_or(r.amount_cents),
                 currency: r.currency.clone(),
             }),
         }
@@ -284,6 +284,8 @@ pub(crate) mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
             account_name: "Giro".into(),
             booking_date: date.into(),
             value_date: String::new(),
