@@ -1,0 +1,92 @@
+{
+  "connector": "comdirect",
+  "description": "comdirect per REST-API, echtes Muster, anonymisiert. Girokonto. Zwei SEPA-Lastschriften mit Mandat, Gläubiger-ID und Referenz in eigenen Feldern. Zwei echte Abrufe derselben Buchungen: der erste ohne Empfänger (GiroCrab vor #3154), der zweite mit. Erwartet: Der Name wird an den gespeicherten Buchungen nachgetragen (#3153), die Stadtwerke bekommen damit auch ihre Kategorie, keine Buchung wird doppelt angelegt. Ort ersetzt.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 465825,
+          "balance_date": "2026-03-24",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -353,
+          "booking_date": "2026-03-24",
+          "booking_text": "Direct Debit",
+          "creditor_id": "DE43ZZZ01187875551",
+          "currency": "EUR",
+          "end_to_end_id": "134582331500",
+          "external_id": "5N5Y65OF5PI2KUC8/487",
+          "mandate_id": "5480980636703",
+          "purpose": "DA-Nr. M0487750/ RG-Nr. 589406068768 End-to-End-Ref.: 134582331500 CORE / Mandatsref.: 5480980636703 Gläubiger-ID: DE43ZZZ01187875551",
+          "value_date": "2026-03-24"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -8806,
+          "booking_date": "2026-03-06",
+          "booking_text": "Direct Debit",
+          "creditor_id": "DE27ZZZ05357999541",
+          "currency": "EUR",
+          "end_to_end_id": "3533-85454-FAP BASILETO",
+          "external_id": "174J90VT1WBC2SGI/95010",
+          "mandate_id": "INS131947",
+          "purpose": "437156 88,06 EUR FEFOVOBESEKUNEL 2026 91 - PR29-1230418 End-to-End-Ref.: 3533-85454-FAP BASILETO CORE / Mandatsref.: INS131947 Gläubiger-ID: DE27ZZZ05357999541",
+          "value_date": "2026-03-06"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 465825,
+          "balance_date": "2026-03-24",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -353,
+          "booking_date": "2026-03-24",
+          "booking_text": "Direct Debit",
+          "counterparty": "1+1 Telecom GmbH",
+          "creditor_id": "DE43ZZZ01187875551",
+          "currency": "EUR",
+          "end_to_end_id": "134582331500",
+          "external_id": "5N5Y65OF5PI2KUC8/487",
+          "mandate_id": "5480980636703",
+          "purpose": "DA-Nr. M0487750/ RG-Nr. 589406068768 End-to-End-Ref.: 134582331500 CORE / Mandatsref.: 5480980636703 Gläubiger-ID: DE43ZZZ01187875551",
+          "value_date": "2026-03-24"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -8806,
+          "booking_date": "2026-03-06",
+          "booking_text": "Direct Debit",
+          "counterparty": "STADTWERKE MUSTERSTADT GMBH",
+          "creditor_id": "DE27ZZZ05357999541",
+          "currency": "EUR",
+          "end_to_end_id": "3533-85454-FAP BASILETO",
+          "external_id": "174J90VT1WBC2SGI/95010",
+          "mandate_id": "INS131947",
+          "purpose": "437156 88,06 EUR FEFOVOBESEKUNEL 2026 91 - PR29-1230418 End-to-End-Ref.: 3533-85454-FAP BASILETO CORE / Mandatsref.: INS131947 Gläubiger-ID: DE27ZZZ05357999541",
+          "value_date": "2026-03-06"
+        }
+      ]
+    }
+  ]
+}
