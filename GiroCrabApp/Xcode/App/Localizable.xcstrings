@@ -373,6 +373,17 @@
         }
       }
     },
+    "%@ unrealisiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ unrealized"
+          }
+        }
+      }
+    },
     "%@ von %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2106,6 +2117,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld in foreign currency not included"
+          }
+        }
+      }
+    },
+    "%lld inaktiv" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld inactive"
           }
         }
       }
@@ -3895,6 +3917,17 @@
         }
       }
     },
+    "Abgehend · %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outgoing · %@"
+          }
+        }
+      }
+    },
     "Abgerufen %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4917,6 +4950,17 @@
         }
       }
     },
+    "Akzent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accent"
+          }
+        }
+      }
+    },
     "Akzent (Schieferblau)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4924,6 +4968,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Accent (slate blue)"
+          }
+        }
+      }
+    },
+    "Akzent hebt das Kopfband farblich ab. Dezent ist ruhiger." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accent makes the header band stand out. Subdued is calmer."
           }
         }
       }
@@ -6770,17 +6825,6 @@
         }
       }
     },
-    "Anthrazit" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anthracite"
-          }
-        }
-      }
-    },
     "Antippen, um diesen Eintrag zu behalten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7096,17 +7140,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Assets"
-          }
-        }
-      }
-    },
-    "Aubergine" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aubergine"
           }
         }
       }
@@ -7625,6 +7658,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Expenses"
+          }
+        }
+      }
+    },
+    "Ausgaben %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expenses %@"
           }
         }
       }
@@ -13682,6 +13726,17 @@
         }
       }
     },
+    "Dezent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subdued"
+          }
+        }
+      }
+    },
     "Diagnose" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13733,6 +13788,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show Chart"
+          }
+        }
+      }
+    },
+    "Diagramm ausblenden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide chart"
+          }
+        }
+      }
+    },
+    "Diagramm einblenden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show chart"
           }
         }
       }
@@ -16708,6 +16785,17 @@
         }
       }
     },
+    "Eingehend %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming %@"
+          }
+        }
+      }
+    },
     "Eingeklappt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16743,6 +16831,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Incoming"
+          }
+        }
+      }
+    },
+    "Eingänge %@ · Ausgänge %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Eingänge %1$@ · Ausgänge %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming %1$@ · Outgoing %2$@"
           }
         }
       }
@@ -16887,6 +16992,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Income %@"
+          }
+        }
+      }
+    },
+    "Einnahmen %@ %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Einnahmen %1$@ %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Income %1$@ %2$@"
           }
         }
       }
@@ -21037,6 +21159,22 @@
         }
       }
     },
+    "Graphit" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Graphit"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Graphite"
+          }
+        }
+      }
+    },
     "Grau" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21617,17 +21755,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Light or Dark applies to GiroCrab only; “System” follows the system setting."
-          }
-        }
-      }
-    },
-    "Hellgrau" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Light grey"
           }
         }
       }
@@ -22484,6 +22611,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Real estate"
+          }
+        }
+      }
+    },
+    "Immobilien ausblenden" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide real estate"
           }
         }
       }
@@ -26379,6 +26516,28 @@
         }
       }
     },
+    "Kopfband-Farbschema" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Header band colour scheme"
+          }
+        }
+      }
+    },
+    "Kopfband-Stil" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Header band style"
+          }
+        }
+      }
+    },
     "Kopfbereich" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26572,6 +26731,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Open the free FinTS product registration (Deutsche Kreditwirtschaft)"
+          }
+        }
+      }
+    },
+    "Kredite & Karten abziehen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deduct loans and cards"
           }
         }
       }
@@ -35212,13 +35381,18 @@
         }
       }
     },
-    "Schieferblau" : {
-      "extractionState" : "manual",
+    "Schiefer färbt das Kopfband bläulich, Graphit grau. Der Kopfband-Stil bestimmt, wie deutlich sich diese Farbe abhebt." : {
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slate gives the header a blue tint, while Graphite makes it gray. Header Style controls how strongly that color stands out."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Slate blue"
+            "value" : "Slate gives the header band a blue tint, and Graphite makes it gray."
           }
         }
       }
@@ -37389,6 +37563,17 @@
         }
       }
     },
+    "Summe ausgewählter Konten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total of selected accounts"
+          }
+        }
+      }
+    },
     "Summe der Ein- und Ausgänge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38210,17 +38395,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fuel station"
-          }
-        }
-      }
-    },
-    "Tannengrün" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fir green"
           }
         }
       }
@@ -40241,6 +40415,56 @@
         }
       }
     },
+    "Vermögen – Alles" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wealth – All"
+          }
+        }
+      }
+    },
+    "Vermögen – Ausschüttungen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wealth – Distributions"
+          }
+        }
+      }
+    },
+    "Vermögen – Cash" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wealth – Cash"
+          }
+        }
+      }
+    },
+    "Vermögen – Sachwerte" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wealth – Tangible Assets"
+          }
+        }
+      }
+    },
+    "Vermögen – Wertpapiere" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wealth – Securities"
+          }
+        }
+      }
+    },
     "Vermögenswerte" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41771,6 +41995,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "value of %@"
+          }
+        }
+      }
+    },
+    "Werte %@ · Schulden %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Werte %1$@ · Schulden %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Assets %1$@ · Debts %2$@"
           }
         }
       }
@@ -43699,6 +43940,17 @@
         }
       }
     },
+    "aktive Mandate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "active mandates"
+          }
+        }
+      }
+    },
     "alle %lld Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44240,6 +44492,17 @@
         }
       }
     },
+    "neue Umsätze" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "new transactions"
+          }
+        }
+      }
+    },
     "nicht angemeldet" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44335,6 +44598,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "next on %@"
+          }
+        }
+      }
+    },
+    "ohne Kategorie" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "without category"
           }
         }
       }
@@ -45085,13 +45359,13 @@
         }
       }
     },
-    "Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten." : {
+    "Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Changes the colors of the transaction list, sidebar and info pane. Custom header colors are preserved."
+            "value" : "Changes the colour of the transaction list, sidebar and inspector."
           }
         }
       }

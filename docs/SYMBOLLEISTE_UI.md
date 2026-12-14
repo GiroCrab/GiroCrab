@@ -4,7 +4,7 @@ Die Symbolleiste des macOS-Hauptfensters lässt sich unter Ansicht › **Symboll
 
 ## Aufbau
 
-- Navigation, Kopfbereich, Ansichtsfilter, Buchungsart-Filter, Aktionssymbole und Suche haben jeweils eine Zeile. Mit dem Häkchen lässt sich ein Eintrag ein- oder ausblenden. Ziehen oder die Pfeile verschieben ihn. Ausgeblendete Einträge behalten ihre Position.
+- Navigation, Diagramm, Ansichtsfilter, Buchungsart-Filter, Aktionssymbole und Suche haben jeweils eine Zeile. Mit dem Häkchen lässt sich ein Eintrag ein- oder ausblenden. Ziehen oder die Pfeile verschieben ihn. Ausgeblendete Einträge behalten ihre Position.
 - **Zwischenraum hinzufügen** fügt einen festen oder flexiblen Zwischenraum ein. Jeder Zwischenraum lässt sich einzeln verschieben und entfernen.
 - **Standard wiederherstellen** setzt Reihenfolge und Sichtbarkeit zurück. Ansicht › **Symbolleiste ausblenden/einblenden** (⌥⌘T) steuert die Sichtbarkeit der gesamten Leiste unabhängig davon.
 
@@ -12,13 +12,15 @@ Der Seitenleisten-Schalter sitzt fest neben den Fenstertasten, in derselben Zeil
 
 Im Standard stehen flexible Zwischenräume auf beiden Seiten der Filter. Bei ausreichend Platz liegt die Mitte des Filterblocks in der Mitte der Symbolleiste. Sobald die Bedienelemente ihre Mindestbreite benötigen, lässt sich die Leiste horizontal scrollen. ⌘F bringt die Suche in der Buchungsliste in den sichtbaren Bereich oder öffnet sie unter der Symbolleiste, wenn der Such-Eintrag ausgeblendet ist.
 
-## Vor, Zurück und Kopfbereich
+## Vor, Zurück und Diagramm
 
 Beim Überfahren der Symbole mit der Maus erscheint der Funktionshinweis auch bei deaktivierten Schaltflächen.
 
 **‹ ›** (Ansicht › „Zurück“ ⌘[ und „Vor“ ⌘], auf deutscher Tastatur setzt macOS die passenden Tasten ein) wechseln zwischen besuchten Ansichten: Einträge der Seitenleiste (Konten, Gruppen, Kategorien, „Neue Umsätze“, Geplant, Lastschriften, Abos, Belege, Vermögen), dazu die Reiter eines Depots und von „Vermögen“. Filter, Suche, Zeitraum und Scrollposition werden nicht gemerkt. Ohne Ziel ist der Knopf deaktiviert. Ansichten, die es nicht mehr gibt (gelöschtes Konto, Kategorie oder Gruppe), werden übersprungen. Der Verlauf liegt nur im Speicher (höchstens 100 Schritte) und beginnt nach Sperren oder Tresorwechsel neu.
 
-**Kopfbereich** ist dieselbe Einstellung wie Ansicht › „Kopfbereich minimieren“: an zeigt den Kopfbereich ganz auf dem farbigen Kopfband, aus die einzeilige Fassung: Name und Wert in einer Zeile, ohne Kopfband auf dem neutralen Seitengrund (hell wie dunkel). Filterzeile und Analysekarten der Buchungsliste gehören nicht zum Band und sehen in beiden Stellungen gleich aus (`BUCHUNGSLISTE_UI.md`). Aktiv ist der Schalter nur, wo die Ansicht einen solchen Kopfbereich hat: Buchungsliste, Depot (nicht im Reiter „Ausschüttungen“) und Sachwerte.
+**Diagramm** (macOS) ist dieselbe Einstellung wie Ansicht › „Diagramm anzeigen“: Es blendet das Diagramm unter dem Kopfband in allen Ansichten ein oder aus und ist ohne Diagramm ausgegraut (`KOPFBAND_UI.md`).
+
+**Kopfbereich** (iPadOS) zeigt den Kopfbereich ganz oder in der einzeiligen Fassung; ohne Diagramm ist der Schalter ausgegraut.
 
 Auf dem iPad stehen dieselben Knöpfe links in der Leiste der Hauptspalte, wenn diese Spalte mindestens 520 pt breit ist (mal Schriftgröße), etwa im Querformat oder ohne Infospalte; schmaler würden sie „Abrufen“ und „Mehr“ verdrängen. Das iPhone behält das Zurück des Systems.
 

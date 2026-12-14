@@ -71,6 +71,7 @@ struct PlannedPaymentsView: View {
             }
         }
         .padding(.top, 16)
+        .safeAreaInset(edge: .top, spacing: 0) { band }
         .background(Theme.canvas)
         #if os(iOS)
         // iPhone: the filters need the width of the row, so the action goes to the navigation bar (HIG)
@@ -83,15 +84,21 @@ struct PlannedPaymentsView: View {
         }
     }
 
+    private var band: some View {
+        PlainViewBand(title: Text("Geplant"),
+                      value: Text(Money.format(model.plannedTotals.outgoingCents)),
+                      caption: Text("Abgehend · \(model.plannedHorizon.title)"),
+                      extra: Text("Eingehend \(Money.format(model.plannedTotals.incomingCents))"))
+    }
+
     private var overview: some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Geplant").appFont(.title2, weight: .semibold)
-                Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 20)
+            #if os(iOS)
+            Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind.")
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20)
+            #endif
             let filterLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(spacing: 12))
@@ -119,7 +126,6 @@ struct PlannedPaymentsView: View {
                 #endif
             }
             .padding(.horizontal, 20)
-            totals.padding(.horizontal, 20)
         }
     }
 
@@ -136,27 +142,6 @@ struct PlannedPaymentsView: View {
                 Label("Dauerauftrag anlegen …", systemImage: "plus")
             }
             .help("Legt bei der Bank einen neuen Dauerauftrag an (mit TAN).")
-        }
-    }
-
-    private var totals: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 24))
-        return layout {
-            totalCell("Abgehend", model.plannedTotals.outgoingCents)
-            totalCell("Eingehend", model.plannedTotals.incomingCents)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(padding: 12)
-    }
-
-    private func totalCell(_ label: LocalizedStringKey, _ cents: Int64) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).appFont(.caption).foregroundStyle(Theme.secondary)
-            Text(Money.format(cents)).appFont(.title3, weight: .semibold, monospacedDigit: true)
-                .fixedSize().sensitive(.amounts)
         }
     }
 

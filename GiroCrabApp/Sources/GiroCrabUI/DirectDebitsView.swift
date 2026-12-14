@@ -56,6 +56,7 @@ struct DirectDebitsView: View {
             }
         }
         .padding(.top, 16)
+        .safeAreaInset(edge: .top, spacing: 0) { band }
         .background(Theme.canvas)
         .task(id: ReloadKey(account: model.effectiveMandateAccount?.id, version: model.mandatesVersion)) {
             creditorLoaded = false
@@ -90,13 +91,21 @@ struct DirectDebitsView: View {
         }
     }
 
+    private var band: some View {
+        let active = model.mandates.filter(\.active).count
+        let inactive = model.mandates.count - active
+        return PlainViewBand(title: Text("Lastschriften"),
+                             value: Text("\(active)"),
+                             caption: Text("aktive Mandate"),
+                             extra: inactive > 0 ? Text("\(inactive) inaktiv") : nil)
+    }
+
     private var overview: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Lastschriften").appFont(.title2, weight: .semibold)
-                Text("Mandate verwalten und Einzüge als SEPA-Lastschrift-Datei (pain.008) vorbereiten. Dateien lassen sich hierher ziehen.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            #if os(iOS)
+            Text("Mandate verwalten und Einzüge als SEPA-Lastschrift-Datei (pain.008) vorbereiten. Dateien lassen sich hierher ziehen.")
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            #endif
             if !model.debitAccounts.isEmpty {
                 controls
                 if let error = model.mandateError {

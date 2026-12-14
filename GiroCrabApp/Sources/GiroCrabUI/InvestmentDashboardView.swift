@@ -23,7 +23,6 @@ struct InvestmentDashboardView: View {
                 if d.hasPerks {
                     PerksCard(dashboard: d)
                 }
-                FlowChartCard(dashboard: d)
                 Text("Investment-Buchungen").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.secondary).padding(.top, 4)
             }
         }
@@ -165,7 +164,8 @@ struct PerksCard: View {
     }
 }
 
-struct FlowChartCard: View {
+struct InvestmentFlowChart: View {
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
     let dashboard: InvestmentDashboard
 
     private struct Bar: Identifiable {
@@ -204,7 +204,8 @@ struct FlowChartCard: View {
                     AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
                 }
             }
-            .frame(height: 140)
+            .frame(height: chartAreaHeight)
+            .chartArea()
             .accessibilityLabel("Konsum vs. Investition")
             .accessibilityChartDescriptor(BarChartDescriptor(
                 title: String(localized: "Konsum vs. Investition"),

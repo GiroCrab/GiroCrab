@@ -17,9 +17,11 @@ enum ViewLayout {
     static let budgetsKey = "showBudgets"
     /// Balance after each booking and at the end of each day in the list (#577).
     static let runningBalanceKey = "showRunningBalance"
-    /// Header card reduced to title, balance and the filter row: no balance
-    /// chart, KPIs or loan progress, more room for the bookings (GitHub #358).
+    /// Mac: the diagram under the header band is hidden (toolbar „Diagramm“, one setting for every view).
+    /// iOS: header card reduced to title, balance and the filter row (GitHub #358).
     static let compactHeaderKey = "compactHeader"
+    /// Height of the header band (`ViewBand`) at standard text size.
+    static let bandHeight: CGFloat = 84
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
@@ -81,7 +83,15 @@ enum ViewLayout {
         (statistics, budgets, statistics || budgets)
     }
 
-    /// The header shows in full until minimised (Ansicht › Kopfbereich minimieren).
+    /// The Mac had a fold button on the chart itself; „Diagramm“ replaced it, so a folded chart
+    /// stays hidden after the update.
+    static func migrateDiagramSwitch(_ defaults: UserDefaults = AppDefaults.store) {
+        guard defaults.object(forKey: headerChartCollapsedKey) != nil else { return }
+        if defaults.bool(forKey: headerChartCollapsedKey) { defaults.set(true, forKey: compactHeaderKey) }
+        defaults.removeObject(forKey: headerChartCollapsedKey)
+    }
+
+    /// The header shows in full until minimised (iOS; on the Mac: the diagram shows until switched off).
     static func compactHeader(_ defaults: UserDefaults = AppDefaults.store) -> Bool {
         defaults.bool(forKey: compactHeaderKey)
     }

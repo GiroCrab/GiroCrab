@@ -215,9 +215,8 @@ struct ViewCommands: Commands {
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
+    @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
-    @AppStorage(ViewLayout.headerChartCollapsedKey) private var chartCollapsed = false
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
@@ -235,12 +234,10 @@ struct ViewCommands: Commands {
                 .disabled(!model.isUnlocked)
             Toggle("Saldo anzeigen", isOn: $showRunningBalance)
                 .disabled(!model.isUnlocked)
-            Toggle("Kopfbereich minimieren", isOn: $compactHeader)
-                .disabled(!model.isUnlocked)
             Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
                 .disabled(!model.isUnlocked)
-            // the header chart (#634, #1760): its own switch, independent of „Auswertungen anzeigen“
-            Toggle("Diagramm anzeigen", isOn: Binding(get: { !chartCollapsed }, set: { chartCollapsed = !$0 }))
+            // the charts of every view (#634, #1760), like „Diagramm“ in the toolbar
+            Toggle("Diagramm anzeigen", isOn: Binding(get: { !diagramHidden }, set: { diagramHidden = !$0 }))
                 .disabled(!model.isUnlocked)
             Picker("Diagramm", selection: $chartStyle) {
                 ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }

@@ -65,11 +65,15 @@ struct BookingStreamView: View {
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)
-                        // iPhone: header scrolls away so bookings get the screen.
+                        // The header scrolls with the bookings on iPhone and iPad.
                         header(isOverview: isOverview, emptyVault: emptyVault, scope: $model.scope)
-                        // Below the header: "to the top" on iPhone means the newest day.
                         Color.clear.frame(height: 0).id(Self.topID)
                         #endif
+                        // the figures are content: they scroll away, so a small window keeps room for bookings
+                        if !emptyVault {
+                            StreamHeaderCard(part: .figureRow)
+                                .overlay(alignment: .bottom) { Divider() }
+                        }
                         if emptyVault {
                             EmptyVaultCard().macStreamInset()
                         }
@@ -308,56 +312,24 @@ struct BookingStreamView: View {
     }
 
 
-    @ViewBuilder
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
-                VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
-                    // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                    if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                        DemoBanner().modifier(OffBandCard()).macStreamInset()
-                    }
-                    #if os(iOS)
-                    // writes through `selectScope` like the macOS toolbar picker: a chosen category ends
-                    Picker("Ansicht", selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
-                        ForEach(BookingScope.ordered, id: \.self) { Text(scopeSizeClass == .compact ? $0.shortTitle : $0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    #endif
-                    if !emptyVault {
-                        #if os(macOS)
-                        StreamHeaderCard(part: .figures)
-                        #else
-                        StreamHeaderCard()
-                        #endif
-                    }
-                }
-                #if os(iOS)
-                // the scroll content already carries the 20pt side padding
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-                #else
-                // StreamHeaderCard already carries the section inset. Adding it here
-                // again shifted the title, chart and filters relative to the analyses (#932).
-                .padding(.top, 10)
-                .padding(.bottom, ViewLayout.sectionSpacing)
-                #endif
-                .frame(maxWidth: .infinity)
-                #if os(macOS)
-                // Header band: chart and figures (`HeaderBand`); the filter row below keeps the page's tone.
-                .headerBand()
-                #endif
-                // Full-width line between the pinned header and the scroll content.
-                #if os(macOS)
-                .overlay(alignment: .bottom) { Divider() }
-                #endif
-                #if os(macOS)
-                if !emptyVault {
-                    StreamHeaderCard(part: .filters)
-                        .overlay(alignment: .bottom) { Divider() }
-                }
-                #endif
-                }
-                .padding(.trailing, scrollerInset)
+        VStack(spacing: ViewLayout.sectionSpacing) {
+            #if os(iOS)
+            MobileScopePicker(title: "Ansicht", values: BookingScope.ordered,
+                              selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
+                Text(scopeSizeClass == .compact ? $0.shortTitle : $0.title)
+            }
+            #endif
+            if !emptyVault { StreamHeaderCard(part: .band) }
+            if model.demoActive && LaunchOptions.current.screenshotPath == nil {
+                DemoBanner().modifier(OffBandCard()).macStreamInset()
+            }
+            if !emptyVault {
+                StreamHeaderCard(part: .diagram)
+                StreamHeaderCard(part: .filters)
+            }
+        }
+        .padding(.trailing, scrollerInset)
     }
 
     /// macOS: width a scroller takes from the scroll area; the pinned header
@@ -2857,7 +2829,7 @@ private struct MainToolbarItem: View {
                 ForwardToolbarButton()
             }
         case .header:
-            HeaderToolbarToggle().toggleStyle(.button)
+            DiagramToolbarToggle().toggleStyle(.button)
         case .search, .scope, .direction:
             EmptyView()
         case .transfer: TransferToolbarButton()

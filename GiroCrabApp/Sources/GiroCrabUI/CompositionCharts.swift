@@ -31,6 +31,7 @@ private struct LegendSliceHover: ViewModifier {
 
 /// Name, amount and share per slice; a long name wraps to a second line and is complete in the tooltip.
 struct CompositionLegend: View {
+    @Environment(\.chartColors) private var chartColors
     @Environment(\.textScale) private var textScale
     let slices: [DepotSlice]
     let total: Int64
@@ -50,7 +51,7 @@ struct CompositionLegend: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: chartColors == nil ? 6 : 3) {
             ForEach(slices) { s in
                 let isSelected = selected == s.id
                 Button { select?(s) } label: {
@@ -58,7 +59,7 @@ struct CompositionLegend: View {
                         Circle().fill(s.color).frame(width: 9, height: 9)
                             .opacity(Self.markerOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue))
                             .accessibilityHidden(true)
-                        Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(2)
+                        Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(chartColors == nil ? 2 : 1)
                             .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
                         Spacer(minLength: 8)
                         Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
@@ -83,7 +84,13 @@ struct CompositionRing: View {
     @Environment(\.textScale) private var textScale
     /// Dynamic Type (iOS): the hole holds the total, so the ring grows with the text, within reason.
     @ScaledMetric(relativeTo: .body) private var typeScale = 1.0
-    private var ringSize: CGFloat { 168 * textScale * min(typeScale, 1.4) }
+    /// As the head diagram (Mac) the ring follows the chart height.
+    @Environment(\.chartColors) private var headColors
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
+    private var ringSize: CGFloat {
+        let full = 168 * textScale * min(typeScale, 1.4)
+        return headColors == nil ? full : min(full, chartAreaHeight)
+    }
     let slices: [DepotSlice]
     let total: Int64
     let currency: String
@@ -112,9 +119,14 @@ struct CompositionRing: View {
             VStack(spacing: 0) {
                 Text(Money.format(total, currency: currency)).sensitive(.amounts)
                     .appFont(.callout, weight: .semibold, monospacedDigit: true)
-                    .lineLimit(1).fixedSize()
-                Text("Summe").appFont(.caption2).foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(headColors == nil ? 1 : 0.5)
+                    .fixedSize(horizontal: headColors == nil, vertical: false)
+                if headColors == nil || ringSize >= 96 {
+                    Text("Summe").appFont(.caption2).foregroundStyle(Theme.secondary)
+                }
             }
+            .frame(width: headColors == nil ? nil : ringSize * 0.6)
             .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
@@ -124,7 +136,7 @@ struct CompositionRing: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             // a long legend (all positions unfolded) starts at the top; the ring is not centred beside it
-            HStack(alignment: slices.count > 9 ? .top : .center, spacing: 28) {
+            HStack(alignment: (headColors != nil || slices.count > 9) ? .top : .center, spacing: headColors == nil ? 28 : 12) {
                 ring
                 CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
                                   hovered: $hovered, spot: $spot)

@@ -141,6 +141,7 @@ struct TangibleAccountDetailView: View {
             title: title,
             valueCents: item?.holding.valueCents ?? account.balanceCents,
             valueLabel: item.map { $0.sold ? String(localized: "Verkauft") : String(localized: "Wert heute") } ?? String(localized: "Wert heute"),
+            bandExtra: heldItems.isEmpty ? nil : String(localized: "\(heldItems.count) Positionen"),
             subtitle: { subtitle },
             valueNote: { EmptyView() },
             accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote, periodControl: .general) },
@@ -159,9 +160,11 @@ struct TangibleAccountDetailView: View {
             Text(note).sensitive().appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2).help(note)
         }
         statusLine
+        #if os(iOS)
         if !heldItems.isEmpty {
             Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
         }
+        #endif
     }
 
     /// "Bewertung vom 16.11.2026 · Metallkurs vom 16.11.2026": when the value and the automatic price are from.

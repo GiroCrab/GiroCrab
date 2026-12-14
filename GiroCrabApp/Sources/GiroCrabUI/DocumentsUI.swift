@@ -258,6 +258,12 @@ struct DocumentsScopePicker: View {
 
     var body: some View {
         @Bindable var model = model
+        #if os(iOS)
+        MobileScopePicker(title: "Dokumente", values: DocumentsScope.allCases, selection: $model.documentsScope) { scope in
+            Text(compact && scope == .all ? String(localized: "Alle") : scope.title)
+                .accessibilityLabel(scope.title)
+        }
+        #else
         Picker("Dokumente", selection: $model.documentsScope) {
             ForEach(DocumentsScope.allCases) { scope in
                 Text(compact && scope == .all ? String(localized: "Alle") : scope.title)
@@ -266,10 +272,9 @@ struct DocumentsScopePicker: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        #if os(macOS)
         .fixedSize()
-        #endif
         .help("Alle Dokumente, eigene Belege oder Bankdokumente anzeigen")
+        #endif
     }
 }
 
@@ -315,6 +320,8 @@ struct DocumentsView: View {
         let found = model.allDocuments(search: search, unlinkedOnly: unlinkedOnly, accountId: model.documentsAccountFilter, connectionId: model.documentsConnectionFilter, scope: model.documentsScope)
         let docs = DocumentFilters.apply(found, type: typeFilter, year: yearFilter, unseenOnly: unseenOnly, keeping: selected.union(previewDoc.map { [$0.id] } ?? []))
         let choices = typeAndYearChoices(found)
+        VStack(spacing: 0) {
+        PlainViewBand(title: Text(model.documentsScope.heading), value: Text("\(docs.count)"), caption: Text("Dokumente"))
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 if !isCompact { header(docs, found: found.count, choices) }
@@ -393,6 +400,7 @@ struct DocumentsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.canvas)
             }
+        }
         }
         .background(Theme.canvas)
         .capturableSheet(item: $previewDoc) { d in
@@ -525,13 +533,10 @@ struct DocumentsView: View {
     /// Heading, filters, actions and the number of documents.
     private func header(_ docs: [DocumentInfo], found: Int, _ choices: TypeAndYearChoices) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.documentsScope.heading).appFont(.title2, weight: .semibold)
-                Text(model.documentsScope.description)
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
             #if os(iOS)
             DocumentsScopePicker(compact: isCompact)
+            Text(model.documentsScope.description)
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             #endif
             VStack(alignment: .leading, spacing: 10) {
                 if isCompact {

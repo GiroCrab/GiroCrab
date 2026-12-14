@@ -16,8 +16,9 @@ final class BookingListScrollTests: XCTestCase {
 
     override func setUp() async throws {
         // Use the constrained viewport of the macOS CI runner on larger displays too.
-        // The minimised header leaves room for more than a single row (#2269).
+        // Without diagram and figures there is room for more than a single row (#2269).
         UserDefaults.standard.set(true, forKey: ViewLayout.compactHeaderKey)
+        UserDefaults.standard.set(false, forKey: ViewLayout.statisticsKey)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 622),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -43,6 +44,7 @@ final class BookingListScrollTests: XCTestCase {
         window = nil
         model = nil
         UserDefaults.standard.removeObject(forKey: ViewLayout.compactHeaderKey)
+        UserDefaults.standard.removeObject(forKey: ViewLayout.statisticsKey)
     }
 
     private func wait(for what: String, file: StaticString = #filePath, line: UInt = #line,
