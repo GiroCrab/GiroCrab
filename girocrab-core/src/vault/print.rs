@@ -48,9 +48,11 @@ impl Vault {
                 PrintReportRow::from_booking(b, share, request.options.first_line_only)
             })
             .collect();
-        let accounts = Self::list_accounts_locked(&db)?
+        let listed = Self::list_accounts_locked(&db)?;
+        let accounts = listed
             .into_iter()
             .map(|a| PrintReportAccount {
+                known_from: start_balance(&a).map(|s| s.0).unwrap_or_default(),
                 id: a.id,
                 name: a.name,
                 iban: a.iban,
@@ -86,8 +88,9 @@ impl Vault {
 /// gives them, from the day before the first booking day (the opening balance, whatever
 /// the selection leaves out of that day, #3098) to today. On the booking days after today
 /// and the days before them: today's balance plus the bookings up to that day that move it,
-/// as the list's running balance counts them (#577). The report sums the accounts of one
-/// currency itself.
+/// as the list's running balance counts them (#577). An account with a dated start balance
+/// (#212) has no history before that day: the day before ends at the start balance. The
+/// report sums the accounts of one currency itself.
 fn daily_balances(
     db: &rusqlite::Connection,
     rows: &[PrintReportRow],
@@ -112,6 +115,10 @@ fn daily_balances(
             ahead.insert(crate::dates::iso(before));
         }
     }
+    let starts: HashMap<i64, (String, i64)> = Vault::list_accounts_locked(db)?
+        .iter()
+        .filter_map(|a| Some((a.id, start_balance(a)?)))
+        .collect();
     let mut out = HashMap::new();
     for id in ids {
         let mut eod: HashMap<String, i64> =
@@ -119,6 +126,12 @@ fn daily_balances(
                 .into_iter()
                 .map(|p| (p.date, p.balance_cents))
                 .collect();
+        if let Some((day, cents)) = starts.get(&id)
+            && let Some(before) = crate::dates::parse_iso(day).map(|d| d - crate::dates::days(1))
+            && before >= start
+        {
+            eod.entry(crate::dates::iso(before)).or_insert(*cents);
+        }
         if let (Some(&now), Some(until)) = (eod.get(&today_iso), ahead.last()) {
             let booked: BTreeMap<String, i64> =
                 super::balances::booked_per_day(db, &[id], &today_iso, Some(until))?
@@ -132,6 +145,13 @@ fn daily_balances(
         out.insert(id, eod);
     }
     Ok(out)
+}
+
+/// Dated start balance of a computed balance (#212): its day and the balance at its start.
+fn start_balance(a: &crate::models::Account) -> Option<(String, i64)> {
+    let dated = a.balance_derived && !a.opening_balance_date.is_empty();
+    let cents = a.opening_balance_cents.filter(|_| dated)?;
+    Some((a.opening_balance_date.clone(), cents))
 }
 
 #[cfg(test)]

@@ -105,15 +105,10 @@ impl PendingAmount {
     }
 }
 
-/// Index of `tag` in the tag selector ("Alle Tags" = 0) after the rows changed, e.g. through the
-/// amount filter; a tag that no longer occurs falls back to "Alle Tags" instead of a neighbour.
-pub fn tag_index(names: &[String], tag: &str) -> i32 {
-    if tag.is_empty() {
-        return 0;
-    }
-    names
-        .iter()
-        .position(|n| n == tag)
+/// Index in the full vault tag model. A deleted tag falls back to "Alle Tags".
+pub fn tag_index(tags: &[girocrab_core::tags::BookingTag], tag: Option<i64>) -> i32 {
+    tags.iter()
+        .position(|t| Some(t.id) == tag)
         .map_or(0, |i| i as i32 + 1)
 }
 
@@ -197,13 +192,17 @@ mod tests {
     }
 
     #[test]
-    fn tag_index_follows_the_tag_name() {
-        let abc: Vec<String> = ["A", "B", "C"].map(String::from).to_vec();
-        let bc: Vec<String> = ["B", "C"].map(String::from).to_vec();
-        assert_eq!(tag_index(&abc, "B"), 2);
-        // "A" filtered away: "B" stays selected instead of sliding onto "C".
-        assert_eq!(tag_index(&bc, "B"), 1);
-        assert_eq!(tag_index(&bc, "A"), 0);
-        assert_eq!(tag_index(&bc, ""), 0);
+    fn tag_index_follows_the_id_across_rename_and_reordering() {
+        let entry = |id, name: &str| girocrab_core::tags::BookingTag {
+            id,
+            name: name.into(),
+            color_hex: String::new(),
+        };
+        let tags = vec![entry(1, "A"), entry(2, "B")];
+        assert_eq!(tag_index(&tags, Some(2)), 2);
+        let renamed = vec![entry(2, "Neu")];
+        assert_eq!(tag_index(&renamed, Some(2)), 1);
+        assert_eq!(tag_index(&renamed, Some(1)), 0);
+        assert_eq!(tag_index(&renamed, None), 0);
     }
 }

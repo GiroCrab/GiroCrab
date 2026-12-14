@@ -853,7 +853,8 @@ pub(crate) fn merge_bookings(
             let fields = local.get_mut(&id).unwrap();
             // seeded by the booking key and the part's own colliding UUID (not its position): the
             // same inputs give the same replacement on every device, also after a reorder
-            let seed = format!("split-owner|{}|{}", keys[&id], fields.splits[position].0);
+            let old = fields.splits[position].0.clone();
+            let seed = format!("split-owner|{}|{old}", keys[&id]);
             fields.splits[position].0 = (0u64..)
                 .find_map(|attempt| {
                     let key = if attempt == 0 {
@@ -865,6 +866,8 @@ pub(crate) fn merge_bookings(
                     reserved.insert(uuid.clone()).then_some(uuid)
                 })
                 .unwrap();
+            // the part's tags follow its new identity (#2773); the tags are written above
+            crate::tags::rename_part(conn, id, &old, &fields.splits[position].0)?;
             if !repaired_ids.contains(&id) {
                 repaired_ids.push(id);
             }
@@ -883,6 +886,9 @@ pub(crate) fn merge_bookings(
     for (id, lines) in pending_splits {
         insert_splits(conn, id, &lines, &cat_id)?;
     }
+    // one device's tags next to the other's parts: the tags follow the parts that stayed
+    // (#2773; derived, no stamps)
+    crate::tags::normalize_part_tags(conn, None)?;
 
     // nothing points at a deleted category (derived, no stamps)
     conn.execute(

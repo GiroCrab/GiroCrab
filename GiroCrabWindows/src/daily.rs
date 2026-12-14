@@ -54,8 +54,8 @@ pub struct Filter {
     pub status: StatusFilter,
     /// Earliest booking date (ISO `YYYY-MM-DD`) that still passes; empty = no time limit.
     pub from_date: String,
-    /// Only bookings carrying a tag with this name; empty = any.
-    pub tag: String,
+    /// Tag id from the vault. None selects all tags.
+    pub tag: Option<i64>,
     /// Only bookings with at least one attached document.
     pub with_documents: bool,
 }
@@ -106,6 +106,8 @@ pub struct Row {
     pub refund_cents: i64,
     pub refunded_cents: i64,
     pub split_count: u32,
+    pub shown_cents: Option<i64>,
+    pub parts: Vec<girocrab_core::BookingPart>,
     pub account_name: String,
     pub booking_date: String,
     pub value_date: String,
@@ -177,6 +179,8 @@ impl From<&Booking> for Row {
             refund_cents: b.refund_cents,
             refunded_cents: b.refunded_cents,
             split_count: b.split_count,
+            shown_cents: b.shown_cents,
+            parts: b.parts.clone(),
             account_name: b.account_name.clone(),
             booking_date: b.booking_date.clone(),
             value_date: b.value_date.clone(),
@@ -231,7 +235,11 @@ impl From<&Booking> for Row {
 
 impl Filter {
     pub fn matches(&self, r: &Row) -> bool {
-        if self.uncategorized_only && r.category_id.is_some() {
+        if self.uncategorized_only
+            && (r.category_id.is_some()
+                || r.transfer
+                || (!r.parts.is_empty() && r.parts.iter().all(|p| p.category_id.is_some())))
+        {
             return false;
         }
         if !self.from_date.is_empty() && r.booking_date.as_str() < self.from_date.as_str() {
@@ -240,7 +248,10 @@ impl Filter {
         if self.with_documents && r.documents == 0 {
             return false;
         }
-        if !self.tag.is_empty() && !r.tags.iter().any(|t| t.name == self.tag) {
+        if self
+            .tag
+            .is_some_and(|id| !r.tags.iter().any(|t| t.id == id))
+        {
             return false;
         }
         let status_ok = match self.status {
@@ -737,6 +748,8 @@ mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
             account_name: "Giro".into(),
             booking_date: "2026-11-01".into(),
             value_date: String::new(),

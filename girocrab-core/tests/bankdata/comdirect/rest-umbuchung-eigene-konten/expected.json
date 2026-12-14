@@ -1,0 +1,65 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 95168
+        },
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 14393
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "MX535437M7268121/2",
+          "booking_date": "2024-09-30",
+          "value_date": "2024-09-30",
+          "amount_cents": -88489,
+          "counterparty": "Lo. Tev Gebibuvif",
+          "purpose": "Danebi End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "OwnAccount",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "JF98120860884330/6",
+          "booking_date": "2024-10-07",
+          "value_date": "2024-10-07",
+          "amount_cents": -1202,
+          "counterparty": "Tchibo GmbH",
+          "purpose": "63606920285566 End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "OA328455H3250821/7",
+          "booking_date": "2024-09-30",
+          "value_date": "2024-09-30",
+          "amount_cents": 88489,
+          "counterparty": "Lo. Tev Gebibuvif, Nowepik Gebibuvif",
+          "purpose": "Danebi End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "OwnAccount",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

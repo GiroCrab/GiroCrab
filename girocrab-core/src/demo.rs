@@ -455,6 +455,8 @@ fn demo_tags(conn: &Connection) -> CoreResult<()> {
             }
         }
     }
+    // split demo bookings carry them on their parts (#2773)
+    crate::tags::normalize_part_tags(conn, None)?;
     conn.execute(
         "UPDATE transactions SET tags_ms = ?1
           WHERE id IN (SELECT transaction_id FROM transaction_tags)",

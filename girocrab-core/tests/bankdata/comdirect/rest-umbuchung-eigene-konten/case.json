@@ -1,0 +1,68 @@
+{
+  "connector": "comdirect",
+  "description": "comdirect per REST-API, echtes Muster, anonymisiert. Übertrag vom Girokonto auf das Verrechnungskonto, beide Seiten mit der IBAN des anderen Kontos, dazu eine Überweisung an einen Händler. Die API nennt alle drei „Transfer“. Erwartet: Beide Seiten des Übertrags sind eine Umbuchung (OwnAccount), die Überweisung an den Händler ist Konsum.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 95168,
+          "balance_date": "2024-10-07",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        },
+        {
+          "account_number": "007548309210",
+          "balance_cents": 14393,
+          "balance_date": "2024-10-07",
+          "currency": "EUR",
+          "external_ref": "ACC29921217",
+          "iban": "DE66999999993454445191",
+          "kind": "checking",
+          "name": "Verrechnungskonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -1202,
+          "booking_date": "2024-10-07",
+          "booking_text": "Transfer",
+          "counterparty": "Tchibo GmbH",
+          "counterparty_iban": "DE10999999993257915663",
+          "currency": "EUR",
+          "external_id": "JF98120860884330/6",
+          "purpose": "63606920285566 End-to-End-Ref.: nicht angegeben",
+          "value_date": "2024-10-07"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -88489,
+          "booking_date": "2024-09-30",
+          "booking_text": "Transfer",
+          "counterparty": "Lo. Tev Gebibuvif",
+          "counterparty_iban": "DE66999999993454445191",
+          "currency": "EUR",
+          "external_id": "MX535437M7268121/2",
+          "purpose": "Danebi End-to-End-Ref.: nicht angegeben",
+          "value_date": "2024-09-30"
+        },
+        {
+          "account_ref": "ACC29921217",
+          "amount_cents": 88489,
+          "booking_date": "2024-09-30",
+          "booking_text": "Transfer",
+          "counterparty": "Lo. Tev Gebibuvif, Nowepik Gebibuvif",
+          "counterparty_iban": "DE17999999990220649888",
+          "currency": "EUR",
+          "external_id": "OA328455H3250821/7",
+          "purpose": "Danebi End-to-End-Ref.: nicht angegeben",
+          "value_date": "2024-09-30"
+        }
+      ]
+    }
+  ]
+}

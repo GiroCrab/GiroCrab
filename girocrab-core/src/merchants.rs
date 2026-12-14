@@ -1841,6 +1841,9 @@ pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str
         &t,
         &[
             "sparplan",
+            // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
+            // Vorabpauschale" (#3088): a cost of the investment, not spending
+            "vorabpauschale",
             "wertpapierkauf",
             "kauf order",
             "wertp.abrechn",

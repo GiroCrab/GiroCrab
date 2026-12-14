@@ -800,7 +800,8 @@ pub struct Booking {
     pub creditor_id: String,
     #[uniffi(default = "")]
     pub external_id: String,
-    /// Tags of the booking (#228), in tag list order.
+    /// Tags of the booking (#228), in tag list order; of a split booking those of all its
+    /// parts (#2773).
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub tags: Vec<crate::tags::BookingTag>,
@@ -858,6 +859,11 @@ pub struct BookingPart {
     #[uniffi(default = "")]
     #[cfg_attr(feature = "serde", serde(default))]
     pub category_path: String,
+    /// The part's own tags (#2773), in tag list order; the booking's `tags` are those of all
+    /// its parts.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub tags: Vec<crate::tags::BookingTag>,
 }
 
 /// Serde default of `Booking::refund_marker` (JSON front ends): no refund link.
