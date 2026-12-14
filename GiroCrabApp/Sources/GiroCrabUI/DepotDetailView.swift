@@ -401,7 +401,8 @@ extension DepotDetailView {
             title: account.name,
             valueCents: value.cents,
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
-            bandExtra: data.flatMap { DepotKPIs.gainLine($0.assets, currency: currency) },
+            bandExtra: showsDistributions || model.depotTab == .plans
+                ? data.flatMap { DepotKPIs.gainLine($0.assets, currency: currency) } : nil,
             periodForDepot: true,
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
             // the distributions tab has its own period and figures: name, bank and value only

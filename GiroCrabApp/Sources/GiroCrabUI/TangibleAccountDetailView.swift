@@ -160,11 +160,6 @@ struct TangibleAccountDetailView: View {
             Text(note).sensitive().appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2).help(note)
         }
         statusLine
-        #if os(iOS)
-        if !heldItems.isEmpty {
-            Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
-        }
-        #endif
     }
 
     /// "Bewertung vom 16.11.2026 · Metallkurs vom 16.11.2026": when the value and the automatic price are from.
@@ -319,7 +314,7 @@ struct TangibleAssetsList: View {
                 positions: heldPositions, totalCount: allPositions.count, sort: $sort, wide: wide, currency: currency,
                 onClassify: { editingClassification = $0 },
                 copyAll: { model.copyHoldings(allPositions.map(\.clipboardLine).joined(separator: "\n")) },
-                notesCalculatedGain: false,
+                notesCalculatedGain: false, countInBand: items.filter { !$0.sold }.count,
                 selectedID: allPositions.first { $0.asset.assetItemId == model.assetStore.selected && model.assetStore.selected != nil }?.id,
                 onSelect: { p in p.asset.assetItemId.map { model.selectAssetItem($0) } },
                 onOpen: { p in

@@ -322,9 +322,15 @@ struct WealthView: View {
     /// Wide enough for the table layouts.
     @State private var wide = false
     @State private var viewportHeight: CGFloat = 0
-    @State private var bandAndPickerHeight: CGFloat = 0
+    @State private var bandHeight: CGFloat = 0
     @State private var filterHeight: CGFloat = 0
     @State private var compositionHeight: CGFloat = .infinity
+    // Mobile chart controls have larger touch targets. Leave their space before sizing the ring.
+    #if os(iOS)
+    @ScaledMetric(relativeTo: .body) private var compositionControlsHeight: CGFloat = 122
+    #else
+    private let compositionControlsHeight: CGFloat = 54
+    #endif
     @State private var classified: [Int64: [ClassifiedAsset]] = [:]
     @State private var editingClassification: ClassificationEditRequest?
     /// Yesterday's value of one piece per automatically priced Sachwert (item id): the day change.
@@ -538,6 +544,7 @@ struct WealthView: View {
             VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 band(s, d, distributions: distributions?.bandFigure(using: model))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bandHeight = $0 }
                 #if os(iOS)
                 WealthScopePicker().padding(.horizontal, 12)
                 #endif
@@ -546,7 +553,6 @@ struct WealthView: View {
                         .padding(.horizontal, 20).padding(.vertical, ViewLayout.sectionSpacing)
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bandAndPickerHeight = $0 }
             headDiagram(s, d)
             VStack(spacing: 0) {
                 filterStrip(s, d)
@@ -651,7 +657,7 @@ struct WealthView: View {
                         let cash = scope == .cash ? s.cash.filter { slice.keeps($0.id.description) } : s.cash
                         let missing = scope == .cash ? missingCash.filter { slice.keeps($0.id.description) } : missingCash
                         listCard(Text("Cash"), total: cash.reduce(0) { $0 + $1.balanceCents }, accounts: cash,
-                                 missingAccounts: missing, tint: Theme.inflow)
+                                 missingAccounts: missing, tint: Theme.inflow, showsTotal: scope != .cash || slice.isActive)
                             .opacity(staleOpacity)
                     }
                 }
@@ -659,7 +665,7 @@ struct WealthView: View {
             if showsBreakdown, scope == .all || scope == .securities, section("\(WealthBucket.securities)") {
                 if scope == .securities && !isHistorical { figureTiles(d) }
                 listCard(Text(WealthBucket.securities.title), total: s.cents(.securities), accounts: s.depots,
-                         missingAccounts: missingAccounts(in: .securities), tint: Theme.invest)
+                         missingAccounts: missingAccounts(in: .securities), tint: Theme.invest, showsTotal: scope != .securities)
                     .opacity(staleOpacity)
                 if scope == .all {
                     incomeCard.opacity(staleOpacity)
@@ -678,7 +684,7 @@ struct WealthView: View {
             }
             if showsBreakdown, scope == .tangibles {
                 if !isHistorical { figureTiles(d) }
-                tangiblesTable(s)
+                tangiblesTable(s, totalInBand: bandTotal(s, d))
                     .opacity(staleOpacity)
             }
         }
@@ -1066,7 +1072,7 @@ struct WealthView: View {
                             }
                         }
                         .appFont(.callout, weight: .semibold)
-                        if showsOwnerTotals {
+                        if showsOwnerTotals && (option != selected || showsDistributions) {
                             Text(noData ? String(localized: "Keine Daten") : Money.format(total)).sensitive(.amounts)
                                 .appFont(.caption).foregroundStyle(Theme.secondary).monospacedDigit()
                                 .contentTransition(.numericText())
@@ -1163,15 +1169,21 @@ struct WealthView: View {
         }
     }
 
+    private func bandTotal(_ s: WealthSummary, _ d: Derived) -> Int64? {
+        guard displayMode.showsBreakdown, !showsDistributions,
+              !lacksAllData(s, assets: d.selection.assets, owner: activeOwner) else { return nil }
+        return s.netCents(includingLiabilities: includeLiabilities)
+    }
+
     /// The band: „Vermögen“, the shown tab's total and one line about it (`docs/KOPFBAND_UI.md`).
     private func band(_ s: WealthSummary, _ d: Derived, distributions: BandFigure?) -> some View {
-        let noData = lacksAllData(s, assets: d.selection.assets, owner: activeOwner)
+        let total = bandTotal(s, d)
         let properties = hideDirectProperty && directPropertyCount(d) > 0
         let extra: String? = switch scope {
         case .securities where showsDistributions: nil
         case .all:
             String(localized: "Werte \(Money.format(max(s.grossCents, 0))) · Schulden \(Money.format(min(s.liabilitiesCents, 0)))")
-        case .securities: DepotKPIs.gainLine(heldAssets(d), currency: "EUR")
+        case .securities where isHistorical: DepotKPIs.gainLine(heldAssets(d), currency: "EUR")
         case .tangibles: String(localized: "\(tangibleRows(s).count) Positionen")
         default: nil
         }
@@ -1185,7 +1197,7 @@ struct WealthView: View {
             if showsDistributions, let distributions, displayMode.showsBreakdown {
                 Text(distributions.value).sensitive(.amounts).contentTransition(.numericText())
             } else if !showsDistributions && displayMode.showsBreakdown {
-                Text(noData ? String(localized: "Keine Daten") : Money.format(s.netCents(includingLiabilities: includeLiabilities)))
+                Text(total.map { Money.format($0) } ?? String(localized: "Keine Daten"))
                     .sensitive(.amounts)
                     .contentTransition(.numericText())
             }
@@ -1196,7 +1208,7 @@ struct WealthView: View {
                 Text(scope.totalLabel(includingLiabilities: includeLiabilities, propertyHidden: properties))
             }
         } extra: {
-            if let extra, displayMode.showsBreakdown, !noData { Text(extra).sensitive(.amounts) }
+            if let extra, total != nil { Text(extra).sensitive(.amounts) }
         }
     }
 
@@ -1204,17 +1216,18 @@ struct WealthView: View {
         showsDiagrams && !d.depotHistory.isEmpty
     }
 
-    /// The filter and switch keep their intrinsic heights; the composition gets the remaining space.
+    /// The band, chart and filters share half the viewport. The view switches keep their own space.
     @ViewBuilder
     private func headDiagram(_ s: WealthSummary, _ d: Derived) -> some View {
         if displayMode.showsBreakdown && showsDiagrams && !showsDistributions && scope != .tangibles {
             let inset = ViewLayout.sectionSpacing
-            let available = max(0, (viewportHeight / 2).rounded(.down) - bandAndPickerHeight - filterHeight - inset)
+            let available = max(0, (viewportHeight / 2).rounded(.down) - bandHeight - filterHeight - inset)
             let maximum = chartAreaHeight
             ScrollView {
                 compositionColumn(s, d)
                     .headDiagram()
-                    .environment(\.chartAreaHeight, min(maximum, max(ChartArea.minHeight, available - 54)))
+                    .environment(\.chartAreaHeight, min(maximum, max(ChartArea.minHeight, available - compositionControlsHeight)))
+                    .environment(\.compositionTotalInBand, scope == .all ? nil : bandTotal(s, d))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { compositionHeight = $0 }
             }
             .frame(height: min(available, compositionHeight))
@@ -1455,17 +1468,17 @@ struct WealthView: View {
 
     @ViewBuilder
     private func listCard(_ title: Text, total: Int64, accounts: [Account], missingAccounts: [Account] = [],
-                          unknownAccountIds: Set<Int64> = [], tint: Color) -> some View {
+                          unknownAccountIds: Set<Int64> = [], tint: Color, showsTotal: Bool = true) -> some View {
         if !accounts.isEmpty || !missingAccounts.isEmpty {
             let hasKnownTotal = accounts.contains { !unknownAccountIds.contains($0.id) }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     title.appFont(.headline)
                     Spacer()
-                    if hasKnownTotal {
+                    if hasKnownTotal && showsTotal {
                         Text(Money.format(total)).sensitive(.amounts).appFont(.headline).monospacedDigit()
                             .contentTransition(.numericText())
-                    } else {
+                    } else if !hasKnownTotal {
                         Text("Keine Daten").appFont(.subheadline).foregroundStyle(Theme.secondary)
                     }
                 }
@@ -1746,7 +1759,7 @@ struct WealthView: View {
 
     /// Held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor.
     @ViewBuilder
-    private func tangiblesTable(_ s: WealthSummary) -> some View {
+    private func tangiblesTable(_ s: WealthSummary, totalInBand: Int64?) -> some View {
         let items = tangibleRows(s).map(\.item)
         let positions = TangiblePositions.positions(items: items, classified: effectiveClassified.values.flatMap { $0 },
                                                     unvalued: activeSnapshot?.unvaluedTangibleItemIds ?? [])
@@ -1757,7 +1770,7 @@ struct WealthView: View {
                     positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) },
-                    notesCalculatedGain: false,
+                    notesCalculatedGain: false, countInBand: items.count, totalValueInBand: totalInBand,
                     onSelect: { p in items.first { $0.id == p.asset.assetItemId }.map(showTangible) },
                     onOpen: isHistorical ? nil : { p in
                         if let item = items.first(where: { $0.id == p.asset.assetItemId }) {

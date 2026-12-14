@@ -304,13 +304,10 @@ struct DirectDebitsView: View {
     }
 
     private var header: some View {
-        let active = model.mandates.filter(\.active).count
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             HStack {
                 Text("Mandate").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
                 Spacer()
-                Text("\(active) aktiv, \(model.mandates.count - active) inaktiv")
-                    .appFont(.subheadline).foregroundStyle(Theme.secondary)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

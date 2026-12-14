@@ -37,7 +37,7 @@ In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Dire
 
 ## Diagrammhöhe
 
-Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. In Vermögen wird der verfügbare Platz nach der tatsächlichen Höhe von Band, Umschaltern und Filtern berechnet. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar.
+Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar.
 
 Linie und Fläche tragen die Farbe des Kopfband-Farbschemas, der Diagrammbereich liegt auf einem eigenen getönten Feld (`ChartColors`, `chartArea()`); bei „Dezent“ zurückhaltender. Kategorien in Balken und Torte behalten ihre Farben.
 

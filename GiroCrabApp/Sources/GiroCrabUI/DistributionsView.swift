@@ -674,19 +674,18 @@ struct DistributionsView: View {
         let shownIds = Set(found.map(\.id))
         let payments = DistributionPayment.month(month, in: transactions).filter { shownIds.contains($0.id) }
         return VStack(alignment: .leading, spacing: 8) {
-            let title = VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Gewählter Monat: \(DateText.monthYear(month))").appFont(.headline)
                 Text("Jede Zahlung mit Stück, Brutto, Steuern und Gebühren").appFont(.caption).foregroundStyle(Theme.secondary)
             }
-            // a single payment shows its net in its own row
-            let sums = ForEach(Self.netByCurrency(payments.count > 1 ? payments.map(\.transaction) : []), id: \.currency) { c in
-                Text(monthSum(c.cents, currency: c.currency)).sensitive(.amounts)
-                    .appFont(.headline, monospacedDigit: true).fixedSize()
-                    .foregroundStyle(c.currency == currency ? Theme.text : Theme.secondary)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) { title.fixedSize(); Spacer(); sums }
-                VStack(alignment: .leading, spacing: 4) { title; TagFlow(spacing: 8) { sums } }
+            if !month.hasPrefix("\(tilesYear)-"), payments.count > 1 {
+                TagFlow(spacing: 8) {
+                    ForEach(Self.netByCurrency(payments.map(\.transaction)), id: \.currency) { sum in
+                        Text(monthSum(sum.cents, currency: sum.currency)).sensitive(.amounts)
+                            .appFont(.headline, monospacedDigit: true).fixedSize()
+                            .foregroundStyle(sum.currency == currency ? Theme.text : Theme.secondary)
+                    }
+                }
             }
             Divider()
             if payments.isEmpty, searching {

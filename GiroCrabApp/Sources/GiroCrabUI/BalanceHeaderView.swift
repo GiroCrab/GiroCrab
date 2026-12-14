@@ -112,6 +112,14 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    #if os(macOS)
+    @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
+    @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing
+
+    var creditPlacement: CardAvailabilityPlacement? {
+        showCardAvailability ? cardPlacement : nil
+    }
+    #endif
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
     @AppStorage(BalanceBarUnit.defaultsKey) private var barUnit: BalanceBarUnit = .automatic
 
@@ -229,6 +237,7 @@ struct StreamHeaderCard: View {
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 details
                 diagram
+                loanProgress
             }
         case .filters:
             filterRow.flatSection(vertical: 8)

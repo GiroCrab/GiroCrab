@@ -7,6 +7,7 @@ extension StreamHeaderCard {
     var band: some View {
         let figure = model.bookingBandFigure
         let amountHelp = model.showsInvestmentDashboard ? "" : availableHelp
+        let credit = bandCreditLine
         return ViewBand {
             accountTitle
         } value: {
@@ -22,10 +23,10 @@ extension StreamHeaderCard {
         } caption: {
             if let figure { Text(figure.caption).help(amountHelp) }
         } extra: {
-            if let account, creditLine(account) == nil {
+            if let credit {
+                credit.sensitive(.amounts)
+            } else if let account {
                 accountIdentityLine(account)
-            } else if let account, let line = creditLine(account) {
-                line.sensitive(.amounts)
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.headerOverallTotal {
@@ -36,12 +37,35 @@ extension StreamHeaderCard {
 
     /// The credit line the issuer reports (#1143): available of the whole line; the bank's own figure
     /// when it gave one, as it also deducts pending payments (#2626).
-    private func creditLine(_ a: Account) -> Text? {
-        guard let available = a.availableCreditCents ?? a.creditLimitCents.map({ max(0, $0 + a.balanceCents) }) else { return nil }
-        if let limit = a.creditLimitCents {
-            return Text("Verfügbar \(Money.format(available, currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
+    private var creditLine: Text? {
+        guard let account, let credit = CardAvailability(available: account.availableCreditCents,
+                                                        limit: account.creditLimitCents,
+                                                        balance: account.balanceCents) else { return nil }
+        let available = Money.format(credit.available, currency: account.currency)
+        if let limit = credit.limit {
+            let total = Money.format(limit, currency: account.currency)
+            #if os(macOS)
+            if credit.isEstimated { return Text("Verfügbar \(available) von \(total) (berechnet)") }
+            #endif
+            return Text("Verfügbar \(available) von \(total)")
         }
-        return Text("Verfügbar \(Money.format(available, currency: a.currency))")
+        return Text("Verfügbar \(available)")
+    }
+
+    private var bandCreditLine: Text? {
+        #if os(macOS)
+        creditPlacement == .trailing ? creditLine : nil
+        #else
+        creditLine
+        #endif
+    }
+
+    private var belowBandCreditLine: Text? {
+        #if os(macOS)
+        creditPlacement == .belowBalance ? creditLine : nil
+        #else
+        nil
+        #endif
     }
 
     /// Other currencies of the selection, never summed into the band's figure (#569).
@@ -55,28 +79,41 @@ extension StreamHeaderCard {
     }
 
     /// Between the band and the diagram: what the band has no room for (last update, further
-    /// currencies, the loan's progress).
+    /// currencies).
     @ViewBuilder
     var details: some View {
         let others = otherCurrencies
-        let cardIdentity = account.flatMap { creditLine($0) == nil ? nil : $0 }
+        let cardIdentity = bandCreditLine == nil ? nil : account
+        let credit = belowBandCreditLine
         let showsSync = account == nil && model.shownSelection != .newBookings
-        if showsSync || cardIdentity != nil || !others.values.isEmpty || account?.kind == .loan {
+        if showsSync || cardIdentity != nil || credit != nil || !others.values.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 if showsSync { Text(model.lastSyncText) }
                 if let cardIdentity { accountIdentityLine(cardIdentity) }
+                if let credit {
+                    credit.sensitive(.amounts)
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 if !others.values.isEmpty {
                     Text("Zusätzlich: \(others.values.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                         .sensitive(others.orders ? .personal : .amounts)
                         .monospacedDigit()
                         .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
                 }
-                if let account, account.kind == .loan { LoanProgressCard(account: account, compact: true) }
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, ViewLayout.sectionInset)
+        }
+    }
+
+    @ViewBuilder
+    var loanProgress: some View {
+        if let account, account.kind == .loan {
+            LoanProgressCard(account: account, compact: true)
+                .padding(.horizontal, ViewLayout.sectionInset)
         }
     }
 

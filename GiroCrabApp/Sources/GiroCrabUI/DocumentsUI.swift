@@ -588,9 +588,10 @@ struct DocumentsView: View {
                         }
                     }
                 }
-                Text(docs.count == found ? String(localized: "\(docs.count) Dokumente")
-                     : String(localized: "\(docs.count) von \(found) Dokumenten"))
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
+                if docs.count != found {
+                    Text("\(docs.count) von \(found) Dokumenten")
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
             }
         }
     }

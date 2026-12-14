@@ -80,6 +80,10 @@ struct CompositionLegend: View {
 }
 
 /// Ring: segments proportional to the market value, the total in the middle, the legend beside or below.
+extension EnvironmentValues {
+    @Entry var compositionTotalInBand: Int64? = nil
+}
+
 struct CompositionRing: View {
     @Environment(\.textScale) private var textScale
     /// Dynamic Type (iOS): the hole holds the total, so the ring grows with the text, within reason.
@@ -87,6 +91,7 @@ struct CompositionRing: View {
     /// As the head diagram (Mac) the ring follows the chart height.
     @Environment(\.chartColors) private var headColors
     @Environment(\.chartAreaHeight) private var chartAreaHeight
+    @Environment(\.compositionTotalInBand) private var totalInBand
     private var ringSize: CGFloat {
         let full = 168 * textScale * min(typeScale, 1.4)
         return headColors == nil ? full : min(full, chartAreaHeight)
@@ -116,18 +121,20 @@ struct CompositionRing: View {
         .frame(width: ringSize, height: ringSize)
         .sensitive()
         .overlay {
-            VStack(spacing: 0) {
-                Text(Money.format(total, currency: currency)).sensitive(.amounts)
-                    .appFont(.callout, weight: .semibold, monospacedDigit: true)
-                    .lineLimit(1)
-                    .minimumScaleFactor(headColors == nil ? 1 : 0.5)
-                    .fixedSize(horizontal: headColors == nil, vertical: false)
-                if headColors == nil || ringSize >= 96 {
-                    Text("Summe").appFont(.caption2).foregroundStyle(Theme.secondary)
+            if total != totalInBand {
+                VStack(spacing: 0) {
+                    Text(Money.format(total, currency: currency)).sensitive(.amounts)
+                        .appFont(.callout, weight: .semibold, monospacedDigit: true)
+                        .lineLimit(1)
+                        .minimumScaleFactor(headColors == nil ? 1 : 0.5)
+                        .fixedSize(horizontal: headColors == nil, vertical: false)
+                    if headColors == nil || ringSize >= 96 {
+                        Text("Summe").appFont(.caption2).foregroundStyle(Theme.secondary)
+                    }
                 }
+                .frame(width: headColors == nil ? nil : ringSize * 0.6)
+                .allowsHitTesting(false)
             }
-            .frame(width: headColors == nil ? nil : ringSize * 0.6)
-            .allowsHitTesting(false)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Kreisdiagramm der Zusammensetzung, \(slices.count) Segmente"))
