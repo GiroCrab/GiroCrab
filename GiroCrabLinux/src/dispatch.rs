@@ -2245,6 +2245,7 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    export_connection_capabilities(connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)

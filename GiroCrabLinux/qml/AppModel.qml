@@ -2495,6 +2495,7 @@ QtObject {
         return true
     }
     function connectionStatus(id) { return run(() => core("connection_status", { connection_id: id })) || null }
+    function exportConnectionCapabilities(id) { return run(() => core("export_connection_capabilities", { connection_id: id })) || null }
     /// Amex / Amazon Visa / FNZ / Quirion / Schwäbisch Hall / EquatePlus / Amazon orders: embedded web-portal login.
     function usesPortal(c) { return usesPortalLogin(c) }   // MARK: Web logins
 

@@ -71,6 +71,7 @@ pub mod volkswagen_bank;
 
 pub(crate) mod account_selection;
 pub use account_selection::ConnectionAccountChoice;
+pub(crate) mod capabilities_export;
 mod catalog;
 pub(crate) mod history;
 mod html;

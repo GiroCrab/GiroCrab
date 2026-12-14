@@ -21,6 +21,7 @@ Sheet {
     function isEBAppKey(key) { return ebAppKeys.indexOf(key) >= 0 }
     property var revealed: ({})
     property var status: null
+    property bool capabilitiesCopied: false
     property bool showAdvanced: false
     /// comdirect via FinTS: Postbox through the bank's API as well (#838).
     property bool postbox: false
@@ -115,7 +116,8 @@ Sheet {
 
     function edit(c) { connection = c; open() }
     onAboutToShow: load()
-    onClosed: { pin = ""; values = ({}); revealed = ({}) }
+    onClosed: { pin = ""; values = ({}); revealed = ({}); capabilitiesCopied = false; capabilitiesCopiedTimer.stop() }
+    Timer { id: capabilitiesCopiedTimer; interval: 2000; onTriggered: sheet.capabilitiesCopied = false }
 
     function setValue(key, v) { const x = Object.assign({}, values); x[key] = v; values = x }
     function toggleReveal(key) {
@@ -130,6 +132,8 @@ Sheet {
         revealed = r
     }
     function load() {
+        capabilitiesCopied = false
+        capabilitiesCopiedTimer.stop()
         name = connection.display_name
         login = connection.login_name
         pin = ""
@@ -702,6 +706,21 @@ Sheet {
                         visible: sheet.isTR
                         symbol: "safari"; text: qsTr("Im Browser-Fenster anmelden …"); tint: Theme.accent
                         onClicked: sheet.saveThen(c => { AppModel.webLoginConnection = c }, true)
+                    }
+                    IconButton {
+                        visible: sheet.connection !== null
+                        symbol: sheet.capabilitiesCopied ? "checkmark" : "doc.on.doc"
+                        text: sheet.capabilitiesCopied ? qsTr("Bank-Fähigkeiten kopiert") : qsTr("Bank-Fähigkeiten kopieren")
+                        tint: Theme.accent
+                        ToolTip.text: qsTr("Kopiert unterstützte Bank-Funktionen ohne persönliche Daten (für GitHub-Issues).")
+                        onClicked: {
+                            const report = AppModel.exportConnectionCapabilities(sheet.connection.id)
+                            if (report !== null) {
+                                AppModel.copyToClipboard(report)
+                                sheet.capabilitiesCopied = true
+                                capabilitiesCopiedTimer.restart()
+                            }
+                        }
                     }
                 }
             }
