@@ -16,8 +16,6 @@ import GiroCrabCore
     var showNewAccount = false
     /// "Saldo korrigieren …".
     var correctionRequest: BalanceCorrectionRequest?
-    /// Waiting for the answer of "Buchung löschen …".
-    var deleting: Booking?
     /// Counts saved, deleted and mirrored manual bookings and balance corrections. A booking moved
     /// to another day changes neither a balance nor a count: views that show a past day reload on it.
     private(set) var changeRevision = 0
@@ -107,19 +105,6 @@ extension AppModel {
         return id
     }
 
-    func deleteManualBooking(_ booking: Booking) {
-        guard let vault else { return }
-        do {
-            try vault.deleteManualBooking(bookingId: booking.id)
-        } catch {
-            errorMessage = describe(error)
-            return
-        }
-        if selectedBookingID == booking.id { selectedBookingID = nil }
-        toast = String(localized: "Buchung gelöscht")
-        reloadAfterManualChange()
-    }
-
     /// "Neues Offline-Konto …": the account belongs in the own vault, not the demo (#487).
     func createOfflineAccount(name: String, note: String, openingCents: Int64,
                               kind: AccountKind = .cash, currency: String = OfflineAccountOptions.defaultCurrency,
@@ -196,7 +181,7 @@ extension AppModel {
 
 // MARK: menus
 
-/// Edit, delete and mirror entries of a booking's context menu.
+/// Edit and mirror entries of a booking's context menu.
 struct OfflineBookingMenu: View {
     let model: AppModel
     let booking: Booking
@@ -204,7 +189,6 @@ struct OfflineBookingMenu: View {
     var body: some View {
         if model.isManuallyEditable(booking) {
             Button("Buchung bearbeiten …", systemImage: "square.and.pencil") { model.editManualBooking(booking) }
-            Button("Buchung löschen …", systemImage: "trash", role: .destructive) { model.offlineStore.deleting = booking }
         }
         let sourceCurrency = booking.currency.isEmpty ? model.account(for: booking.accountId)?.currency : booking.currency
         let targets = model.offlineAccounts.filter { account in
@@ -235,7 +219,7 @@ struct OfflineAccountMenuItems: View {
 }
 
 extension View {
-    /// The sheets and the delete question of the offline accounts, driven by `model.offlineStore`.
+    /// The sheets of the offline accounts, driven by `model.offlineStore`.
     func offlineAccountSheets(_ model: AppModel) -> some View {
         modifier(OfflineAccountSheetsModifier(model: model))
     }
@@ -257,18 +241,6 @@ private struct OfflineAccountSheetsModifier: ViewModifier {
             }
             .capturableSheet(item: Binding(get: { model.offlineStore.correctionRequest }, set: { model.offlineStore.correctionRequest = $0 })) { request in
                 BalanceCorrectionSheet(request: request).environment(model)
-            }
-            .alert("Buchung löschen?", isPresented: Binding(
-                get: { model.offlineStore.deleting != nil },
-                set: { if !$0 { model.offlineStore.deleting = nil } }
-            )) {
-                Button("Löschen", role: .destructive) {
-                    if let b = model.offlineStore.deleting { model.deleteManualBooking(b) }
-                    model.offlineStore.deleting = nil
-                }
-                Button("Abbrechen", role: .cancel) { model.offlineStore.deleting = nil }
-            } message: {
-                Text("Die Buchung wird aus dem Konto entfernt und der Saldo neu berechnet. Das lässt sich nicht widerrufen.")
             }
     }
 }

@@ -934,6 +934,7 @@ extension AppModel {
             #endif
             return
         }
+        exportAccountScope = nil
         if selection {
             if selectedBookingIDs.isEmpty, let id = selectedBookingID {
                 exportBookingIDs = [id]
@@ -945,6 +946,24 @@ extension AppModel {
             exportBookingIDs = nil
             exportPreferSelection = false
         }
+        showExportSheet = true
+    }
+
+    /// Opens the export dialog for a sidebar item (#2400): its accounts are ticked, and
+    /// only those (a group is not shrunk to the last saved account choice).
+    /// - Parameter item: account, group, bank or „Alle Konten“ of the sidebar.
+    func openBookingExport(for item: SidebarItem) {
+        guard exportAllowed else {
+            #if os(macOS)
+            NSSound.beep()
+            #endif
+            return
+        }
+        exportBookingIDs = nil
+        exportPreferSelection = false
+        let ids = accountIDs(for: item)
+        guard !ids.isEmpty else { return }
+        exportAccountScope = ids
         showExportSheet = true
     }
 

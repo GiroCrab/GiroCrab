@@ -30,9 +30,11 @@ final class PeriodRestoreTests: XCTestCase {
         XCTAssertEqual(AppModel(options: LaunchOptions(arguments: [], environment: [:])).period, .all)
     }
 
-    func testResetClearsListFiltersButKeepsPeriod() {
+    func testResetClearsListFiltersButKeepsPeriod() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.interactivePeriod = .months12
+        // the demo history is years long: the count of the twelve months is the loaded one
+        await model.selectionLoadTask?.value
         let all = model.bookingCountLabel
         XCTAssertFalse(model.hasActiveListFilters)
 
@@ -43,6 +45,7 @@ final class PeriodRestoreTests: XCTestCase {
         XCTAssertTrue(model.hasActiveListFilters)
 
         model.resetListFilters()
+        await model.selectionLoadTask?.value
         XCTAssertFalse(model.hasActiveListFilters)
         XCTAssertEqual(model.period, .months12)
         XCTAssertEqual(model.bookingCountLabel, all)

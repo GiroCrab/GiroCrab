@@ -154,6 +154,22 @@ final class AccountEditTests: XCTestCase {
         XCTAssertEqual(try save(nil).sidebarBankName, original.bankName)
     }
 
+    /// #3082: "Nach Bank" groups by the label of the account, hidden label = "Ohne Bank".
+    func testBankViewGroupsByTheBankLabel() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let original = try XCTUnwrap(model.allAccounts.first { !$0.bankName.isEmpty })
+        let save = { (label: String?) in
+            let current = try XCTUnwrap(model.account(for: original.id))
+            model.saveAccountEdits(current, name: current.name, owner: current.owner, kind: current.kind, note: current.note, bankLabel: label)
+            return try XCTUnwrap(model.account(for: original.id))
+        }
+        let renamed = try save("Eigene Bank")
+        XCTAssertEqual(model.bankGroupKey(for: renamed), "Eigene Bank")
+        XCTAssertTrue(model.bankGroups.contains { $0.id == "Eigene Bank" && $0.accounts.contains { $0.id == original.id } })
+        XCTAssertEqual(model.bankGroupKey(for: try save("")), "")
+        XCTAssertEqual(model.bankGroupKey(for: try save(nil)), original.bankName.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// #1467: the login's settings tell how many of its accounts show a label of their own.
     func testCountsAccountsOfALoginWithTheirOwnBankLabel() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

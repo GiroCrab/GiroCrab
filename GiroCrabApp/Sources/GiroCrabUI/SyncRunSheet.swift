@@ -44,6 +44,12 @@ struct SyncRunSheet: View {
             }
             .macFrame(minWidth: 480)
             .environment(\.inSyncRunWindow, true)
+            // A clean run needs no "Fertig" click: the window closes after a moment.
+            .task(id: run.closesItself) {
+                guard run.closesItself else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                if !Task.isCancelled { model.closeSyncRun() }
+            }
             // Browser logins of the run (Trade Republic, FNZ, a bank asking for one) over the window.
             .capturableSheet(item: Binding(get: { model.webLoginConnection },
                                            set: { model.webLoginConnection = $0 })) { c in
@@ -278,7 +284,7 @@ struct WebLoginContent: View {
         else if c.connector == .berghausCie { BerghausCieWebSheet(connection: c) }
         else if c.connector == .raisin { RaisinWebSheet(connection: c) }
         else if c.connector == .schwaebischHall { SchwaebischHallWebSheet(connection: c) }
-        else { PortalWebSheet(connection: c) }
+        else { PortalLoginSheet(connection: c) }
     }
 }
 

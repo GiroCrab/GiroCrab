@@ -39,6 +39,34 @@ struct PositionLogoIcon: View {
     }
 }
 
+/// The same tile in front of a security of "Ausschüttungen" (month tiles, payments, list by security): the logo
+/// of the security, else the symbol of its class (`classification` from the held position, nil once sold).
+/// Only a logo already stored on this device: opening the page asks no provider.
+struct PaymentLogoIcon: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
+    let isin: String
+    let wkn: String
+    let name: String
+    let classification: AssetClassification?
+    var size: CGFloat = 20
+
+    var body: some View {
+        if model.positionLogos {
+            let symbol = classification.map(PositionLogoIcon.symbol) ?? "chart.pie.fill"
+            Group {
+                if let domain = PositionLogoDomain.domain(isin: isin, wkn: wkn, name: name) {
+                    InstitutionLogoIcon(domain: domain, size: size, localOnly: true) { AssetSymbolTile(symbol: symbol, size: size * textScale) }
+                } else {
+                    AssetSymbolTile(symbol: symbol, size: size * textScale)
+                }
+            }
+            .sensitive(.labels)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 /// Domain per position, asked of the core once: the lookup scans the merchant table and a
 /// depot redraws its rows often. Nothing is asked while logos are off or for an item the user
 /// named himself.
@@ -49,9 +77,13 @@ enum PositionLogoDomain {
     static func domain(for position: DepotPosition, enabled: Bool) -> String? {
         guard enabled, !position.isOwnItem else { return nil }
         let h = position.holding
-        let key = "\(h.isin)|\(h.wkn)|\(h.name)"
+        return domain(isin: h.isin, wkn: h.wkn, name: h.name)
+    }
+
+    static func domain(isin: String, wkn: String, name: String) -> String? {
+        let key = "\(isin)|\(wkn)|\(name)"
         if let hit = known[key] { return hit }
-        let domain = securityLogoDomain(isin: h.isin, wkn: h.wkn, name: h.name)
+        let domain = securityLogoDomain(isin: isin, wkn: wkn, name: name)
         known[key] = .some(domain)
         return domain
     }
