@@ -237,12 +237,16 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
+      - name: Test the category editor of the Linux app (#2596)
+        run: node --test GiroCrabLinux/scripts/test-category-manager.mjs
       - name: Test the bank logos in the sidebar of the Linux app (#2614)
         run: node --test GiroCrabLinux/scripts/test-account-logos.mjs
       - name: Test the cashflow bar details of the Linux app (#2272)
         run: node --test GiroCrabLinux/scripts/test-cashflow-detail.mjs
       - name: Test the header band colours of the Linux app
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
+      - name: Test the header layout of the Linux booking list (#2876)
+        run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
