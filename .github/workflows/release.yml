@@ -62,6 +62,7 @@ jobs:
           body: |
             > **Hinweis zu Windows & Android (Frühes Alpha-Stadium):**
             > Die Pakete für **Windows** (`girocrab-windows-x86_64-setup.exe` / `.zip`) und **Android** (`GiroCrab-Android-alpha.apk`) befinden sich noch in einem frühen Entwicklungsstadium (Alpha). Funktionsumfang, Oberfläche und Sicherheitshärtung entsprechen noch **nicht** der signierten & notarisierten macOS-Version (`GiroCrab-macOS-arm64.dmg`). Bitte nutzt diese Vorab-Builds nur zum Ausprobieren (idealerweise im Demo-Modus oder mit einem Test-Tresor).
+            > **Android-Signatur:** Bis v0.9.3 war die APK mit einem Debug-Schlüssel signiert, der sich bei jedem Build änderte; Updates über eine installierte Version waren daher nicht möglich (einmalig deinstallieren, vorher Daten exportieren). Ab dem nächsten Release ist ein fester Schlüssel im Einsatz (SHA-256 `74:5D:68:EE:70:E5:64:09:42:43:CC:C6:7D:4F:83:7D:0B:23:DF:6A:1C:F2:84:2B:8D:E7:F8:9C:A9:5E:5A:7E`); spätere Updates installieren sich darüber.
 
   windows-package:
     needs: draft-release
@@ -162,25 +163,9 @@ jobs:
           count=$(unzip -l "$apk" | grep -c 'lib/.*/libgirocrab_core.so' || true)
           echo "native libraries in APK: $count"
           test "$count" -eq 3
-      - name: Prepare Alpha Asset
-        run: |
-          mkdir -p dist
-          APK_SRC=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
-          cp "$APK_SRC" dist/GiroCrab-Android-alpha.apk
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: girocrab-android-alpha
-          path: dist/GiroCrab-Android-alpha.apk
-          if-no-files-found: error
-      - name: Attach Alpha APK to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
-          gh release upload "$TARGET_TAG" dist/GiroCrab-Android-alpha.apk --clobber --repo "$REPO"
+      # The release APK is NOT attached here: this runner's debug key changes with every build, so
+      # updates would fail (#3159). `scripts/notarize.sh --android` attaches the APK signed with the
+      # stable local key (GiroCrabAndroid/scripts/signing.sh).
 
   linux-release-preflight:
     if: github.repository == 'GiroCrab/GiroCrab' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

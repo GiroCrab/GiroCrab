@@ -406,6 +406,8 @@ struct TransferSheetView: View {
                     LabeledContent(isBunq ? "bunq-API-Schlüssel" : "Banking-PIN") {
                         SecureField(isBunq ? "bunq-API-Schlüssel" : "Banking-PIN", text: draft.pin,
                                     prompt: Text("wird nicht gespeichert"))
+                            // not a login: without this, AutoFill takes the field above (the purpose) for the user name
+                            .textContentType(.oneTimeCode)
                             .transferField()
                     }
                 }

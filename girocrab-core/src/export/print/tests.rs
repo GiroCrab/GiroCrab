@@ -27,6 +27,7 @@ fn row(
 
 fn part(category_path: &str, amount_cents: i64, note: &str) -> BookingPart {
     BookingPart {
+        tags: Vec::new(),
         uuid: String::new(),
         category_id: None,
         category_name: String::new(),
@@ -99,6 +100,7 @@ fn report(rows: Vec<PrintReportRow>) -> PrintReportData {
                 balance_date: "2025-03-31".into(),
                 currency: "EUR".into(),
                 owner: String::new(),
+                ..Default::default()
             },
             PrintReportAccount {
                 id: 20,
@@ -108,6 +110,7 @@ fn report(rows: Vec<PrintReportRow>) -> PrintReportData {
                 balance_date: "2025-03-31".into(),
                 currency: "EUR".into(),
                 owner: String::new(),
+                ..Default::default()
             },
         ],
         generated_date: "2026-11-11".into(),
