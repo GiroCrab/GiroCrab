@@ -487,9 +487,9 @@ pub enum Interface {
     RestApi,
     /// `Enable Banking (PSD2)` (official EU PSD2/XS2A via the user's own Enable Banking app)
     EnableBanking,
-    /// Unofficial direct client in Rust calling internal web/mobile APIs or HTML pages (no browser window)
+    /// Unofficial direct client in Rust calling internal web/mobile APIs or HTML pages (direct data retrieval; initial auth or fallback may still use a browser, e.g. Scalable Capital, FNZ)
     DirectPortal,
-    /// Unofficial embedded browser login (WebView session capture; off by default in "Sync all", opt-in per connection except Advanzia)
+    /// Unofficial embedded browser login (WebView session capture; off by default in "Sync all", opt-in for eligible browser-login connections — excludes Advanzia and manual post-box downloads like norisbank Postfach)
     WebPortal,
     /// `Datei-Import` (export file chosen by the user, no login)
     FileImport,
