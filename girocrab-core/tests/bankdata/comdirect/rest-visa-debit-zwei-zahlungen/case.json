@@ -1,0 +1,93 @@
+{
+  "connector": "comdirect",
+  "description": "comdirect per REST-API, echtes Muster, anonymisiert. Girokonto. Zwei Visa-Debit-Zahlungen am selben Tag mit gleichem Betrag und völlig gleichem Text, nur die Referenz der Bank unterscheidet sie, dazu eine Zahlung im Supermarkt. Die API nennt sie mal „Card transaction“, mal „Direct Debit“. Abruffolge nachgestellt: Der zweite Abruf überlappt und bringt die zweite der gleichen Zahlungen. Erwartet: Beide bleiben erhalten, keine wird doppelt angelegt.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 426308,
+          "balance_date": "2026-04-06",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -2058,
+          "booking_date": "2026-04-06",
+          "booking_text": "Direct Debit",
+          "counterparty": "ALDI SUED",
+          "currency": "EUR",
+          "external_id": "4Q9F17YU6Y7Y6XJX/17003",
+          "purpose": "ALDI SUED, Nenefadifu DE Karte Nr. 1946 78XX XXXX 9325 Kartenzahlung comdirect Visa-Debitkarte 2026-04-02 00:00:00",
+          "value_date": "2026-04-06"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -5629,
+          "booking_date": "2026-03-26",
+          "booking_text": "Card transaction",
+          "counterparty": "RYANAIR P1ZVVS0",
+          "currency": "EUR",
+          "external_id": "3J7Y99D23DFW0VEU/58548",
+          "purpose": "RYANAIR P1ZVVS0, U16Q663 RI Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-03-23 00:00:00",
+          "value_date": "2026-03-26"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 426308,
+          "balance_date": "2026-04-06",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -2058,
+          "booking_date": "2026-04-06",
+          "booking_text": "Direct Debit",
+          "counterparty": "ALDI SUED",
+          "currency": "EUR",
+          "external_id": "4Q9F17YU6Y7Y6XJX/17003",
+          "purpose": "ALDI SUED, Nenefadifu DE Karte Nr. 1946 78XX XXXX 9325 Kartenzahlung comdirect Visa-Debitkarte 2026-04-02 00:00:00",
+          "value_date": "2026-04-06"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -5629,
+          "booking_date": "2026-03-26",
+          "booking_text": "Card transaction",
+          "counterparty": "RYANAIR P1ZVVS0",
+          "currency": "EUR",
+          "external_id": "3J7Y99D23DFW0VEU/58548",
+          "purpose": "RYANAIR P1ZVVS0, U16Q663 RI Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-03-23 00:00:00",
+          "value_date": "2026-03-26"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -5629,
+          "booking_date": "2026-03-26",
+          "booking_text": "Card transaction",
+          "counterparty": "RYANAIR P1ZVVS0",
+          "currency": "EUR",
+          "external_id": "4G6H09N42AA66UV0/00466",
+          "purpose": "RYANAIR P1ZVVS0, U16Q663 RI Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-03-23 00:00:00",
+          "value_date": "2026-03-26"
+        }
+      ]
+    }
+  ]
+}
