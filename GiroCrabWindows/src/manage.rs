@@ -8,6 +8,7 @@ pub enum Modal {
     Tan,
     Transfer,
     Refunds,
+    ReplaceSplit,
     AddBank,
     Account,
     Offline,
@@ -25,6 +26,7 @@ pub struct Modals {
     pub tan: bool,
     pub transfer: bool,
     pub refunds: bool,
+    pub replace_split: bool,
     pub add_bank: bool,
     pub account: bool,
     pub offline: bool,
@@ -52,6 +54,7 @@ impl Modals {
             (self.categories, Modal::Categories),
             (self.report, Modal::Report),
             (self.about, Modal::About),
+            (self.replace_split, Modal::ReplaceSplit),
             (self.history, Modal::History),
         ]
         .into_iter()
@@ -338,6 +341,20 @@ mod tests {
         c.modals.account = true;
         assert_eq!(route("l", true, &c), None);
         assert_eq!(route("n", true, &c), None);
+    }
+
+    #[test]
+    fn replacement_prompt_closes_with_escape_and_blocks_shortcuts() {
+        let mut c = ctx();
+        c.modals.replace_split = true;
+        assert_eq!(
+            route("\u{1b}", false, &c),
+            Some(Command::CloseModal(Modal::ReplaceSplit))
+        );
+        assert_eq!(route("n", true, &c), None);
+        assert_eq!(route("r", true, &c), None);
+        c.modals.refunds = true;
+        assert_eq!(c.modals.top(), Some(Modal::Refunds));
     }
 
     #[test]

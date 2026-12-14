@@ -488,6 +488,8 @@ impl Vault {
                         "DELETE FROM transaction_splits WHERE transaction_id = ?1",
                         rusqlite::params![id],
                     )?;
+                    // the booking keeps the tags of its parts (#2773)
+                    crate::tags::normalize_part_tags(&tx, Some(id))?;
                     crate::planning::enforce_split_rules_for(&tx, id)?;
                 }
                 // Keep the original stable booking key (also used by sync and

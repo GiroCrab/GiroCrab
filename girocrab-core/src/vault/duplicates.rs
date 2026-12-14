@@ -81,13 +81,13 @@ macro_rules! pair_columns {
     SELECT a.id, a.name, a.currency, b.amount_cents,
            b.id, b.booking_date, b.counterparty, b.purpose, IFNULL(bc.name, ''),
            b.category_id IS NOT NULL AND b.category_source = 'manual', b.note,
-           (SELECT group_concat(g.name, char(31)) FROM transaction_tags x
-              JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = b.id),
+           (SELECT group_concat(name, char(31)) FROM (SELECT DISTINCT g.name FROM transaction_tags x
+              JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = b.id)),
            b.external_id,
            m.id, m.booking_date, m.counterparty, m.purpose, IFNULL(mc.name, ''),
            m.category_id IS NOT NULL AND m.category_source = 'manual', m.note,
-           (SELECT group_concat(g.name, char(31)) FROM transaction_tags x
-              JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = m.id),
+           (SELECT group_concat(name, char(31)) FROM (SELECT DISTINCT g.name FROM transaction_tags x
+              JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL WHERE x.transaction_id = m.id)),
            m.external_id
       FROM transactions b
       JOIN accounts a ON a.id = b.account_id AND a.deleted_ms IS NULL"
@@ -363,12 +363,8 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         ),
         params![imported_id, live_ext, bank_id, keep_bank],
     )?;
-    // tags of both: the kept booking gets the union
-    tx.execute(
-        "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id)
-         SELECT ?1, tag_id FROM transaction_tags WHERE transaction_id = ?2",
-        params![imported_id, bank_id],
-    )?;
+    // tags of both: the kept booking gets the union (a split one on every part, #2773)
+    crate::tags::copy_tags(&tx, bank_id, imported_id)?;
     // Tags nobody has touched on either side stay open to rule tags
     // (`tag_by_rules` only tags `tags_ms = 0`): their stamp follows the rules.
     let rule_tags = bank.tags_ms == 0 && mm.tags_ms == 0;

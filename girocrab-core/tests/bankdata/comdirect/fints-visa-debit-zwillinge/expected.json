@@ -1,0 +1,131 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 550828
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:5X7Q37TA1FUAAIEL/44947",
+          "booking_date": "2025-09-22",
+          "value_date": "2025-09-22",
+          "amount_cents": -1760,
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:901J84CD6A34A720/82096",
+          "booking_date": "2025-09-22",
+          "value_date": "2025-09-22",
+          "amount_cents": -1760,
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 9325 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:OD5L72ZM6PCKTDI1/4202",
+          "booking_date": "2026-06-25",
+          "value_date": "2026-06-25",
+          "amount_cents": -1489,
+          "counterparty": "ABC LOGPAY",
+          "purpose": "ABC LOGPAY, GAMOTURODED  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-06-23 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 550828
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:5X7Q37TA1FUAAIEL/44947",
+          "booking_date": "2025-09-22",
+          "value_date": "2025-09-22",
+          "amount_cents": -1760,
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:901J84CD6A34A720/82096",
+          "booking_date": "2025-09-22",
+          "value_date": "2025-09-22",
+          "amount_cents": -1760,
+          "counterparty": "RASTHAUS MUSTERSTADT NOR",
+          "purpose": "Rasthaus Musterstadt Nor, Kurepebe ne  DE Karte Nr. 1946 78XX XXXX 9325 Kartenzahlung comdirect Visa-Debitkarte 2025-09-19 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:CF2W23XQ6LHUGYR6/21559",
+          "booking_date": "2026-06-25",
+          "value_date": "2026-06-25",
+          "amount_cents": -1489,
+          "counterparty": "ABC LOGPAY",
+          "purpose": "ABC LOGPAY, GAMOTURODED  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-06-23 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:OD5L72ZM6PCKTDI1/4202",
+          "booking_date": "2026-06-25",
+          "value_date": "2026-06-25",
+          "amount_cents": -1489,
+          "counterparty": "ABC LOGPAY",
+          "purpose": "ABC LOGPAY, GAMOTURODED  DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-06-23 00:00:00",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

@@ -15,7 +15,7 @@ use rusqlite::{Connection, params};
 
 use super::{fold, normalize_links};
 use crate::error::CoreResult;
-use crate::schema::has_table;
+use crate::schema::{has_column, has_table};
 
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -168,8 +168,8 @@ pub(crate) struct TagIds {
     other_has_tags: bool,
 }
 
-/// Sorted tag uuids of one booking.
-pub(crate) type TagSet = Vec<String>;
+/// Sorted `(part uuid, tag uuid)` pairs of one booking; part `""` = the whole booking (#2773).
+pub(crate) type TagSet = Vec<(String, String)>;
 
 impl TagIds {
     pub(crate) fn load(conn: &Connection) -> CoreResult<Self> {
@@ -230,16 +230,22 @@ impl TagIds {
             }
             &self.other
         };
-        let rows: Vec<(i64, i64)> = conn
+        // a peer table without parts (built before #2773) tags whole bookings
+        let part = if has_column(conn, schema, "transaction_tags", "part_uuid")? {
+            "part_uuid"
+        } else {
+            "''"
+        };
+        let rows: Vec<(i64, String, i64)> = conn
             .prepare(&format!(
-                "SELECT transaction_id, tag_id FROM {schema}.transaction_tags"
+                "SELECT transaction_id, {part}, tag_id FROM {schema}.transaction_tags"
             ))?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         let mut out: HashMap<i64, TagSet> = HashMap::new();
-        for (t, tag) in rows {
+        for (t, part, tag) in rows {
             if let Some(u) = map.get(&tag) {
-                out.entry(t).or_default().push(u.clone());
+                out.entry(t).or_default().push((part, u.clone()));
             }
         }
         for set in out.values_mut() {
@@ -249,17 +255,19 @@ impl TagIds {
         Ok(out)
     }
 
-    /// Replaces the tags of local booking `id` by `set`.
+    /// Replaces the tags of local booking `id` by `set`; `normalize_part_tags` fits them to
+    /// the parts the merge keeps.
     pub(crate) fn write(&self, conn: &Connection, id: i64, set: &TagSet) -> CoreResult<()> {
         conn.execute(
             "DELETE FROM transaction_tags WHERE transaction_id = ?1",
             [id],
         )?;
-        for uuid in set {
+        for (part, uuid) in set {
             if let Some(tag) = self.id_of.get(uuid) {
                 conn.execute(
-                    "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id) VALUES (?1, ?2)",
-                    params![id, tag],
+                    "INSERT OR IGNORE INTO transaction_tags(transaction_id, part_uuid, tag_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![id, part, tag],
                 )?;
             }
         }
