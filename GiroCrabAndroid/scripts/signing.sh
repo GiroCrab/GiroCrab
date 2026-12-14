@@ -29,6 +29,17 @@ apksigner() {
 
 password() { security find-generic-password -s "$SERVICE" -a "$ALIAS" -w 2>/dev/null; }
 
+# APK-Version: versionName aus dem letzten v*-Tag, versionCode aus der Commit-Anzahl
+# (beides streng wachsend; die Zahl wächst bei jedem Commit, auch ohne Tag).
+version_name() {
+  local tag
+  tag="$(git -C "$ROOT" describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)"
+  if [ -n "$tag" ]; then echo "${tag#v}"; else echo "0.1.0"; fi
+}
+version_code() {
+  git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1
+}
+
 case "${1:-}" in
   init)
     [ ! -e "$KEYSTORE" ] || { echo "error: $KEYSTORE exists; refusing to overwrite the signing key" >&2; exit 1; }
@@ -48,6 +59,7 @@ case "${1:-}" in
     "$ROOT/GiroCrabAndroid/scripts/build-rust-android.sh"
     pw="$(password)" || { echo "error: keychain item '$SERVICE' not found" >&2; exit 1; }
     (cd "$ROOT/GiroCrabAndroid" && GIROCRAB_ANDROID_KEYSTORE="$KEYSTORE" GIROCRAB_ANDROID_KEYSTORE_PASSWORD="$pw" \
+      GIROCRAB_ANDROID_VERSION_NAME="$(version_name)" GIROCRAB_ANDROID_VERSION_CODE="$(version_code)" \
       ./gradlew assembleDebug --console=plain -q)
     mkdir -p "$ROOT/dist"
     cp "$ROOT/GiroCrabAndroid/app/build/outputs/apk/debug/app-debug.apk" "$ROOT/dist/GiroCrab-Android-alpha.apk"
