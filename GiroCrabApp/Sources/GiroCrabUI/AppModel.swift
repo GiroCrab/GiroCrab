@@ -2253,6 +2253,10 @@ public final class AppModel {
             // their bookings are the previous vault's: a confirmation must not write them here
             newCategoryRequest = nil
             splitCategoryRequest = nil
+            // their filter and ticked bookings are the previous vault's: the core would print
+            // or export this vault's bookings with them (#3066)
+            showPrintSheet = false
+            showExportSheet = false
         }
         resetSubscriptionState()
         vault = v

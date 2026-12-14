@@ -3,10 +3,9 @@ import GiroCrabCore
 
 // MARK: - Print report (GitHub #53, part 2)
 //
-// Pure model + HTML builder for the booking printout. The sheet collects the
-// options and the selected bookings; `PrintReportBuilder.html` renders them.
-// HTML is printed through WebKit (macOS) / UIKit print formatters (iOS), which
-// paginate and repeat table headers on every page.
+// Model of the print dialog. The sheet collects the options and the selected
+// bookings; the core writes the report HTML (`Vault.printBookingReport`, #3066),
+// printed through WebKit (macOS) / UIKit print formatters (iOS).
 
 /// Which bookings to print by direction of the amount.
 enum PrintDirection: String, CaseIterable, Identifiable, Codable {
@@ -177,34 +176,30 @@ struct PrintRow: Identifiable, Equatable {
 }
 
 /// Account header data (name, owner, IBAN, current balance).
-struct PrintAccount: Equatable {
-    let id: Int64
-    let name: String
-    let iban: String
-    let balanceCents: Int64
-    let balanceDate: String
-    let currency: String
-    var owner: String = ""
-}
-
+/// The bookings of the print dialog with what the printout's header says about them.
 struct PrintReport {
     /// Sidebar selection, e.g. "Girokonto" or "Übersicht".
     var title: String
     /// Period label, e.g. "Letzter Monat" or "15.03.2025 – 30.06.2025".
     var periodLabel: String
-    /// Selected bookings (any order; the builder filters and sorts).
+    /// Selected bookings (any order; `PrintReportBuilder.rows` filters and sorts).
     var rows: [PrintRow]
-    var accounts: [PrintAccount] = []
-    /// End-of-day balances per account id; key 0 = all printed accounts combined.
-    var dailyBalances: [Int64: [String: Int64]] = [:]
-    /// Balance after each booking (key = booking id) for the CSV „Saldo“ column (#577):
-    /// of its account, or the sum of the exported accounts.
-    var runningBalances: [Int64: Int64] = [:]
-    var generatedAt = Date()
-    /// App icon as `data:image/png;base64,…`; nil = no logo available on this platform.
-    var logoDataURI: String?
     /// Active list filters to name in the header (e.g. "Nur Ausgaben").
     var filterNotes: [String] = []
+    /// The filter the rows were loaded with; the core reads the printed bookings with it.
+    var filter: BookingFilter?
+
+    /// The core request for printing the bookings `bookingIDs` of this report (#3066).
+    /// `nil` without the filter the rows came from.
+    func request(bookingIDs: [Int64], options: PrintOptions, paper: PrintReportBuilder.Paper,
+                 logoURL: String?, generatedAt: Date,
+                 format: PrintReportFormat = PrintReportBuilder.format()) -> BookingPrintRequest? {
+        guard let filter else { return nil }
+        return PrintReportBuilder.request(
+            filter: filter, bookingIDs: bookingIDs, options: options, paper: paper, format: format,
+            title: title, periodLabel: periodLabel, filterNotes: filterNotes,
+            logoURL: options.logo == .off ? nil : logoURL, generatedAt: generatedAt)
+    }
 }
 
 enum PrintReportBuilder {
@@ -251,26 +246,6 @@ enum PrintReportBuilder {
             .sorted { $0.currency < $1.currency }
     }
 
-    /// "Letzter Monat · Nur Ausgaben · 25 Buchungen": a filtered printout says what it leaves out.
-    static func metaLine(_ report: PrintReport, options: PrintOptions, count: Int) -> String {
-        var parts = [report.periodLabel]
-        var notes = report.filterNotes
-        if options.direction != .all { notes.append(options.direction.title) }
-        for n in notes where !parts.contains(n) { parts.append(n) }
-        parts.append(String(localized: "\(count) Buchungen"))
-        return parts.joined(separator: " · ")
-    }
-
-    /// "Erstellt am 11.11.2026 um 21:45 Uhr" – Umsatzliste omits the time.
-    static func createdLine(_ date: Date, statementStyle: Bool = false) -> String {
-        if statementStyle {
-            return String(localized: "Erstellt am \(statementDate(DateText.iso(date)))")
-        }
-        let day = DateText.medium(DateText.iso(date))
-        let time = date.formatted(date: .omitted, time: .shortened)
-        return String(localized: "Erstellt am \(day) um \(time) Uhr")
-    }
-
     /// Fixed German day for export PDFs (independent of system locale).
     static func statementDate(_ iso: String) -> String {
         guard let d = DateText.date(iso) else { return iso }
@@ -278,50 +253,6 @@ enum PrintReportBuilder {
         f.locale = Locale(identifier: "de_DE")
         f.dateFormat = "dd.MM.yyyy"
         return f.string(from: d)
-    }
-
-    static func statementMoney(_ cents: Int64, currency code: String) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .currency
-        f.locale = Locale(identifier: "de_DE")
-        f.currencyCode = code
-        let s = f.string(from: (Decimal(cents) / 100) as NSDecimalNumber) ?? Money.format(cents, currency: code)
-        return s.replacingOccurrences(of: "-", with: "−")
-    }
-
-    /// Opening balance at the start of the first booking day (from end-of-day history).
-    static func openingBalance(rows: [PrintRow], endOfDay: [String: Int64]) -> (date: String, cents: Int64)? {
-        guard let first = rows.map(\.date).filter({ !$0.isEmpty }).min() else { return nil }
-        let sumFirst = rows.filter { $0.date == first }.reduce(Int64(0)) { $0 + $1.amountCents }
-        if let eod = endOfDay[first] { return (first, eod - sumFirst) }
-        if let d = DateText.date(first),
-           let prev = Calendar(identifier: .gregorian).date(byAdding: .day, value: -1, to: d) {
-            let prevISO = DateText.iso(prev)
-            if let eod = endOfDay[prevISO] { return (first, eod) }
-        }
-        return (first, 0)
-    }
-
-    /// Closing balance = end-of-day on the last booking day (or opening + sum).
-    static func closingBalance(rows: [PrintRow], endOfDay: [String: Int64]) -> (date: String, cents: Int64)? {
-        guard let last = rows.map(\.date).filter({ !$0.isEmpty }).max() else { return nil }
-        if let eod = endOfDay[last] { return (last, eod) }
-        if let open = openingBalance(rows: rows, endOfDay: endOfDay) {
-            return (last, open.cents + rows.reduce(Int64(0)) { $0 + $1.amountCents })
-        }
-        return nil
-    }
-
-    /// Payment reference as printed; empty when it only repeats the payee.
-    static func displayPurpose(_ r: PrintRow, firstLineOnly: Bool) -> String {
-        let p = (firstLineOnly ? firstLine(r.purpose) : r.purpose).trimmingCharacters(in: .whitespacesAndNewlines)
-        let party = r.counterparty.trimmingCharacters(in: .whitespacesAndNewlines)
-        return p.compare(party, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame ? "" : p
-    }
-
-    /// First line of the payment reference ("Verwendungszweck").
-    static func firstLine(_ s: String) -> String {
-        s.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
     }
 
     /// Paper size in millimetres (portrait); the paginator lays out pages of this size.
@@ -340,293 +271,103 @@ enum PrintReportBuilder {
             let orientation = widthMM > heightMM ? String(localized: "Querformat") : String(localized: "Hochformat")
             return "\(name) · \(orientation)"
         }
+
+        var core: PrintReportPaper { PrintReportPaper(widthMm: widthMM, heightMm: heightMM) }
     }
 
-    static func html(_ report: PrintReport, options: PrintOptions, paper: Paper = .a4) -> String {
-        let printed = rows(report.rows, options: options)
-        let groups: [(account: Int64?, rows: [PrintRow])]
-        if options.groupByAccount {
-            var order: [Int64] = []
-            var byAccount: [Int64: [PrintRow]] = [:]
-            for r in printed {
-                if byAccount[r.accountId] == nil { order.append(r.accountId) }
-                byAccount[r.accountId, default: []].append(r)
-            }
-            // stable, readable order: by account name
-            order.sort { (byAccount[$0]?.first?.accountName ?? "") < (byAccount[$1]?.first?.accountName ?? "") }
-            groups = order.map { ($0, byAccount[$0] ?? []) }
-        } else {
-            groups = [(nil, printed)]
-        }
-        let showAccountColumn = !options.groupByAccount && Set(printed.map(\.accountId)).count > 1
-        let currency = printed.first.map(Self.code) ?? "EUR"
+    /// How `locale` writes amounts and days, for the core's report (#3066): the separators and
+    /// the place of the currency symbol of a EUR amount, the day pattern `Money.format` and
+    /// `DateText.medium` use. The core writes Gregorian days with Latin digits, so the pattern
+    /// is the region's in the Gregorian calendar (no era, no Buddhist or Persian year).
+    static func format(locale: Locale = .autoupdatingCurrent) -> PrintReportFormat {
+        let f = NumberFormatter()
+        f.numberStyle = .currency
+        f.locale = locale
+        f.currencyCode = "EUR"
+        let symbol = f.currencySymbol ?? "€"
+        let prefix = f.positivePrefix ?? "", suffix = f.positiveSuffix ?? ""
+        let symbolBefore = prefix.contains(symbol)
+        let separator = symbolBefore
+            ? prefix.replacingOccurrences(of: symbol, with: "")
+            : suffix.replacingOccurrences(of: symbol, with: "")
+        var gregorian = Locale.Components(locale: locale)
+        gregorian.calendar = .gregorian
+        let d = DateFormatter()
+        d.locale = Locale(components: gregorian)
+        d.setLocalizedDateFormatFromTemplate("ddMMyyyy")
+        return PrintReportFormat(
+            decimalSeparator: f.currencyDecimalSeparator ?? ",",
+            groupingSeparator: f.currencyGroupingSeparator ?? ".",
+            symbolBefore: symbolBefore, symbolSeparator: separator,
+            datePattern: d.dateFormat.flatMap(corePattern) ?? "dd.MM.yyyy",
+            language: locale.language.languageCode?.identifier ?? "de")
+    }
 
-        let bodyClass = options.statementStyle ? "statement" : ""
-        var h = """
-        <!doctype html><html lang="\(esc(Locale.current.language.languageCode?.identifier ?? "de"))"><head><meta charset="utf-8">
-        <title>\(esc(report.title))</title><style>\(assets.css)</style></head><body class="\(bodyClass)">
-        <div id="flow">
-        """
-        let logo = report.logoDataURI.map(esc)
-        if options.logo == .watermark, let logo {
-            h += "<img class=\"watermark\" src=\"\(logo)\" alt=\"\">"
-        }
-        h += "<header>"
-        if options.logo == .header, let logo {
-            h += "<img class=\"logo\" src=\"\(logo)\" alt=\"GiroCrab\">"
-        }
-        if options.statementStyle {
-            h += statementHeader(report, printed: printed, options: options)
-        } else {
-            h += """
-            <h1>\(esc(report.title))</h1>
-            <p class="meta">\(esc(metaLine(report, options: options, count: printed.count)))</p>
-            <p class="meta">\(esc(createdLine(report.generatedAt)))</p>
-            """
-            h += accountSummary(report, groups: groups, options: options)
-        }
-        h += "</header>"
-
-        if printed.isEmpty {
-            h += "<p class=\"empty\">\(esc(String(localized: "Keine Buchungen ausgewählt.")))</p>"
-        }
-        for g in groups where !g.rows.isEmpty {
-            let account = g.account.flatMap { id in report.accounts.first { $0.id == id } }
-            h += "<section>"
-            if options.groupByAccount {
-                let name = account?.name ?? g.rows.first?.accountName ?? ""
-                // Single-account Umsatzliste already titles the account in h1.
-                if !(options.statementStyle && groups.count == 1) {
-                    h += "<h2>\(esc(name))"
-                    if let iban = account?.iban, !iban.isEmpty {
-                        let shown = options.statementStyle ? formatIBAN(iban) : iban
-                        h += " <span class=\"iban\">\(esc(shown))</span>"
-                    }
-                    h += "</h2>"
-                    if options.statementStyle {
-                        h += periodBalanceBlock(
-                            rows: g.rows,
-                            endOfDay: report.dailyBalances[g.account ?? account?.id ?? 0] ?? [:],
-                            currency: g.rows.first.map(Self.code) ?? currency
-                        )
-                    }
+    /// An ICU day pattern in what the core's day format reads: the tokens `dd`, `MM` and
+    /// `yyyy` and plain text, quoted text unquoted ("dd.MM.yyyy 'г'." → "dd.MM.yyyy г.").
+    /// nil when the pattern needs more (an era, a month name, a two-digit year).
+    static func corePattern(_ icu: String) -> String? {
+        var out = "", quoted = false
+        var rest = Substring(icu)
+        while let c = rest.first {
+            if c == "'" {
+                // '' is a quote mark, inside quoted text as outside
+                if rest.dropFirst().first == "'" {
+                    out.append("'")
+                    rest = rest.dropFirst(2)
+                } else {
+                    quoted.toggle()
+                    rest = rest.dropFirst()
                 }
+                continue
             }
-            let balances = options.showDailyBalance ? report.dailyBalances[g.account ?? 0] : nil
-            h += table(g.rows, options: options, showAccount: showAccountColumn, balances: balances,
-                       combinedBalance: showAccountColumn)
-            if options.showTotals && !options.statementStyle && options.groupByAccount && groups.count > 1 {
-                let groupCurrency = g.rows.first.map(Self.code) ?? currency
-                h += totalsBlock(totals(g.rows, currency: groupCurrency), currency: groupCurrency,
-                                 label: String(localized: "Summe Konto"), rows: g.rows)
+            guard !quoted, c.isASCII, c.isLetter else {
+                out.append(c)
+                rest = rest.dropFirst()
+                continue
             }
-            h += "</section>"
-        }
-        if options.showTotals && !options.statementStyle && !printed.isEmpty {
-            h += totalsBlock(totals(printed, currency: currency), currency: currency,
-                             label: String(localized: "Summe"), rows: printed)
-        }
-        h += "</div>"
-        h += "<script>\(paginator(report: report, options: options, paper: paper))</script>"
-        h += "</body></html>"
-        return h
-    }
-
-    /// Account name, owner, IBAN, date range, opening/closing for the Umsatzliste.
-    private static func statementHeader(_ report: PrintReport, printed: [PrintRow], options: PrintOptions) -> String {
-        let ids = Set(printed.map(\.accountId))
-        let accounts = report.accounts.filter { ids.contains($0.id) }.sorted { $0.name < $1.name }
-        var h = "<h1>\(esc(report.title))</h1>"
-        if accounts.count == 1, let a = accounts.first {
-            if !a.owner.isEmpty {
-                h += "<p class=\"owner\">\(esc(a.owner))</p>"
+            let run = rest.prefix { $0 == c }
+            switch (c, run.count) {
+            case ("y", 1), ("y", 4): out += "yyyy"
+            case ("M", 2): out += "MM"
+            case ("d", 2): out += "dd"
+            default: return nil
             }
-            if !a.iban.isEmpty {
-                h += "<p class=\"iban-line\">\(esc(formatIBAN(a.iban)))</p>"
-            }
+            rest = rest.dropFirst(run.count)
         }
-        var meta = report.periodLabel
-        if options.direction != .all { meta += " · \(options.direction.title)" }
-        for n in report.filterNotes where !meta.contains(n) { meta += " · \(n)" }
-        meta += " · " + String(localized: "\(printed.count) Umsätze")
-        h += "<p class=\"meta\">\(esc(meta))</p>"
-        if accounts.count == 1, let a = accounts.first {
-            let eod = report.dailyBalances[a.id] ?? report.dailyBalances[0] ?? [:]
-            h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: a.currency)
-        } else if accounts.count > 1, !options.groupByAccount {
-            let eod = report.dailyBalances[0] ?? [:]
-            h += periodBalanceBlock(rows: printed, endOfDay: eod, currency: printed.first.map(Self.code) ?? "EUR")
-        }
-        return h
+        return out
     }
 
-    /// Anfangssaldo | Endsaldo side by side; labels, dates and amounts share one baseline each.
-    private static func periodBalanceBlock(rows: [PrintRow], endOfDay: [String: Int64], currency: String) -> String {
-        guard let open = openingBalance(rows: rows, endOfDay: endOfDay),
-              let close = closingBalance(rows: rows, endOfDay: endOfDay) else { return "" }
-        return """
-        <div class="period-balances">
-          <div class="bal">
-            <div class="bal-label">\(esc(String(localized: "Anfangssaldo")))</div>
-            <div class="bal-date">\(esc(statementDate(open.date)))</div>
-            <div class="bal-amount">\(esc(statementMoney(open.cents, currency: currency)))</div>
-          </div>
-          <div class="bal">
-            <div class="bal-label">\(esc(String(localized: "Endsaldo")))</div>
-            <div class="bal-date">\(esc(statementDate(close.date)))</div>
-            <div class="bal-amount">\(esc(statementMoney(close.cents, currency: currency)))</div>
-          </div>
-        </div>
-        """
+    /// The core request for a printout or PDF report (#3066). `generatedAt` gives the day and,
+    /// formatted for the user, the time of "Erstellt am … um … Uhr".
+    static func request(filter: BookingFilter, bookingIDs: [Int64]?, options: PrintOptions, paper: Paper,
+                        format: PrintReportFormat, title: String, periodLabel: String, filterNotes: [String],
+                        logoURL: String?, generatedAt: Date) -> BookingPrintRequest {
+        BookingPrintRequest(
+            filter: filter, bookingIds: bookingIDs, options: options.core, paper: paper.core, format: format,
+            title: title, periodLabel: periodLabel, filterNotes: filterNotes,
+            generatedDate: DateText.iso(generatedAt),
+            generatedTime: generatedAt.formatted(date: .omitted, time: .shortened),
+            logoUrl: logoURL)
     }
+}
 
-    /// Lays the flowing report out into fixed pages (WebKit neither repeats table
-    /// headers nor keeps table rows together when printing). Without script the
-    /// plain flowing document still prints.
-    private static func paginator(report: PrintReport, options: PrintOptions, paper: Paper) -> String {
-        let footerLeft = options.statementStyle
-            ? createdLine(report.generatedAt, statementStyle: true)
-            : "\(report.title) · \(report.periodLabel)"
-        let footerMid = options.statementStyle ? "\(report.title) · \(report.periodLabel)" : ""
-        let pageOf = String(localized: "Seite \("{p}") von \("{n}")")
-        let bodyClass = options.statementStyle ? "paged statement" : "paged"
-        return """
-        (function(){
-        var W=\(paper.widthMM), H=\(paper.heightMM), FOOTER=\(jsString(footerLeft)), FOOTERMID=\(jsString(footerMid)), BODYCLASS=\(jsString(bodyClass)), PAGEOF=\(jsString(pageOf));
-        \(assets.paginator)
-        """
+extension PrintOptions {
+    /// The core's options for these choices (#3066).
+    var core: PrintReportOptions {
+        let direction: PrintReportDirection = switch self.direction {
+        case .all: .all
+        case .income: .income
+        case .expenses: .expenses
+        }
+        let logo: PrintReportLogo = switch self.logo {
+        case .off: .off
+        case .header: .header
+        case .watermark: .watermark
+        }
+        return PrintReportOptions(
+            showCategory: showCategory, showNote: showNote, showTotals: showTotals, groupByAccount: groupByAccount,
+            showCurrentBalance: showCurrentBalance, showDailyBalance: showDailyBalance, firstLineOnly: firstLineOnly,
+            direction: direction, newestFirst: newestFirst, logo: logo, statementStyle: statementStyle)
     }
-
-    /// JSON string literal that is safe inside a <script> element.
-    static func jsString(_ s: String) -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
-        let array = String(decoding: data, as: UTF8.self)
-        return String(array.dropFirst().dropLast()).replacingOccurrences(of: "</", with: "<\\/")
-    }
-
-    // MARK: - Pieces
-
-    private static func accountSummary(_ report: PrintReport, groups: [(account: Int64?, rows: [PrintRow])],
-                                       options: PrintOptions) -> String {
-        guard options.showCurrentBalance else { return "" }
-        let ids = Set(report.rows.map(\.accountId))
-        let accounts = report.accounts.filter { ids.contains($0.id) }.sorted { $0.name < $1.name }
-        guard !accounts.isEmpty else { return "" }
-        var h = "<ul class=\"balances\">"
-        for a in accounts {
-            h += "<li><span class=\"name\">\(esc(a.name))</span>"
-            h += " <span class=\"value\">\(esc(Money.format(a.balanceCents, currency: a.currency)))</span>"
-            h += " <span class=\"asof\">\(esc(String(localized: "Kontostand am \(DateText.medium(a.balanceDate))")))</span></li>"
-        }
-        h += "</ul>"
-        return h
-    }
-
-    private static func table(_ rows: [PrintRow], options: PrintOptions, showAccount: Bool, balances: [String: Int64]?,
-                              combinedBalance: Bool = false) -> String {
-        func day(_ iso: String) -> String {
-            options.statementStyle ? statementDate(iso) : DateText.medium(iso)
-        }
-        func money(_ cents: Int64, currency: String) -> String {
-            options.statementStyle ? statementMoney(cents, currency: currency) : Money.format(cents, currency: currency)
-        }
-        var h = "<table class=\"bookings\"><thead><tr>"
-        h += "<th class=\"date\">\(esc(String(localized: "Datum")))</th>"
-        if showAccount { h += "<th>\(esc(String(localized: "Konto")))</th>" }
-        h += "<th>\(esc(String(localized: "Empfänger / Verwendungszweck")))</th>"
-        if options.showCategory { h += "<th>\(esc(String(localized: "Kategorie")))</th>" }
-        h += "<th class=\"amount\">\(esc(String(localized: "Betrag")))</th>"
-        if balances != nil {
-            let label = combinedBalance ? String(localized: "Tagessaldo (alle Konten)") : String(localized: "Tagessaldo")
-            h += "<th class=\"amount\">\(esc(label))</th>"
-        }
-        h += "</tr></thead><tbody>"
-        for (i, r) in rows.enumerated() {
-            let showParts = r.shownCents == nil && !r.parts.isEmpty && (options.showCategory || options.showNote)
-            h += showParts ? "<tr class=\"split-booking\">" : "<tr>"
-            h += "<td class=\"date\">\(esc(day(r.date)))</td>"
-            if showAccount { h += "<td>\(esc(r.accountName))</td>" }
-            let purpose = displayPurpose(r, firstLineOnly: options.firstLineOnly)
-            h += "<td><div class=\"party\">\(esc(r.counterparty))</div>"
-            if !purpose.isEmpty { h += "<div class=\"purpose\">\(esc(purpose).replacingOccurrences(of: "\n", with: "<br>"))</div>" }
-            if options.showNote && !r.note.isEmpty { h += "<div class=\"note\">\(esc(r.note))</div>" }
-            h += "</td>"
-            if options.showCategory { h += "<td class=\"category\">\(esc(r.category))</td>" }
-            h += "<td class=\"amount\">\(esc(money(r.displayAmountCents, currency: r.currency)))"
-            if r.shownCents != nil {
-                let whole = money(r.amountCents, currency: r.currency)
-                h += "<div class=\"split-of\">\(esc(String(localized: "von \(whole)")))</div>"
-            }
-            h += "</td>"
-            if let balances {
-                // End-of-day balance on the day's row closest to the end of that day.
-                let next = i + 1 < rows.count ? rows[i + 1].date : nil
-                let prev = i > 0 ? rows[i - 1].date : nil
-                let edge = options.newestFirst ? prev != r.date : next != r.date
-                let value = edge ? balances[r.date].map { money($0, currency: r.currency) } ?? "" : ""
-                h += "<td class=\"amount balance\">\(esc(value))</td>"
-            }
-            h += "</tr>"
-            if showParts {
-                for (pi, p) in r.parts.enumerated() {
-                    let cls = pi + 1 == r.parts.count ? "split-part split-part-last" : "split-part"
-                    h += "<tr class=\"\(cls)\"><td class=\"date\"></td>"
-                    if showAccount { h += "<td></td>" }
-                    let partNote = options.showNote ? p.note.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    h += "<td class=\"split-detail\">"
-                    if !partNote.isEmpty {
-                        h += "<div class=\"note\">\(esc(partNote).replacingOccurrences(of: "\n", with: "<br>"))</div>"
-                    }
-                    h += "</td>"
-                    if options.showCategory {
-                        let cat = p.category.isEmpty ? String(localized: "Ohne Kategorie") : p.category
-                        h += "<td class=\"category\">\(esc(cat))</td>"
-                    }
-                    h += "<td class=\"amount\">\(esc(money(p.amountCents, currency: r.currency)))</td>"
-                    if balances != nil { h += "<td class=\"amount balance\"></td>" }
-                    h += "</tr>"
-                }
-            }
-        }
-        h += "</tbody></table>"
-        return h
-    }
-
-    private static func totalsBlock(_ t: Totals, currency: String, label: String, rows: [PrintRow]) -> String {
-        var extra = ""
-        for c in extraCurrencies(rows, primary: currency) {
-            extra += "<tr><td>\(esc(String(localized: "Zusätzlich: \(c.currency)")))</td><td class=\"amount\">\(esc(Money.format(c.netCents, currency: c.currency)))</td></tr>\n"
-        }
-        return """
-        <table class="totals"><tbody>
-        <tr><td>\(esc(String(localized: "Einnahmen")))</td><td class="amount">\(esc(Money.format(t.incomeCents, currency: currency)))</td></tr>
-        <tr><td>\(esc(String(localized: "Ausgaben")))</td><td class="amount">\(esc(Money.format(t.expenseCents, currency: currency)))</td></tr>
-        \(extra)<tr class="net"><td>\(esc(label))</td><td class="amount">\(esc(Money.format(t.netCents, currency: currency)))</td></tr>
-        </tbody></table>
-        """
-    }
-
-    /// Escapes for HTML and XML text/attributes. Drops what XML 1.0 forbids (control
-    /// characters below U+0020 except tab, LF, CR; U+FFFE/U+FFFF), so bank texts with
-    /// stray control bytes still give a well-formed CAMT.053 file.
-    static func esc(_ s: String) -> String {
-        var out = String.UnicodeScalarView()
-        for u in s.unicodeScalars {
-            switch u {
-            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
-            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
-            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
-            case "\"": out.append(contentsOf: "&quot;".unicodeScalars)
-            case "'": out.append(contentsOf: "&#39;".unicodeScalars)
-            case "\t", "\n", "\r": out.append(u)
-            default:
-                if u.value < 0x20 || u.value == 0xFFFE || u.value == 0xFFFF { continue }
-                out.append(u)
-            }
-        }
-        return String(out)
-    }
-
-    /// Stylesheet and paginator script, shared with the other platforms (#3066).
-    private static let assets = printReportAssets()
 }
