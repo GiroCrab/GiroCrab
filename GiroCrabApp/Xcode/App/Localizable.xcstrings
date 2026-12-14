@@ -33418,13 +33418,13 @@
         }
       }
     },
-    "Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist." : {
+    "Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Programs on this Mac that you set up can read selected accounts, transactions, categories and totals. They cannot change anything (except categories and tags, if you allow it below), cannot initiate payments and never see login credentials. Access exists only while GiroCrab is running and the vault is unlocked."
+            "value" : "Programs on this Mac that you set up can read selected accounts, transactions, categories and totals. They cannot change anything (except setting categories and tags and creating rules, if you allow it below), cannot initiate payments and never see login credentials. Access exists only while GiroCrab is running and the vault is unlocked."
           }
         }
       }
@@ -33436,6 +33436,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Programs can then assign a category to transactions of the shared accounts and add or remove tags, including new ones. Categories set this way count as set by you: rules no longer change them, unless you apply a rule with “Save & Apply › All Transactions”. Categories you set yourself stay unless the program explicitly asks to overwrite them. Amounts, texts, accounts and rules stay unchanged."
+          }
+        }
+      }
+    },
+    "Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Programs can then add new rules that apply only to shared accounts and only search shared fields. This also requires sharing IBANs and account numbers, because a rule searches the complete texts. New rules come after your own and can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
           }
         }
       }
@@ -33948,6 +33959,17 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Regeln anlegen erlauben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow creating rules"
           }
         }
       }

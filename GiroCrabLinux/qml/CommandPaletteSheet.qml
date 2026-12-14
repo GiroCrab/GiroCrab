@@ -53,6 +53,7 @@ Sheet {
         add(qsTr("Abos & Verträge"), qsTr("Konten"), "repeat.circle", () => m.sidebarSelection = "subscriptions")
         add(qsTr("Neue Kontogruppe"), action + " · " + Fmt.keys("Strg+Umschalt+N"), "folder.badge.plus", () => m.groupDialog = { kind: "create", movingAccount: null, parent: null })
         add(qsTr("Kontogruppen bearbeiten"), action, "slider.horizontal.3", () => m.openGroupManager())
+        add(qsTr("Kategorien bearbeiten"), action, "slider.horizontal.3", () => m.openCategoryManager())
         add(qsTr("Neue Hauptkategorie"), action, "plus.square", () => m.newCategoryRequest = { parent: null })
         add(qsTr("Neues Darlehen"), action, "car", () => m.openLoanEditor("create"))
         add(qsTr("Neues Sachwerte-Konto"), action, "diamond", () => m.createTangibleAccount())

@@ -2019,6 +2019,17 @@ fn a_hold_does_not_take_a_later_transfer_of_the_same_amount() {
     assert!(c.sent().is_empty());
 }
 
+/// The fallback without an end-to-end id compares amounts in the same currency only.
+#[test]
+fn a_hold_in_another_currency_keeps_the_optimistic_booking() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    let mut hold = HoldCase::hold(1, 100, HOLD_RECIPIENT, "");
+    hold.currency = "USD".into();
+    c.fetch(vec![hold]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
+}
+
 /// Two equal transfers and one hold so far: one of them is still shown.
 #[test]
 fn one_hold_replaces_one_of_two_equal_transfers() {

@@ -58,9 +58,18 @@ struct Tool {
     method: &'static str,
     description: &'static str,
     schema: fn() -> Value,
-    /// Changes bookings (category, tags): announced as writing and destructive,
-    /// since `set_category` can replace a category the user set by hand.
-    writes: bool,
+    access: Access,
+}
+
+/// What a tool does to the user's data, for the MCP annotations.
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Read,
+    /// Changes bookings (category, tags): destructive, since `set_category` can
+    /// replace a category the user set by hand; the same call again changes nothing.
+    Edit,
+    /// Adds something (a rule): not destructive, but every call adds another one.
+    Create,
 }
 
 const TOOLS: &[Tool] = &[
@@ -70,7 +79,7 @@ const TOOLS: &[Tool] = &[
         description: "What GiroCrab shares: API version, number of shared accounts, which \
             text fields are shared, and the time of the last bank sync (Unix seconds).",
         schema: no_arguments,
-        writes: false,
+        access: Access::Read,
     },
     Tool {
         name: "list_accounts",
@@ -79,7 +88,7 @@ const TOOLS: &[Tool] = &[
             (balance_cents) and its date, and the last sync. IBAN and account number only \
             when the user shares them.",
         schema: no_arguments,
-        writes: false,
+        access: Access::Read,
     },
     Tool {
         name: "list_categories",
@@ -91,7 +100,7 @@ const TOOLS: &[Tool] = &[
             booking's flow (bookings of a neutral category read transfer). Bookings refer \
             to categories by id.",
         schema: no_arguments,
-        writes: false,
+        access: Access::Read,
     },
     Tool {
         name: "list_transactions",
@@ -105,7 +114,7 @@ const TOOLS: &[Tool] = &[
             masked unless account numbers are shared. search needs payees, purposes, \
             account numbers and notes to be shared.",
         schema: transaction_schema,
-        writes: false,
+        access: Access::Read,
     },
     Tool {
         name: "get_summary",
@@ -116,14 +125,14 @@ const TOOLS: &[Tool] = &[
             by_category: net sum per category like the app's category list (transfers and \
             loan payments included).",
         schema: summary_schema,
-        writes: false,
+        access: Access::Read,
     },
     Tool {
         name: "list_tags",
         method: "tags",
         description: "The user's tags: id, name and how many bookings carry each.",
         schema: no_arguments,
-        writes: false,
+        access: Access::Read,
     },
     Tool {
         name: "set_category",
@@ -138,7 +147,7 @@ const TOOLS: &[Tool] = &[
             skipped_manual, split (the category belongs to its parts) or not_found, and the \
             previous category and source.",
         schema: set_category_schema,
-        writes: true,
+        access: Access::Edit,
     },
     Tool {
         name: "set_tags",
@@ -149,7 +158,36 @@ const TOOLS: &[Tool] = &[
             user allows edits in GiroCrab. The result lists each booking with status changed, \
             unchanged or not_found.",
         schema: set_tags_schema,
-        writes: true,
+        access: Access::Edit,
+    },
+    Tool {
+        name: "list_rules",
+        method: "rules",
+        description: "The auto-categorisation rules that can reach a shared account, in the \
+            order GiroCrab tries them (priority, lower first): name, category_id (null = the \
+            rule only adds tags), field it matches (any = payee, purpose and booking text), \
+            match_kind (keyword = words separated by |, regex, expression = search \
+            expression), pattern, amount limits in cents, account_ids (only shared ones; \
+            empty = all accounts), enabled, match_count (bookings on shared accounts it \
+            categorised) and tags. name and pattern are null when they would show text \
+            fields the user does not share.",
+        schema: no_arguments,
+        access: Access::Read,
+    },
+    Tool {
+        name: "create_rule",
+        method: "create_rule",
+        description: "Adds an auto-categorisation rule for the given shared accounts \
+            (account_ids is required). Only works while the user allows creating rules in \
+            GiroCrab, only on text fields the user shares, and only while account numbers \
+            are shared too. The rule runs after all \
+            existing rules and on every later bank sync. With apply uncategorized it also \
+            categorises (and tags) the matching bookings that have no category yet and \
+            reports how many changed (changed_transactions); categories already set stay. \
+            Check the pattern with list_transactions first and create a rule only when the \
+            user asked for it: every call adds another rule.",
+        schema: create_rule_schema,
+        access: Access::Create,
     },
 ];
 
@@ -239,6 +277,46 @@ fn set_tags_schema() -> Value {
             "remove": names("Tag names to remove; unknown names are ignored")
         },
         "required": ["transaction_ids"],
+        "additionalProperties": false
+    })
+}
+
+fn create_rule_schema() -> Value {
+    let cents = |what: &str| json!({ "type": ["integer", "null"], "description": what });
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "maxLength": 200, "description": "Name shown in GiroCrab's rule list" },
+            "category_id": {
+                "type": ["integer", "null"],
+                "description": "Category from list_categories; null for a rule that only adds tags"
+            },
+            "field": {
+                "type": "string", "enum": ["any", "counterparty", "purpose", "booking_text", "counterparty_iban"],
+                "description": "Text the pattern is matched against (default any: payee, purpose and booking text)"
+            },
+            "match_kind": {
+                "type": "string", "enum": ["keyword", "regex", "expression"],
+                "description": "keyword: words separated by |, any of them matches (default); regex; expression: a search expression over all fields"
+            },
+            "pattern": { "type": "string", "maxLength": 1000, "description": "What the rule looks for, e.g. \"REWE|EDEKA\"" },
+            "case_sensitive": { "type": "boolean", "description": "Default false" },
+            "min_amount_cents": cents("Lowest amount in cents (negative = outgoing), inclusive"),
+            "max_amount_cents": cents("Highest amount in cents, inclusive"),
+            "account_ids": {
+                "type": "array", "items": { "type": "integer" }, "minItems": 1,
+                "description": "Shared accounts the rule applies to (from list_accounts)"
+            },
+            "tags": {
+                "type": "array", "items": { "type": "string" },
+                "description": "Names of existing tags (list_tags) the rule adds"
+            },
+            "apply": {
+                "type": "string", "enum": ["none", "uncategorized"],
+                "description": "uncategorized: also categorise matching bookings without a category now (default none)"
+            }
+        },
+        "required": ["name", "pattern", "account_ids"],
         "additionalProperties": false
     })
 }
@@ -547,6 +625,14 @@ impl Adapter {
                 },
                 Ok(_) => return Err(ToolError::other(format!("{UNREADABLE}."))),
                 Err(NoAnswer::Fail(e)) => return Err(e),
+                // The app may have stored it before the connection closed: sending a
+                // create again could add it twice (`busy` comes before reading, so it may).
+                Err(NoAnswer::Retry) if creates(method) => {
+                    return Err(ToolError::other(
+                        "GiroCrab closed the connection without an answer; the rule may have \
+                         been created. Check list_rules before trying again.",
+                    ));
+                }
                 Err(NoAnswer::Retry) => {
                     ToolError::other("GiroCrab closed the connection without an answer.")
                 }
@@ -558,6 +644,13 @@ impl Adapter {
             std::thread::sleep(RETRY_WAIT);
         }
     }
+}
+
+/// Whether the socket method adds something, so that sending it twice adds it twice.
+fn creates(method: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|t| t.method == method && t.access == Access::Create)
 }
 
 fn tool_result(text: String, is_error: bool) -> Value {
@@ -594,11 +687,12 @@ fn tools_list() -> Value {
                 "name": t.name,
                 "description": t.description,
                 "inputSchema": (t.schema)(),
-                "annotations": if t.writes {
-                    json!({ "readOnlyHint": false, "destructiveHint": true,
-                            "idempotentHint": true, "openWorldHint": false })
-                } else {
-                    json!({ "readOnlyHint": true, "openWorldHint": false })
+                "annotations": match t.access {
+                    Access::Read => json!({ "readOnlyHint": true, "openWorldHint": false }),
+                    Access::Edit => json!({ "readOnlyHint": false, "destructiveHint": true,
+                                            "idempotentHint": true, "openWorldHint": false }),
+                    Access::Create => json!({ "readOnlyHint": false, "destructiveHint": false,
+                                              "idempotentHint": false, "openWorldHint": false }),
                 }
             })
         })
