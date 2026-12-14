@@ -37,7 +37,7 @@ Sheet {
         if (!connection) return false
         const l = isTR ? AppModel.coreOrNull("normalize_phone_number", { input: login }) || login : login.trim()
         if (name !== connection.display_name || l !== connection.login_name) return true
-        if (usesPin && (storePin !== (status ? status.has_pin : false) || pin !== "")) return true
+        if (usesPin && (storePin !== (status ? status.has_pin : false) || pin !== "") && !pinMissing) return true
         if (JSON.stringify(values) !== initialValues) return true
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) return true
         if (fullHistory !== initialFullHistory) return true
@@ -45,6 +45,8 @@ Sheet {
         if (isFinTs && tanChoice !== initialTanChoice) return true
         return selection.hasChanges
     }
+    /// „… im Tresor speichern“ switched on with nothing stored and nothing typed: nothing to save.
+    readonly property bool pinMissing: usesPin && storePin && pin === "" && !(status && status.has_pin)
     readonly property bool isFinTs: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › „Abrufintervall“ (#1140): this login's automatic fetch (AutoSync.qml)
     property int syncSchedule: 0
@@ -202,9 +204,10 @@ Sheet {
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
         AppModel.updateConnection(connection.id, name, l)
+        // a secret the vault did not take: the sheet stays open with the draft for another try
         if (usesPin) {
-            if (!storePin) AppModel.setConnectionPin(connection.id, null)
-            else if (pin !== "") AppModel.setConnectionPin(connection.id, pin)
+            if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false
+            if (storePin && pin !== "" && !AppModel.setConnectionPin(connection.id, pin)) return false
         }
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
