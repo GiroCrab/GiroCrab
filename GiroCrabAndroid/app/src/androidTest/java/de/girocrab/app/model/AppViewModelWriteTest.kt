@@ -1675,7 +1675,15 @@ class AppViewModelWriteTest {
             bookingDate = today.minusMonths(1).withDayOfMonth(5),
         )
         val core = DemoCore(
-            VaultSnapshot(categories = listOf(category), bookings = listOf(simple, split, lastMonth)),
+            VaultSnapshot(
+                // Der Scope-Filter ist konto-basiert (`scopedAccountIds`): ohne Konto läuft
+                // `filterBookings` leer und die Budgetnutzung bliebe {}.
+                accounts = listOf(
+                    Account(id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+                            iban = null, kind = AccountKind.Giro, balanceCents = 0),
+                ),
+                categories = listOf(category), bookings = listOf(simple, split, lastMonth),
+            ),
         )
         val vm = AppViewModel(core = core)
         vm.showDemo()
