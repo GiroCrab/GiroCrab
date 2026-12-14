@@ -390,12 +390,12 @@ jobs:
   # PR dann ewig BLOCKED. Diesen Job (läuft immer) als Pflichtcheck eintragen statt der Matrix-Namen.
   matrix-checks:
     name: Matrix-Checks
-    needs: [windows-app, debian]
+    needs: [windows-app, debian, flatpak-cargo-sources, flatpak]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Matrix-Jobs erfolgreich oder übersprungen?
+      - name: Windows-, Debian- und Flatpak-Checks erfolgreich oder übersprungen?
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |

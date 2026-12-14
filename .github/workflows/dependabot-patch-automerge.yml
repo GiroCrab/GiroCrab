@@ -155,18 +155,17 @@ jobs:
           HEAD_SHA: ${{ steps.commit.outputs.sha }}
         run: |
           set -euo pipefail
-          # Require a branch ruleset that checks the latest base. GitHub accepts skipped jobs
-          # for platforms that CI determines are unaffected by the PR.
+          # Matrix-Checks covers Windows, Debian, Flatpak sources and the Flatpak build.
+          # The individual matrix check names can change when CI skips unaffected platforms.
           rules=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main")
           if ! jq -e '
-            ["audit", "deny", "rust", "swift", "windows-core", "windows-app (windows-latest)",
-             "windows-app (ubuntu-latest)", "Qt 6.6 (Mindestversion, x86_64)", "Debian 13 (amd64)",
-             "cargo-sources.json aktuell"] as $required
+            ["audit", "deny", "rust", "swift", "windows-core",
+             "Qt 6.6 (Mindestversion, x86_64)", "Matrix-Checks"] as $required
             | any(.[]; .type == "required_status_checks"
                 and .parameters.strict_required_status_checks_policy == true
                 and ($required - [.parameters.required_status_checks[].context] | length == 0))
           ' <<<"$rules" >/dev/null; then
-            echo "::warning::Cargo auto-merge requires an active strict main ruleset covering the audit, policy, platform and cargo-sources.json checks."
+            echo "::warning::Cargo auto-merge requires an active strict main ruleset covering the audit, policy, Qt and Matrix-Checks jobs."
             exit 0
           fi
           # The App merges, so the push to main starts CI there.
