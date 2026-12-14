@@ -941,6 +941,20 @@ struct MainSplitView: View {
         } message: {
             Text("Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Bitte zuerst im Online-Banking prüfen, ob der Dauerauftrag angelegt, geändert oder gelöscht wurde, bevor Sie es erneut versuchen.\n\nBank: \(model.standingUnknown ?? "")")
         }
+        .overlay {
+            // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
+            // nothing else would show that the app is working
+            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .shadow(radius: 8, y: 2)
+                .accessibilityElement(children: .combine)
+            }
+        }
         .capturableSheet(isPresented: $model.showTransferSheet) {
             TransferSheetView()
                 .environment(model)
