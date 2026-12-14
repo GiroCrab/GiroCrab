@@ -9291,6 +9291,17 @@
         }
       }
     },
+    "Benennt doppelte Kategorien eindeutig um, etwa „Strom (2)“. Die Namen lassen sich danach ändern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renames duplicate categories uniquely, e.g. “Electricity (2)”. You can change the names afterwards."
+          }
+        }
+      }
+    },
     "Benutzerdefiniert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40686,6 +40697,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Suggestion (from History)"
+          }
+        }
+      }
+    },
+    "Vorschlag übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply suggestion"
           }
         }
       }
