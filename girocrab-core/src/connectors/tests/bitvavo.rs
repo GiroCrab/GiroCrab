@@ -178,15 +178,29 @@ fn sell_shows_the_actual_asset_price_and_fee_currency() {
 }
 
 fn fixture(responses: &[(&str, Option<&str>)]) -> BitvavoConnector {
+    let replies: Vec<_> = responses
+        .iter()
+        .map(|&(path, body)| {
+            (
+                path,
+                if body.is_some() { 200 } else { 503 },
+                body.unwrap_or_default(),
+            )
+        })
+        .collect();
+    http_fixture(&replies)
+}
+
+fn http_fixture(responses: &[(&str, u16, &str)]) -> BitvavoConnector {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     let responses: Vec<_> = responses
         .iter()
-        .map(|(path, body)| (path.to_string(), body.map(str::to_owned)))
+        .map(|&(path, status, body)| (path.to_owned(), status, body.to_owned()))
         .collect();
     std::thread::spawn(move || {
-        for (path, body) in responses {
+        for (path, status, body) in responses {
             let (mut socket, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(&socket);
             let mut line = String::new();
@@ -200,15 +214,14 @@ fn fixture(responses: &[(&str, Option<&str>)]) -> BitvavoConnector {
                     break;
                 }
             }
-            let status = if body.is_some() {
-                "200 OK"
+            let reset = if status == 429 {
+                format!("Bitvavo-Ratelimit-Resetat: {}\r\n", dates::now_ms() + 1000)
             } else {
-                "503 Unavailable"
+                String::new()
             };
-            let body = body.unwrap_or_default();
             write!(
                 socket,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Fixture\r\n{reset}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -328,4 +341,138 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
         assert_eq!(depot.balance_cents, 2_500);
         assert_eq!(vault.list_holdings(depot.id).unwrap()[0].quantity, 1.0);
     }
+}
+
+fn context() -> ConnectContext {
+    ConnectContext {
+        login_name: "fixture-key".into(),
+        secret: "invented-secret".into(),
+        since: "2025-01-01".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn malformed_rows_do_not_discard_valid_bookings_or_repeat_the_whole_period() {
+    let bad_amount = TRADE.replace("100.00", "broken");
+    let bad_id = TRADE.replace("fictional-trade", " ");
+    let bad_date = TRADE.replace("2026-01-05", "invalid");
+    let rows = format!(
+        r#"{{"currentPage":1,"totalPages":1,"items":[null,{{}},{bad_amount},{bad_id},{bad_date},{TRADE},{TRADE}]}}"#
+    );
+    let mut api = fixture(&[("balance ", Some("[]")), ("account/history?", Some(&rows))]);
+    let result = api
+        .fetch(&ConnectContext {
+            full_fetch: true,
+            only_account: Some(CASH.into()),
+            ..context()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.transactions.len(), 1);
+    assert_eq!(result.transactions[0].external_id, "fictional-trade");
+    assert!(!result.history_incomplete);
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.warnings[0].contains('5'));
+    assert!(!result.warnings[0].contains("fictional-trade"));
+}
+
+#[tokio::test]
+async fn skipped_cash_keeps_the_requested_history_pending() {
+    let mut api = fixture(&[("balance ", Some("[]")), ("stakingBalance ", Some("[]"))]);
+    let result = api
+        .fetch(&ConnectContext {
+            full_fetch: true,
+            skipped_accounts: HashSet::from([CASH.into()]),
+            ..context()
+        })
+        .await
+        .unwrap();
+    assert!(result.history_incomplete);
+    assert!(!result.warnings.is_empty());
+    assert_eq!(result.holdings_fetched, [DEPOT]);
+}
+
+#[tokio::test]
+async fn private_errors_are_actionable_and_do_not_echo_the_response() {
+    for status in [401, 403] {
+        let mut api = http_fixture(&[("balance ", status, "fixture-key")]);
+        assert!(
+            matches!(api.fetch(&context()).await, Err(CoreError::Authentication { message }) if !message.contains("fixture-key"))
+        );
+        let mut api = http_fixture(&[
+            ("balance ", 200, "[]"),
+            ("account/history?", status, "fixture-key"),
+        ]);
+        let result = api
+            .fetch(&ConnectContext {
+                only_account: Some(CASH.into()),
+                ..context()
+            })
+            .await
+            .unwrap();
+        assert!(result.history_incomplete);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains("API") && !w.contains("fixture-key"))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_retries_once_then_defers_the_remaining_requests() {
+    let mut api = http_fixture(&[
+        ("balance ", 200, "[]"),
+        ("stakingBalance ", 429, ""),
+        ("stakingBalance ", 429, ""),
+    ]);
+    let result = api.fetch(&context()).await.unwrap();
+    assert!(result.history_incomplete);
+    assert!(result.warnings.iter().any(|w| w.contains("429")));
+    assert!(result.holdings_fetched.is_empty());
+    let mut api = http_fixture(&[
+        ("balance ", 429, ""),
+        ("balance ", 200, "[]"),
+        ("stakingBalance ", 200, "[]"),
+    ]);
+    let result = api
+        .fetch(&ConnectContext {
+            only_account: Some(DEPOT.into()),
+            ..context()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.holdings_fetched, [DEPOT]);
+}
+
+#[tokio::test]
+async fn cancelled_fetch_sends_no_request() {
+    let ctx = context();
+    ctx.cancelled.set();
+    assert!(matches!(
+        fixture(&[]).fetch(&ctx).await,
+        Err(CoreError::SessionClosed)
+    ));
+}
+
+#[test]
+fn sale_rounds_the_displayed_eur_fee_and_final_delta_independently() {
+    let sale: Event = serde_json::from_str(
+        r#"{
+        "transactionId":"fictional-sale","executedAt":"2026-01-05T12:00:00Z",
+        "type":"sell","sentCurrency":"SHIB","sentAmount":"1000000",
+        "receivedCurrency":"EUR","receivedAmount":"20.00",
+        "priceCurrency":"EUR","priceAmount":"0.00002",
+        "feesCurrency":"EUR","feesAmount":"0.245"
+    }"#,
+    )
+    .unwrap();
+    let tx = i18n::with_language(Lang::De, || sale.booking().unwrap().unwrap());
+    assert_eq!(tx.amount_cents, 1_976);
+    assert_eq!(
+        tx.purpose,
+        "1000000 SHIB · Kurs: 0,00002 EUR · Gebühr: 0,25 EUR"
+    );
 }

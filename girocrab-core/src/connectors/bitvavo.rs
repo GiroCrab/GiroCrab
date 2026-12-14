@@ -8,6 +8,7 @@ use reqwest::header::HeaderValue;
 use rust_decimal::{Decimal, RoundingStrategy, prelude::ToPrimitive};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 use super::{
     BankConnector, ChallengeResponse, ConnectContext, FetchResult, Phase, RemoteAccount,
@@ -20,6 +21,7 @@ use crate::models::{AccountKind, Holding};
 use crate::money::{cents_rounded, decimal};
 
 const HOST: &str = "https://api.bitvavo.com";
+const TICKER: &str = "/v2/ticker/price";
 const CASH: &str = "bitvavo-eur";
 const DEPOT: &str = "bitvavo-crypto";
 
@@ -46,7 +48,7 @@ impl BankConnector for BitvavoConnector {
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let http = super::http_client_no_redirect()?;
-        let balances: Vec<Balance> = get(&self.host, &http, "/v2/balance", Some(ctx)).await?;
+        let balances: Vec<Balance> = get(&self.host, &http, "/v2/balance", ctx).await?;
         let mut result = FetchResult::default();
         if ctx.only_account.as_deref() != Some(DEPOT) {
             let eur = balances.iter().find(|row| row.symbol == "EUR");
@@ -70,26 +72,46 @@ impl BankConnector for BitvavoConnector {
         }
         if ctx.only_account.as_deref() != Some(CASH)
             && !ctx.skipped_accounts.contains(DEPOT)
-            && fetch_depot(&self.host, &http, ctx, &balances, &mut result)
-                .await
-                .is_err()
+            && let Err(error) = fetch_depot(&self.host, &http, ctx, &balances, &mut result).await
         {
             result
                 .accounts
                 .push(account(DEPOT, "Bitvavo", AccountKind::Brokerage, 0));
             result.balances_unknown.push(DEPOT.into());
-            result.warnings.push(tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten.").into());
+            result.warnings.push(warning(&error, tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten."))?);
+            if matches!(error, CoreError::Bank { ref code, .. } if code == "429") {
+                result.history_incomplete = ctx.only_account.as_deref() != Some(DEPOT);
+                return Ok(result);
+            }
         }
         if ctx.only_account.as_deref() != Some(DEPOT) && !ctx.skipped_accounts.contains(CASH) {
             match fetch_bookings(&self.host, &http, ctx).await {
-                Ok(bookings) => result.transactions = bookings,
-                Err(_) => {
+                Ok((bookings, skipped)) => {
+                    result.transactions = bookings;
+                    if skipped != 0 {
+                        result.warnings.push(trf("Bitvavo: Fehlerhafte Einträge übersprungen ({0}). Bei fehlenden Buchungen den Zeitraum erneut abrufen.", &[&skipped]));
+                    }
+                }
+                Err(error) => {
                     result.history_incomplete = true;
-                    result.warnings.push(tr("Bitvavo: Die EUR-Buchungen konnten nicht vollständig abgerufen werden.").into());
+                    result.warnings.push(warning(&error, tr("Bitvavo: Die EUR-Buchungen konnten nicht vollständig abgerufen werden."))?);
                 }
             }
+        } else if ctx.full_fetch && ctx.skipped_accounts.contains(CASH) {
+            result.history_incomplete = true;
+            result.warnings.push(tr("Bitvavo: Das EUR-Konto ist abgewählt. Der angeforderte Zeitraum bleibt vorgemerkt.").into());
         }
         Ok(result)
+    }
+}
+
+fn warning(error: &CoreError, context: &str) -> CoreResult<String> {
+    match error {
+        CoreError::SessionClosed => Err(CoreError::SessionClosed),
+        CoreError::Authentication { .. } | CoreError::Bank { .. } => {
+            Ok(format!("{context} {error}"))
+        }
+        _ => Ok(context.into()),
     }
 }
 
@@ -113,8 +135,12 @@ fn signature(secret: &[u8], timestamp: &str, path: &str) -> CoreResult<HeaderVal
     mac.update(timestamp.as_bytes());
     mac.update(b"GET");
     mac.update(path.as_bytes());
-    let mut header = HeaderValue::from_str(&hex::encode(mac.finalize().into_bytes()))
+    let digest = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
+    let mut encoded = Zeroizing::new([0u8; 64]);
+    hex::encode_to_slice(&digest[..], &mut encoded[..])
         .map_err(|_| CoreError::protocol("Bitvavo: HMAC"))?;
+    let mut header =
+        HeaderValue::from_bytes(&encoded[..]).map_err(|_| CoreError::protocol("Bitvavo: HMAC"))?;
     header.set_sensitive(true);
     Ok(header)
 }
@@ -123,30 +149,66 @@ async fn get<T: DeserializeOwned>(
     host: &str,
     http: &reqwest::Client,
     path: &str,
-    ctx: Option<&ConnectContext>,
+    ctx: &ConnectContext,
 ) -> CoreResult<T> {
-    let mut request = http.get(format!("{host}{path}"));
-    if let Some(ctx) = ctx {
-        let (key, secret) = credentials(ctx)?;
-        let timestamp = dates::now_ms().to_string();
-        request = request
-            .header("Bitvavo-Access-Key", key)
-            .header(
-                "Bitvavo-Access-Signature",
-                signature(secret.as_bytes(), &timestamp, path)?,
-            )
-            .header("Bitvavo-Access-Timestamp", timestamp);
+    let mut retried = false;
+    loop {
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
+        let mut request = http.get(format!("{host}{path}"));
+        if path != TICKER {
+            let (key, secret) = credentials(ctx)?;
+            let timestamp = dates::now_ms().to_string();
+            request = request
+                .header("Bitvavo-Access-Key", key)
+                .header(
+                    "Bitvavo-Access-Signature",
+                    signature(secret.as_bytes(), &timestamp, path)?,
+                )
+                .header("Bitvavo-Access-Timestamp", timestamp);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let delay = response
+                .headers()
+                .get("bitvavo-ratelimit-resetat")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<i64>().ok())
+                .map(|reset| reset.saturating_sub(dates::now_ms()));
+            if !retried && let Some(ms @ 1..=5000) = delay {
+                retried = true;
+                drop(response);
+                tokio::time::sleep(std::time::Duration::from_millis(ms as u64)).await;
+                continue;
+            }
+            return Err(CoreError::Bank {
+                code: "429".into(),
+                message: tr("Bitvavo: Anfragelimit erreicht. Bitte später erneut abrufen.").into(),
+            });
+        }
+        if path != TICKER && matches!(status.as_u16(), 401 | 403) {
+            let message = tr(
+                "Bitvavo: Bitte API-Schlüssel, API-Geheimnis, Leserechte und Systemzeit prüfen.",
+            );
+            return Err(CoreError::Authentication {
+                message: message.into(),
+            });
+        }
+        if !status.is_success() {
+            return Err(CoreError::Bank {
+                code: status.as_u16().to_string(),
+                message: tr("Bitvavo hat den Abruf abgelehnt.").into(),
+            });
+        }
+        let body = super::read_body_limited(response, super::MAX_TEXT_BYTES).await?;
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
+        return serde_json::from_slice(&body)
+            .map_err(|_| CoreError::protocol("Bitvavo: ungültige API-Antwort"));
     }
-    let response = request.send().await?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(CoreError::Bank {
-            code: status.as_u16().to_string(),
-            message: tr("Bitvavo hat den Abruf abgelehnt.").into(),
-        });
-    }
-    let body = super::read_body_limited(response, super::MAX_TEXT_BYTES).await?;
-    serde_json::from_slice(&body).map_err(|_| CoreError::protocol("Bitvavo: ungültige API-Antwort"))
 }
 
 #[derive(Deserialize)]
@@ -199,12 +261,12 @@ async fn fetch_depot(
     balances: &[Balance],
     out: &mut FetchResult,
 ) -> CoreResult<()> {
-    let staked: Vec<Staked> = get(host, http, "/v2/stakingBalance", Some(ctx)).await?;
+    let staked: Vec<Staked> = get(host, http, "/v2/stakingBalance", ctx).await?;
     let quantities = inventory(balances, staked)?;
     let prices = if quantities.is_empty() {
         Vec::new()
     } else {
-        get(host, http, "/v2/ticker/price", None).await?
+        get(host, http, TICKER, ctx).await?
     };
     add_depot(out, quantities, prices)
 }
@@ -284,7 +346,7 @@ fn add_depot(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryPage {
-    items: Vec<Event>,
+    items: Vec<serde_json::Value>,
     current_page: u32,
     total_pages: u32,
 }
@@ -310,7 +372,8 @@ async fn fetch_bookings(
     host: &str,
     http: &reqwest::Client,
     ctx: &ConnectContext,
-) -> CoreResult<Vec<RemoteTransaction>> {
+) -> CoreResult<(Vec<RemoteTransaction>, usize)> {
+    let mut skipped = 0;
     let mut bookings = Vec::new();
     let since = ctx.since_for(CASH);
     let from = dates::parse_iso(since)
@@ -326,7 +389,7 @@ async fn fetch_bookings(
     for page in 1.. {
         let path =
             format!("/v2/account/history?fromDate={from}&toDate={to}&page={page}&maxItems=100");
-        let result: HistoryPage = get(host, http, &path, Some(ctx)).await?;
+        let result: HistoryPage = get(host, http, &path, ctx).await?;
         let total_pages = result.total_pages.max(1);
         if result.current_page != page || total_pages != *last_page.get_or_insert(total_pages) {
             return Err(CoreError::protocol(
@@ -334,18 +397,25 @@ async fn fetch_bookings(
             ));
         }
         for item in result.items {
-            if (item.transaction_id.is_empty() || seen.insert(item.transaction_id.clone()))
-                && let Some(booking) = item.booking()?
-                && booking.booking_date.as_str() >= since
-            {
-                bookings.push(booking);
+            let Ok(event) = serde_json::from_value::<Event>(item) else {
+                skipped += 1;
+                continue;
+            };
+            match event.booking() {
+                Ok(Some(tx))
+                    if tx.booking_date.as_str() >= since && seen.insert(event.transaction_id) =>
+                {
+                    bookings.push(tx)
+                }
+                Ok(_) => {}
+                Err(_) => skipped += 1,
             }
         }
         if page == total_pages {
             break;
         }
     }
-    Ok(bookings)
+    Ok((bookings, skipped))
 }
 
 impl Event {
@@ -387,7 +457,7 @@ impl Event {
     }
 
     fn booking_date(&self) -> CoreResult<String> {
-        if self.transaction_id.is_empty() {
+        if self.transaction_id.trim().is_empty() {
             return Err(CoreError::protocol("Bitvavo: fehlende Transaktions-ID"));
         }
         let timestamp = self
@@ -456,7 +526,12 @@ impl Event {
                 None => tr(action).into(),
             }
         } else {
-            details.push(format_decimal(delta.abs().round_dp(2), "EUR"));
+            details.push(format_decimal(
+                delta
+                    .abs()
+                    .round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero),
+                "EUR",
+            ));
             tr(match self.kind.as_str() {
                 "deposit" => "Einzahlung",
                 "withdrawal" => "Auszahlung",
