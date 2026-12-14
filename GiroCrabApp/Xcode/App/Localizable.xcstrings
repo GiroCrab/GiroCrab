@@ -351,6 +351,17 @@
         }
       }
     },
+    "%@ nicht übernommen, Gründe unten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ not imported, reasons below"
+          }
+        }
+      }
+    },
     "%@ passende Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5286,6 +5297,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove All Marks"
+          }
+        }
+      }
+    },
+    "Alle PDFs der Datenbank gefunden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All PDFs of the database found"
           }
         }
       }
