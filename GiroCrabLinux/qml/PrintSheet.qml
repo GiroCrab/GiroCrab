@@ -58,11 +58,11 @@ Sheet {
         if (!AppModel.exportAllowed) { loading = false; return }
         loading = true
         const request = ++loadRequest
+        // the marked bookings as they were when the dialog opened (#3157)
+        const marked = Object.assign({}, AppModel.selectedBookingIDs)
         AppModel.printSource(r => {
             if (request !== sheet.loadRequest) return
-            const s = {}
-            if (r) for (const row of r.rows) s[row.id] = true
-            selected = s
+            selected = r ? PrintReport.initialSelection(r.rows, marked) : ({})
             report = r
             loading = false
         })

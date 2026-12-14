@@ -37,6 +37,7 @@ function reportObject() {
     vm.runInContext(`var PrintReport = {
         rowFromBooking(b) {${bodyAfter("function rowFromBooking(b)", reportQml)}},
         totals(list, currency) {${bodyAfter("function totals(list, currency)", reportQml)}},
+        initialSelection(list, marked) {${bodyAfter("function initialSelection(list, marked)", reportQml)}},
     }`, s);
     return s.PrintReport;
 }
@@ -106,4 +107,14 @@ test("print and PDF export share one slot: a second job is refused with a messag
     vm.runInContext("renderPdf({ html: 'x', booking_count: 1 }, () => { failed = 'done' }, m => { failed = m })", e);
     assert.equal(e.failed, "busy");
     assert.equal(e.AppModel.printJob, held, "the print keeps its slot");
+});
+
+test("the dialog checks a multi-selection only, a single booking checks every row (#3157)", () => {
+    const report = reportObject();
+    const rows = [1, 2, 3].map(id => ({ id }));
+    const checked = marked => Object.keys(report.initialSelection(rows, marked)).map(Number);
+    assert.deepEqual(checked({}), [1, 2, 3]);
+    assert.deepEqual(checked({ 2: true }), [1, 2, 3]);
+    assert.deepEqual(checked({ 2: true, 99: true }), [2]);
+    assert.deepEqual(checked({ 98: true, 99: true }), []);
 });
