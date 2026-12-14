@@ -224,14 +224,9 @@ fn http_fixture(responses: &[(&str, u16, &str)]) -> BitvavoConnector {
                     break;
                 }
             }
-            let reset = if status == 429 {
-                format!("Bitvavo-Ratelimit-Resetat: {}\r\n", dates::now_ms() + 1000)
-            } else {
-                String::new()
-            };
             write!(
                 socket,
-                "HTTP/1.1 {status} Fixture\r\n{reset}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -431,30 +426,30 @@ async fn private_errors_are_actionable_and_do_not_echo_the_response() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn rate_limit_retries_once_then_defers_the_remaining_requests() {
-    let mut api = http_fixture(&[
-        ("balance ", 200, "[]"),
-        ("stakingBalance ", 429, ""),
-        ("stakingBalance ", 429, ""),
-    ]);
+#[test]
+fn retry_only_once_for_a_short_server_window() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    let reset = "bitvavo-ratelimit-resetat";
+    assert_eq!(retry_delay(&headers, 1000, false), None);
+    headers.insert(reset, HeaderValue::from_static("6000"));
+    assert_eq!(
+        retry_delay(&headers, 1000, false),
+        Some(std::time::Duration::from_secs(5))
+    );
+    assert_eq!(retry_delay(&headers, 1000, true), None);
+    assert_eq!(retry_delay(&headers, 999, false), None);
+    assert_eq!(retry_delay(&headers, 6000, false), None);
+    headers.insert(reset, HeaderValue::from_static("invalid"));
+    assert_eq!(retry_delay(&headers, 1000, false), None);
+}
+
+#[tokio::test]
+async fn rate_limit_without_reset_defers_remaining_requests() {
+    let mut api = http_fixture(&[("balance ", 200, "[]"), ("stakingBalance ", 429, "")]);
     let result = api.fetch(&context()).await.unwrap();
     assert!(result.history_incomplete);
     assert!(result.warnings.iter().any(|w| w.contains("429")));
     assert!(result.holdings_fetched.is_empty());
-    let mut api = http_fixture(&[
-        ("balance ", 429, ""),
-        ("balance ", 200, "[]"),
-        ("stakingBalance ", 200, "[]"),
-    ]);
-    let result = api
-        .fetch(&ConnectContext {
-            only_account: Some(DEPOT.into()),
-            ..context()
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.holdings_fetched, [DEPOT]);
 }
 
 #[tokio::test]
