@@ -312,6 +312,8 @@ fn render_fints_report(
     let mut out = String::new();
     let _ = writeln!(out, "### Bank Capabilities Report (FinTS)");
     let _ = writeln!(out);
+    let _ = writeln!(out, "- **Exported:** `{}`", crate::dates::today_iso());
+    let _ = writeln!(out, "- **GiroCrab:** `v{}`", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "- **Bank:** {bank_name}");
     if blz_is_valid {
         slots.push((SLOT_BLZ, blz.clone()));
@@ -616,6 +618,8 @@ fn render_non_fints_report(
     let mut out = String::new();
     let _ = writeln!(out, "### Bank Capabilities Report");
     let _ = writeln!(out);
+    let _ = writeln!(out, "- **Exported:** `{}`", crate::dates::today_iso());
+    let _ = writeln!(out, "- **GiroCrab:** `v{}`", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "- **Bank / Connector:** {bank_name}");
     let _ = writeln!(
         out,
