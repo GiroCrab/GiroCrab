@@ -391,8 +391,9 @@ fn postbox_dir(path: &std::path::Path) -> Option<&std::path::Path> {
 
 /// One finished download of the Postfach: read from its folder (only there, a regular file),
 /// the folder removed, the PDF handed to the core. `vault_identity` binds it to the vault
-/// the window was opened for, like `import_finpension_file`. Returns false for a file stored before.
-fn import_postbox_file(v: &Arc<Vault>, a: &Value) -> R {
+/// the window was opened for and held through the write (`with_pinned_vault`). The folder goes
+/// first, also when no vault is open any more. Returns false for a file stored before.
+fn import_postbox_file(a: &Value) -> R {
     use std::io::Read;
     let path: String = arg(a, "path")?;
     let path = std::path::Path::new(&path);
@@ -419,12 +420,14 @@ fn import_postbox_file(v: &Arc<Vault>, a: &Value) -> R {
     let file = read();
     let _ = std::fs::remove_dir_all(dir);
     let (name, bytes) = file?;
-    if !is_pinned_vault(v, &arg::<String>(a, "vault_identity")?) {
-        return Err(crate::i18n::tr("Tresor ist gesperrt"));
-    }
-    ok(v.clone()
-        .import_postbox_download(arg(a, "connection_id")?, name, bytes)
-        .map_err(|e| e.to_string())?)
+    let v = vault()?;
+    let identity: String = arg(a, "vault_identity")?;
+    let connection_id: i64 = arg(a, "connection_id")?;
+    with_pinned_vault(&v, &identity, || {
+        ok(v.clone()
+            .import_postbox_download(connection_id, name, bytes)
+            .map_err(|e| e.to_string())?)
+    })
 }
 
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
@@ -975,7 +978,7 @@ fn call(method: &str, a: &Value) -> R {
             }
             ok(true)
         }
-        "import_postbox_file" => import_postbox_file(&vault()?, a),
+        "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
         // Konten › „Mögliche Doppel …“ (#1497, #2576)
@@ -2999,6 +3002,12 @@ mod tests {
             json!({ "path": file.display().to_string() }),
         );
         assert!(!dir.exists());
+        // the vault locked between download and import: refused, the folder still goes
+        let (dir, file) = postbox_download("c.pdf");
+        call_ok("lock", json!({}));
+        let r = import_postbox(&other, &file, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        assert!(!dir.exists(), "no decrypted PDF stays behind");
     }
 
     /// A norisbank FinTS login added like the app does has its online banking as Postfach; a

@@ -2630,6 +2630,8 @@ QtObject {
     /// „Aus dem Postfach abrufen“ (PostboxDownloadSheet, #2379): { connection, url, identity }
     /// while the login's online banking is open in WebLoginSheet (PostboxWebLoginFlow).
     property var postboxRequest: null
+    /// Imports started from the Postfach (each its own loadOffMain channel).
+    property int postboxImports: 0
     property var webLoginConnection: null    // portal login (QtWebEngine)
     /// The running sync was started by the schedule (AutoSync.qml): no login prompts, no error dialogs.
     property var quietSyncConnectionID: null
