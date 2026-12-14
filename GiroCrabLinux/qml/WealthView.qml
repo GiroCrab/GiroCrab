@@ -1267,6 +1267,18 @@ Rectangle {
                     Text { visible: wv.scope !== "all"; text: wv.scope === "cash" ? qsTr("Cash") : wv.scope === "securities" ? qsTr("Wertpapiere") : qsTr("Sachwerte")
                            font.pixelSize: Theme.title3 + 2; font.weight: Font.DemiBold; color: Theme.text }
                     PeriodMenuButton { visible: wv.scope === "securities"; forDepot: true }
+                    // WealthView.swift › coverageDepotIds (#2725): open depots, no tangible-asset accounts
+                    IconButton {
+                        readonly property var depots: { void AppModel.tangibleAccountIDs
+                            return AppModel.allAccounts.filter(a => a.kind === "Brokerage" && a.archived_unix === null && !AppModel.isTangible(a.id)).map(a => a.id) }
+                        visible: wv.scope === "securities" && depots.length > 0
+                        symbol: "calendar.badge.checkmark"; symbolSize: 13; text: qsTr("Datenlage …"); font.pixelSize: Theme.caption
+                        ToolTip.text: qsTr("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind"); ToolTip.visible: hovered; ToolTip.delay: 600
+                        onClicked: AppModel.coverageAccountIds = depots
+                        // (developer) `--demo-sheet datenlage-vermoegen`: coverage of all depots, once
+                        property bool demoShown: false
+                        onVisibleChanged: if (visible && !demoShown && AppModel.demoSheet === "datenlage-vermoegen") { demoShown = true; Qt.callLater(() => AppModel.coverageAccountIds = depots) }
+                    }
                 }
                 Item { Layout.fillWidth: true }
                 ColumnLayout {

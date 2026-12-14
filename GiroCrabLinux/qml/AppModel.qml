@@ -619,6 +619,7 @@ QtObject {
         // their bookings are the previous vault's: a confirmation must not write them here
         newCategoryRequest = null
         splitCategoryRequest = null
+        coverageAccountIds = null
         UndoManager.busy = false
         dropPendingPage()   // a "load more" page of the previous vault must not land in this list
         // a Strg+A waiting at lock or switch time must not run on the next vault's list (#1696)
@@ -4324,6 +4325,8 @@ QtObject {
     property var rules: []
     /// NewCategoryRequest: `{ parent: id | null }`, null = no sheet.
     property var newCategoryRequest: null
+    /// "Datenlage …" (DepotHistoryCoverageSheet.qml, #2725): the depots shown ([] = all), null = closed.
+    property var coverageAccountIds: null
     /// Category whose "Umbenennen …" / "Kategorie löschen …" dialog is open.
     property var renameCategoryTarget: null
     property var deleteCategoryTarget: null

@@ -1296,6 +1296,13 @@ fn call(method: &str, a: &Value) -> R {
         "refresh_crypto_prices" => ok(crate::sessions::RUNTIME
             .block_on(vault()?.refresh_crypto_prices())
             .map_err(|e| e.to_string())?),
+        // "Fehlende Kurse nachladen" (#2888, DepotHistoryCoverageSheet.qml): daily prices of the gaps
+        "backfill_crypto_history" => {
+            let v = vault()?;
+            ok(crate::sessions::RUNTIME
+                .block_on(v.backfill_crypto_history(arg(a, "account_id")?))
+                .map_err(|e| core_error_json(&e))?)
+        }
         "fetch_crypto_price" => {
             let v = vault()?;
             ok(crate::sessions::RUNTIME
@@ -2269,6 +2276,8 @@ vault_methods! {
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
     set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
     // Crypto-Bestände (CryptoHoldingsUI.swift, #1836): a depot without a bank, positions kept by hand
+    // Datenlage der Depothistorie (DepotHistoryCoverageSheet.qml, #2725)
+    depot_history_coverage(account_ids)
     create_crypto_account(name) list_crypto_account_ids() list_crypto_positions(account_id)
     save_crypto_position(account_id, previous_symbol, symbol, quantity, purchase_price_eur)
     delete_crypto_position(account_id, symbol)
@@ -3178,6 +3187,26 @@ mod tests {
             crate::sessions::get(id).is_err(),
             "the session left the registry"
         );
+    }
+
+    /// Datenlage (#2725, DepotHistoryCoverageSheet.qml): every depot of the demo with its
+    /// sources; asked for one depot, only that one.
+    #[test]
+    fn depot_history_coverage_call() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let all = call_ok("depot_history_coverage", json!({ "account_ids": [] }));
+        let all = all.as_array().expect("a list of depots");
+        assert!(!all.is_empty());
+        assert!(
+            all.iter().any(|d| d["crypto"] == json!(true)),
+            "the demo has a crypto depot"
+        );
+        let first = all[0]["account_id"].clone();
+        let one = call_ok("depot_history_coverage", json!({ "account_ids": [first] }));
+        assert_eq!(one.as_array().map(Vec::len), Some(1));
+        assert_eq!(one[0]["account_id"], first);
+        assert!(one[0]["sources"].is_array() && one[0]["positions"].is_array());
     }
 
     /// Belege & Postbox (#934): read status, the sidebar's unread count and the export of
