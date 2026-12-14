@@ -27,6 +27,7 @@ fn row(
 
 fn part(category_path: &str, amount_cents: i64, note: &str) -> BookingPart {
     BookingPart {
+        tags: Vec::new(),
         uuid: String::new(),
         category_id: None,
         category_name: String::new(),

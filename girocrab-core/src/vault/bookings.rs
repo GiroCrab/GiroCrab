@@ -16,6 +16,7 @@ use crate::merchants::{
 };
 use crate::models::*;
 use crate::money::parse_cents;
+use crate::planning::entry_sql;
 
 /// Compact search text that is an IBAN (CCdd…) or a digit-only account number.
 fn is_account_number_query(compact: &str) -> bool {
@@ -310,6 +311,7 @@ fn attach_matching_split_parts(
         let loans: HashMap<(i64, String), (i64, String)> = st
             .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?))))?
             .collect::<Result<_, _>>()?;
+        let mut part_tags = crate::tags::part_tags_for_bookings(db, &ids)?;
         let mut parts: HashMap<i64, Vec<BookingPart>> = HashMap::new();
         for (id, stored) in
             crate::planning::parts::load(db, "main", crate::planning::parts::Of::Ids(&ids))?
@@ -334,7 +336,9 @@ fn attach_matching_split_parts(
                     .and_then(|c| category_looks.get(&c))
                     .cloned()
                     .unwrap_or_default();
+                let tags = part_tags.remove(&(id, p.uuid.clone())).unwrap_or_default();
                 parts.entry(id).or_default().push(BookingPart {
+                    tags,
                     category_id: live,
                     category_path: live
                         .and_then(|c| category_paths.get(&c))
@@ -791,6 +795,27 @@ impl Vault {
         Ok((f.cte, f.where_sql, f.args, f.share_sql))
     }
 
+    /// [`Self::filter_clauses`] without the share, where a split booking also needs one part
+    /// that meets the filter's part conditions by itself (loan view with a category or tags:
+    /// the loan link and the tag on the same part, #2345, #2773).
+    pub(crate) fn filter_clauses_by_part(
+        &self,
+        db: &rusqlite::Connection,
+        filter: &BookingFilter,
+    ) -> Result<(String, String, Vec<Box<dyn ToSql>>), CoreError> {
+        let f = self.filter_sql(db, filter)?;
+        let mut where_sql = f.where_sql;
+        if !f.part_condition.is_empty() {
+            where_sql.push_str(&format!(
+                " AND (NOT {} OR EXISTS (SELECT 1 FROM transaction_splits sp \
+                 WHERE sp.transaction_id = t.id{}))",
+                entry_sql::is_split("t"),
+                f.part_condition
+            ));
+        }
+        Ok((f.cte, where_sql, f.args))
+    }
+
     fn filter_sql(
         &self,
         db: &rusqlite::Connection,
@@ -885,8 +910,7 @@ impl Vault {
             wh.push(format!("({clause})"));
         }
         // Category filters follow `planning::effective_sql`: a split booking belongs
-        // to the categories of its parts (never to its own category), and only the
-        // parts of the filtered category count in the KPI sums (`share_sql`).
+        // to the categories of its parts (never to its own category).
         let cat_match: Option<String> = if filter.uncategorized_only {
             Some("IS NULL".into())
         } else if let Some(cat) = filter.category_id {
@@ -903,18 +927,6 @@ impl Vault {
         } else {
             None
         };
-        let share_sql = match &cat_match {
-            Some(m) => {
-                wh.push(crate::planning::entry_sql::category_match(m));
-                let scope = refund_scope.as_deref();
-                format!(
-                    "COALESCE((SELECT SUM({}) FROM transaction_splits sp WHERE sp.transaction_id = t.id AND sp.category_id {m}), {})",
-                    crate::planning::entry_sql::part_amount("sp", scope),
-                    crate::planning::entry_sql::whole_amount(scope)
-                )
-            }
-            None => crate::planning::entry_sql::whole_amount_total(refund_scope.as_deref()),
-        };
         if let Some(from) = filter.date_from.as_ref().filter(|s| !s.is_empty()) {
             args.push(Box::new(from.clone()));
             wh.push(format!("t.booking_date >= ?{}", args.len()));
@@ -923,25 +935,38 @@ impl Vault {
             args.push(Box::new(to.clone()));
             wh.push(format!("t.booking_date <= ?{}", args.len()));
         }
-        // tags (#228): every listed tag must be on the booking (AND)
+        // Category and tags (#228: none at all, or every listed tag) are conditions on one
+        // entry: a split booking passes when one of its parts meets all of them (#2773), and
+        // only those parts count in the KPI sums (`share_sql`).
+        let mut entry: Vec<String> = Vec::new();
+        if let Some(m) = &cat_match {
+            entry.push(format!("{} {m}", entry_sql::CATEGORY));
+        }
         if filter.untagged_only {
-            wh.push(
-                "NOT EXISTS (SELECT 1 FROM transaction_tags x JOIN tags g ON g.id = x.tag_id \
-                 WHERE x.transaction_id = t.id AND g.deleted_ms IS NULL)"
-                    .into(),
-            );
+            entry.push(entry_sql::untagged());
         } else {
             let mut tag_ids = filter.tag_ids.clone();
             tag_ids.sort_unstable();
             tag_ids.dedup();
             for tag in tag_ids {
                 args.push(Box::new(tag));
-                wh.push(format!(
-                    "EXISTS (SELECT 1 FROM transaction_tags x WHERE x.transaction_id = t.id AND x.tag_id = ?{})",
-                    args.len()
-                ));
+                entry.push(entry_sql::tagged(&format!("?{}", args.len())));
             }
         }
+        let entry_condition = (!entry.is_empty()).then(|| entry.join(" AND "));
+        let share_sql = match &entry_condition {
+            Some(c) => {
+                wh.push(entry_sql::entry_match(c));
+                let scope = refund_scope.as_deref();
+                format!(
+                    "COALESCE((SELECT SUM({}) FROM transaction_splits sp WHERE sp.transaction_id = t.id AND {}), {})",
+                    entry_sql::part_amount("sp", scope),
+                    entry_sql::for_part(c, "sp"),
+                    entry_sql::whole_amount(scope)
+                )
+            }
+            None => entry_sql::whole_amount_total(refund_scope.as_deref()),
+        };
         match filter.checked {
             None => {}
             Some(true) => wh.push("t.checked != 0".into()),
@@ -1055,9 +1080,9 @@ impl Vault {
         // A split part's share (#1662): its amount minus the refunds netted on that part;
         // under a category filter only the parts of that category.
         let part_share_sql = crate::planning::entry_sql::part_amount("sp", refund_scope.as_deref());
-        let mut part_condition = cat_match
+        let mut part_condition = entry_condition
             .as_ref()
-            .map(|m| format!(" AND sp.category_id {m}"))
+            .map(|c| format!(" AND {}", entry_sql::for_part(c, "sp")))
             .unwrap_or_default();
         // Loan view (#2345): when a split booking of another account is pulled in by part-level
         // loan links, only those linked parts count and show (`shown_cents`). Only live loan
@@ -1501,6 +1526,17 @@ fn booking_select(cte: &str, where_sql: &str, share_sql: &str) -> String {
     )
 }
 
+/// Whether `filter` keeps only the parts of a split booking with its tags (#2773).
+fn narrows_by_tags(filter: &BookingFilter) -> bool {
+    !filter.tag_ids.is_empty() || filter.untagged_only
+}
+
+/// Whether `filter` names a condition a part of a split booking must meet by itself
+/// (category or tags), so a loan link on another part of it does not count (#2345, #2773).
+fn narrows_parts(filter: &BookingFilter) -> bool {
+    filter.category_id.is_some() || narrows_by_tags(filter)
+}
+
 /// Whether `ids` contains at least one live loan account (#2345).
 pub(crate) fn has_loan_account(db: &rusqlite::Connection, ids: &[i64]) -> Result<bool, CoreError> {
     if ids.is_empty() {
@@ -1527,12 +1563,11 @@ impl Vault {
         filter: BookingFilter,
         checked: bool,
     ) -> Result<Vec<i64>, CoreError> {
-        // Filters on the enriched booking (`filters_by_class`), or loan view + category filter
-        // where only part-level evaluation knows whether the same part matches (#2345):
+        // Filters on the enriched booking (`filters_by_class`), or loan view + category or tag
+        // filter where only part-level evaluation knows whether the same part matches (#2345):
         // take the ids from `visit_bookings`, so the update touches exactly what the list shows.
         let needs_visit = filters_by_class(&filter)
-            || (filter.category_id.is_some()
-                && has_loan_account(&*self.db()?, &filter.account_ids)?);
+            || (narrows_parts(&filter) && has_loan_account(&*self.db()?, &filter.account_ids)?);
         if needs_visit {
             let mut ids = Vec::new();
             self.visit_bookings(&*self.db()?, &filter, |_, b| {
@@ -1632,9 +1667,10 @@ impl Vault {
             return Ok(self.list_page(filter, false)?.total_count);
         }
         let db = self.db()?;
-        // Loan view + category filter (#2345): a booking can have one part linked to the loan
-        // and another part in the category; only `list_page` checks that the same part matches.
-        if filter.category_id.is_some() && has_loan_account(&db, &filter.account_ids)? {
+        // Loan view + category or tag filter (#2345, #2773): a booking can have one part linked
+        // to the loan and another part in the category or with the tag; only `list_page` checks
+        // that the same part matches.
+        if narrows_parts(&filter) && has_loan_account(&db, &filter.account_ids)? {
             drop(db);
             return Ok(self.list_page(filter, false)?.total_count);
         }
@@ -1689,7 +1725,7 @@ impl Vault {
     }
 
     /// Ids of the categories that hold bookings of the booking `scope`, matched like
-    /// `planning::entry_sql::category_match`: an unsplit booking by its own category, a split booking only by
+    /// `planning::entry_sql::entry_match`: an unsplit booking by its own category, a split booking only by
     /// the categories of its parts in the scope (its own category then holds none of it). The
     /// sidebar shows them while the filter is on, so no category is picked blind and ends in
     /// "Keine Buchungen". Reads ids and categories against `booking_classes`, which a list of
@@ -1798,28 +1834,34 @@ impl Vault {
 }
 
 impl Vault {
-    /// `(booking id, KPI share)` of every booking `filter` keeps, the parts SQL can't
-    /// apply (`keeps`) taken from `booking_classes`; for aggregates over a filter that
-    /// `filters_by_class` (tag totals, #228). A split booking is kept when one of its
-    /// parts passes, and its share is the sum of those parts (#1662), like in the list.
-    /// Bookings in other currencies stay kept (for `booking_count`) with share `0` when
-    /// `counts_in_sums` excludes them (#569, #2335).
-    pub(crate) fn kept_shares(
+    /// `(booking id, part uuid, KPI share)` of every entry `filter` keeps, for aggregates over
+    /// a filter (tag totals, #228): an unsplit booking once with part `""`, a split booking
+    /// with each part the filter's category and tags match (#1662, #2773). Where the filter
+    /// `filters_by_class` or names a loan, the parts SQL can't apply (`keeps`) come from
+    /// `booking_classes` per entry. Entries of one booking follow each other. Bookings in
+    /// other currencies stay kept (for counts) with share `0` when `counts_in_sums` excludes
+    /// them (#569, #2335).
+    pub(crate) fn kept_entries(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
-    ) -> Result<Vec<(i64, i64)>, CoreError> {
-        let classes = self.booking_classes(db)?;
+    ) -> Result<Vec<(i64, String, i64)>, CoreError> {
+        let classes = if filters_by_class(filter) || has_loan_account(db, &filter.account_ids)? {
+            Some(self.booking_classes(db)?)
+        } else {
+            None
+        };
         let f = self.filter_sql(db, filter)?;
         let sql = format!(
             "{}SELECT t.id, {}, t.currency {BOOKING_FROM_SQL} WHERE {}",
             f.cte, f.share_sql, f.where_sql
         );
-        let split = if f.parts_as_stored {
-            HashMap::new()
-        } else {
-            Self::split_parts(db, &f)?
-        };
+        // split bookings once (few), not an EXISTS per booking
+        let split_ids: HashSet<i64> = db
+            .prepare("SELECT DISTINCT transaction_id FROM transaction_splits")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let split = Self::split_parts(db, &f)?;
         let mut stmt = db.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
             Ok((
@@ -1830,33 +1872,39 @@ impl Vault {
         })?;
         let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
         let mut out = Vec::new();
+        // whether `filter` keeps the entry (part `None`: the whole booking) by its class
+        let kept = |id: i64, part: Option<&str>| -> bool {
+            let Some(classes) = &classes else {
+                return true;
+            };
+            // the classes cover every live booking of this connection's data; a part the
+            // class lacks can't happen at the same data stamp
+            let Some(c) = classes.get(&id) else {
+                return false;
+            };
+            let flow = match part {
+                Some(uuid) => c.part_flow(uuid),
+                None => {
+                    let mut flow = None;
+                    c.add_shares(None, 0, |f, _| flow = Some(f));
+                    flow
+                }
+            };
+            flow.is_some_and(|flow| keeps(filter, flow, &c.merchant))
+        };
         for row in rows {
             let (id, share, currency) = row?;
-            // the classes cover every live booking of this connection's data
-            let Some(c) = classes.get(&id) else {
-                continue;
-            };
-            let ours =
-                (!f.parts_as_stored).then(|| split.get(&id).map(Vec::as_slice).unwrap_or_default());
-            // A part the class lacks can't happen here: classes and parts are read at the same
-            // data stamp. Where it could, the list falls back to the full path instead
-            // (`list_page_cached`); a sum without that fallback leaves the booking out.
-            let (mut kept, mut kept_sum) = (0, 0);
-            let known = c.add_shares(ours, share, |flow, share| {
-                if keeps(filter, flow, &c.merchant) {
-                    kept += 1;
-                    kept_sum += share;
+            let counts = scope.counts_currency(&currency);
+            if !split_ids.contains(&id) {
+                if kept(id, None) {
+                    out.push((id, String::new(), if counts { share } else { 0 }));
                 }
-            });
-            if known && kept > 0 {
-                out.push((
-                    id,
-                    if scope.counts_currency(&currency) {
-                        kept_sum
-                    } else {
-                        0
-                    },
-                ));
+                continue;
+            }
+            for p in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
+                if kept(id, Some(&p.uuid)) {
+                    out.push((id, p.uuid.clone(), if counts { p.share } else { 0 }));
+                }
             }
         }
         Ok(out)
@@ -2613,7 +2661,8 @@ impl Vault {
         let db = self.db()?;
         let parts_filtered = request.filter.category_id.is_some()
             || request.filter.uncategorized_only
-            || request.filter.scope != BookingScope::All;
+            || request.filter.scope != BookingScope::All
+            || narrows_by_tags(&request.filter);
         let mut matching = parts_filtered.then(HashSet::new);
         let mut bookings = Vec::new();
         self.visit_booking_csv(&db, &request, matching.as_mut(), |booking| {
@@ -2720,6 +2769,9 @@ impl Vault {
             include_subcategories: filter.include_subcategories,
             uncategorized_only: filter.uncategorized_only,
             scope: filter.scope,
+            // tags narrow the parts of a split booking too (#2773)
+            tag_ids: filter.tag_ids,
+            untagged_only: filter.untagged_only,
             respect_in_total: false,
             ..Default::default()
         };
@@ -5773,7 +5825,10 @@ mod list_cache_tests {
         // tagged booking in loan view: tag_totals uses the linked part share (`half`), and
         // excludes the booking under the mismatched category filter (#2345)
         let tag = v.create_tag("TV-Rate".into(), String::new()).unwrap();
-        v.add_tag_to_bookings(vec![b.id], tag.id).unwrap();
+        // a split booking carries its tags on its parts (#2773): both parts
+        for part in v.list_transaction_splits(b.id).unwrap() {
+            v.set_part_tags(b.id, part.uuid, vec![tag.id]).unwrap();
+        }
         let loan_tags = v
             .tag_totals(BookingFilter {
                 account_ids: vec![loan_id],
@@ -5798,6 +5853,38 @@ mod list_cache_tests {
         assert_eq!(
             v.set_checked_for_filter(match_filter, !b.checked).unwrap(),
             vec![b.id]
+        );
+
+        // loan view + a tag only on the OTHER (unlinked) part drops the booking on all paths,
+        // like a category (#2773)
+        for part in v.list_transaction_splits(b.id).unwrap() {
+            let tags = if part.category_id == Some(neutral) {
+                vec![tag.id]
+            } else {
+                Vec::new()
+            };
+            v.set_part_tags(b.id, part.uuid, tags).unwrap();
+        }
+        let tag_mismatch = BookingFilter {
+            account_ids: vec![loan_id],
+            tag_ids: vec![tag.id],
+            limit: 5_000,
+            ..Default::default()
+        };
+        let tag_page = v.list_transactions(tag_mismatch.clone()).unwrap();
+        same(&v, tag_mismatch.clone());
+        assert!(tag_page.transactions.is_empty());
+        assert_eq!(v.count_transactions(tag_mismatch.clone()).unwrap(), 0);
+        assert!(
+            !v.tag_account_counts(tag.id)
+                .unwrap()
+                .iter()
+                .any(|c| c.account_id == loan_id)
+        );
+        assert!(
+            v.set_checked_for_filter(tag_mismatch, !b.checked)
+                .unwrap()
+                .is_empty()
         );
 
         // combined view (giro + loan) shows the full booking (`shown_cents == None`)
