@@ -1,0 +1,98 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 465825
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "174J90VT1WBC2SGI/95010",
+          "booking_date": "2026-03-06",
+          "value_date": "2026-03-06",
+          "amount_cents": -8806,
+          "counterparty": "",
+          "purpose": "437156 88,06 EUR FEFOVOBESEKUNEL 2026 91 - PR29-1230418 End-to-End-Ref.: 3533-85454-FAP BASILETO CORE / Mandatsref.: INS131947 Gläubiger-ID: DE27ZZZ05357999541",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "end_to_end_id": "3533-85454-FAP BASILETO",
+          "mandate_id": "INS131947",
+          "creditor_id": "DE27ZZZ05357999541"
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "5N5Y65OF5PI2KUC8/487",
+          "booking_date": "2026-03-24",
+          "value_date": "2026-03-24",
+          "amount_cents": -353,
+          "counterparty": "",
+          "purpose": "DA-Nr. M0487750/ RG-Nr. 589406068768 End-to-End-Ref.: 134582331500 CORE / Mandatsref.: 5480980636703 Gläubiger-ID: DE43ZZZ01187875551",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "end_to_end_id": "134582331500",
+          "mandate_id": "5480980636703",
+          "creditor_id": "DE43ZZZ01187875551"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 465825
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "174J90VT1WBC2SGI/95010",
+          "booking_date": "2026-03-06",
+          "value_date": "2026-03-06",
+          "amount_cents": -8806,
+          "counterparty": "STADTWERKE MUSTERSTADT GMBH",
+          "purpose": "437156 88,06 EUR FEFOVOBESEKUNEL 2026 91 - PR29-1230418 End-to-End-Ref.: 3533-85454-FAP BASILETO CORE / Mandatsref.: INS131947 Gläubiger-ID: DE27ZZZ05357999541",
+          "purpose_code": "",
+          "category": "Wohnen & Energie › Energie",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "end_to_end_id": "3533-85454-FAP BASILETO",
+          "mandate_id": "INS131947",
+          "creditor_id": "DE27ZZZ05357999541"
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "5N5Y65OF5PI2KUC8/487",
+          "booking_date": "2026-03-24",
+          "value_date": "2026-03-24",
+          "amount_cents": -353,
+          "counterparty": "1+1 Telecom GmbH",
+          "purpose": "DA-Nr. M0487750/ RG-Nr. 589406068768 End-to-End-Ref.: 134582331500 CORE / Mandatsref.: 5480980636703 Gläubiger-ID: DE43ZZZ01187875551",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false,
+          "end_to_end_id": "134582331500",
+          "mandate_id": "5480980636703",
+          "creditor_id": "DE43ZZZ01187875551"
+        }
+      ]
+    }
+  ]
+}
