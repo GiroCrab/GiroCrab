@@ -1443,6 +1443,9 @@ struct BookingRow: View {
                 } else {
                     // under a category or a scope only the parts that belong there (#1662)
                     AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency)
+                        #if os(macOS)
+                        .bookingRowInsets(pending: booking.isPending)
+                        #endif
                         .lineLimit(1)
                         .fixedSize()
                         #if os(macOS)
@@ -1450,8 +1453,10 @@ struct BookingRow: View {
                         #else
                         .help(isSingleLine ? "" : balanceHelp ?? "")
                         #endif
+                        #if !os(macOS)
                         .padding(.horizontal, booking.isPending ? 6 : 0)
                         .padding(.vertical, booking.isPending ? 2 : 0)
+                        #endif
                         .overlay {
                             if booking.isPending {
                                 Capsule().strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -2154,6 +2159,15 @@ struct CompactBookingColumns {
     var showsCategory: Bool {
         let balanceReservation = showsBalance ? Self.balanceWidth * scale + 8 : 0
         return width >= fixedWidth + (64 + 24) * scale + balanceReservation + 8
+    }
+}
+
+extension AmountLabel {
+    /// Credits already have 8 pt inside their capsule. Keep the currency edge
+    /// fixed for debits and zero, including inside the pending outline.
+    func bookingRowInsets(pending: Bool) -> some View {
+        self.padding(.horizontal, cents > 0 ? 0 : 8)
+            .padding(.vertical, pending ? 2 : 0)
     }
 }
 
