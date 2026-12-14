@@ -812,7 +812,12 @@ ColumnLayout {
                     CountRow { label: qsTr("Regeln"); n: doneCol.r ? doneCol.r.rules_created : 0
                                detail: doneCol.r && doneCol.r.rules_disabled > 0 ? qsTr("%1 davon ausgeschaltet").arg(doneCol.r.rules_disabled) : "" }
                     CountRow { label: qsTr("Kontogruppen"); n: doneCol.r ? doneCol.r.groups_created : 0 }
-                    CountRow { label: qsTr("Kontoauszüge und Dokumente"); n: doneCol.r ? doneCol.r.documents_imported : 0 }
+                    // documentsRow (#3167): how many of the listed PDFs are in the archive now, and whether any is missing
+                    CountRow { readonly property int total: doneCol.r ? doneCol.r.documents_imported + doneCol.r.documents_existing + doneCol.documentsSkipped : 0
+                               label: qsTr("Kontoauszüge und Dokumente"); n: total
+                               value: qsTr("%1 von %2").arg(Fmt.count(total - doneCol.documentsSkipped)).arg(Fmt.count(total))
+                               detail: doneCol.documentsSkipped === 0 ? qsTr("Alle PDFs der Datenbank gefunden")
+                                                                      : qsTr("%1 nicht übernommen, Gründe unten").arg(Fmt.count(doneCol.documentsSkipped)) }
                     CountRow { label: qsTr("Depotpositionen"); n: doneCol.r ? doneCol.r.holdings_imported : 0 }
                     CountRow { label: qsTr("Überweisungsvorlagen"); n: doneCol.r ? doneCol.r.transfer_templates_created : 0
                                detail: doneCol.r && doneCol.r.transfer_templates_existing > 0 ? qsTr("%1 bereits vorhanden").arg(doneCol.r.transfer_templates_existing) : "" }
