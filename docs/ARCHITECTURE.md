@@ -73,7 +73,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 66 | Bank connections gain a stored key, a login edit timestamp and creation identities for sync. The migration backfills existing rows, including tombstones, using the pre-upgrade key and creation stamp. Identical legacy values cannot distinguish separate creation events (#2864). |
 | 67 | account groups in different parents may share a name (#2627); only siblings stay unique. No tables change: older readers, which combine every same-name pair on merge, must refuse the vault. |
 | 68 | tags on split parts (#2773): `transaction_tags.part_uuid` (`''` = whole booking), primary key `(transaction_id, part_uuid, tag_id)`. A split booking's tags move to every one of its parts, so no sum changes; from then on a split booking carries its tags only on its parts. |
-| 69+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 69 | `tx_date_id` also covers `amount_cents` and `currency` for the ordered booking list and its sums (#3090). |
+| 70+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

@@ -182,8 +182,11 @@ ApplicationWindow {
             Action { text: qsTr("Neue Buchung …"); shortcut: "Ctrl+Alt+N"; enabled: OfflineAccounts.canAddManualBooking; onTriggered: OfflineAccounts.openManualBooking() }
             Action { text: qsTr("Buchung bearbeiten …"); enabled: OfflineAccounts.isManuallyEditable(AppModel.selectedBooking)
                      onTriggered: OfflineAccounts.editManualBooking(AppModel.selectedBooking) }
-            Action { text: qsTr("Buchung löschen …"); enabled: OfflineAccounts.isManuallyEditable(AppModel.selectedBooking)
-                     onTriggered: OfflineAccounts.deleting = AppModel.selectedBooking }
+            // BookingDeletion.swift (#2502): every account, the whole selection
+            Action { readonly property int count: Object.keys(AppModel.selectedBookingIDs).length
+                     text: count > 1 ? qsTr("%1 Buchungen löschen …").arg(count) : qsTr("Buchung löschen …")
+                     enabled: count > 0 && AppModel.isUnlocked
+                     onTriggered: BookingDeletion.askSelected() }
             AppMenuSeparator {}
             // In the list, the single keys C and R do the same (kept for speed).
             Action { text: qsTr("Kategorisieren …"); shortcut: "Ctrl+Meta+C"; enabled: AppModel.selectedBooking !== null
@@ -667,6 +670,18 @@ ApplicationWindow {
     // Offline accounts (OfflineAccountsUI.swift › offlineAccountSheets)
     Loader { active: OfflineAccounts.bookingRequest !== null; sourceComponent: Component { ManualBookingSheet {} } }
     OfflineAccountSheets {}
+    // BookingDeletion.swift › BookingDeletionAlert (#2502)
+    ConfirmDialog {
+        visible: BookingDeletion.pending.length > 0
+        heading: ids.length > 1 ? qsTr("%1 Buchungen löschen?").arg(ids.length) : qsTr("Buchung löschen?")
+        message: qsTr("Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten. Buchungen, die Ihre Bank liefert, kommen beim nächsten Abruf wieder; importierte und selbst angelegte bleiben gelöscht. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“.")
+        actionTitle: qsTr("Löschen")
+        // kept here: the dialog closes (and clears `pending`) before `confirmed` arrives
+        property var ids: []
+        onAboutToShow: ids = BookingDeletion.pending
+        onConfirmed: { const d = ids; ids = []; BookingDeletion.remove(d) }
+        onClosed: BookingDeletion.pending = []
+    }
     CryptoSheets {}
 
     // MARK: account groups & command palette (AccountGroupsUI.swift, CommandPalette.swift)

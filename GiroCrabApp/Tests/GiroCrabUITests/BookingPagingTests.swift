@@ -177,6 +177,30 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingIDs, [row.id], "the click is not overwritten")
     }
 
+    func testCompactDetailsOnlyHaveATargetDuringSingleSelection() async throws {
+        loadFirstPage(of: 20)
+        let first = try XCTUnwrap(model.visibleBookings.first).id
+        let second = try XCTUnwrap(model.visibleBookings.dropFirst().first).id
+        model.selectBooking(first)
+        XCTAssertEqual(model.singleSelectedBookingID, first)
+
+        model.selectBooking(second, toggle: true)
+        XCTAssertNil(model.singleSelectedBookingID)
+        model.selectBooking(first, toggle: true) // same focus, back to a single row
+        XCTAssertEqual(model.singleSelectedBookingID, second)
+
+        model.selectBooking(first, extend: true)
+        XCTAssertEqual(model.selectedBookingIDs, [first, second])
+        XCTAssertNil(model.singleSelectedBookingID)
+        model.selectBooking(first)
+        XCTAssertEqual(model.singleSelectedBookingID, first)
+
+        model.selectAllBookings()
+        try await awaitSelectAll()
+        XCTAssertTrue(model.isMultiSelection)
+        XCTAssertNil(model.singleSelectedBookingID)
+    }
+
     func testACommandClickSupersedesSelectAll() async throws {
         loadFirstPage(of: 20)
         let first = try XCTUnwrap(model.bookings.first)
