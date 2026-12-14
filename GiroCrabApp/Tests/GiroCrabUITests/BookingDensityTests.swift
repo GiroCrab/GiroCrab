@@ -8,6 +8,22 @@ import AppKit
 
 @MainActor
 final class BookingDensityTests: XCTestCase {
+    #if os(macOS)
+    func testNewBookingsHeadingMatchesTheMerchantInEachDensity() {
+        for size in AppTextSize.allCases {
+            let scale = size.scale
+            let standard = NewBookingsHeaderLayout(density: .standard, scale: scale)
+            let spacious = NewBookingsHeaderLayout(density: .spacious, scale: scale)
+            let compact = NewBookingsHeaderLayout(density: .compact, scale: scale)
+            XCTAssertEqual(standard.textStart, 16 + 32 * scale + 12, accuracy: 0.01)
+            XCTAssertEqual(spacious.textStart, 16 + 36 * scale + 12, accuracy: 0.01)
+            XCTAssertEqual(compact.textStart, 16 + 106 * scale + 16, accuracy: 0.01)
+            XCTAssertTrue(compact.stacksSummary(width: 360))
+            XCTAssertFalse(compact.stacksSummary(width: 850))
+        }
+    }
+    #endif
+
     func testPreferenceDefaultsAndPersistsAcrossReaders() throws {
         let domain = testDefaultsSuite("BookingDensityTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
