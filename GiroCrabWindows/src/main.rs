@@ -427,9 +427,35 @@ fn logo_of(st: &State, r: &Row, privacy: bool) -> Option<slint::Image> {
     st.logos.get(&logos::key(&r.logo_domains)).cloned()
 }
 
+/// Part amounts are in the currency of the booking. Keep the order supplied by the core.
+fn split_lines(b: &Row, detailed: bool) -> String {
+    b.parts
+        .iter()
+        .map(|p| {
+            let label = if detailed && !p.category_path.is_empty() {
+                &p.category_path
+            } else if !p.category_name.is_empty() {
+                &p.category_name
+            } else {
+                "Ohne Kategorie"
+            };
+            let mut line = format!("{} · {label}", money(p.amount_cents, &b.currency));
+            if detailed && !p.note.is_empty() {
+                line.push_str(" · ");
+                line.push_str(&p.note);
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join(if detailed { "\n" } else { "  /  " })
+}
+
 /// Detail line of the selected row (#224): full purpose, IBAN / mandate, value date.
 fn expand_detail(b: &Row) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if !b.parts.is_empty() {
+        parts.push(split_lines(b, false));
+    }
     let purpose = b.purpose.split_whitespace().collect::<Vec<_>>().join(" ");
     if !purpose.is_empty() {
         parts.push(purpose);
@@ -482,16 +508,32 @@ fn booking_row(st: &State, b: &Row, privacy: bool) -> BookingRow {
         refund: daily::mask(&refund_amount(b), privacy).into(),
         counterparty: daily::mask(&b.counterparty, privacy).into(),
         account: b.account_name.clone().into(),
-        category: if b.category_name.is_empty() {
+        split: !privacy && b.split_count > 0,
+        category: if b.split_count > 0 {
+            if privacy {
+                daily::MASK.into()
+            } else {
+                format!("{} Teile", b.split_count).into()
+            }
+        } else if b.category_name.is_empty() {
             "Ohne Kategorie".into()
         } else {
             b.category_name.clone().into()
         },
         category_color: tint(&b.category_color_hex),
         detail: daily::mask(&detail, privacy).into(),
-        amount: daily::mask(&money(b.amount_cents, &b.currency), privacy).into(),
+        amount: daily::mask(
+            &money(b.shown_cents.unwrap_or(b.amount_cents), &b.currency),
+            privacy,
+        )
+        .into(),
+        full_amount: if !privacy && b.shown_cents.is_some() {
+            format!("von {}", money(b.amount_cents, &b.currency)).into()
+        } else {
+            Default::default()
+        },
         balance: st.balances.row(&st.filter, b.id, privacy, money).into(),
-        negative: b.amount_cents < 0 && !privacy,
+        negative: b.shown_cents.unwrap_or(b.amount_cents) < 0 && !privacy,
         checked: b.checked,
         marked: st.marked.contains(&b.id),
         tags_text: if privacy {
@@ -682,7 +724,18 @@ fn render_booking_rows(win: &MainWindow) {
             .map(|r| {
                 let logo = logo_of(st, r, privacy);
                 let row = booking_row(st, r, privacy);
-                (daily::inspect(r, privacy, money), row, logo, r.recurring)
+                let parts = if privacy {
+                    String::new()
+                } else {
+                    split_lines(r, true)
+                };
+                (
+                    daily::inspect(r, privacy, money),
+                    row,
+                    logo,
+                    r.recurring,
+                    parts,
+                )
             });
         let idx = insp
             .as_ref()
@@ -716,7 +769,7 @@ fn render_booking_rows(win: &MainWindow) {
     win.set_selection_balance(texts.balance.into());
     win.set_selection_extra(texts.extra.into());
     match inspector {
-        Some((i, row, logo, recurring)) => {
+        Some((i, row, logo, recurring, parts)) => {
             // The note box keeps unsaved typing while the same booking stays selected.
             if win.get_selected_booking() != i.id as i32 {
                 win.set_note_text(i.note.clone().into());
@@ -737,6 +790,7 @@ fn render_booking_rows(win: &MainWindow) {
                 value_date: german_date(&i.value_date).into(),
                 account: i.account.into(),
                 amount: i.amount.into(),
+                parts: parts.into(),
                 note: i.note.into(),
                 read_only: i.read_only,
                 monogram: row.monogram,
@@ -3918,6 +3972,42 @@ mod tests {
             log.iter()
                 .any(|e| e.outcome == SyncLogOutcome::Error && e.message == "kaputt")
         );
+    }
+
+    #[test]
+    fn split_rows_show_filtered_share_and_keep_full_amount_private() {
+        let db = TempDb::new("split-rows");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        vault.seed_demo_data().unwrap();
+        let load = |target| {
+            load_rows(&vault, target, ROW_LIMIT, Default::default())
+                .unwrap()
+                .0
+        };
+        let rows = load(Target::AllAccounts);
+        let full = rows
+            .iter()
+            .find(|r| r.parts.len() == 2 && r.amount_cents == -8240)
+            .unwrap();
+        let state = State::default();
+        let row = booking_row(&state, full, false);
+        assert!(row.split);
+        assert_eq!(row.category, "2 Teile");
+        assert_eq!(row.amount, "-82,40 €");
+        assert!(row.full_amount.is_empty());
+        assert!(row.expand_detail.contains("-58,90 € · Supermarkt"));
+        assert!(split_lines(full, true).contains("Drogerieartikel"));
+        let filtered = load(Target::Category(full.parts[0].category_id.unwrap()));
+        let b = filtered.iter().find(|r| r.id == full.id).unwrap();
+        let row = booking_row(&state, b, false);
+        assert_eq!(row.amount, "-58,90 €");
+        assert_eq!(row.full_amount, "von -82,40 €");
+        assert_eq!(cockpit::group_by_day(&[b])[0].sum_cents, -5890);
+        assert_eq!(daily::inspect(b, false, money).amount, "-82,40 €");
+        let hidden = booking_row(&state, b, true);
+        assert!(!hidden.split && hidden.expand_detail.is_empty() && hidden.full_amount.is_empty());
+        assert_eq!(hidden.amount, daily::MASK);
+        assert_eq!(hidden.category, daily::MASK);
     }
 
     #[test]

@@ -18,7 +18,7 @@ export { RecLine }
 
 export struct AccountRow { id: int, name: string, bank: string, iban: string, header: string, monogram: string, dot: color, balance: string, currency: string, negative: bool, archived: bool }
 export struct CategoryRow { id: int, name: string, depth: int, color: color }
-export struct BookingRow { id: int, checked: bool, counterparty: string, account: string, category: string, category-color: color, detail: string, amount: string, balance: string, negative: bool, monogram: string, tint: color, logo: image, has-logo: bool, marked: bool, tags-text: string, has-note: bool, expand-detail: string, refund-linked: bool, refund: string }
+export struct BookingRow { split: bool, full-amount: string, id: int, checked: bool, counterparty: string, account: string, category: string, category-color: color, detail: string, amount: string, balance: string, negative: bool, monogram: string, tint: color, logo: image, has-logo: bool, marked: bool, tags-text: string, has-note: bool, expand-detail: string, refund-linked: bool, refund: string }
 export struct DayGroup { title: string, sum: string, balance: string, negative: bool, rows: [BookingRow], show-month: bool, month: string, month-income: string, month-expense: string }
 export struct BarGroup { label: string, income: float, expense: float }
 export struct BudgetLine { name: string, amount: string, progress: float, color: color, over: bool }
@@ -29,7 +29,7 @@ export struct KpiTile { label: string, value: string, negative: bool }
 export struct ShareBar { label: string, value: string, share: float, color: color }
 export struct RuleItem { title: string, detail: string }
 export struct BankHit { name: string, detail: string }
-export struct InspectorData { counterparty: string, iban: string, purpose: string, booking-date: string, value-date: string, account: string, amount: string, note: string, read-only: bool, monogram: string, tint: color, logo: image, has-logo: bool, subtitle: string, recurring: bool, reference: string, transfer-reason: string, booking-text: string }
+export struct InspectorData { parts: string, counterparty: string, iban: string, purpose: string, booking-date: string, value-date: string, account: string, amount: string, note: string, read-only: bool, monogram: string, tint: color, logo: image, has-logo: bool, subtitle: string, recurring: bool, reference: string, transfer-reason: string, booking-text: string }
 
 global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
@@ -75,6 +75,7 @@ component Icon inherits Path {
     stroke-line-join: round;
     commands:
         name == "bank" ? "M 2 6 L 8 2 L 14 6 Z M 3.5 8 L 3.5 12 M 6.5 8 L 6.5 12 M 9.5 8 L 9.5 12 M 12.5 8 L 12.5 12 M 2 14 L 14 14"
+        : name == "split" ? "M 8 14 L 8 9 L 2 3 M 2 7 L 2 3 L 6 3 M 8 9 L 14 3 M 10 3 L 14 3 L 14 7"
         : name == "card" ? "M 2.5 4 L 13.5 4 L 13.5 12 L 2.5 12 Z M 2.5 7 L 13.5 7 M 4.5 10 L 7 10"
         : name == "house" ? "M 2 8 L 8 2.5 L 14 8 M 3.5 7 L 3.5 13.5 L 12.5 13.5 L 12.5 7 M 6.5 13.5 L 6.5 9.5 L 9.5 9.5 L 9.5 13.5"
         : name == "banknote" ? "M 1.5 4.5 L 14.5 4.5 L 14.5 11.5 L 1.5 11.5 Z M 6 8 A 2 2 0 1 0 10 8 A 2 2 0 1 0 6 8"
@@ -577,6 +578,7 @@ component BookingLine inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: b.counterparty; color: Theme.text; font-size: 13px; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
+                if b.split: Icon { name: "split"; width: 13px; height: 13px; tint: Theme.accent; }
                 if b.has-note: Text { text: "📎"; font-size: 11px; color: Theme.muted; }
                 if b.refund-linked: Icon { name: "refund"; width: 12px; height: 12px; }
                 if b.refund != "": Text { text: b.refund; color: Theme.muted; font-size: 11px; }
@@ -619,6 +621,9 @@ component BookingLine inherits Rectangle {
                 font-weight: 600;
                 horizontal-alignment: right;
                 vertical-alignment: center;
+            }
+            if b.full-amount != "": Text {
+                text: b.full-amount; color: Theme.muted; font-size: 11px; horizontal-alignment: right;
             }
             if root.show-balance && b.balance != "": Text {
                 text: b.balance;
@@ -2348,6 +2353,8 @@ export component MainWindow inherits Window {
                                 padding: 12px;
                                 spacing: 4px;
                                 Text { text: "Details"; font-size: 12px; font-weight: 700; color: Theme.text; }
+                                if root.inspector.parts != "": Text { text: "Aufteilung"; font-size: 11px; font-weight: 700; color: Theme.text; }
+                                if root.inspector.parts != "": Text { text: root.inspector.parts; font-size: 11px; color: Theme.text; wrap: word-wrap; }
                                 if root.inspector.transfer-reason != "": Text { text: "⇄ " + root.inspector.transfer-reason; font-size: 11px; color: Theme.positive; wrap: word-wrap; }
                                 if root.inspector.iban != "": HorizontalLayout {
                                     spacing: 6px;
