@@ -2,7 +2,14 @@ import Foundation
 import GiroCrabCore
 
 extension AppModel {
-    func startAdvanzia(_ connection: BankConnection, password: String? = nil, statementAccount: Int64? = nil, months: UInt8 = 0) {
+    nonisolated static func refreshableAdvanziaCard(_ accountID: Int64, connectionID: Int64, in accounts: [Account]) -> Bool {
+        let connected = accounts.filter { $0.connectionId == connectionID }
+        guard connected.count == 1, let card = connected.first else { return false }
+        return card.id == accountID && card.kind == .creditCard && !card.isArchived && !card.accessRevoked
+    }
+
+    func startAdvanzia(_ connection: BankConnection, password: String? = nil, statementAccount: Int64? = nil,
+                       months: UInt8 = 0, refreshAccountID: Int64? = nil) {
         guard !isDemo, !Self.isMagicDemoLogin(connection.loginName), let pin = pinVault() else {
             if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection) }
             return
@@ -15,7 +22,7 @@ extension AppModel {
             running.cancel()
         }
         let flow = AdvanziaWorkflow(connection: connection, model: self, pin: pin, password: password,
-            statementAccount: statementAccount, months: months)
+            statementAccount: statementAccount, months: months, refreshAccountID: refreshAccountID)
         advanziaWorkflow = flow
         if !showAddBank { flow.start() }
     }

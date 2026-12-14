@@ -10,8 +10,19 @@ struct DepotMetricTile: View {
     let footnote: String
     let missing: String
     let help: String
+    /// Opens the view behind the figure (the distributions tile opens the distributions).
+    var action: (() -> Void)?
 
     var body: some View {
+        if let action {
+            Button(action: action) { content.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).appFont(.caption, weight: .medium).foregroundStyle(BandText.secondary).lineLimit(2)
             if let value {
@@ -76,7 +87,8 @@ enum DepotKPIs {
 
     /// Unrealized P&L and day change of the current holdings; distributions and costs of the period.
     static func securities(assets: [ClassifiedAsset], transactions: [SecurityTransaction], currency: String,
-                           periodTitle period: String, from: String?, to: String?) -> [DepotMetricTile] {
+                           periodTitle period: String, from: String?, to: String?,
+                           showDistributions: (() -> Void)? = nil) -> [DepotMetricTile] {
         let totals = SecurityActivityTotals.make(transactions, currency: currency, from: from, to: to)
         let unrealized = DepotMetrics.unrealized(assets)
         let day = DepotMetrics.dayChange(assets.map(\.holding))
@@ -106,7 +118,8 @@ enum DepotKPIs {
                 tint: Theme.inflow,
                 footnote: String(localized: "Zeitraum: \(period)") + otherCurrencyNote(totals),
                 missing: String(localized: "Keine Aktivitäten im Zeitraum erfasst"),
-                help: String(localized: "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.")),
+                help: String(localized: "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab."),
+                action: showDistributions),
             DepotMetricTile(
                 title: "Gebühren & Steuern",
                 value: totals.isEmpty ? nil : Money.format(-totals.costsCents, currency: currency),

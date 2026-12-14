@@ -83,6 +83,8 @@ final class ListFilterTests: XCTestCase {
 
     func testAmountFilterNarrowsTheListByAbsoluteAmount() throws {
         model.sidebarSelection = .allAccounts
+        // the demo has more bookings than one page of the list
+        model.loadAllBookings()
         let all = model.bookings
         XCTAssertEqual(model.currentFilter.amountMinCents, nil)
 
@@ -104,6 +106,7 @@ final class ListFilterTests: XCTestCase {
 
         model.directionFilter = .all
         model.amountFilter = AmountFilter()
+        model.loadAllBookings() // a filter change starts at the first page again
         XCTAssertEqual(model.bookings.count, all.count)
         XCTAssertTrue(model.currentFilter.listHasFlow)
     }

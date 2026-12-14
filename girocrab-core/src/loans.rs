@@ -402,6 +402,39 @@ pub(crate) fn manual_loan_balance_on(
     Ok(Some(Some((-st.remaining_cents, st.as_of_date))))
 }
 
+/// Anchor date of a manual loan, `None` if `account_id` is no manual loan (#3016).
+pub(crate) fn manual_loan_anchor(conn: &Connection, account_id: i64) -> CoreResult<Option<String>> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(None);
+    }
+    Ok(load_setup(conn, account_id)?.map(|s| s.anchor_date))
+}
+
+/// End-of-day balances of a manual loan on `dates` (`YYYY-MM-DD`, #3016), as
+/// [`manual_loan_balance_on`] computes them but with its rates loaded once: the anchor
+/// value before the anchor day; empty if `account_id` is no manual loan.
+pub(crate) fn manual_loan_balances(
+    conn: &Connection,
+    account_id: i64,
+    dates: &[String],
+) -> CoreResult<Vec<i64>> {
+    if !has_table(conn, "main", "loan_terms")? {
+        return Ok(Vec::new());
+    }
+    let Some(setup) = load_setup(conn, account_id)? else {
+        return Ok(Vec::new());
+    };
+    // ordered by booking date: the rates up to a day are a prefix
+    let bookings = linked_bookings(conn, account_id)?;
+    Ok(dates
+        .iter()
+        .map(|day| {
+            let n = bookings.partition_point(|(d, _)| d.as_str() <= day.as_str());
+            -compute_status(&setup, &bookings[..n]).remaining_cents
+        })
+        .collect())
+}
+
 /// A manual loan whose kind the user changed (e.g. to cash) is an ordinary
 /// account afterwards: its terms stay (for a change back), but it neither
 /// links bookings nor gets its balance from them.
@@ -986,91 +1019,7 @@ impl Vault {
         transaction_id: i64,
         loan_account_id: Option<i64>,
     ) -> Result<(), CoreError> {
-        let db = self.db()?;
-        let tx = db.unchecked_transaction()?;
-        let booking_info: Option<(String, String)> = tx
-            .query_row(
-                "SELECT a.kind, COALESCE(NULLIF(t.currency, ''), a.currency)
-                   FROM transactions t JOIN accounts a ON a.id = t.account_id
-                  WHERE t.id = ?1 AND t.deleted_ms IS NULL AND a.deleted_ms IS NULL",
-                [transaction_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let tx_currency = match booking_info {
-            None => {
-                return Err(CoreError::NotFound {
-                    what: trf("Buchung {0}", &[&transaction_id]),
-                });
-            }
-            Some((kind, _)) if kind == "loan" => {
-                return Err(CoreError::invalid(tr(
-                    "Buchungen eines Darlehenskontos lassen sich keinem anderen Darlehen zuordnen.",
-                )));
-            }
-            Some((_, curr)) => curr,
-        };
-        let previous: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT loan_account_id, source FROM loan_links WHERE transaction_id = ?1 AND part_uuid = ''",
-                [transaction_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match loan_account_id {
-            Some(loan) => {
-                require_setup(&tx, loan)?;
-                let loan_currency: String =
-                    tx.query_row("SELECT currency FROM accounts WHERE id = ?1", [loan], |r| {
-                        r.get(0)
-                    })?;
-                if !same_currency(&tx_currency, &loan_currency) {
-                    return Err(CoreError::invalid(tr(
-                        "Buchung und Darlehenskonto müssen dieselbe Währung haben.",
-                    )));
-                }
-                // a split booking counts by its parts, not as one loan payment (#1662)
-                let split = crate::planning::is_split(&tx, transaction_id)?;
-                if split {
-                    return Err(CoreError::invalid(tr(
-                        "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
-                    )));
-                }
-                let now = crate::dates::now_ms();
-                tx.execute(
-                    "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
-                     VALUES (?1, '', ?2, 'manual', ?3)
-                     ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET
-                         loan_account_id = excluded.loan_account_id,
-                         source = excluded.source,
-                         updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
-                    params![transaction_id, loan, now],
-                )?;
-                refresh(&tx, loan)?;
-            }
-            None => {
-                if let Some((_, src)) = &previous {
-                    if src != "excluded" {
-                        tx.execute(
-                            "UPDATE loan_links
-                                SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?2)
-                              WHERE transaction_id = ?1 AND part_uuid = ''",
-                            params![transaction_id, crate::dates::now_ms()],
-                        )?;
-                    }
-                    // another loan's expression may claim it now
-                    apply_loan_rules(&tx)?;
-                }
-            }
-        }
-        if let Some((prev, _)) = previous
-            && Some(prev) != loan_account_id
-            && load_setup(&tx, prev)?.is_some()
-        {
-            refresh(&tx, prev)?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.set_entry_loan(transaction_id, "", loan_account_id)
     }
 
     /// Links one part of a split booking to a manual loan by hand, or (`None`)
@@ -1081,10 +1030,26 @@ impl Vault {
         part_uuid: String,
         loan_account_id: Option<i64>,
     ) -> Result<(), CoreError> {
-        let part_uuid = part_uuid.trim().to_string();
+        // a blank uuid names no part: it must not fall through to the whole booking
+        let part_uuid = part_uuid.trim();
         if part_uuid.is_empty() {
             return Err(CoreError::invalid(tr("Bitte eine Teilbuchung angeben.")));
         }
+        self.set_entry_loan(transaction_id, part_uuid, loan_account_id)
+    }
+}
+
+// Not in the exported block: UniFFI exports every method there, private ones too.
+impl Vault {
+    /// The code of both setters above for one entry of a booking: `part_uuid`
+    /// empty for the whole booking, else one part of a split booking.
+    fn set_entry_loan(
+        &self,
+        transaction_id: i64,
+        part_uuid: &str,
+        loan_account_id: Option<i64>,
+    ) -> Result<(), CoreError> {
+        let whole = part_uuid.is_empty();
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let booking_info: Option<(String, String)> = tx
@@ -1109,20 +1074,22 @@ impl Vault {
             }
             Some((_, curr)) => curr,
         };
-        let part_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1 AND uuid = ?2)",
-            params![transaction_id, &part_uuid],
-            |r| r.get(0),
-        )?;
-        if !part_exists {
-            return Err(CoreError::NotFound {
-                what: trf("Teilbuchung {0}", &[&part_uuid]),
-            });
+        if !whole {
+            let part_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1 AND uuid = ?2)",
+                params![transaction_id, part_uuid],
+                |r| r.get(0),
+            )?;
+            if !part_exists {
+                return Err(CoreError::NotFound {
+                    what: trf("Teilbuchung {0}", &[&part_uuid]),
+                });
+            }
         }
         let previous: Option<(i64, String)> = tx
             .query_row(
                 "SELECT loan_account_id, source FROM loan_links WHERE transaction_id = ?1 AND part_uuid = ?2",
-                params![transaction_id, &part_uuid],
+                params![transaction_id, part_uuid],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -1138,6 +1105,15 @@ impl Vault {
                         "Buchung und Darlehenskonto müssen dieselbe Währung haben.",
                     )));
                 }
+                if whole {
+                    // a split booking counts by its parts, not as one loan payment (#1662)
+                    let split = crate::planning::is_split(&tx, transaction_id)?;
+                    if split {
+                        return Err(CoreError::invalid(tr(
+                            "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung.",
+                        )));
+                    }
+                }
                 let now = crate::dates::now_ms();
                 tx.execute(
                     "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source, updated_ms)
@@ -1146,7 +1122,7 @@ impl Vault {
                          loan_account_id = excluded.loan_account_id,
                          source = excluded.source,
                          updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
-                    params![transaction_id, &part_uuid, loan, now],
+                    params![transaction_id, part_uuid, loan, now],
                 )?;
                 refresh(&tx, loan)?;
             }
@@ -1158,14 +1134,19 @@ impl Vault {
                         "UPDATE loan_links
                             SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?3)
                           WHERE transaction_id = ?1 AND part_uuid = ?2",
-                        params![transaction_id, &part_uuid, crate::dates::now_ms()],
+                        params![transaction_id, part_uuid, crate::dates::now_ms()],
                     )?;
+                }
+                if whole && previous.is_some() {
+                    // another loan's expression may claim it now
+                    apply_loan_rules(&tx)?;
                 }
             }
         }
         if let Some((prev, src)) = previous
-            && src != "excluded"
             && Some(prev) != loan_account_id
+            // a part's earlier exclusion needs no refresh of its former loan
+            && (whole || src != "excluded")
             && load_setup(&tx, prev)?.is_some()
         {
             refresh(&tx, prev)?;
@@ -1175,33 +1156,20 @@ impl Vault {
     }
 }
 
-/// Whole-booking id → manual loan for the loan view and flow classification.
-pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, i64>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT l.transaction_id, l.loan_account_id
-           FROM loan_links l
-           JOIN transactions t ON t.id = l.transaction_id
-           JOIN accounts ta ON ta.id = t.account_id
-           JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan'
-          WHERE l.part_uuid = '' AND l.source != 'excluded'
-            AND {SAME_CURRENCY_SQL}"
-    ))?;
-    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Split-part links indexed by `transaction_id` → `(part_uuid, loan_account_id)` for part flow
-/// classification (#2345).
-pub(crate) fn part_link_map(conn: &Connection) -> CoreResult<HashMap<i64, Vec<(String, i64)>>> {
+/// Entry (`transaction_id`, `part_uuid`; empty for the whole booking) → manual
+/// loan, for the loan view and flow classification. Indexed by booking so that
+/// each entry is one lookup.
+pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, Vec<(String, i64)>>> {
     let mut st = conn.prepare(&format!(
         "SELECT l.transaction_id, l.part_uuid, l.loan_account_id
            FROM loan_links l
            JOIN transactions t ON t.id = l.transaction_id
            JOIN accounts ta ON ta.id = t.account_id
            JOIN accounts la ON la.id = l.loan_account_id AND la.deleted_ms IS NULL AND la.kind = 'loan'
-           JOIN transaction_splits sp
-             ON sp.transaction_id = l.transaction_id AND sp.uuid = l.part_uuid
-          WHERE l.part_uuid != '' AND l.source != 'excluded'
+           LEFT JOIN transaction_splits sp
+             ON l.part_uuid != '' AND sp.transaction_id = l.transaction_id AND sp.uuid = l.part_uuid
+          WHERE l.source != 'excluded'
+            AND (l.part_uuid = '' OR sp.id IS NOT NULL)
             AND {SAME_CURRENCY_SQL}"
     ))?;
     let mut out: HashMap<i64, Vec<(String, i64)>> = HashMap::new();

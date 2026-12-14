@@ -273,7 +273,11 @@ WebLoginFlow {
         const bodies = Array.from(history.entries()).filter(([url]) => url.startsWith(base + '/transactions/')).map(([,body])=>body);
         bodies.push(current);
         if (bodies.reduce((n,b)=>n+b.length,0)>12000000) throw new Error('SIZE');
-        return {bodies,balance:JSON.stringify(details.balance)};
+        const amounts = {balance: details.balance};
+        for (const key of ['creditLimit', 'openToBuy']) {
+          if (Number.isFinite(details[key])) amounts[key] = details[key];
+        }
+        return {bodies,balance:JSON.stringify(amounts)};
       } catch(e) {
         const safe = ['AUTH','HTTP','SCHEMA','SIZE','BALANCE','ACCOUNT'];
         return {error:e.name==='AbortError'?'TIMEOUT':safe.includes(e.message)?e.message:'NETWORK'};

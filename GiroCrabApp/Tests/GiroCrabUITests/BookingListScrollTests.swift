@@ -2,6 +2,7 @@
 // (the main window's `@AppStorage` values; and the timing needs a machine that is not busy)
 #if os(macOS)
 import AppKit
+import GiroCrabCore
 import SwiftUI
 import XCTest
 @testable import GiroCrabUI
@@ -11,18 +12,24 @@ import XCTest
 final class BookingListScrollTests: XCTestCase {
     private var model: AppModel!
     private var window: NSWindow!
+    private var visibleIDs: Set<Booking.ID> = []
 
     override func setUp() async throws {
-        // The CI screen is 1024×768: the window shrinks to 622 pt of content, and the full header
-        // (chart, KPI tiles) leaves the list about 30 pt, less than a row (#2269). The minimised
-        // header gives it room; scrolling does not depend on the header.
+        // Use the constrained viewport of the macOS CI runner on larger displays too.
+        // The minimised header leaves room for more than a single row (#2269).
         UserDefaults.standard.set(true, forKey: ViewLayout.compactHeaderKey)
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 800),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 622),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
-        window.contentView = NSHostingView(rootView: MainSplitView().environment(model).environment(\.bookingDensity, .spacious)) // rows keep their height when selected (#1748)
+        window.contentView = NSHostingView(rootView: MainSplitView()
+            .environment(model)
+            .environment(\.bookingDensity, .spacious) // rows keep their height when selected (#1748)
+            .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
+                if visible { self?.visibleIDs.insert(id) }
+                else { self?.visibleIDs.remove(id) }
+            }))
         window.orderFront(nil)
         try await wait(for: "list") { (try? self.list()) != nil }
     }
@@ -41,7 +48,15 @@ final class BookingListScrollTests: XCTestCase {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("timeout: \(what)", file: file, line: line)
+        let scroll = try? list()
+        let bookings = model.visibleBookings
+        let visibleRows = bookings.enumerated().compactMap { index, booking in
+            visibleIDs.contains(booking.id) ? index : nil
+        }
+        let viewport = String(describing: scroll?.contentView.bounds)
+        let document = String(describing: scroll?.documentView?.frame)
+        XCTFail("timeout: \(what), viewport: \(viewport), document: \(document), "
+                + "visible rows: \(visibleRows) of \(bookings.count)", file: file, line: line)
     }
 
     /// The selection's data is in and its list taller than the window.
@@ -84,52 +99,31 @@ final class BookingListScrollTests: XCTestCase {
 
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
 
-    /// What the list shows, as pixels.
-    private func picture() throws -> Data {
-        let view = try list()
-        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
-        return try XCTUnwrap(rep.tiffRepresentation)
-    }
-
-    /// Whether the selected row is in the viewport: without the selection the list then looks different.
-    private func selectedRowIsVisible() async throws -> Bool {
-        let id = try XCTUnwrap(model.selectedBookingID)
-        let position = try offset(), selected = try picture()
-        model.selectedBookingID = nil
-        try await scrollSettles()
-        XCTAssertEqual(try offset(), position)
-        let unselected = try picture()
-        model.jumpSelectedBookingID = id // selects again without scrolling
-        model.selectedBookingID = id
-        try await scrollSettles()
-        XCTAssertEqual(try offset(), position)
-        XCTAssertEqual(try picture(), selected) // only the selection makes the difference
-        return selected != unselected
-    }
-
     func test_new_bookings_scroll_with_selection() async throws {
         try await show(.newBookings)
         XCTAssertGreaterThan(model.visibleBookings.count, 10)
+        let first = try XCTUnwrap(model.visibleBookings.first?.id)
+        let last = try XCTUnwrap(model.visibleBookings.last?.id)
+        try await wait(for: "first booking initially visible") { self.visibleIDs.contains(first) }
+        XCTAssertFalse(visibleIDs.contains(last), "last booking starts outside the viewport")
         XCTAssertEqual(try offset(), 0)
-        model.moveSelection(.max)
-        try await scrollSettles()
-        XCTAssertGreaterThan(try offset(), 0)
-        var visible = try await selectedRowIsVisible()
-        XCTAssertTrue(visible, "last booking")
 
-        // selected without scrolling: off-screen, and the check says so
-        let first = try XCTUnwrap(model.visibleBookings.first).id
+        model.moveSelectionToEnd()
+        XCTAssertEqual(model.selectedBookingID, last)
+        try await wait(for: "last booking visible after End") { self.visibleIDs.contains(last) }
+        try await scrollSettles()
+        XCTAssertTrue(visibleIDs.contains(last))
+        XCTAssertGreaterThan(try offset(), 0)
+
+        // Select the first row without scrolling. A subsequent Home must still scroll to it.
         model.jumpSelectedBookingID = first
         model.selectedBookingID = first
         try await scrollSettles()
-        visible = try await selectedRowIsVisible()
-        XCTAssertFalse(visible, "first booking before scrolling")
+        XCTAssertFalse(visibleIDs.contains(first))
 
         model.moveSelection(-.max)
-        try await scrollSettles()
-        visible = try await selectedRowIsVisible()
-        XCTAssertTrue(visible, "first booking")
+        XCTAssertEqual(model.selectedBookingID, first)
+        try await wait(for: "first booking visible after Home") { self.visibleIDs.contains(first) }
     }
 
     /// Key repeat: the list is where the selection is, not only once the key is released.

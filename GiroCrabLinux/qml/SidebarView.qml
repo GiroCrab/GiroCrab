@@ -360,6 +360,7 @@ Rectangle {
                 } }
                 // "Nach Kontoart" or "Nach Bank": the same SectionHeader
                 DelegateChoice { roleValue: "kindGroup"; delegate: SidebarRow {
+                    id: kindRow
                     required property var modelData
                     readonly property var g: modelData.group
                     readonly property bool isLoanGroup: g.accounts.length > 0 && g.accounts.every(a => a.kind === "Loan")
@@ -368,6 +369,7 @@ Rectangle {
                     rowHeight: Math.max(30, Math.ceil(kindGroupName.implicitHeight) + 10)   // SectionHeader: .lineLimit(2) (#650)
                     chevronEnd: 8 + SidebarModel.rowLeading + SidebarModel.slot + 4
                     onDoubleClicked: _ => modelData.bank ? AppModel.toggleCollapsedBank(g.id) : AppModel.toggleCollapsedGroup(g.id)
+                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: sidebar.openKindGroupMenu(kindRow.g) }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: SidebarModel.rowLeading; anchors.rightMargin: SidebarModel.rowTrailing
                         spacing: SidebarModel.gap
@@ -710,6 +712,9 @@ Rectangle {
         if (x === undefined) menu.popup(); else menu.popup(row, x, y)
     }
     function openConnectionMenu(c) { menuConnection = c; connectionMenu.popup() }
+    /// Right click on a „Nach Kontoart“ / „Nach Bank“ section header (#2400).
+    property var menuKindGroup: null
+    function openKindGroupMenu(g) { menuKindGroup = g; kindGroupMenu.popup() }
     readonly property var menuConnectionOfAccount: menuAccount && menuAccount.archived_unix === null && menuAccount.connection_id !== null
         ? (AppModel.connections.find(c => c.id === menuAccount.connection_id) || null) : null
 
@@ -718,6 +723,9 @@ Rectangle {
         id: allMenu
         AppMenuItem { text: qsTr("Alle Buchungen als gelesen markieren"); icon.name: SF.icon("checkmark.circle"); enabled: AppModel.newCount > 0
                    onTriggered: AppModel.markAllChecked(AppModel.allAccounts.map(a => a.id)) }
+        AppMenuItem { text: qsTr("Umsätze exportieren …"); icon.name: SF.icon("square.and.arrow.up")
+                   enabled: AppModel.exportAllowed && AppModel.allAccounts.length > 0
+                   onTriggered: AppModel.openBookingExportForAccounts(AppModel.allAccounts.map(a => a.id)) }
     }
     // „Belege & Postbox“ (#934): the unread documents
     AppMenu {
@@ -730,6 +738,13 @@ Rectangle {
         id: connectionMenu
         AppMenuItem { text: qsTr("Bankzugang entfernen …"); icon.name: SF.icon("trash")
                    onTriggered: AppModel.sidebarDialog = { kind: "removeConnection", id: sidebar.menuConnection.id } }
+    }
+    // „Nach Kontoart“ / „Nach Bank“ section headers (#2400): the accounts of the section
+    AppMenu {
+        id: kindGroupMenu
+        AppMenuItem { text: qsTr("Umsätze exportieren …"); icon.name: SF.icon("square.and.arrow.up")
+                   enabled: AppModel.exportAllowed && sidebar.menuKindGroup !== null && sidebar.menuKindGroup.accounts.length > 0
+                   onTriggered: AppModel.openBookingExportForAccounts(sidebar.menuKindGroup.accounts.map(a => a.id)) }
     }
     // SidebarView.swift › accountMenu (#981): name, symbol & colour, Kontoart, Kontoinhaber,
     // Startsaldo and the rest of the account's data live in the settings sheet; the menu
@@ -770,6 +785,9 @@ Rectangle {
         }
         AppMenuSeparator {}
         AppMenuItem { text: qsTr("Alle Buchungen als gelesen markieren"); icon.name: SF.icon("checkmark.circle"); onTriggered: AppModel.markAllChecked([accountMenu.a.id]) }
+        AppMenuItem { text: qsTr("Umsätze exportieren …"); icon.name: SF.icon("square.and.arrow.up")
+                   enabled: AppModel.exportAllowed && accountMenu.a !== null
+                   onTriggered: AppModel.openBookingExportForAccounts([accountMenu.a.id]) }
         // ManualLoanAccountMenu (ManualLoansUI.swift)
         AppMenuItem { readonly property bool shown: AppModel.isEditableManualLoan(accountMenu.a)
                    visible: shown; height: shown ? implicitHeight : 0
@@ -830,6 +848,9 @@ Rectangle {
         AppMenuItem { text: qsTr("Symbol && Farbe …"); icon.name: SF.icon("paintpalette"); onTriggered: AppModel.iconColorTarget = { type: "group", uuid: groupMenu.g.uuid } }
         AppMenuItem { text: qsTr("Alle Buchungen als gelesen markieren"); icon.name: SF.icon("checkmark.circle")
                    onTriggered: AppModel.markAllChecked(AppModel.userGroupAccountIDs(groupMenu.g.uuid)) }
+        AppMenuItem { text: qsTr("Umsätze exportieren …"); icon.name: SF.icon("square.and.arrow.up")
+                   enabled: AppModel.exportAllowed && groupMenu.g !== null && AppModel.userGroupAccountIDs(groupMenu.g.uuid).length > 0
+                   onTriggered: AppModel.openBookingExportForAccounts(AppModel.userGroupAccountIDs(groupMenu.g.uuid)) }
         AppMenu {
             id: groupMoveMenu
             title: qsTr("Verschieben nach")
@@ -864,10 +885,13 @@ Rectangle {
         AppMenuSeparator {}
         AppMenuItem { text: qsTr("Gruppe löschen …"); icon.name: SF.icon("trash"); onTriggered: AppModel.groupDialog = { kind: "delete", group: groupMenu.g } }
     }
-    // "Ohne Gruppe": only the fetch button
+    // "Ohne Gruppe": the fetch button and the group's export
     AppMenu {
         id: ungroupedMenu
         GroupFetchItem { group: sidebar.menuGroup }
+        AppMenuItem { text: qsTr("Umsätze exportieren …"); icon.name: SF.icon("square.and.arrow.up")
+                   enabled: AppModel.exportAllowed && sidebar.menuGroup !== null && AppModel.userGroupAccountIDs(sidebar.menuGroup.uuid).length > 0
+                   onTriggered: AppModel.openBookingExportForAccounts(AppModel.userGroupAccountIDs(sidebar.menuGroup.uuid)) }
     }
     /// Fetches every login behind the group's accounts, like "Alle abrufen".
     component GroupFetchItem: AppMenuItem {

@@ -11,6 +11,10 @@ use crate::vault::Vault;
 
 use super::*;
 
+/// Marks the optimistic booking of an order whose outcome is unknown; a bank hold
+/// never replaces such a booking (`persist::settle_by_new_holds`, #3056).
+pub(crate) const UNCLEAR_STATUS: &str = "(Status unklar)";
+
 /// A direct debit collection handed to the bank by this session.
 pub(crate) struct DebitSubmission {
     pub job: DebitJob,
@@ -246,15 +250,15 @@ impl TransferSession {
             OrderKind::Standing(_) | OrderKind::Debit(_) => Ok(()),
             OrderKind::Batch { batch, summary } => {
                 self.vault
-                    .record_batch_pending(st.account_id, batch, summary, "(Status unklar)")
+                    .record_batch_pending(st.account_id, batch, summary, UNCLEAR_STATUS)
             }
             OrderKind::Single(job) => self.vault.record_pending_transfer(
                 st.account_id,
                 job,
-                if job.instant {
-                    "Echtzeitüberweisung (Status unklar)"
+                &if job.instant {
+                    format!("Echtzeitüberweisung {UNCLEAR_STATUS}")
                 } else {
-                    "Überweisung (Status unklar)"
+                    format!("Überweisung {UNCLEAR_STATUS}")
                 },
             ),
         };

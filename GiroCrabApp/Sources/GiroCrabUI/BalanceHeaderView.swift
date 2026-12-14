@@ -68,7 +68,29 @@ enum BookingHeaderCopyAccess {
 }
 #endif
 
+struct CardAvailability: Equatable {
+    let available: Int64
+    let limit: Int64?
+    let isEstimated: Bool
+
+    init?(available: Int64?, limit: Int64?, balance: Int64) {
+        self.limit = limit
+        if let available {
+            self.available = available
+            self.isEstimated = false
+        } else if let limit {
+            self.available = max(0, limit + balance)
+            self.isEstimated = true
+        } else {
+            return nil
+        }
+    }
+}
+
 struct StreamHeaderCard: View {
+    /// macOS draws the card in two parts: the figures lie on the header band, the filter row below it.
+    enum Part { case all, figures, filters }
+    var part = Part.all
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
@@ -93,6 +115,8 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
+    @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing
     #endif
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
     @AppStorage(ViewLayout.headerChartCollapsedKey) private var chartCollapsed: Bool = false
@@ -262,6 +286,42 @@ struct StreamHeaderCard: View {
         }
     }
 
+    @ViewBuilder
+    private func cardAvailabilityLine(stacked: Bool, markEstimate: Bool) -> some View {
+        if let a = account, let credit = CardAvailability(
+            available: a.availableCreditCents, limit: a.creditLimitCents, balance: a.balanceCents
+        ) {
+            let available = Money.format(credit.available, currency: a.currency)
+            Group {
+                if let limit = credit.limit {
+                    let total = Money.format(limit, currency: a.currency)
+                    if credit.isEstimated && markEstimate {
+                        Text("Verfügbar \(available) von \(total) (berechnet)")
+                    } else {
+                        Text("Verfügbar \(available) von \(total)")
+                    }
+                } else {
+                    Text("Verfügbar \(available)")
+                }
+            }
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .foregroundStyle(BandText.secondary)
+            .lineLimit(stacked ? nil : 1)
+            .fixedSize(horizontal: false, vertical: stacked)
+        }
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private func cardAvailability(at position: CardAvailabilityPlacement) -> some View {
+        if showCardAvailability && cardPlacement == position {
+            cardAvailabilityLine(stacked: false, markEstimate: true)
+                .minimumScaleFactor(0.75)
+        }
+    }
+    #endif
+
     private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
         VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
             Text(Money.format(hb.cents, currency: model.balanceCurrency))
@@ -279,23 +339,8 @@ struct StreamHeaderCard: View {
                 if let overall = model.headerOverallTotal {
                     OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
                 }
-                // credit line the issuer reports (#1143): available of the whole line; the bank's own
-                // figure when it gave one, as it also deducts pending payments (#2626)
-                if let a = account, let available = a.availableCreditCents ?? a.creditLimitCents.map({ max(0, $0 + a.balanceCents) }) {
-                    Group {
-                        if let limit = a.creditLimitCents {
-                            Text("Verfügbar \(Money.format(available, currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
-                        } else {
-                            Text("Verfügbar \(Money.format(available, currency: a.currency))")
-                        }
-                    }
-                        .sensitive(.amounts)
-                        .appFont(.caption, monospacedDigit: true)
-                        .foregroundStyle(BandText.secondary)
-                        .lineLimit(stacked ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: stacked)
-                }
                 #if os(iOS)
+                cardAvailabilityLine(stacked: stacked, markEstimate: false)
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()
@@ -306,6 +351,9 @@ struct StreamHeaderCard: View {
                 }
                 #endif
             }
+            #if os(macOS)
+            cardAvailability(at: .belowBalance)
+            #endif
             if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
                 Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                     .sensitive(.amounts)
@@ -340,6 +388,16 @@ struct StreamHeaderCard: View {
     }
 
     var body: some View {
+        if part == .filters {
+            // an area of its own: a soft accent tint, whatever colour the band above has
+            filterRow.flatSection(vertical: 8).background(Theme.accent.opacity(0.1))
+        } else {
+            figures
+        }
+    }
+
+    @ViewBuilder
+    private var figures: some View {
         @Bindable var model = model
         let balance = model.headerBalance
         #if os(iOS)
@@ -405,9 +463,16 @@ struct StreamHeaderCard: View {
                 }
                 #endif
                 Spacer()
+                #if os(macOS)
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    cardAvailability(at: .trailing)
+                    if let balance { balanceSummary(balance, stacked: false).layoutPriority(1) }
+                }
+                #else
                 if !stackBalance, let balance {
                     balanceSummary(balance, stacked: false)
                 }
+                #endif
             }
 
             if stackBalance, let balance {
@@ -440,14 +505,9 @@ struct StreamHeaderCard: View {
                 kpis
             }
 
-            #if os(macOS)
-            VStack(spacing: 6) {
-                Divider()
+            if part == .all {
                 filterRow
             }
-            #else
-            filterRow
-            #endif
         }
         .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
     }
@@ -941,6 +1001,11 @@ struct StreamHeaderCard: View {
         #if os(iOS)
         case .search: naturalSearchChip
         case .reset: resetFiltersButton
+        #endif
+        #if os(macOS)
+        case .refreshAccount:
+            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectedAccountSync() }
+                .disabled(model.selectedAccountForSync == nil)
         #endif
         case .documents: documentsButton
         case .analytics: analyticsButton

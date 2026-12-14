@@ -528,8 +528,7 @@ mod tests {
 
     #[test]
     fn custom_connection_label_in_bank_name_stays_a_term() {
-        let path =
-            crate::test_tmp::path("bugreport-label.db");
+        let path = crate::test_tmp::path("bugreport-label.db");
         let v = demo_vault(&path);
         let connection = v
             .list_bank_connections()
