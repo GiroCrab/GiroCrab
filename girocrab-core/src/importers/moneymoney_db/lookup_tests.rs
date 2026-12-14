@@ -45,3 +45,37 @@ fn oversized_extra_file_without_checksum_does_not_hide_a_valid_one() {
     };
     assert_eq!(sf.find(&doc), Some(ok));
 }
+
+/// The checksum search tells the observer how many PDFs it has read, so the dialog can count up.
+#[test]
+fn checksum_search_reports_every_pdf_it_reads() {
+    use super::{MoneyMoneyDbImportProgress, MoneyMoneyImportObserver, SrcDoc, StatementFiles};
+    use std::sync::{Arc, Mutex};
+    struct Seen(Mutex<Vec<(u32, u32)>>);
+    impl MoneyMoneyImportObserver for Seen {
+        fn progress(&self, p: MoneyMoneyDbImportProgress) -> bool {
+            self.0
+                .lock()
+                .unwrap()
+                .push((p.documents_done, p.documents_total));
+            true
+        }
+    }
+    let dir = crate::test_support::thread_temp_path("mmdb-scan-progress");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..3 {
+        std::fs::write(dir.join(format!("f{n}.pdf")), pdf(&n.to_string())).unwrap();
+    }
+    let seen = Arc::new(Seen(Mutex::new(Vec::new())));
+    let mut sf = StatementFiles::new(Some(dir), &[], true);
+    sf.observer = Some(seen.clone());
+    let doc = SrcDoc {
+        account_key: 1,
+        directory: String::new(),
+        filename: "gone.pdf".into(),
+        created_ts: None,
+        digest: "00".into(),
+    };
+    assert_eq!(sf.find(&doc), None);
+    assert_eq!(*seen.0.lock().unwrap(), [(0, 3), (1, 3), (2, 3)]);
+}
