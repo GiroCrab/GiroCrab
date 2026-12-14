@@ -859,7 +859,7 @@ struct MoneyMoneyDatabaseImportView: View {
             countRow("Regeln", r.rulesCreated,
                      detail: r.rulesDisabled > 0 ? String(localized: "\(r.rulesDisabled) davon ausgeschaltet") : nil)
             countRow("Kontogruppen", r.groupsCreated)
-            countRow("Kontoauszüge und Dokumente", r.documentsImported)
+            documentsRow(r)
             countRow("Depotpositionen", r.holdingsImported)
             countRow("Überweisungsvorlagen", r.transferTemplatesCreated,
                      detail: r.transferTemplatesExisting > 0 ? String(localized: "\(r.transferTemplatesExisting) bereits vorhanden") : nil)
@@ -867,6 +867,25 @@ struct MoneyMoneyDatabaseImportView: View {
             countRow("Bankzugänge", r.connectionsCreated,
                      detail: r.connectionsExisting > 0 ? String(localized: "\(r.connectionsExisting) bereits vorhanden") : nil)
         } header: { Text("Übernommen").appSectionHeader() }
+    }
+
+    /// How many of the listed PDFs are in the archive now, and whether any is missing.
+    @ViewBuilder
+    private func documentsRow(_ r: MoneyMoneyDbImportResult) -> some View {
+        let left = r.documentsMissing + r.documentsMismatched + r.documentsTooLarge
+        let total = r.documentsImported + r.documentsExisting + left
+        if total > 0 {
+            LabeledContent {
+                Text("\((total - left).formatted()) von \(total.formatted())").monospacedDigit()
+            } label: {
+                Text("Kontoauszüge und Dokumente")
+                if left == 0 {
+                    Text("Alle PDFs der Datenbank gefunden")
+                } else {
+                    Text("\(left.formatted()) nicht übernommen, Gründe unten")
+                }
+            }
+        }
     }
 
     @ViewBuilder
