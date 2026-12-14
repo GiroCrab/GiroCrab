@@ -7200,6 +7200,17 @@
         }
       }
     },
+    "Auftrag wird an die Bank übermittelt …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sending the order to the bank …"
+          }
+        }
+      }
+    },
     "Aus" : {
       "extractionState" : "manual",
       "localizations" : {
