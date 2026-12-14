@@ -109,7 +109,8 @@ const TOOLS: &[Tool] = &[
             (amount_cents, negative = outgoing), dates as YYYY-MM-DD, stable ids. Pass \
             next_cursor back as cursor for the next page; no next_cursor = last page. A split \
             booking has flow split and lists its parts (amount_cents, category_id, \
-            category_path, flow), which count instead of it. Text \
+            category_path, flow, tags), which count instead of it; its tags are those of \
+            all parts. Text \
             fields the user does not share are missing; IBANs and long numbers in texts are \
             masked unless account numbers are shared. search needs payees, purposes, \
             account numbers and notes to be shared.",
@@ -156,7 +157,7 @@ const TOOLS: &[Tool] = &[
             list_transactions, at most 500). A tag in add that does not exist yet is created \
             (created_tags); names are matched without regard to case. Only works while the \
             user allows edits in GiroCrab. The result lists each booking with status changed, \
-            unchanged or not_found.",
+            unchanged, split (the tags belong to its parts) or not_found.",
         schema: set_tags_schema,
         access: Access::Edit,
     },

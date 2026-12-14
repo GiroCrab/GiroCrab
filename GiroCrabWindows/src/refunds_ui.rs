@@ -1467,12 +1467,12 @@ mod tests {
     fn inspector_jump_reaches_beyond_the_default_page() {
         let (_dir, v, f) = fixture();
         assert_eq!(reveal_count(&v, -1).unwrap(), None);
-        for _ in 0..crate::ROW_LIMIT {
+        for i in 0..crate::ROW_LIMIT {
             v.save_manual_booking(
                 f.account,
                 None,
                 girocrab_core::offline::ManualBookingSetup {
-                    booking_date: "2027-01-01".into(),
+                    booking_date: if i == 0 { "2027-01-02" } else { "2027-01-01" }.into(),
                     amount_cents: -1,
                     counterparty: "Later".into(),
                     purpose: String::new(),
@@ -1484,6 +1484,48 @@ mod tests {
         }
         let count = reveal_count(&v, f.original).unwrap().unwrap();
         assert!(count > crate::ROW_LIMIT);
+        // The list stops before the original, but its totals and tag breakdown must include it.
+        let tag = v.create_tag("Älter".into(), String::new()).unwrap();
+        v.set_booking_tags(f.original, vec![tag.id]).unwrap();
+        let (_, _, page) = crate::load_rows(
+            &v,
+            crate::nav::Target::AllAccounts,
+            crate::ROW_LIMIT,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(page.truncated);
+        assert!(!page.partial_month, "all January rows fit exactly");
+        let (_, _, first_day) =
+            crate::load_rows(&v, crate::nav::Target::AllAccounts, 1, Default::default()).unwrap();
+        assert!(first_day.partial_month, "January 1 is still missing");
+        let index = crate::amount_filter::tag_index(&page.tags, Some(tag.id));
+        assert!(index > 0, "a tag beyond the page must remain selectable");
+        let bar = crate::daily::Filter {
+            tag: Some(tag.id),
+            ..Default::default()
+        };
+        let filtered =
+            crate::analytics::query(crate::nav::Target::AllAccounts, Default::default(), &bar)
+                .unwrap();
+        assert_eq!(filtered.tag_ids, vec![tag.id]);
+        let report =
+            crate::analytics::load(&v, Default::default(), "EUR".into(), Some(page.totals))
+                .unwrap();
+        let full = v.list_transactions(Default::default()).unwrap();
+        assert_eq!(
+            (report.income, report.expenses),
+            (full.income_cents, -full.expense_cents)
+        );
+        assert_eq!(
+            report
+                .by_tag
+                .iter()
+                .find(|s| s.name == "Älter")
+                .unwrap()
+                .count,
+            1
+        );
         assert!(
             !crate::load_rows(
                 &v,

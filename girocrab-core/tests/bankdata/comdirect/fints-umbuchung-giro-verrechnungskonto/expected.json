@@ -1,0 +1,65 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 137991
+        },
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 19433
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:4S7H7293398N5AR0/86122",
+          "booking_date": "2026-02-16",
+          "value_date": "2026-02-16",
+          "amount_cents": -1625,
+          "counterparty": "TCHIBO GMBH",
+          "purpose": "91832087072065 End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:204D210K5O78NGEM/9697",
+          "booking_date": "2026-03-11",
+          "value_date": "2026-03-11",
+          "amount_cents": 23895,
+          "counterparty": "LO. TEV GEBIBUVIF, NOWEPIK  GEBIBUVIF",
+          "purpose": "Ruratevok End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "OwnAccount",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:0E6D895C7X1127T4/3007",
+          "booking_date": "2026-03-11",
+          "value_date": "2026-03-11",
+          "amount_cents": -23895,
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "purpose": "Ruratevok End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "OwnAccount",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

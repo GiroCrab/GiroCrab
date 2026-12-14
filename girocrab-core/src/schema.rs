@@ -135,6 +135,8 @@
 //! - 66: stable bank connection keys, login edit stamps and creation identities (#2864).
 //! - 67: account groups in different parents may share a name (#2627). Earlier builds
 //!   combine every pair of same-name groups on merge, so the schema version keeps them out.
+//! - 68: tags per split part (#2773): `transaction_tags.part_uuid` ('' = whole booking), primary
+//!   key `(transaction_id, part_uuid, tag_id)`; a split booking's tags move to every part.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -218,6 +220,7 @@ const STEPS: &[Step] = &[
     Step::Hook(restored_stamp), // 65: repair of step 50 (#2404)
     Step::Hook(bank_connection_origins), // 66 (#2864)
     Step::Sql(""), // 67: compatibility fence for same-name groups (#2627)
+    Step::Hook(crate::tags::part_tags), // 68 (#2773)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1638,7 +1641,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 67);
+        assert_eq!(SCHEMA_VERSION, 68);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

@@ -28,6 +28,9 @@ Item {
         // Plain Chrome user agent: picky sign-ins (Amazon) refuse the "QtWebEngine/…" token
         // (Swift sets a Safari user agent for Amazon for the same reason).
         Component.onCompleted: httpUserAgent = httpUserAgent.replace(/ QtWebEngine\/\S+/, "")
+        // PortalDownloads (#2379): only a flow that takes downloads gets them; any other is refused
+        onDownloadRequested: download => sheet.takeDownload(download)
+        onDownloadFinished: download => sheet.downloadDone(download)
     }
 
     Sheet {
@@ -173,6 +176,35 @@ Item {
             })
         }
 
+        // MARK: downloads (PortalDownloads, #2379): each into its own private folder
+        // (dispatch.rs › postbox_download_dir); a download not accepted here is cancelled.
+        property var downloads: ({})
+        function takeDownload(request) {
+            if (!flow || !flow.takesDownloads || !flow.fromPortal(request.url.toString())) return
+            let dir = ""
+            try { dir = AppModel.core("postbox_download_dir") } catch (e) { return }
+            request.downloadDirectory = dir
+            downloads[request.id] = { request: request, dir: dir }
+            request.accept()
+        }
+        function downloadDone(request) {
+            const d = downloads[request.id]
+            if (!d) return
+            delete downloads[request.id]
+            if (request.state === WebEngineDownloadRequest.DownloadCompleted && flow && flow.takesDownloads)
+                flow.downloaded(d.dir + "/" + request.downloadFileName)
+            else AppModel.discardPostboxDownload(d.dir)
+        }
+        /// Window closed or another login: running downloads stop, their folders go.
+        function dropDownloads() {
+            const all = downloads
+            downloads = ({})
+            for (const id in all) {
+                try { all[id].request.cancel() } catch (e) {}
+                AppModel.discardPostboxDownload(all[id].dir)
+            }
+        }
+
         function addScript(v, name, source, world) {
             const s = WebEngine.script()
             s.name = name
@@ -196,6 +228,7 @@ Item {
             lastConnection = connection
             cookiesRestored = false
             rejectJobs()
+            dropDownloads()
             flowLoader.source = ""
             view = null
             currentURL = ""; loading = false; blockedHost = ""
@@ -216,7 +249,9 @@ Item {
                             UnionInvestment: "UnionInvestmentWebLoginFlow.qml" }
             const args = { browser: sheet, connection: connection }
             if (kind === "Advanzia") args.statementRequest = AppModel.advanziaStatementRequest
-            flowLoader.setSource(files[kind] || "PortalWebLoginFlow.qml", args)
+            // „Aus dem Postfach abrufen“ (#2379): the login's online banking, not its sync
+            const postbox = AppModel.postboxRequest && AppModel.postboxRequest.connection === connection.id
+            flowLoader.setSource(postbox ? "PostboxWebLoginFlow.qml" : (files[kind] || "PortalWebLoginFlow.qml"), args)
         }
         Component.onCompleted: if (connection) { lastConnection = connection; Qt.callLater(startFlow) }
 
@@ -264,6 +299,8 @@ Item {
                     sourceComponent: WebEngineView {
                         id: webView
                         profile: webProfile
+                        // a PDF must arrive as a download, not open in the built-in viewer
+                        settings.pdfViewerEnabled: !(sheet.flow && sheet.flow.takesDownloads)
                         Component.onCompleted: sheet.startView(webView)
                         Component.onDestruction: if (sheet.view === webView) sheet.view = null
                         onUrlChanged: sheet.currentURL = url.toString()
