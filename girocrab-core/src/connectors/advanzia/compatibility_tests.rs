@@ -347,7 +347,8 @@ fn a_released_legacy_hold_is_hidden_even_with_a_split_or_tag() {
     .unwrap();
     let tag = db.last_insert_rowid();
     drop(db);
-    v.set_booking_tags(hold, vec![tag]).unwrap();
+    // a split booking carries its tags on its parts (#2773)
+    v.set_part_tags(hold, "part-1".into(), vec![tag]).unwrap();
 
     import(&v, id, Some(account), vec![pending("hold")]).unwrap();
     assert_eq!(v.advanzia_open_holds(id).unwrap()[0].id, hold);

@@ -1470,6 +1470,17 @@
         }
       }
     },
+    "%lld PDFs geprüft, %lld von %lld fehlenden gefunden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld PDFs checked, %lld of %lld missing ones found"
+          }
+        }
+      }
+    },
     "%lld PDFs nicht abrufbar%@. Ein erneuter Abruf lädt nur fehlende Dokumente." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3061,6 +3072,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$u of %2$u PDFs found, the others are left out."
+          }
+        }
+      }
+    },
+    "%u von %u PDFs gelesen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u of %u PDFs read"
           }
         }
       }
@@ -7057,6 +7079,28 @@
         }
       }
     },
+    "Auf diesem Mac gesucht: %lld weitere PDFs gefunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Searched this Mac: %lld more PDFs found."
+          }
+        }
+      }
+    },
+    "Auf diesem Mac wurden keine weiteren der fehlenden PDFs gefunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No more of the missing PDFs were found on this Mac."
+          }
+        }
+      }
+    },
     "Auf diesem und einem anderen Gerät wurde eine andere Anwendung gewählt. Hier bleibt die bisherige, bis Sie sie im Bankzugang erneut speichern: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7218,6 +7262,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove split?"
+          }
+        }
+      }
+    },
+    "Auftrag wird an die Bank übermittelt …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sending the order to the bank …"
           }
         }
       }
@@ -9309,6 +9364,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Popular Banks"
+          }
+        }
+      }
+    },
+    "Benennt doppelte Kategorien eindeutig um, etwa „Strom (2)“. Die Namen lassen sich danach ändern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renames duplicate categories uniquely, e.g. “Electricity (2)”. You can change the names afterwards."
           }
         }
       }
@@ -11982,6 +12048,17 @@
         }
       }
     },
+    "Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The TAN device shows the data that reached the bank. If it differs, do not approve."
+          }
+        }
+      }
+    },
     "Das TAN-Medium brauchen Sie nur, wenn die Bank danach fragt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14282,6 +14359,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The bank accepted the cancellation but has not confirmed it yet."
+          }
+        }
+      }
+    },
+    "Die Suche endet spätestens nach 90 Sekunden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The search ends after 90 seconds at the latest."
           }
         }
       }
@@ -17379,6 +17467,17 @@
         }
       }
     },
+    "Erneut suchen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search again"
+          }
+        }
+      }
+    },
     "Erneut versuchen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19488,6 +19587,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Filtered total"
+          }
+        }
+      }
+    },
+    "Gefundene Dateien werden geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking the files found …"
           }
         }
       }
@@ -23079,6 +23189,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Per share vs. previous year"
+          }
+        }
+      }
+    },
+    "Jede PDF wird gelesen; bei vielen Dateien kann das einige Minuten dauern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Every PDF is read; with many files this can take a few minutes."
           }
         }
       }
@@ -27268,6 +27389,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Runs until %@"
+          }
+        }
+      }
+    },
+    "Läuft seit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running for"
           }
         }
       }
@@ -36766,6 +36898,39 @@
         }
       }
     },
+    "Suche abbrechen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel search"
+          }
+        }
+      }
+    },
+    "Suche auf diesem Mac abgebrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search on this Mac cancelled."
+          }
+        }
+      }
+    },
+    "Suche fehlende Kontoauszüge auf diesem Mac …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Searching this Mac for missing statements …"
+          }
+        }
+      }
+    },
     "Suche in natürlicher Sprache" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40708,6 +40873,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Suggestion (from History)"
+          }
+        }
+      }
+    },
+    "Vorschlag übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply suggestion"
           }
         }
       }

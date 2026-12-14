@@ -856,6 +856,9 @@ impl Vault {
             ));
             return Err(first_err.unwrap_or(CoreError::WrongKey));
         };
+        // Keep the list index hot between scans. Negative cache_size is in KiB,
+        // allocated on demand, per live vault (also on mobile).
+        conn.pragma_update(Some("main"), "cache_size", -16_384)?;
         Self::repair(&conn);
         // Fetch and import loops cycle through about a dozen cached statements
         // per booking; an LRU smaller than the cycle would evict every one.

@@ -70,6 +70,11 @@ struct TanComparisonHint: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+            Text("Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.")
+                .appFont(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .frame(maxWidth: .infinity)

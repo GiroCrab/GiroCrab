@@ -55,8 +55,13 @@ struct PrintSheet: View {
         .desktopFrame(minWidth: 880, idealWidth: 960, minHeight: 520, idealHeight: 640)
         #endif
         .task {
+            #if os(macOS)
+            let markedIDs = model.selectedBookingIDs
+            #else
+            let markedIDs: Set<Int64> = []
+            #endif
             report = await model.loadPrintSource()
-            selected = Set(report?.rows.map(\.id) ?? [])
+            selected = report?.initialSelection(markedIDs: markedIDs) ?? []
             loading = false
         }
         .onChange(of: options) { _, o in o.save() }

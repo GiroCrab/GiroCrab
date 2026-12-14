@@ -201,6 +201,8 @@ pub struct ApiPart {
     pub category_path: String,
     /// Like a booking's `flow`, never `split`.
     pub flow: String,
+    /// Names of the part's own tags (#2773); the booking's `tags` are those of all parts.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1030,6 +1032,7 @@ fn api_transaction(
                 category_id: p.category_id,
                 category_path: p.category_path.clone(),
                 flow: flow_str(part_flow(&p.uuid)).into(),
+                tags: p.tags.iter().map(|g| g.name.clone()).collect(),
             })
             .collect(),
     }

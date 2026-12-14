@@ -384,16 +384,24 @@ impl<'a> Builder<'a> {
                 .iter()
                 .map(|id| self.report.daily_balances.get(id))
                 .collect::<Option<_>>()?;
-            // a day counts when every account has a balance for it
-            Some(
-                eods[0]
-                    .keys()
-                    .filter_map(|day| {
-                        let cents: Option<i64> = eods.iter().map(|e| e.get(day).copied()).sum();
-                        Some((day.clone(), cents?))
-                    })
-                    .collect(),
-            )
+            if let [eod] = eods.as_slice() {
+                return Some((*eod).clone());
+            }
+            // Several accounts: one adds nothing on a day it has no balance for, nor before
+            // its dated start balance (#212), as in `balance_history`.
+            let mut out = EndOfDay::new();
+            for (id, eod) in ids.iter().zip(eods) {
+                let from = self
+                    .report
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *id)
+                    .map_or("", |a| a.known_from.as_str());
+                for (day, cents) in eod.iter().filter(|(day, _)| day.as_str() >= from) {
+                    *out.entry(day.clone()).or_default() += cents;
+                }
+            }
+            Some(out)
         };
         DayBalances(
             by_currency
