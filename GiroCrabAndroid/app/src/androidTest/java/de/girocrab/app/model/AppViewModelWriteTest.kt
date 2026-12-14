@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import android.os.Looper
 import de.girocrab.app.MainActivity
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
@@ -203,6 +204,13 @@ class AppViewModelWriteTest {
             private set
         var syncCancelled = false
             private set
+
+        /** The Looper every fake bridge step ran on — the dispatcher rule is part of the contract (#3075). */
+        var stepLoopers = mutableListOf<Looper?>()
+            private set
+
+        /** When set, the next bridge step blocks until it is released (completion-while-blocked). */
+        var stepGate: CountDownLatch? = null
         var syncClosed = false
             private set
         var syncFetching = false
@@ -226,8 +234,11 @@ class AppViewModelWriteTest {
             return object : SyncRun {
                 private var index = 0
 
-                private fun next(): SyncStep =
-                    syncSteps.getOrElse(index++) { SyncStep.Finished(SyncSummary()) }
+                private fun next(): SyncStep {
+                    stepLoopers.add(Looper.myLooper())
+                    stepGate?.await()
+                    return syncSteps.getOrElse(index++) { SyncStep.Finished(SyncSummary()) }
+                }
 
                 override fun isFetching(): Boolean = syncFetching
 
@@ -1224,6 +1235,58 @@ class AppViewModelWriteTest {
         assertTrue("ohne Eingabe des Nutzers", vault.syncCodes.isEmpty())
         assertNull("keine offene Frage mehr", vm.state.value.syncChallenge)
         assertFalse(vm.state.value.syncBusy)
+    }
+
+    /** Der Brücken-Schritt läuft fern vom Main-Thread: der Verifier holt CRLs über HTTP (#3075). */
+    @Test
+    fun syncBridgeStepsRunOffTheMainThread() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(9, "demo", "Testbank"))
+            syncSteps += SyncStep.Finished(SyncSummary())
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(9, "")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("der Fake hat den Schritt gefahren", 1, vault.stepLoopers.size)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+        assertEquals("der Abruf endete sauber", null, vm.state.value.syncChallenge)
+    }
+
+    /** Ein blockierender Brücken-Schritt hält nur den IO-Thread: Zustand lebt weiter, Freigabe endet sauber. */
+    @Test
+    fun aGatedSyncStepBlocksTheRunNotTheApp() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(10, "demo", "Testbank"))
+            syncSteps += SyncStep.Finished(SyncSummary(transactionsImported = 1))
+            stepGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(10, "")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vault.stepLoopers.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals("der Schritt wurde erreicht, obwohl er blockiert", 1, vault.stepLoopers.size)
+        assertTrue("der Lauf ist offen, solange die Brücke blockiert", vm.state.value.syncBusy)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+
+        vault.stepGate?.countDown()
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("nach der Freigabe endet der Lauf sauber", "1 neue Buchung", vm.state.value.syncNotice)
+        assertFalse(vm.state.value.syncBusy)
+        assertTrue("der Handle ist zu", vault.syncClosed)
     }
 
     /** Abbruch sagt, was gespeichert ist, und schließt den Lauf — statt ihn stehen zu lassen. */

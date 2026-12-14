@@ -1107,7 +1107,8 @@ fn call(method: &str, a: &Value) -> R {
             remove_print_html(&arg::<String>(a, "name")?);
             ok(true)
         }
-        "print_web_assets" => print_web_assets(),
+        // SAFETY: plain query, no arguments.
+        "print_pdf_supported" => ok(unsafe { girocrab_print_pdf_supported() }),
         "psd2_catalog" => ok(girocrab_core::connectors::bank_directory::psd2_catalog()),
         // documents: files are read / written here, bytes never travel through JSON
         "attach_file_to_booking" => {
@@ -1216,6 +1217,13 @@ fn call(method: &str, a: &Value) -> R {
             arg(a, "isin")?,
             arg(a, "wkn")?,
             arg(a, "name")?,
+        )),
+        // Account.logoDomain (#2614): the website of an account's bank, None = unknown
+        "institution_domain" => ok(girocrab_core::institutions::institution_domain(
+            arg(a, "connector")?,
+            arg(a, "kind")?,
+            arg(a, "iban")?,
+            arg(a, "bank_name")?,
         )),
         // --- Händler-Logos (AppModel+Logos.swift, #33) --- network: called with Core.callAsync
         "merchant_logo" => merchant_logo(&*vault()?, a),
@@ -1367,22 +1375,6 @@ fn import_moneymoney_database(a: &Value) -> R {
         )
         .map_err(|e| core_error_json(&e))?;
     ok(r)
-}
-
-mod print_assets {
-    include!(concat!(env!("OUT_DIR"), "/print_web_assets.rs"));
-}
-
-/// Stylesheet and paginator script of the Mac printout (PrintReport.swift, read by
-/// build.rs) plus whether a rendered PDF can go to a printer (Qt's PDF image plugin).
-fn print_web_assets() -> R {
-    // SAFETY: plain query, no arguments.
-    let pdf = unsafe { girocrab_print_pdf_supported() };
-    Ok(serde_json::json!({
-        "css": print_assets::PRINT_CSS,
-        "paginator": print_assets::PRINT_PAGINATOR,
-        "pdf_supported": pdf,
-    }))
 }
 
 /// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
@@ -1979,6 +1971,18 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         // overview card. Not in the macro below because it carries no
         // `respect_in_total` from QML.
         "cashflow_by_period" => Some(cashflow_by_period_totals(v, a)),
+        // PlanningUI.swift › CashflowBookingDetailSheet (#2272): the bookings behind one bar,
+        // with the same total set as the card above (`cashflow_by_period_totals`)
+        "cashflow_bookings" => Some((|| {
+            ok(v.cashflow_bookings(
+                arg(a, "granularity")?,
+                arg(a, "period_key")?,
+                arg(a, "income")?,
+                arg::<Option<Vec<i64>>>(a, "account_ids")?,
+                true,
+            )
+            .map_err(|e| e.to_string())?)
+        })()),
         "refund_sheet" => Some(crate::refunds::sheet(v, a)),
         "refund_card" => Some(crate::refunds::card(v, a)),
         "seed_refund_demo" | "edit_refund" => Some((|| {
@@ -2164,6 +2168,8 @@ vault_methods! {
     // Dokumentenabruf je Bankzugang (ConnectionsUI.swift › „Dokumente abrufen“, #954)
     documents_fetch_supported(connection_id) documents_fetch_enabled(connection_id)
     set_documents_fetch(connection_id, enabled)
+    // ConnectionEditSheet › „TAN-Verfahren“ (#2047): the bank's methods from the last sync
+    fints_tan_functions(connection_id)
     set_document_account(doc_id, account_id)
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
@@ -2209,6 +2215,8 @@ vault_methods! {
     reorder_user_groups(uuids) reorder_accounts_in_group(group_uuid, account_ids)
     // --- account groups ---
     create_user_group(name, sf_symbol) update_user_group(uuid, name, sf_symbol, include_in_total)
+    // a subgroup right in its parent: only its siblings must not use the name (#2627)
+    create_user_group_in(name, sf_symbol, parent_uuid)
     delete_user_group(uuid) merge_user_groups(from_uuid, into_uuid) set_user_group_color(uuid, color_hex)
     set_account_archived(account_id, archived) set_account_color(account_id, color_hex)
     set_account_symbol(account_id, sf_symbol) reset_account_symbol(account_id)
@@ -2256,6 +2264,8 @@ vault_methods! {
     list_transaction_splits(transaction_id)
     // --- import / export ---
     export_bookings_csv(filter) count_booking_csv(request) export_booking_csv(request)
+    // print and PDF report (#3066): the HTML WebPrinter.qml lays out, from the core
+    print_booking_report(request)
     // --- transfer ---
     suggest_recipients(query, limit) list_known_recipients(query) set_recipient_hidden(iban, hidden)
     list_transfer_templates() save_transfer_template(template) delete_transfer_template(id)
@@ -2431,6 +2441,41 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
+    }
+
+    /// #2627: `create_user_group_in` puts the group right in its parent, where a name a
+    /// top-level group has is free; a sibling's name and `parent_uuid: null` beside a
+    /// top-level group of that name are refused.
+    #[test]
+    fn create_user_group_in_puts_the_group_in_its_parent() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let v = vault().unwrap();
+        let top: Vec<_> = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .filter(|g| !g.is_ungrouped && g.parent_uuid.is_none())
+            .collect();
+        let (name, parent) = (top[0].name.clone(), top[1].uuid.clone());
+        let create = |parent: Value| {
+            dispatch_vault(
+                &v,
+                "create_user_group_in",
+                &json!({"name": name, "sf_symbol": "folder", "parent_uuid": parent}),
+            )
+            .unwrap()
+        };
+        let made = create(json!(parent)).unwrap();
+        let group = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| json!(g.uuid) == made)
+            .unwrap();
+        assert_eq!(group.parent_uuid, Some(parent.clone()));
+        assert!(create(json!(parent)).is_err());
+        assert!(create(Value::Null).is_err());
     }
 
     /// Sets (`Some`) or removes (`None`) an environment variable for a test that holds
@@ -2781,6 +2826,37 @@ mod tests {
         let e = r["err"].as_str().expect("a stale import is refused");
         assert!(!e.starts_with('\u{1}'), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// „TAN-Verfahren“ in ConnectionEditSheet.qml (#2047): a FinTS login without a sync that
+    /// brought the bank's methods offers none (the sheet shows only „Automatisch“), an unknown
+    /// login is refused, and the choice is the setting `fints.tan_function.<id>`.
+    #[test]
+    fn fints_tan_functions_of_a_login() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let conns = call_ok("list_bank_connections", json!({}));
+        let fints = conns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["connector"] == "VolksbankKasselGoettingen")
+            .expect("a demo FinTS login");
+        let id = fints["id"].clone();
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([])
+        );
+        let unknown: Value = serde_json::from_str(&call_json(
+            "fints_tan_functions",
+            &json!({ "connection_id": -1 }).to_string(),
+        ))
+        .unwrap();
+        assert!(unknown.get("err").is_some(), "unknown login is refused");
+        let key = format!("fints.tan_function.{id}");
+        call_ok("set_setting", json!({ "key": key, "value": "910" }));
+        assert_eq!(call_ok("get_setting", json!({ "key": key })), json!("910"));
+        call_ok("set_setting", json!({ "key": key, "value": "" }));
     }
 
     /// Dokumentenabruf je Bankzugang (#954, ConnectionEditSheet.qml): offered only where the bank
@@ -5273,6 +5349,67 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// The print and PDF report (#3066) from the request AppModel.qml › printRequest sends:
+    /// the core's HTML for the ticked bookings, with Qt's locale as the format.
+    #[test]
+    fn print_booking_report_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-print-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let filter = json!({ "account_ids": [], "category_id": null,
+            "include_subcategories": true, "uncategorized_only": false, "search": null,
+            "date_from": null, "date_to": null, "limit": 0, "offset": 0, "scope": "All",
+            "merchant_key": null, "direction": "All", "checked": null, "whole_days": true });
+        let bookings =
+            call("list_transactions", json!({ "filter": filter }))["transactions"].clone();
+        let ids: Vec<i64> = bookings.as_array().unwrap()[..2]
+            .iter()
+            .map(|b| b["id"].as_i64().unwrap())
+            .collect();
+        let request = json!({
+            "filter": filter, "booking_ids": ids,
+            "options": { "show_category": true, "show_note": true, "show_totals": true,
+                "group_by_account": false, "show_current_balance": true,
+                "show_daily_balance": true, "first_line_only": false, "direction": "All",
+                "newest_first": true, "logo": "Header", "statement_style": false },
+            "paper": { "width_mm": 210, "height_mm": 297 },
+            "format": { "decimal_separator": ".", "grouping_separator": ",",
+                "symbol_before": true, "symbol_separator": "", "date_pattern": "MM/dd/yyyy",
+                "language": "en" },
+            "title": "Alle Konten", "period_label": "Letzter Monat",
+            "filter_notes": ["Nur Ausgaben"], "generated_date": "2026-12-13",
+            "generated_time": "21:45",
+            "logo_url": "qrc:/qt/qml/GiroCrab/assets/app-icon.png" });
+        let report = call("print_booking_report", json!({ "request": request }));
+        assert_eq!(report["booking_count"], 2);
+        assert_eq!(report["title"], "Alle Konten");
+        let html = report["html"].as_str().unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("<html lang=\"en\""), "{html}");
+        assert!(html.contains("qrc:/qt/qml/GiroCrab/assets/app-icon.png"));
+        assert!(html.contains("Nur Ausgaben"));
+        let direct = v
+            .print_booking_report(serde_json::from_value(request).unwrap())
+            .unwrap();
+        assert_eq!(direct.html, html);
+        // an empty selection prints no booking
+        let none = girocrab_core::export::BookingPrintRequest {
+            booking_ids: Some(vec![]),
+            ..Default::default()
+        };
+        let empty = call("print_booking_report", json!({ "request": none }));
+        assert_eq!(empty["booking_count"], 0);
+        assert_eq!(empty["account_ids"], json!([]));
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Amazon orders (#333, #349, #354): the booking JSON carries what
     /// AmazonOrderRef.qml reads – the purpose "<items> – Bestellung <code>" (items
     /// joined by "; "), the refund purpose, the booking texts and `item_refs` with
@@ -6156,6 +6293,41 @@ mod tests {
         assert!(pairs(&account).is_empty(), "merged into one booking");
     }
 
+    /// Cashflow › a bar's bookings (#2272): their contributions add up to the bar of the card.
+    #[test]
+    fn cashflow_bookings_match_the_bars() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let bars = call_ok(
+            "cashflow_by_period",
+            json!({ "granularity": "Month", "count": 6, "account_ids": null }),
+        );
+        let mut checked = 0;
+        for bar in bars.as_array().unwrap() {
+            for (income, field) in [(true, "income_cents"), (false, "expense_cents")] {
+                let cents = bar[field].as_i64().unwrap();
+                if cents == 0 {
+                    continue;
+                }
+                let rows = call_ok(
+                    "cashflow_bookings",
+                    json!({ "granularity": "Month", "period_key": bar["key"], "income": income,
+                            "account_ids": null }),
+                );
+                let sum: i64 = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["contribution_cents"].as_i64().unwrap())
+                    .sum();
+                assert_eq!(sum, cents, "{} {field}", bar["key"]);
+                assert!(rows[0]["booking"]["id"].is_i64());
+                checked += 1;
+            }
+        }
+        assert!(checked > 1, "the demo has bars to check");
+    }
+
     /// `with_pinned_vault` keeps the pin locked while the write runs, so a restore (which takes the
     /// pin first and then ends it) waits for the write; after another activation the old identity
     /// is refused (CodeRabbit #2891).
@@ -6357,6 +6529,23 @@ mod tests {
         );
         assert_eq!(domain("", "716460", "716460"), json!("sap.com"));
         assert_eq!(domain("", "", "Eigenes Gemälde"), json!(null));
+    }
+
+    /// Bank logos in the sidebar (#2614): an account's bank from its connector or its IBAN,
+    /// nothing for a bank the core does not know.
+    #[test]
+    fn institution_domain_from_connector_or_iban() {
+        let domain = |connector: Value, kind: &str, iban: &str| {
+            call_ok(
+                "institution_domain",
+                json!({"connector": connector, "kind": kind, "iban": iban, "bank_name": ""}),
+            )
+        };
+        assert_eq!(
+            domain(json!("TradeRepublic"), "Brokerage", ""),
+            json!("traderepublic.com")
+        );
+        assert_eq!(domain(json!(null), "Checking", ""), json!(null));
     }
 }
 

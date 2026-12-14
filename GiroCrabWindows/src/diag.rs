@@ -129,13 +129,14 @@ fn rotate_if_large(path: &Path, limit: u64) {
     }
 }
 
-/// Richtet das Protokoll einmalig ein (erster Aufruf gewinnt) und setzt den Panic-Hook.
+/// Richtet das Protokoll einmalig ein (erster Aufruf gewinnt). Den Panic-Hook setzt `main` selbst:
+/// Er gilt für den ganzen Prozess, und in den Tests zöge sonst jeder Panic eines anderen Tests
+/// einen vollständigen Backtrace nach sich (unter Windows langsam, Zeitgrenzen reißen).
 pub fn init(path: impl Into<PathBuf>) -> &'static Log {
     LOG.get_or_init(|| {
         let path = path.into();
         rotate_if_large(&path, MAX_LOG_BYTES);
         let log = Log::new(path.clone());
-        log.install_panic_hook();
         let (tx, rx) = sync_channel::<String>(WRITER_QUEUE);
         let sink = Log::new(path);
         std::thread::spawn(move || {
@@ -376,6 +377,8 @@ mod tests {
     fn a_line_reaches_the_file_through_the_writer_thread() {
         let path = crate::test_tmp::path("diag-writer.log");
         init(path.clone());
+        // `init` setzt keinen Panic-Hook: ein Panic eines Tests landet nicht im Protokoll.
+        let _ = std::panic::catch_unwind(|| panic!("kein Hook"));
         info("bank-add", "worker start");
         let mut seen = String::new();
         for _ in 0..100 {
@@ -390,6 +393,7 @@ mod tests {
             seen.contains("INFO  bank-add: worker start"),
             "unerwartet: {seen}"
         );
+        assert!(!seen.contains("PANIC"), "unerwartet: {seen}");
     }
 
     #[test]

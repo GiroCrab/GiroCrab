@@ -17,7 +17,7 @@
 //! state (encrypted vault). Requires "Agentic Investing" to be enabled in the
 //! Scalable web profile. See docs/scalable-capital-connector.md.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -34,7 +34,7 @@ use super::{
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::{AccountKind, Holding, SecurityDirection, SecurityTransaction};
-use crate::money::{json_number_to_cents, json_number_to_cents_rounded};
+use crate::money::{json_number_to_cents, json_number_to_cents_rounded, json_number_to_f64};
 use crate::secret::{SecretJson, SecretString};
 
 /// `https://` on `scalable.capital` or one of its subdomains, no user info.
@@ -1444,7 +1444,11 @@ pub(crate) fn kind_stats(items: &[Value]) -> String {
 
 /// `BrokerHoldings` inventory items -> depot positions.
 pub(crate) fn map_holdings(inventory: &Value) -> Vec<Holding> {
-    inventory["items"]
+    // depot log: why positions have no day change, and what the quotes offered
+    let mut without_day: BTreeMap<String, usize> = BTreeMap::new();
+    let mut timeframes = BTreeSet::new();
+    let mut dates = BTreeSet::new();
+    let holdings: Vec<Holding> = inventory["items"]
         .as_array()
         .map(|a| a.as_slice())
         .unwrap_or_default()
@@ -1455,14 +1459,23 @@ pub(crate) fn map_holdings(inventory: &Value) -> Vec<Holding> {
                 return None;
             }
             let pos = &it["inventory"]["position"];
+            let quote = &it["quoteTick"];
             let quantity = f64_of(&pos["filled"]);
-            let mut price = json_number_to_cents_rounded(&it["quoteTick"]["midPrice"]).unwrap_or(0);
+            let mut price = json_number_to_cents_rounded(&quote["midPrice"]).unwrap_or(0);
             let value = json_number_to_cents_rounded(&it["portfolioIsinPerformance"]["valuation"])
                 .unwrap_or_else(|_| ((price as f64) * quantity).round() as i64);
             if price == 0 && quantity > 0.0 {
                 price = ((value as f64) / quantity).round() as i64;
             }
-            Some(Holding {
+            for p in quote["performancesByTimeframe"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                timeframes.insert(str_of(&p["timeframe"]));
+            }
+            dates.insert(str_of(&quote["performanceDate"]["date"]));
+            let mut h = Holding {
                 isin,
                 wkn: String::new(),
                 name: str_of(&it["name"]),
@@ -1471,9 +1484,116 @@ pub(crate) fn map_holdings(inventory: &Value) -> Vec<Holding> {
                 purchase_price_cents: json_number_to_cents_rounded(&pos["fifoPrice"]).unwrap_or(0),
                 value_cents: value,
                 ..Default::default()
-            })
+            };
+            match day_change(quote, value) {
+                Ok(d) => {
+                    h.prev_day_price_cents = Some(d.prev_price_cents);
+                    h.prev_day_value_cents = Some(d.prev_value_cents);
+                    h.profit_loss_prev_day_cents = Some(d.cents);
+                    h.profit_loss_prev_day_rel = Some(d.rel);
+                }
+                Err(why) => *without_day.entry(why).or_default() += 1,
+            }
+            Some(h)
         })
-        .collect()
+        .collect();
+    let join = |set: BTreeSet<String>| {
+        let list: Vec<String> = set.into_iter().filter(|s| !s.is_empty()).collect();
+        if list.is_empty() {
+            "-".to_string()
+        } else {
+            list.join(",")
+        }
+    };
+    let missing: usize = without_day.values().sum();
+    log(&format!(
+        "holdings: {} positions, day change for {}; without: {}; timeframes={}; performanceDate={}",
+        holdings.len(),
+        holdings.len() - missing,
+        without_day
+            .iter()
+            .map(|(why, n)| format!("{why}×{n}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        join(timeframes),
+        join(dates)
+    ));
+    holdings
+}
+
+/// Previous-day figures of one position (#2927).
+struct DayChange {
+    prev_price_cents: i64,
+    prev_value_cents: i64,
+    cents: i64,
+    rel: f64,
+}
+
+/// From the quote's `ONE_DAY` performance: `simpleAbsoluteReturn` is the change of one piece
+/// against the previous close, `performance` the same change as a fraction. Used only when both
+/// agree and the quote is in euros (its price is read as euros), so a misread field leaves the
+/// day change empty instead of showing a wrong one. The previous value scales the bank's
+/// valuation by the price ratio, which holds even when the valuation is not quantity × price.
+/// Err names why not, for the depot log (never a figure).
+fn day_change(quote: &Value, value_cents: i64) -> Result<DayChange, String> {
+    // the same reading as the price and the valuation
+    let num = json_number_to_f64;
+    let Some(mid) = num(&quote["midPrice"]).filter(|m| *m > 0.0) else {
+        return Err("no quote".into());
+    };
+    let currency = str_of(&quote["currency"]);
+    if !currency.is_empty() && !currency.eq_ignore_ascii_case("EUR") {
+        return Err("quote not in EUR".into());
+    }
+    let Some(day) = quote["performancesByTimeframe"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| str_of(&p["timeframe"]) == "ONE_DAY"))
+    else {
+        return Err("no ONE_DAY".into());
+    };
+    let (Some(abs), Some(performance)) =
+        (num(&day["simpleAbsoluteReturn"]), num(&day["performance"]))
+    else {
+        return Err("ONE_DAY without figures".into());
+    };
+    let prev = mid - abs;
+    if prev <= 0.0 || value_cents <= 0 {
+        return Err("no basis".into());
+    }
+    let implied = abs / prev;
+    let agrees = |p: f64| (p - implied).abs() <= 0.0002 + 0.01 * implied.abs();
+    if !agrees(performance) {
+        return Err(if agrees(performance / 100.0) {
+            "performance in percent".into()
+        } else {
+            "figures disagree".into()
+        });
+    }
+    let prev_value_cents = (value_cents as f64 * prev / mid).round() as i64;
+    if prev_value_cents <= 0 {
+        return Err("no basis".into());
+    }
+    let cents = value_cents - prev_value_cents;
+    Ok(DayChange {
+        prev_price_cents: (prev * 100.0).round() as i64,
+        prev_value_cents,
+        cents,
+        rel: cents as f64 / prev_value_cents as f64 * 100.0,
+    })
+}
+
+/// Whether a failed `BrokerHoldings` with the day-change fields is asked again without them
+/// (#2927): the backend may not know those fields on inventory items, and without the retry the
+/// depot would keep its old positions. Not after a rate limit, an expired session or a refused
+/// request (HTTP 401 after the token refresh, 403), which the plain query would run into as well.
+fn retry_holdings_without_day_change(e: &CoreError) -> bool {
+    match e {
+        CoreError::Bank { code, .. } => {
+            !matches!(code.as_str(), "401" | "403") && !is_rate_limited(e)
+        }
+        CoreError::Protocol { .. } => true,
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------------ GraphQL documents
@@ -1489,6 +1609,18 @@ const Q_OVERVIEW: &str = r#"query BrokerOverview($accountId: ID!, $portfolioId: 
 const Q_LIMITS: &str = r#"query BrokerLimits($accountId: ID!, $portfolioId: ID!) {
   account(id: $accountId) { brokerPortfolio(id: $portfolioId) {
     payments { buyingPower { cashBalance cashAvailableToInvest cashAvailableToInvestWithoutCredit loaned } }
+  } } }"#;
+
+/// With the quote's performance for the day change (#2927); `Q_HOLDINGS` is the fallback.
+const Q_HOLDINGS_DAY: &str = r#"query BrokerHoldings($accountId: ID!, $portfolioId: ID!, $includeYearToDate: Boolean!, $quoteSource: MarketDataSource!) {
+  account(id: $accountId) { brokerPortfolio(id: $portfolioId) {
+    inventory { items {
+      isin name type
+      inventory { position { filled pending blocked fifoPrice } }
+      portfolioIsinPerformance { valuation currency }
+      quoteTick(source: $quoteSource, includeYearToDate: $includeYearToDate) { venue midPrice currency timestampUtc { time } isOutdated
+        performanceDate { date } performancesByTimeframe { timeframe performance simpleAbsoluteReturn } }
+    } }
   } } }"#;
 
 const Q_HOLDINGS: &str = r#"query BrokerHoldings($accountId: ID!, $portfolioId: ID!, $includeYearToDate: Boolean!, $quoteSource: MarketDataSource!) {
@@ -2179,10 +2311,21 @@ impl ScalableConnector {
             cash.is_some()
         ));
 
-        let holdings = match self
-            .graphql("BrokerHoldings", Q_HOLDINGS, json!({"accountId": account_id, "portfolioId": pid, "includeYearToDate": false, "quoteSource": "CONSOLIDATED"}))
-            .await
+        let holdings_vars = json!({"accountId": account_id, "portfolioId": pid, "includeYearToDate": false, "quoteSource": "CONSOLIDATED"});
+        let mut answer = self
+            .graphql("BrokerHoldings", Q_HOLDINGS_DAY, holdings_vars.clone())
+            .await;
+        if let Err(e) = &answer
+            && retry_holdings_without_day_change(e)
         {
+            log(&format!(
+                "BrokerHoldings with day change failed ({e}), asking without"
+            ));
+            answer = self
+                .graphql("BrokerHoldings", Q_HOLDINGS, holdings_vars)
+                .await;
+        }
+        let holdings = match answer {
             Ok(v) => map_holdings(&v["account"]["brokerPortfolio"]["inventory"]),
             Err(e) => {
                 log(&format!("BrokerHoldings failed: {e}"));
@@ -2930,6 +3073,58 @@ mod tests {
         assert_eq!(h[0].current_price_cents, 125_46);
         assert_eq!(h[0].purchase_price_cents, 98_12);
         assert_eq!(h[0].value_cents, 412_39);
+    }
+
+    #[test]
+    fn holdings_query_falls_back_only_when_the_plain_one_can_succeed() {
+        // #2927: unknown fields come back as GraphQL errors or HTTP 400
+        let graphql = CoreError::Bank {
+            code: String::new(),
+            message: "BrokerHoldings: Cannot query field".into(),
+        };
+        let http = CoreError::Bank {
+            code: "400".into(),
+            message: "BrokerHoldings: HTTP 400".into(),
+        };
+        let parse = CoreError::Protocol {
+            message: "BrokerHoldings: expected value".into(),
+        };
+        for e in [&graphql, &http, &parse] {
+            assert!(retry_holdings_without_day_change(e), "{e:?}");
+        }
+        let expired = CoreError::Authentication {
+            message: "abgelaufen".into(),
+        };
+        let offline = CoreError::Network {
+            message: "timeout".into(),
+        };
+        // a 401 that outlived the token refresh, or a refused request
+        let refused = |code: &str| CoreError::Bank {
+            code: code.into(),
+            message: format!("BrokerHoldings: HTTP {code}"),
+        };
+        for e in [
+            &rate_limit_error(),
+            &expired,
+            &offline,
+            &refused("401"),
+            &refused("403"),
+        ] {
+            assert!(!retry_holdings_without_day_change(e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn day_change_log_reason_names_the_cause_without_figures() {
+        let quote = |performance: f64| {
+            json!({"midPrice": 100, "currency": "EUR", "performancesByTimeframe": [
+                {"timeframe": "ONE_DAY", "performance": performance, "simpleAbsoluteReturn": 2}]})
+        };
+        let why = |q: Value| day_change(&q, 1000_00).err().unwrap_or_default();
+        assert_eq!(why(quote(2.0408)), "performance in percent");
+        assert_eq!(why(quote(0.5)), "figures disagree");
+        assert_eq!(why(json!({"midPrice": 100})), "no ONE_DAY");
+        assert!(day_change(&quote(0.020408), 1000_00).is_ok());
     }
 
     #[test]

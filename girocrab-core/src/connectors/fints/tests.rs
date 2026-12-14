@@ -3001,11 +3001,56 @@ async fn a_rejected_account_list_is_no_warning_when_the_upd_lists_the_accounts()
     // the sync went on after the rejection: the balance was read
     assert_eq!(r.accounts.len(), 1);
     assert_eq!(r.accounts[0].balance_cents, 123_456);
+    assert!(r.account_inventory.is_none());
 
     // Without UPD accounts the rejection is the reason nothing came: still reported.
     let (url, _) = mock_bank(vec![NO_PERMISSION]);
     let e = order_connector(&url).fetch(&test_ctx()).await.unwrap_err();
     assert!(e.to_string().contains("HKSPA"), "{e}");
+}
+
+#[tokio::test]
+async fn only_a_complete_account_reply_confirms_the_fints_inventory() {
+    const HEADER: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'";
+    const LIST: &str = concat!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'",
+        "HISPA:3:1:3+J:DE89370400440532013000:COBADEFFXXX:0532013000::280:37040044'",
+    );
+    const PARTIAL: &str = concat!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'",
+        "HISPA:3:1:3+J:DE89370400440532013000:COBADEFFXXX:0532013000::280:37040044'",
+        "HIRMS:4:2:3+3040::Fortsetzung:next'",
+    );
+    for (response, complete, single) in [
+        (LIST, true, false),
+        (PARTIAL, false, false),
+        (HEADER, false, false),
+        (LIST, false, true),
+    ] {
+        let (url, _) = mock_bank(vec![response, BALANCE]);
+        let mut c = order_connector(&url);
+        c.st.versions.insert("HKSAL".into(), vec![7]);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKSAL"])];
+        let mut ctx = test_ctx();
+        if single {
+            ctx.only_account = Some(account_label(&SepaAccount {
+                iban: IBAN_A.into(),
+                bic: String::new(),
+                account_number: "0532013000".into(),
+                sub_account: String::new(),
+                blz: "37040044".into(),
+                full_kti: false,
+            }));
+        }
+        let result = c.fetch(&ctx).await.unwrap();
+        assert_eq!(result.accounts.len(), 1);
+        assert_eq!(result.accounts[0].balance_cents, 123_456);
+        let reference = &result.accounts[0].external_ref;
+        assert_eq!(
+            result.account_inventory,
+            complete.then(|| [reference.clone()].into())
+        );
+    }
 }
 
 // ------------------------------------------------- TAN prompts during the fetch (#1730)
@@ -4051,6 +4096,46 @@ async fn a_fonds_depot_takes_its_balance_also_when_asked_after_the_bookings() {
     assert_eq!(business_requests(&seen.lock().unwrap()), ["HKSAL"]);
     assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
     assert_eq!(r.accounts[0].balance_cents, 123_456);
+}
+
+#[tokio::test]
+async fn a_fonds_depot_asks_for_its_late_balance_even_after_a_closing_balance() {
+    // #1828 leaves out the late HKSAL when the bookings carry a closing balance; that one is
+    // no Fonds-Depot's value, so HKSAL is still asked (review of #2947)
+    let (url, seen) = mock_bank(vec![
+        reply_with_binary("HIKAZ:3:7:3+", MT940_CLOSING_347655),
+        SAL_TAN_DEMANDED,
+        SAL_A,
+    ]);
+    let mut c = deka_depot(&url, &["HKKAZ", "HKSAL"]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    c.st.sca_seen.insert("HKSAL".into());
+    let (ctx, asked) = tan_prompt(crate::connectors::PromptAnswer::Code(SecretString::new(
+        "123456".into(),
+    )));
+    let r = c.fetch(&ctx).await.unwrap();
+    drop(ctx);
+    assert_eq!(asked.await.unwrap().len(), 1);
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKKAZ", "HKSAL"]);
+    assert!(r.balances_unknown.is_empty(), "{:?}", r.balances_unknown);
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+}
+
+#[tokio::test]
+async fn an_automatic_sync_does_not_ask_a_fonds_depots_late_balance_after_a_closing_balance() {
+    // it could not ask for the TAN: the job would be left out and the sync back off (#1828)
+    let (url, seen) = mock_bank(vec![reply_with_binary(
+        "HIKAZ:3:7:3+",
+        MT940_CLOSING_347655,
+    )]);
+    let mut c = deka_depot(&url, &["HKKAZ", "HKSAL"]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    c.st.sca_seen.insert("HKSAL".into());
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKKAZ"]);
+    assert!(!r.approval_skipped);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.balances_unknown.len(), 1, "{:?}", r.balances_unknown);
 }
 
 #[tokio::test]

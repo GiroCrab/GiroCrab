@@ -1,3 +1,4 @@
+import GiroCrabCore
 import SwiftUI
 import WebKit
 #if os(macOS)
@@ -192,10 +193,7 @@ struct PrintSheet: View {
                         .appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(Money.format(r.amountCents, currency: r.currency))
-                    .monospacedDigit()
-                    .sensitive(.amounts)
-                    .foregroundStyle(r.amountCents > 0 ? Theme.inflow : .primary)
+                PrintSheetRowAmount(row: r)
             }
         }
         #if os(macOS)
@@ -214,36 +212,64 @@ struct PrintSheet: View {
             #endif
             return
         }
-        guard var r = report else { return }
-        r.rows = selectedRows
-        r.generatedAt = Date()
-        r.logoDataURI = options.logo == .off ? nil : PrintLogoImage.dataURI
-        if options.showDailyBalance, let earliest = r.rows.map(\.date).min() {
-            let ids = Array(Set(r.rows.map(\.accountId))).sorted()
-            r.dailyBalances = model.printDailyBalances(accountIds: ids, from: earliest)
-        }
-        let jobName = "GiroCrab – \(r.title) – \(r.periodLabel)"
         #if os(macOS)
         let paper = HTMLPrinter.currentPaper
-        let html = PrintReportBuilder.html(r, options: options, paper: paper)
+        #else
+        let paper = PrintReportBuilder.Paper.a4
+        #endif
+        guard let request = report?.request(bookingIDs: selectedRows.map(\.id), options: options, paper: paper,
+                                            logoURL: PrintLogoImage.dataURI, generatedAt: Date()) else { return }
+        #if os(macOS)
         // The print panel opens as a sheet on the main window; close ours first.
         dismiss()
-        let model = model
-        DispatchQueue.main.async {
-            // Asked again right before the print panel opens (privacy mode / lock during the load).
-            HTMLPrinter.shared.print(html: html, jobName: jobName, paper: paper,
-                                     allowed: { [weak model] in model?.exportAllowed ?? false })
-        }
-        #else
-        let html = PrintReportBuilder.html(r, options: options)
-        let controller = UIPrintInteractionController.shared
-        let info = UIPrintInfo(dictionary: nil)
-        info.jobName = jobName
-        info.outputType = .general
-        controller.printInfo = info
-        controller.printFormatter = UIMarkupTextPrintFormatter(markupText: html)
-        controller.present(animated: true)
         #endif
+        let model = model
+        Task { @MainActor in
+            // The core reads and enriches every row: off the main thread. nil = vault locked or swapped.
+            let printed: BookingPrintReport?
+            do {
+                printed = try await model.loadPrintReport(request)
+            } catch {
+                model.showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
+                return
+            }
+            guard let printed else { return }
+            let jobName = "GiroCrab – \(printed.title) – \(printed.periodLabel)"
+            #if os(macOS)
+            // Asked again right before the print panel opens (privacy mode / lock during the load).
+            HTMLPrinter.shared.print(html: printed.html, jobName: jobName, paper: paper,
+                                     allowed: { [weak model] in model?.exportAllowed ?? false })
+            #else
+            guard model.exportAllowed else { return }
+            let controller = UIPrintInteractionController.shared
+            let info = UIPrintInfo(dictionary: nil)
+            info.jobName = jobName
+            info.outputType = .general
+            controller.printInfo = info
+            controller.printFormatter = UIMarkupTextPrintFormatter(markupText: printed.html)
+            controller.present(animated: true)
+            #endif
+        }
+    }
+}
+
+/// Amount column of one `PrintSheet` selection row (both the displayed share and,
+/// when filtered, the full `"von <whole>"` amount are marked `.sensitive(.amounts)`).
+struct PrintSheetRowAmount: View {
+    let row: PrintRow
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(Money.format(row.displayAmountCents, currency: row.currency))
+                .monospacedDigit()
+                .sensitive(.amounts)
+                .foregroundStyle(row.displayAmountCents > 0 ? Theme.inflow : .primary)
+            if row.shownCents != nil {
+                Text("von \(Money.format(row.amountCents, currency: row.currency))")
+                    .appFont(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    .sensitive(.amounts)
+            }
+        }
     }
 }
 

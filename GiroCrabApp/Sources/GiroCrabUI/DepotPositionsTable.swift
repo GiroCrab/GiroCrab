@@ -11,6 +11,7 @@ import GiroCrabCore
 struct DepotPositionsTable<RowMenu: View>: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    @Environment(\.reportRedaction) private var redaction
     let positions: [DepotPosition]
     /// Positions of the whole inventory (the rows shown may be a search result).
     let totalCount: Int
@@ -27,6 +28,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     var onOpen: ((DepotPosition) -> Void)?
     let rowMenu: (DepotPosition) -> RowMenu
     @State private var expanded: Set<String> = []
+    @State private var tableFits = true
     /// Which depot(s) hold a position, where the table spans several (Vermögen).
     private var depotLabelOf: ((DepotPosition) -> String?)?
 
@@ -65,6 +67,15 @@ struct DepotPositionsTable<RowMenu: View>: View {
         return copy
     }
 
+    /// Where the table's screen has an activity list: jump there, filtered to the position.
+    private var activities: ((DepotPosition) -> Void)?
+
+    func activities(show: @escaping (DepotPosition) -> Void) -> Self {
+        var copy = self
+        copy.activities = show
+        return copy
+    }
+
     func depotLabel(_ label: @escaping (DepotPosition) -> String?) -> Self {
         var copy = self
         copy.depotLabelOf = label
@@ -91,8 +102,12 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     private var anyCalculatedGain: Bool { positions.contains { $0.gain.map { !$0.reported } ?? false } }
 
+    /// Below this the figure columns leave the name no room (iPad in portrait): list rows instead.
+    static func showsColumns(width: CGFloat, textScale: CGFloat) -> Bool { width >= 860 * textScale }
+
     var body: some View {
-        VStack(spacing: 0) {
+        let wide = wide && tableFits
+        return VStack(spacing: 0) {
             // column and total rows in the day band's colour, like the booking list's day headers
             Group { if wide { columnHeader } else { narrowHeader } }
                 .background(Theme.dayBand)
@@ -111,6 +126,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             footer.background(Theme.dayBand)
         }
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: Bool.self) { [textScale] in Self.showsColumns(width: $0.size.width, textScale: textScale) } action: { tableFits = $0 }
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(positions.prefix(2).map(\.id)) } }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
@@ -124,14 +140,18 @@ struct DepotPositionsTable<RowMenu: View>: View {
     private var valueW: CGFloat { 104 * textScale }
     private var shareW: CGFloat { 64 * textScale }
     private var gainW: CGFloat { 124 * textScale }
-    private var editW: CGFloat { (history == nil ? 22 : 44) * textScale }
+    private var editW: CGFloat { (22 + (history == nil ? 0 : 22) + (positions.contains { IsinSearch.url(isin: $0.holding.isin) != nil } ? 22 : 0)) * textScale }
 
     private var columnHeader: some View {
         HStack(spacing: 10) {
             sortButton("Position", .name, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
             label("Menge / Einheit").frame(width: qtyW, alignment: .trailing)
             label("Kurs").frame(width: priceW, alignment: .trailing)
-            sortButton("Marktwert", .value, alignment: .trailing).frame(width: valueW, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                sortButton("Marktwert", .value, alignment: .trailing)
+                if anyDay { sortButton("Vortag", .day, alignment: .trailing) }
+            }
+            .frame(width: valueW, alignment: .trailing)
             label("Anteil").frame(width: shareW, alignment: .trailing)
             sortButton("GuV € / %", .gain, alignment: .trailing).frame(width: gainW, alignment: .trailing)
             Color.clear.frame(width: editW, height: 1)
@@ -144,20 +164,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     }
 
     private func sortButton(_ title: LocalizedStringKey, _ key: DepotSortKey, alignment: HorizontalAlignment) -> some View {
-        let active = sort.key == key
-        return Button { sort.toggle(key) } label: {
-            HStack(spacing: 3) {
-                Text(title).lineLimit(1)
-                Image(systemName: sort.ascending ? "chevron.up" : "chevron.down")
-                    .imageScale(.small).opacity(active ? 1 : 0)
-            }
-            .appFont(.caption, weight: .semibold)
-            .foregroundStyle(active ? Theme.text : Theme.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Nach dieser Spalte sortieren")
-        .accessibilityValue(active ? (sort.ascending ? Text("aufsteigend sortiert") : Text("absteigend sortiert")) : Text(""))
+        SortHeaderButton(title: title, active: sort.key == key, ascending: sort.ascending) { sort.toggle(key) }
     }
 
     private var narrowHeader: some View {
@@ -167,6 +174,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Picker("Sortieren nach", selection: Binding(get: { sort.key }, set: { sort = DepotSort(key: $0, ascending: $0 == .name) })) {
                     Text("Marktwert").tag(DepotSortKey.value)
                     Text("GuV").tag(DepotSortKey.gain)
+                    if anyDay { Text("Vortag").tag(DepotSortKey.day) }
                     Text("Name").tag(DepotSortKey.name)
                 }
                 Divider()
@@ -184,11 +192,25 @@ struct DepotPositionsTable<RowMenu: View>: View {
         switch sort.key {
         case .value: String(localized: "Marktwert")
         case .gain: String(localized: "GuV")
+        case .day: String(localized: "Vortag")
         case .name: String(localized: "Name")
         }
     }
 
     // MARK: rows
+
+    private var anyDay: Bool { positions.contains { $0.day != nil } }
+
+    /// "EK 82,26 €", nil without a cost price; a percentage for bonds, like the price.
+    private func costText(_ p: DepotPosition) -> String? {
+        let cents = p.holding.purchasePriceCents
+        guard cents > 0, !p.hidesPrice else { return nil }
+        return p.basis == .percentOfNominal ? DepotFormat.percent(Double(cents) / 100) : Money.format(cents, currency: currency)
+    }
+
+    private func dayText(_ d: HoldingFigures.Day) -> String {
+        "\(Money.signed(d.cents, currency: currency)) · \(DepotFormat.percent(d.percent, signed: true))"
+    }
 
     private func nameBlock(_ p: DepotPosition) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -196,6 +218,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 .appFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
             HStack(spacing: 3) {
                 if !p.identifier.isEmpty { Text(p.identifier).sensitive() }
+                if !p.holding.isin.isEmpty { IsinCopyButton(isin: p.holding.isin) }
                 if !p.identifier.isEmpty { Text("·") }
                 Text(p.asset.classification.compactTitle).sensitive(.labels)
                     .help(p.asset.classification.sourceDescription)
@@ -264,11 +287,25 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 }
             }
             .frame(width: qtyW, alignment: .trailing)
-            Text(priceText(p)).sensitive(.amounts).frame(width: priceW, alignment: .trailing)
-            Text(valueText(p)).sensitive(.amounts)
-                .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
-                .frame(width: valueW, alignment: .trailing)
-                .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(priceText(p)).sensitive(.amounts)
+                if let cost = costText(p) {
+                    Text("EK \(cost)").sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.tertiary)
+                        .help("Einstandskurs")
+                }
+            }
+            .frame(width: priceW, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(valueText(p)).sensitive(.amounts)
+                    .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
+                    .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
+                if let day = p.day {
+                    Text(DepotFormat.percent(day.percent, signed: true)).sensitive(.amounts)
+                        .appFont(.caption2, monospacedDigit: true).foregroundStyle(DepotFormat.tint(day.cents))
+                        .help(redaction.masking(dayText(day), .amounts))
+                }
+            }
+            .frame(width: valueW, alignment: .trailing)
             Text(shareText(p)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: shareW, alignment: .trailing)
             gainBlock(p, alignment: .trailing).frame(width: gainW, alignment: .trailing)
             rowButtons(p).frame(width: editW)
@@ -396,12 +433,19 @@ struct DepotPositionsTable<RowMenu: View>: View {
             if let native = p.holding.nativeCurrency(accountCurrency: currency), let cents = p.holding.nativeValueCents {
                 line("Marktwert (Handelswährung)", Money.format(cents, currency: native))
             }
+            if let cost = costText(p) { line("Einstandskurs", cost) }
+            if let day = p.day { line("Veränderung zum Vortag", dayText(day), tint: DepotFormat.tint(day.cents)) }
             line("Anteil", shareText(p))
             if let g = p.gain {
                 line("GuV", [Money.signed(g.cents, currency: currency), g.percent.map { DepotFormat.percent($0, signed: true) }]
                         .compactMap { $0 }.joined(separator: " · "), tint: DepotFormat.tint(g.cents))
             }
-            if !p.identifier.isEmpty { line("ISIN / WKN", p.identifier) }
+            IdentifierDetailLine(isin: p.holding.isin, wkn: p.holding.wkn)
+            #if os(iOS)
+            IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
+                .buttonStyle(.borderless)
+                .padding(.top, 2)
+            #endif
             #if os(iOS)
             if p.asset.classification.securityKey != nil {
                 Button {
@@ -439,6 +483,12 @@ struct DepotPositionsTable<RowMenu: View>: View {
     /// The chart button (only with a value history) beside the pencil.
     private func rowButtons(_ p: DepotPosition) -> some View {
         HStack(spacing: 0) {
+            IsinSearchButton(isin: p.holding.isin) {
+                Image(systemName: "magnifyingglass").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("ISIN bei DuckDuckGo suchen")
+            .accessibilityLabel("ISIN bei DuckDuckGo suchen")
             if let history, history.available(p) {
                 Button {
                     history.open(p)
@@ -513,6 +563,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Wertverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
         }
         rowMenu(p)
+        IsinCopyMenuItem(isin: p.holding.isin)
+        if let activities, !p.identifier.isEmpty {
+            Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
+        }
+        IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
         // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
         Button("Position kopieren", systemImage: "doc.on.doc") { model.copyHoldings(p.clipboardLine) }
             .disabled(!model.exportAllowed)
@@ -531,7 +586,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Text(positions.count == totalCount ? String(localized: "\(totalCount) Positionen") : String(localized: "\(positions.count) von \(totalCount) Positionen"))
                     .foregroundStyle(Theme.secondary)
                 Spacer()
-                if wide {
+                if wide && tableFits {
                     // the same column widths as the rows above, so every total sits under its column
                     Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
                         .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
@@ -567,6 +622,31 @@ extension DepotPositionsTable where RowMenu == EmptyView {
          onClassify: @escaping (ClassificationEditRequest) -> Void, copyAll: @escaping () -> Void) {
         self.init(positions: positions, totalCount: totalCount, sort: sort, wide: wide, currency: currency,
                   onClassify: onClassify, copyAll: copyAll, rowMenu: { _ in EmptyView() })
+    }
+}
+
+/// A column header that sorts its table: a faint double chevron says so, the active column shows its direction.
+struct SortHeaderButton: View {
+    let title: LocalizedStringKey
+    let active: Bool
+    let ascending: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 3) {
+                Text(title).lineLimit(1)
+                Image(systemName: active ? (ascending ? "chevron.up" : "chevron.down") : "chevron.up.chevron.down")
+                    .imageScale(.small)
+                    .foregroundStyle(active ? Theme.text : Theme.tertiary)
+            }
+            .appFont(.caption, weight: .semibold)
+            .foregroundStyle(active ? Theme.text : Theme.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Nach dieser Spalte sortieren")
+        .accessibilityValue(active ? (ascending ? Text("aufsteigend sortiert") : Text("absteigend sortiert")) : Text(""))
     }
 }
 

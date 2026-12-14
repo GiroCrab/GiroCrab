@@ -55,6 +55,11 @@ pub struct MmRow {
     pub mandate_ref: String,
     pub creditor_id: String,
     pub end_to_end: String,
+    /// Database import source identity. File exports have no row identity.
+    pub(crate) source_key: Option<String>,
+    /// Source account in an export that holds several accounts
+    /// ([`super::moneystats`]). Empty = the whole file is one account.
+    pub(crate) source_account: String,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -290,7 +295,7 @@ fn amount(s: &str) -> Option<i64> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Field {
+pub(super) enum Field {
     Date,
     Value,
     Category,
@@ -316,9 +321,9 @@ fn field_for(header: &str) -> Option<Field> {
         .flat_map(|c| c.to_lowercase())
         .collect();
     Some(match h.as_str() {
-        "datum" | "buchungstag" | "buchungsdatum" | "date" | "bookingdate" | "booking" => {
-            Field::Date
-        }
+        // ING: „Buchung“ (#3014).
+        "datum" | "buchung" | "buchungstag" | "buchungsdatum" | "date" | "bookingdate"
+        | "booking" => Field::Date,
         "wertstellung" | "wertstellungsdatum" | "valuedate" | "valuta" | "valutadatum" => {
             Field::Value
         }
@@ -332,6 +337,9 @@ fn field_for(header: &str) -> Option<Field> {
         | "zahlungsempfaenger"
         | "empfängerauftraggeber"
         | "empfaengerauftraggeber"
+        // ING: „Auftraggeber/Empfänger“ (#3014).
+        | "auftraggeberempfänger"
+        | "auftraggeberempfaenger"
         | "payee"
         | "counterparty"
         | "payer"
@@ -441,6 +449,19 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
     // Resolve format-specific columns once, rather than normalising and
     // searching the same headers again for every booking.
     let headers: Vec<String> = rows[hi].iter().map(|h| norm(h)).collect();
+    // „Buchung“ is ING's date column; next to another date column it may hold
+    // something else, so the explicit one keeps the date.
+    if headers
+        .iter()
+        .zip(&cols)
+        .any(|(h, f)| *f == Some(Field::Date) && h != "buchung")
+    {
+        for (header, field) in headers.iter().zip(cols.iter_mut()) {
+            if header == "buchung" {
+                *field = None;
+            }
+        }
+    }
     let has_subcategory = cols.contains(&Some(Field::Subcategory));
     let is_c24 = has_subcategory && headers.iter().any(|h| h == "transaktionstyp");
     if is_c24 {
@@ -450,6 +471,7 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
     }
+    let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
     let mut out = Vec::new();
@@ -465,6 +487,11 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
         if let Some(mut row) = build_row(|f| seen.get(&f).cloned().unwrap_or_default()) {
+            if let Some(m) = &moneystats
+                && !m.complete(&mut row, r)
+            {
+                continue;
+            }
             if has_subcategory {
                 row.category_parts = [Field::Category, Field::Subcategory]
                     .iter()
@@ -1316,8 +1343,8 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
 
 /// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
 /// not `used` already. Returns the matches and which existing bookings are used.
-pub(crate) fn match_by_fingerprint(
-    rows: &[MmRow],
+pub(crate) fn match_by_fingerprint<R: Borrow<MmRow>>(
+    rows: &[R],
     existing: &[Existing],
     mut used: Vec<bool>,
 ) -> (Vec<Option<usize>>, Vec<bool>) {
@@ -1647,6 +1674,35 @@ fn statement_account(text: &str) -> Option<(String, String)> {
             .unwrap_or_default();
         return validate_iban(&i).then_some((i, c));
     }
+    // CSV mit Kopfblock (z. B. ING): Zeile `IBAN;DE89 …` vor der Kopfzeile.
+    // Ganze CSV-Datensätze (ein mehrzeiliges Feld in Anführungszeichen bleibt
+    // ein Feld) und nur bis zur Kopfzeile der Buchungen: eine IBAN in einem
+    // Verwendungszweck ist nie das eigene Konto.
+    let csv: Vec<String> = [';', ',', '\t']
+        .iter()
+        .map(|&d| {
+            super::portal_import::split_csv(text, d)
+                .into_iter()
+                .take_while(|r| {
+                    !r.iter().any(|c| {
+                        let c = c.trim();
+                        c.eq_ignore_ascii_case("Betrag") || c.eq_ignore_ascii_case("Amount")
+                    })
+                })
+                .filter_map(|r| {
+                    let mut cells = r.iter().map(|c| c.trim());
+                    (cells.next()? == "IBAN").then(|| normalize_iban(cells.next().unwrap_or("")))
+                })
+                .collect::<Vec<String>>()
+        })
+        .find(|v| !v.is_empty())
+        .unwrap_or_default();
+    if let Some(first) = csv.first() {
+        if csv.iter().any(|i| i != first) {
+            return None;
+        }
+        return validate_iban(first).then(|| (first.clone(), String::new()));
+    }
     let mut it = FIELD_25.captures_iter(text);
     let first = normalize_iban(it.next()?.get(1)?.as_str().trim());
     if it.any(|c| normalize_iban(c[1].trim()) != first) {
@@ -1760,7 +1816,7 @@ pub(crate) fn clear_old_import_bank_name(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-fn account_name_from_file(file_name: &str) -> String {
+pub(super) fn account_name_from_file(file_name: &str) -> String {
     let stem = file_name
         .rsplit('/')
         .next()
@@ -1858,34 +1914,164 @@ fn run(
     Ok(st)
 }
 
-/// Merges normalised rows into the account `st.account_id`: new rows are
-/// inserted, rows already present (same fingerprint, counted as a multiset) are
-/// only enriched with category / note. Rules are *not* run here.
-pub(crate) fn merge_rows(
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ImportedSourceBooking {
+    booking: i64,
+    purpose: String,
+    booking_text: String,
+}
+
+pub(super) struct SourceTextChange {
+    row: ImportedSourceBooking,
+    purpose: Option<String>,
+    booking_text: Option<String>,
+}
+
+impl SourceTextChange {
+    fn changed(&self) -> bool {
+        self.purpose.is_some() || self.booking_text.is_some()
+    }
+}
+
+fn source_setting(account: i64, row: &MmRow) -> Option<String> {
+    row.source_key
+        .as_ref()
+        .map(|key| format!("mm_db_booking:{account}:{key}"))
+}
+
+fn imported_source(
     conn: &Connection,
-    rows: &[MmRow],
-    account_currency: &str,
-    preserve_categories: bool,
-    preserve_notes: bool,
-    cat_cache: &mut HashMap<String, i64>,
-    st: &mut Stats,
-) -> CoreResult<()> {
-    let existing = load_existing(conn, st.account_id)?;
-    let (rows, held, held_ids) = without_held_parts(rows, &existing);
-    st.held.extend(held);
-    st.held_ids.extend(held_ids);
-    let rows = &*rows;
+    account: i64,
+    row: &MmRow,
+) -> CoreResult<Option<SourceTextChange>> {
+    let Some(key) = source_setting(account, row) else {
+        return Ok(None);
+    };
+    let Some(previous) = Vault::setting_inner(conn, &key)?
+        .and_then(|value| serde_json::from_str::<ImportedSourceBooking>(&value).ok())
+    else {
+        return Ok(None);
+    };
+    let local = conn
+        .prepare_cached(
+            "SELECT purpose, booking_text, deleted_ms IS NULL AND external_id LIKE 'mm-%'
+           FROM transactions WHERE account_id = ?1 AND id = ?2",
+        )?
+        .query_row(params![account, previous.booking], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
+        .optional()?;
+    let Some((purpose, booking_text, editable)) = local else {
+        return Ok(None);
+    };
+    let source_purpose = row.stored_purpose();
+    Ok(Some(SourceTextChange {
+        purpose: (editable && purpose == previous.purpose && source_purpose != purpose)
+            .then_some(source_purpose),
+        booking_text: (editable
+            && booking_text == previous.booking_text
+            && row.booking_text != booking_text)
+            .then(|| row.booking_text.clone()),
+        row: previous,
+    }))
+}
+
+fn remember_source(conn: &Connection, account: i64, row: &MmRow, booking: i64) -> CoreResult<()> {
+    let Some(key) = source_setting(account, row) else {
+        return Ok(());
+    };
+    let value = serde_json::to_string(&ImportedSourceBooking {
+        booking,
+        purpose: row.stored_purpose(),
+        booking_text: row.booking_text.clone(),
+    })
+    .map_err(|e| CoreError::invalid(e.to_string()))?;
+    conn.prepare_cached(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value",
+    )?
+    .execute(params![key, value])?;
+    Ok(())
+}
+
+pub(super) fn source_matches<R: Borrow<MmRow>>(
+    conn: &Connection,
+    account: i64,
+    rows: &[R],
+    existing: &[Existing],
+    used: &mut [bool],
+) -> CoreResult<Vec<Option<(usize, SourceTextChange)>>> {
+    if rows.iter().all(|r| r.borrow().source_key.is_none()) {
+        return Ok(rows.iter().map(|_| None).collect());
+    }
+    let ids: HashMap<_, _> = existing
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id, i))
+        .collect();
+    rows.iter()
+        .map(|row| {
+            let Some(change) = imported_source(conn, account, row.borrow())? else {
+                return Ok(None);
+            };
+            let Some(&index) = ids.get(&change.row.booking).filter(|&&i| !used[i]) else {
+                return Ok(None);
+            };
+            used[index] = true;
+            Ok(Some((index, change)))
+        })
+        .collect()
+}
+
+struct ImportPlan<'a> {
+    rows: Cow<'a, [MmRow]>,
+    fold_ids: Vec<Option<(usize, Vec<i64>)>>,
+    match_of: Vec<Option<usize>>,
+    sources: Vec<Option<(usize, SourceTextChange)>>,
+    issues: Vec<MoneyMoneyDbBookingIssue>,
+}
+
+fn plan_import<'a>(
+    conn: &Connection,
+    account: i64,
+    rows: &'a [MmRow],
+    existing: &[Existing],
+    held_ids: &[i64],
+) -> CoreResult<ImportPlan<'a>> {
     // #877: split bookings whose parts an earlier import left as bookings of their own are
     // imported whole and the parts folded into them; the other rows as before
-    let (mut plan, mut kept) = fold_plan(conn, rows, &existing)?;
+    let (mut plan, mut kept) = fold_plan(conn, rows, existing)?;
     let original = rows;
-    let (rows, fold_ids, match_of, cut) = loop {
-        let (all, fold_ids, cut) = with_folds(original, &plan, &existing);
+    let (rows, fold_ids, match_of, cut, sources) = loop {
+        let (all, fold_ids, cut) = with_folds(original, &plan, existing);
         let mut used = vec![false; existing.len()];
         used.iter_mut()
-            .zip(&existing)
-            .for_each(|(u, e)| *u = st.held_ids.contains(&e.id));
-        let match_of = match_unused(&all, &existing, &mut used);
+            .zip(existing)
+            .for_each(|(u, e)| *u = held_ids.contains(&e.id));
+        let sources = source_matches(conn, account, &all, existing, &mut used)?;
+        let remaining: Vec<_> = all
+            .iter()
+            .zip(&sources)
+            .filter_map(|(r, s)| s.is_none().then_some(r))
+            .collect::<Vec<&MmRow>>();
+        let fallback = match_unused(&remaining, existing, &mut used);
+        let mut fallback = fallback.into_iter();
+        let match_of: Vec<_> = sources
+            .iter()
+            .map(|s| {
+                s.as_ref().map(|(i, _)| *i).or_else(|| {
+                    if s.is_none() {
+                        fallback.next().flatten()
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
         // A fold row stays with the old path when its booking here is deleted, split or
         // one of its parts, or when another row matches one of its parts (that part is
         // the other row's booking).
@@ -1907,7 +2093,7 @@ pub(crate) fn merge_rows(
             bad.push((*orig, kind));
         }
         if bad.is_empty() {
-            break (all, fold_ids, match_of, cut);
+            break (all, fold_ids, match_of, cut, sources);
         }
         for (i, kind) in bad {
             plan.remove(&i);
@@ -1921,11 +2107,74 @@ pub(crate) fn merge_rows(
     }
     let mut kept: Vec<_> = kept.into_iter().collect();
     kept.sort_unstable_by_key(|(i, _)| *i);
-    st.issues.extend(
-        kept.into_iter()
-            .map(|(i, kind)| row_issue(&original[i], Some(original[i].amount_cents), kind)),
-    );
+    let issues = kept
+        .into_iter()
+        .map(|(i, kind)| row_issue(&original[i], Some(original[i].amount_cents), kind))
+        .collect();
 
+    Ok(ImportPlan {
+        rows,
+        fold_ids,
+        match_of,
+        sources,
+        issues,
+    })
+}
+
+pub(super) fn preview_db_changes(
+    conn: &Connection,
+    account: i64,
+    rows: &[MmRow],
+) -> CoreResult<(u32, u32)> {
+    let existing = load_existing(conn, account)?;
+    let (rows, _, held_ids) = without_held_parts(rows, &existing);
+    let plan = plan_import(conn, account, &rows, &existing, &held_ids)?;
+    let changed = plan
+        .sources
+        .iter()
+        .flatten()
+        .filter(|(_, s)| s.changed())
+        .count();
+    let new = plan.match_of.iter().filter(|m| m.is_none()).count();
+    Ok((changed as u32, new as u32))
+}
+
+/// Merges normalised rows into the account `st.account_id`: new rows are
+/// inserted, rows already present (same fingerprint, counted as a multiset) are
+/// only enriched with category / note. Rules are *not* run here.
+pub(crate) fn merge_rows(
+    conn: &Connection,
+    rows: &[MmRow],
+    account_currency: &str,
+    preserve_categories: bool,
+    preserve_notes: bool,
+    cat_cache: &mut HashMap<String, i64>,
+    st: &mut Stats,
+) -> CoreResult<()> {
+    let existing = load_existing(conn, st.account_id)?;
+    let (rows, held, held_ids) = without_held_parts(rows, &existing);
+    st.held.extend(held);
+    st.held_ids.extend(held_ids);
+    let rows = &*rows;
+    let ImportPlan {
+        rows,
+        fold_ids,
+        match_of,
+        sources,
+        issues,
+    } = plan_import(conn, st.account_id, rows, &existing, &st.held_ids)?;
+    st.issues.extend(issues);
+
+    let mut source_counts = HashMap::new();
+    let mut existing_counts = HashMap::new();
+    if rows.iter().any(|r| r.source_key.is_some()) {
+        for r in rows.iter() {
+            *source_counts.entry(r.fp()).or_insert(0_u32) += 1;
+        }
+        for e in &existing {
+            *existing_counts.entry(e.fp.as_str()).or_insert(0_u32) += 1;
+        }
+    }
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (i, r) in rows.iter().enumerate() {
         let fold = fold_ids[i].as_ref().map(|(_, ids)| ids.as_slice());
@@ -1974,6 +2223,25 @@ pub(crate) fn merge_rows(
                 continue;
             }
             let mut changed = false;
+            if let Some((_, change)) = &sources[i] {
+                if change.changed() {
+                    conn.execute(
+                        "UPDATE transactions SET purpose = COALESCE(?2, purpose),
+                         booking_text = COALESCE(?3, booking_text),
+                         text_ms = CASE WHEN ?2 IS NULL THEN text_ms ELSE ?5 END,
+                         import_fp = CASE WHEN ?2 IS NULL THEN import_fp ELSE ?4 END
+                         WHERE id = ?1",
+                        params![e.id, change.purpose, change.booking_text, fp, now_ms()],
+                    )?;
+                    changed = true;
+                }
+                remember_source(conn, st.account_id, r, e.id)?;
+            } else if e.fp == fp
+                && source_counts.get(&fp) == Some(&1)
+                && existing_counts.get(fp.as_str()) == Some(&1)
+            {
+                remember_source(conn, st.account_id, r, e.id)?;
+            }
             if let Some(c) = cat_id.filter(|_| e.category_source != "manual") {
                 conn.execute(
                     "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual', category_ms = ?3 WHERE id = ?2",
@@ -2056,6 +2324,7 @@ pub(crate) fn merge_rows(
             r.e2e().unwrap_or("")
         ])?;
         let id = conn.last_insert_rowid();
+        remember_source(conn, st.account_id, r, id)?;
         if let Some(ids) = fold {
             // checked only when every part was, as on the bank's booking
             conn.execute("UPDATE transactions SET checked = 0 WHERE id = ?1", [id])?;
@@ -2154,7 +2423,7 @@ fn find_twin(
     iban: &str,
     name: &str,
     purpose: &str,
-) -> CoreResult<Option<i64>> {
+) -> CoreResult<TwinSearch> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
         params![account_id, cents, exclude_id.unwrap_or(-1), date],
@@ -2236,11 +2505,34 @@ struct Twin {
 /// The candidate to adopt: the only one, else the unique closest in date, else the
 /// first of equally close candidates that are interchangeable ([`same_twin`]).
 /// Candidates come ordered by id.
-fn pick_twin(hits: &[Twin]) -> Option<i64> {
-    let closest = hits.iter().map(|t| t.days).min()?;
+fn pick_twin(hits: &[Twin]) -> TwinSearch {
+    let Some(closest) = hits.iter().map(|t| t.days).min() else {
+        return TwinSearch::NoCandidate;
+    };
     let best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
     let first = best[0];
-    best.iter().all(|t| same_twin(first, t)).then_some(first.id)
+    if best.iter().all(|t| same_twin(first, t)) {
+        TwinSearch::Found(first.id)
+    } else {
+        TwinSearch::Ambiguous
+    }
+}
+
+/// Result of looking for the imported twin of a bank booking. `Ambiguous` (several
+/// candidates the bank cannot tell apart) differs from `NoCandidate`: a search on
+/// another date must not be tried after it, it could pick a wrong row.
+enum TwinSearch {
+    Found(i64),
+    NoCandidate,
+    Ambiguous,
+}
+
+/// Outcome of adopting an imported row or merging a synced twin, see [`TwinSearch`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TwinOutcome {
+    Done,
+    NoCandidate,
+    Ambiguous,
 }
 
 /// Two MoneyMoney rows the bank booking cannot tell apart: same date, counterparty,
@@ -2308,6 +2600,7 @@ const IMPORTED_BY_FP_SQL: &str = "SELECT id FROM transactions
 /// take over the row (category + note stay) instead of inserting a duplicate.
 /// Exact fingerprint first, then a unique fuzzy twin (see [`find_twin`]).
 /// Returns true when an imported row was adopted.
+#[cfg(test)]
 pub(crate) fn adopt_import(
     conn: &Connection,
     account_id: i64,
@@ -2319,6 +2612,31 @@ pub(crate) fn adopt_import(
     purpose: &str,
     booking_text: &str,
 ) -> CoreResult<bool> {
+    Ok(adopt_import_outcome(
+        conn,
+        account_id,
+        external_id,
+        date,
+        cents,
+        iban,
+        name,
+        purpose,
+        booking_text,
+    )? == TwinOutcome::Done)
+}
+
+/// [`adopt_import`] that tells "no candidate" from an ambiguous set.
+fn adopt_import_outcome(
+    conn: &Connection,
+    account_id: i64,
+    external_id: &str,
+    date: &str,
+    cents: i64,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+    booking_text: &str,
+) -> CoreResult<TwinOutcome> {
     // store_fetch has checked this already; other callers rely on it here:
     // taking over another row would break the unique key.
     let taken = conn
@@ -2328,19 +2646,23 @@ pub(crate) fn adopt_import(
         )?
         .exists(params![account_id, external_id])?;
     if taken {
-        return Ok(false);
+        return Ok(TwinOutcome::NoCandidate);
     }
     let fp = fingerprint(date, cents, iban, name, purpose);
-    let mut row: Option<i64> = conn
+    let by_fp: Option<i64> = conn
         .prepare_cached(IMPORTED_BY_FP_SQL)?
         .query_row(params![account_id, fp], |r| r.get(0))
         .optional()?;
-    if row.is_none() {
-        row = find_twin(conn, account_id, None, date, cents, iban, name, purpose)?;
-    }
-    let Some(id) = row else { return Ok(false) };
+    let id = match by_fp {
+        Some(id) => id,
+        None => match find_twin(conn, account_id, None, date, cents, iban, name, purpose)? {
+            TwinSearch::Found(id) => id,
+            TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
+            TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
+        },
+    };
     take_over(conn, id, external_id, iban, booking_text)?;
-    Ok(true)
+    Ok(TwinOutcome::Done)
 }
 
 /// The names a bank booking can match an imported row by: the displayed one,
@@ -2366,9 +2688,10 @@ pub(crate) fn adopt_import_or_original(
     original: &str,
     purpose: &str,
     booking_text: &str,
-) -> CoreResult<bool> {
+) -> CoreResult<TwinOutcome> {
+    let mut result = TwinOutcome::NoCandidate;
     for n in names_to_match(name, original) {
-        if adopt_import(
+        match adopt_import_outcome(
             conn,
             account_id,
             external_id,
@@ -2379,10 +2702,12 @@ pub(crate) fn adopt_import_or_original(
             purpose,
             booking_text,
         )? {
-            return Ok(true);
+            TwinOutcome::Done => return Ok(TwinOutcome::Done),
+            TwinOutcome::Ambiguous => result = TwinOutcome::Ambiguous,
+            TwinOutcome::NoCandidate => {}
         }
     }
-    Ok(false)
+    Ok(result)
 }
 
 /// [`merge_synced_twin`] that also tries the ordinary counterparty `original`
@@ -2397,13 +2722,16 @@ pub(crate) fn merge_synced_twin_or_original(
     name: &str,
     original: &str,
     purpose: &str,
-) -> CoreResult<bool> {
+) -> CoreResult<TwinOutcome> {
+    let mut result = TwinOutcome::NoCandidate;
     for n in names_to_match(name, original) {
-        if merge_synced_twin(conn, bank_id, date, cents, iban, n, purpose)? {
-            return Ok(true);
+        match merge_synced_twin_outcome(conn, bank_id, date, cents, iban, n, purpose)? {
+            TwinOutcome::Done => return Ok(TwinOutcome::Done),
+            TwinOutcome::Ambiguous => result = TwinOutcome::Ambiguous,
+            TwinOutcome::NoCandidate => {}
         }
     }
-    Ok(false)
+    Ok(result)
 }
 
 /// Gives the MoneyMoney row the bank's external id and fills missing bank metadata;
@@ -2454,6 +2782,22 @@ pub(crate) fn merge_synced_twin(
     name: &str,
     purpose: &str,
 ) -> CoreResult<bool> {
+    Ok(
+        merge_synced_twin_outcome(conn, bank_id, date, cents, iban, name, purpose)?
+            == TwinOutcome::Done,
+    )
+}
+
+/// [`merge_synced_twin`] that tells "no candidate" from an ambiguous set.
+fn merge_synced_twin_outcome(
+    conn: &Connection,
+    bank_id: i64,
+    date: &str,
+    cents: i64,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+) -> CoreResult<TwinOutcome> {
     let bank: Option<(i64, String, String, String)> = conn
         .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
         .query_row([bank_id], |r| {
@@ -2461,9 +2805,9 @@ pub(crate) fn merge_synced_twin(
         })
         .optional()?;
     let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
-        return Ok(false);
+        return Ok(TwinOutcome::NoCandidate);
     };
-    let Some(mm_id) = find_twin(
+    let mm_id = match find_twin(
         conn,
         account_id,
         Some(bank_id),
@@ -2472,12 +2816,13 @@ pub(crate) fn merge_synced_twin(
         iban,
         name,
         purpose,
-    )?
-    else {
-        return Ok(false);
+    )? {
+        TwinSearch::Found(id) => id,
+        TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
+        TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
     };
     if !loan_link_kept(conn, bank_id, mm_id)? {
-        return Ok(false);
+        return Ok(TwinOutcome::NoCandidate);
     }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
@@ -2502,7 +2847,7 @@ pub(crate) fn merge_synced_twin(
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
     crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
-    Ok(true)
+    Ok(TwinOutcome::Done)
 }
 
 /// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
@@ -2658,6 +3003,7 @@ impl Vault {
         let rows = parse_export(&data)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
+        let rows = super::moneystats::select_account(&tx, rows, &file_name, target_account_id)?;
         // before the dry run, which may add a provisional archive account
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
@@ -2702,7 +3048,15 @@ impl Vault {
         preserve_categories: bool,
         preserve_notes: bool,
     ) -> Result<MoneyMoneyImportResult, CoreError> {
-        let rows = parse_export(&data)?;
+        let rows = {
+            let db = self.db()?;
+            super::moneystats::select_account(
+                &db,
+                parse_export(&data)?,
+                &file_name,
+                target_account_id,
+            )?
+        };
         if preserve_categories {
             let variants = case_variant_paths(&rows);
             if !variants.is_empty() {
@@ -2984,6 +3338,87 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!((r[0].amount_cents, r[0].note.as_str()), (-123_456, "hi"));
         let tab = "Buchungstag\tBetrag\tName\n03.02.2023\t-5,00\tX\n";
         assert_eq!(parse_export(tab.as_bytes()).unwrap()[0].amount_cents, -500);
+    }
+
+    #[test]
+    fn statement_account_from_csv_preamble() {
+        let one = "Umsatzanzeige;Datei erstellt am: 11.12.2026\n\
+            IBAN;DE89 3704 0044 0532 0130 00\n\
+            Kontoname;Girokonto\n\
+            \n\
+            Buchung;Betrag\n\
+            10.12.2026;-1,00\n";
+        assert_eq!(
+            statement_account(one),
+            Some(("DE89370400440532013000".to_string(), String::new()))
+        );
+        // zwei verschiedene IBANs im Kopf: keine Vorauswahl
+        let two =
+            "IBAN;DE89 3704 0044 0532 0130 00\nIBAN;GB82 WEST 1234 5698 7654 32\nBuchung;Betrag\n";
+        assert_eq!(statement_account(two), None);
+        // falsche Prüfziffer: keine Vorauswahl
+        let bad = "IBAN;DE89 3704 0044 0532 0130 01\nBuchung;Betrag\n";
+        assert_eq!(statement_account(bad), None);
+        // CSV ohne IBAN im Kopf
+        assert_eq!(
+            statement_account("Buchung;Betrag\n10.12.2026;-1,00\n"),
+            None
+        );
+        // IBAN-Zeile in einem mehrzeiligen Verwendungszweck: keine Vorauswahl
+        let purpose = "Datum;Betrag;Verwendungszweck\n\
+            10.12.2026;-1,00;\"Rechnung\nIBAN;DE89370400440532013000\n\"\n";
+        assert_eq!(statement_account(purpose), None);
+        // auch im Kopfblock zählt ein Feld in Anführungszeichen als ein Feld
+        let quoted = "Hinweis;\"Text\nIBAN;DE89370400440532013000\"\nBuchung;Betrag\n";
+        assert_eq!(statement_account(quoted), None);
+        // nach der Kopfzeile der Buchungen wird nicht mehr gesucht
+        let after = "Buchung;Betrag\nIBAN;DE89370400440532013000\n";
+        assert_eq!(statement_account(after), None);
+    }
+
+    #[test]
+    fn csv_ing_export_finds_header_after_preamble() {
+        // Aufbau des ING-Exports (Latin-1): Kopfblock, dann „Buchung“ als
+        // Datumsspalte und „Auftraggeber/Empfänger“ als Gegenpartei.
+        let text = "Umsatzanzeige;Datei erstellt am: 11.12.2026 10:12\n\
+            ;Letztes Update: aktuell\n\
+            \n\
+            IBAN;DE89 3704 0044 0532 0130 00\n\
+            Kontoname;Girokonto\n\
+            Bank;ING\n\
+            Kunde;Erika Mustermann\n\
+            Zeitraum;01.12.2026 - 11.12.2026\n\
+            Saldo;1.234,56;EUR\n\
+            \n\
+            Sortierung;Datum absteigend\n\
+            \n\
+            In der CSV-Datei finden Sie alle bereits gebuchten Umsätze.\n\
+            \n\
+            Buchung;Wertstellungsdatum;Auftraggeber/Empfänger;Buchungstext;Verwendungszweck;Referenz;Saldo;Währung;Betrag;Währung\n\
+            10.12.2026;10.12.2026;Beispiel Markt GmbH;Lastschrift;Einkauf 123;;1.234,56;EUR;-23,45;EUR\n\
+            09.12.2026;08.12.2026;Max Mustermann;Gutschrift;Miete Dezember;;1.258,01;EUR;1.500,00;EUR\n";
+        let latin1: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        let rows = parse_export(&latin1).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].booking_date, "2026-12-10");
+        assert_eq!(rows[0].amount_cents, -2345);
+        assert_eq!(rows[0].name, "Beispiel Markt GmbH");
+        assert_eq!(rows[0].purpose, "Einkauf 123");
+        assert_eq!(rows[0].booking_text, "Lastschrift");
+        assert_eq!(rows[1].booking_date, "2026-12-09");
+        assert_eq!(rows[1].value_date, "2026-12-08");
+        assert_eq!(rows[1].amount_cents, 150_000);
+        assert_eq!(rows[1].name, "Max Mustermann");
+        assert_eq!(rows[1].currency, "EUR");
+    }
+
+    #[test]
+    fn csv_buchung_column_yields_to_explicit_date() {
+        // „Buchung“ vor „Datum“ darf das Datum nicht übernehmen.
+        let text = "Buchung;Datum;Betrag\nLastschrift;03.02.2023;-5,00\n";
+        let rows = parse_export(text.as_bytes()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].booking_date, "2023-02-03");
     }
 
     #[test]
@@ -3763,6 +4198,29 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         v.import_moneymoney_data(csv.into_bytes(), "t.csv".into(), Some(acc), true, true)
             .unwrap();
         assert_eq!(live(&v.db().unwrap(), acc).len(), 3);
+    }
+
+    #[test]
+    fn pick_twin_tells_no_candidate_from_ambiguous() {
+        let twin = |id: i64, purpose: &str| Twin {
+            id,
+            name: "REWE".into(),
+            iban: String::new(),
+            purpose: purpose.into(),
+            date: "2026-05-10".into(),
+            category: 0,
+            note: String::new(),
+            days: 0,
+        };
+        assert!(matches!(pick_twin(&[]), TwinSearch::NoCandidate));
+        assert!(matches!(
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Kuchen")]),
+            TwinSearch::Ambiguous
+        ));
+        assert!(matches!(
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")]),
+            TwinSearch::Found(1)
+        ));
     }
 
     #[test]
