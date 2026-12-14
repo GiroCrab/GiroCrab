@@ -444,6 +444,17 @@ QtObject {
     function toggledActivitySort(sort, key) {
         return sort.key === key ? { key: key, ascending: !sort.ascending } : { key: key, ascending: activityStartsAscending(key) }
     }
+    /// localizedStandardCompare: numbers in a text compare by value, case does not count. Qt's
+    /// localeCompare takes no options (`numeric` is ignored), so the numbers are split off here.
+    function naturalCompare(a, b) {
+        const x = String(a).toLowerCase().match(/\d+|\D+/g) || [], y = String(b).toLowerCase().match(/\d+|\D+/g) || []
+        for (let i = 0; i < Math.min(x.length, y.length); i++) {
+            const digits = /^\d/.test(x[i]) && /^\d/.test(y[i])
+            const r = digits ? Number(x[i]) - Number(y[i]) : x[i].localeCompare(y[i])
+            if (r !== 0) return r < 0 ? -1 : 1
+        }
+        return x.length - y.length
+    }
     function activityName(t) { return t.name !== "" ? t.name : (t.isin !== "" ? t.isin : t.wkn) }
     /// DepotActivities.sorted: amounts of different currencies are never compared; the currencies stay
     /// together (euro first) in either direction. Rows showing "–" come last. Equal rows keep the
@@ -456,7 +467,7 @@ QtObject {
             return null
         }
         function order(a, b) { return a === b ? 0 : ((a < b) === sort.ascending ? -1 : 1) }
-        function text(a, b) { const r = a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }); return sort.ascending ? r : -r }
+        function text(a, b) { const r = naturalCompare(a, b); return sort.ascending ? r : -r }
         function compare(a, b) {
             if (sort.key === "date") return order(a.booking_date, b.booking_date)
             if (sort.key === "security") return text(activityName(a), activityName(b))

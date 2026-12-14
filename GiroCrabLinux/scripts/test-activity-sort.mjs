@@ -19,7 +19,10 @@ function extract(name) {
 }
 const ctx = { qsTr: s => s };
 vm.createContext(ctx);
-for (const f of ["kindTitle", "feeCents", "taxCents", "activityStartsAscending", "toggledActivitySort", "activityName", "sortedActivities"])
+// like Qt 6.6: localeCompare reads only the other string, `numeric` and `sensitivity` are ignored
+vm.runInContext(`{ const plain = String.prototype.localeCompare;
+    String.prototype.localeCompare = function (other) { return plain.call(this, other, "de", { sensitivity: "variant" }); }; }`, ctx);
+for (const f of ["kindTitle", "feeCents", "taxCents", "activityStartsAscending", "toggledActivitySort", "naturalCompare", "activityName", "sortedActivities"])
     vm.runInContext(extract(f), ctx);
 
 let next = 0;
@@ -48,6 +51,15 @@ test("texts and dates, ties stay newest first", () => {
     assert.equal(ctx.sortedActivities(items, { key: "security", ascending: true }).slice(2).map(t => t.booking_date).join(), "2026-01-06,2026-01-05");
     assert.equal(ids(items, "date", true), "alpha 10 alpha 9 Beta Beta");
     assert.equal(ids(items, "kind", true), "Beta Beta alpha 9 alpha 10");
+});
+
+test("numbers compare by value and case does not count", () => {
+    assert.ok(ctx.naturalCompare("alpha 9", "alpha 10") < 0);
+    assert.ok(ctx.naturalCompare("Fonds 2 B", "fonds 2 a") > 0);
+    assert.equal(ctx.naturalCompare("Beta", "beta"), 0);
+    assert.ok(ctx.naturalCompare("a", "a 1") < 0);
+    const items = [tx("beta", "2026-01-05", "Buy", 1), tx("Beta", "2026-01-06", "Buy", 1)];
+    assert.equal(ctx.sortedActivities(items, { key: "security", ascending: true }).map(t => t.booking_date).join(), "2026-01-06,2026-01-05");
 });
 
 test("a new column starts at A for texts, at the top for dates and amounts", () => {
