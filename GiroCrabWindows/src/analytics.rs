@@ -476,15 +476,36 @@ mod aggregate_tests {
         );
         let mut tagged = f;
         tagged.tag_ids = vec![tag.id];
-        let report = load(&v, tagged, "EUR".into(), None).unwrap();
+        let report = load(&v, tagged.clone(), "EUR".into(), None).unwrap();
         assert_eq!(report.spending.len(), 1);
         assert!(report.spending[0].name.ends_with("Supermarkt"));
         assert_eq!((report.spending[0].cents, report.expenses), (5890, 5890));
         assert_eq!(report.income, 0);
+
+        // Two parts in the same category are two category entries but one tagged booking.
+        v.set_transaction_splits(
+            b.id,
+            [-5890, -2350]
+                .into_iter()
+                .map(|amount_cents| girocrab_core::TransactionSplitInput {
+                    uuid: None,
+                    category_id: Some(id),
+                    amount_cents,
+                    note: String::new(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let same = load(&v, tagged, "EUR".into(), None).unwrap();
+        assert_eq!(same.spending.len(), 1);
+        assert_eq!((same.spending[0].count, same.spending[0].cents), (2, 8240));
+        assert_eq!(same.by_tag.len(), 1);
+        assert_eq!((same.by_tag[0].count, same.by_tag[0].cents), (1, -8240));
+        assert_eq!(same.expenses, 8240);
     }
 }
 
-/// One bar of a breakdown: name, summed cents, booking count, share of the total (0..=1).
+/// One bar of a breakdown: name, summed cents, entry count, share of the total (0..=1).
 #[derive(Clone)]
 pub struct Slice {
     pub name: String,
