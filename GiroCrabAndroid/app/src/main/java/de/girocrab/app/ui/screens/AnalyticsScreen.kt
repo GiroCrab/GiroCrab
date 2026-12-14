@@ -138,7 +138,9 @@ fun AnalyticsScreen(
     val all = remember(state.data, state.scope) { scopeBookings(state) }
     val inPeriod = remember(all, periodStart) { all.filter { !it.bookingDate.isBefore(periodStart) } }
 
-    LaunchedEffect(months, state.scope) { vm.reloadAnalytics(months) }
+    // `vaultState` im Key: ein Modus-/Tresorwechsel (Demo ↔ eigener) muss neu laden, auch wenn
+    // scope und Monate gleich bleiben (# CodeRabbit #3189 review).
+    LaunchedEffect(months, state.scope, state.vaultState) { vm.reloadAnalytics(months) }
 
     // Der Demo-Zweig zuerst: ein eigener-Tresor-Stand darf nicht unter dem Demo-Banner stehen
     // (# CodeRabbit #3189 review).

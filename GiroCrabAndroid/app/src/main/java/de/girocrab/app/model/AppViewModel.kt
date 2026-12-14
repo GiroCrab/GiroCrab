@@ -251,6 +251,8 @@ class AppViewModel(
      * überschreiben (# CodeRabbit #3189 review).
      */
     @Volatile private var analyticsGen = 0
+    /** Auswahlrahmen des zuletzt geladenen Analytics-Stands; Abweichung ⇒ Listen leeren. */
+    private var analyticsScopeKey: String? = null
     /** A background lock that arrived before the vault did (import still running). */
     private var pendingBackgroundLock = false
     /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
@@ -390,16 +392,35 @@ class AppViewModel(
         val vault = ownVault
         // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
         if (vault == null || _state.value.vaultState != VaultState.Own) {
+            val demoUsage =
+                if (_state.value.vaultState == VaultState.Demo) demoBudgetUsage(_state.value)
+                else emptyMap()
+            analyticsScopeKey = null
             _state.update {
                 it.copy(
                     analyticsMonths = months,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
-                    analyticsBudgetUsage = emptyMap(),
+                    // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
+                    // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
+                    analyticsBudgetUsage = demoUsage,
                 )
             }
             return
         }
         _state.update { it.copy(analyticsMonths = months) }
+        // Neuer Auswahlrahmen: alte Listen des Vorgänger-Scope dürfen während des Ladens
+        // nicht stehen bleiben (# CodeRabbit #3189 review).
+        val scopeKey = "$months|${_state.value.scopedAccountIds.joinToString(",")}"
+        val staleScope = scopeKey != analyticsScopeKey
+        analyticsScopeKey = scopeKey
+        if (staleScope) {
+            _state.update {
+                it.copy(
+                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsBudgetUsage = emptyMap(),
+                )
+            }
+        }
         viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
@@ -417,7 +438,10 @@ class AppViewModel(
                 )
                 val categories = vault.listCategoriesFilteredAmount(
                     dateFrom = periodStart.toString(),
-                    dateTo = today.toString(),
+                    // Gleiche Obergrenze wie der Cashflow (Monatsende): sonst erscheint eine
+                    // kategorisierte Ausgabe mit späterem Datum im Monat als „Ohne Kategorie“
+                    // (# CodeRabbit #3189 review).
+                    dateTo = today.withDayOfMonth(today.lengthOfMonth()).toString(),
                     accountIds = accountIds,
                     checked = null,
                     direction = CoreBookingDirection.EXPENSE,
@@ -495,6 +519,27 @@ class AppViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * Budgetnutzung im Demo-Modus: Monatsausgaben je Kategorie, lokal aus den Demobuchungen
+     * im aktuellen Auswahlrahmen berechnet (inklusive Splits) (# CodeRabbit #3189 review) —
+     * dieselbe Abgrenzung wie der Demo-Kategorien-Block im Screen.
+     */
+    private fun demoBudgetUsage(s: AppUiState): Map<String, Long> {
+        val current = java.time.YearMonth.now()
+        val scoped = filterBookings(s.copy(filter = BookingFilter(), search = ""))
+        val sums = HashMap<String, Long>()
+        for (b in scoped) {
+            if (b.amountCents >= 0) continue
+            if (java.time.YearMonth.from(b.bookingDate) != current) continue
+            if (b.splits.isEmpty()) {
+                b.categoryId?.let { sums.merge(it, -b.amountCents, Long::plus) }
+            } else {
+                for (p in b.splits) p.categoryId?.let { sums.merge(it, abs(p.amountCents), Long::plus) }
+            }
+        }
+        return sums
     }
 
     private data class AnalyticsResult(

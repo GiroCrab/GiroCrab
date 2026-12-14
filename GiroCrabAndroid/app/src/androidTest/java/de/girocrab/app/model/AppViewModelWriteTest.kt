@@ -1654,4 +1654,43 @@ class AppViewModelWriteTest {
             vault.calls.filter { it.startsWith("setCategoryBudget") },
         )
     }
+    /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
+    private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
+        override val nativeAvailable: Boolean get() = false
+        override fun openOwnVault(path: String, key: ByteArray): OwnVault? = null
+        override fun demoSnapshot(): VaultSnapshot = snapshot
+    }
+
+    @Test
+    fun theDemoReloadComputesBudgetUsageFromDemoBookings() {
+        val category = Category(id = "5", name = "Essen", role = CategoryRole.Consumption)
+        val today = LocalDate.now()
+        val simple = booking(id = "1", categoryId = "5").copy(bookingDate = today.withDayOfMonth(3))
+        val split = booking(id = "2").copy(
+            bookingDate = today.withDayOfMonth(4),
+            splits = listOf(SplitPart(categoryId = "5", amountCents = -4_00, note = "A")),
+        )
+        // Im Vormonat: gehört nicht in die Budgetnutzung des laufenden Monats.
+        val lastMonth = booking(id = "3", categoryId = "5").copy(
+            bookingDate = today.minusMonths(1).withDayOfMonth(5),
+        )
+        val core = DemoCore(
+            VaultSnapshot(categories = listOf(category), bookings = listOf(simple, split, lastMonth)),
+        )
+        val vm = AppViewModel(core = core)
+        vm.showDemo()
+        // Auf den Demo-Modus warten (läuft am Main-Dispatcher des Instrumentariums).
+        val deadline = System.currentTimeMillis() + 10_000
+        while (vm.state.value.vaultState != VaultState.Demo && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        vm.reloadAnalytics(6)
+        val budgetDeadline = System.currentTimeMillis() + 10_000
+        while (vm.state.value.analyticsBudgetUsage.isEmpty() && System.currentTimeMillis() < budgetDeadline) {
+            Thread.sleep(50)
+        }
+        // 12,34 € einfache Ausgabe + 4,00 € Split-Teil, Vormonat ausgeschlossen.
+        assertEquals(mapOf("5" to 12_34L + 4_00L), vm.state.value.analyticsBudgetUsage)
+    }
+
 }
