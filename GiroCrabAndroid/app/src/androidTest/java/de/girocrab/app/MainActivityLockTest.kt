@@ -29,7 +29,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
 import kotlinx.coroutines.Job
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -264,5 +268,28 @@ private class LockVault(
     override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
         unused("createCategory")
     override fun deleteCategory(categoryId: Long) = unused("deleteCategory")
+
+    // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+    override fun cashflowByPeriod(
+        granularity: CorePeriodGranularity,
+        count: Int,
+        accountIds: List<Long>?,
+        respectInTotal: Boolean,
+    ): List<CorePeriodCashflow> = unused("cashflowByPeriod")
+
+    override fun listCategoriesFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
+
+    override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
+
     override fun close() = Unit
 }

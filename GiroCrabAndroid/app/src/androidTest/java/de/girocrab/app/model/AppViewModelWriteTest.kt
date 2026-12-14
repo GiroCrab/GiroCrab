@@ -27,6 +27,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import org.junit.Assert.assertEquals
@@ -374,6 +378,38 @@ class AppViewModelWriteTest {
         // #2401: der Tresor dieses Tests kennt keine Empfänger; ein Fehler hier würde als
         // Fehlermeldung im Zustand landen und die Schreibprüfungen darunter stören.
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
+
+        // 3.4 (#3148): die Auswertung liest die Summen aus dem Kern; der Fake hält beide Listen bereit.
+        var analyticsCashflow: List<CorePeriodCashflow> = emptyList()
+        var analyticsCategories: List<CoreCategory> = emptyList()
+
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> {
+            calls += "cashflowByPeriod($granularity, $count, $accountIds, $respectInTotal)"
+            return analyticsCashflow
+        }
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> {
+            calls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction)"
+            return analyticsCategories
+        }
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) =
+            write("setCategoryBudget($categoryId, ${budgetCents ?: "null"})")
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
@@ -1544,5 +1580,54 @@ class AppViewModelWriteTest {
         )
         assertTrue("der Lauf ist geschlossen", vault.syncClosed)
         assertNull(vm.state.value.error)
+    }
+
+    /** 3.4 (#3148): die Auswertung liest Cashflow und Kategorie-Summen aus dem Kern, in Kern-Reihenfolge. */
+    @Test
+    fun theAnalyticsReadsItsSumsFromTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vault.analyticsCashflow = listOf(
+            CorePeriodCashflow(key = "2026-11", incomeCents = 300L, expenseCents = -700L),
+            CorePeriodCashflow(key = "2026-12", incomeCents = 500L, expenseCents = -900L),
+        )
+        vault.analyticsCategories = listOf(
+            CoreCategory(
+                id = 3L, parentId = null, name = "Wohnen", editName = "Wohnen", sfSymbol = "",
+                colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Wohnen",
+                ownTotalCents = -12000L, totalCents = -12000L, transactionCount = 5u,
+                budgetCents = 10000L, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.reloadAnalytics(6)
+        // Der Read-Path läuft asynchron (ioDispatcher) und schreibt NICHT `lastWrite` — polling mit Deadline statt await(vm).
+        val deadline = System.currentTimeMillis() + 15_000
+        while (vm.state.value.analyticsCashflow.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100)
+        }
+
+        assertEquals(2, vm.state.value.analyticsCashflow.size)
+        assertEquals("2026-11", vm.state.value.analyticsCashflow.first().key)
+        assertEquals(300L, vm.state.value.analyticsCashflow.first().incomeCents)
+        assertEquals(12000L, vm.state.value.analyticsCategoryAmounts.first().amountCents)
+        assertEquals(10000L, vm.state.value.analyticsCategoryAmounts.first().monthlyBudgetCents)
+        assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
+    }
+
+    /** 3.4 (#3148): das Budget-Speichern geht an den Kern, nicht in eine lokale Map. */
+    @Test
+    fun theBudgetSaveReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setCategoryBudget("7", 15000L)
+        await(vm)
+
+        assertEquals(listOf("setCategoryBudget(7, 15000)"), vault.calls)
     }
 }

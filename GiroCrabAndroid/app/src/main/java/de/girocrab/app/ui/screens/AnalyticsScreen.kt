@@ -22,6 +22,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -69,7 +70,13 @@ private data class MonthFlow(val month: YearMonth, val incomeCents: Long, val ex
     val netCents get() = incomeCents - expenseCents
 }
 
-private data class CategoryShare(val id: String?, val name: String, val color: Color, val cents: Long)
+private data class CategoryShare(
+    val id: String?,
+    val name: String,
+    val color: Color,
+    val cents: Long,
+    val budgetCents: Long? = null,
+)
 
 private data class TagStat(
     val id: String,
@@ -121,34 +128,54 @@ fun AnalyticsScreen(
     val all = remember(state.data, state.scope) { scopeBookings(state) }
     val inPeriod = remember(all, periodStart) { all.filter { !it.bookingDate.isBefore(periodStart) } }
 
-    val monthly = remember(inPeriod, months) {
-        val cur = YearMonth.from(today)
-        (months - 1 downTo 0).map { back ->
-            val ym = cur.minusMonths(back.toLong())
-            val bs = inPeriod.filter { YearMonth.from(it.bookingDate) == ym }
-            MonthFlow(
-                ym,
-                bs.filter { it.amountCents > 0 }.sumOf { it.amountCents },
-                -bs.filter { it.amountCents < 0 }.sumOf { it.amountCents },
-            )
+    LaunchedEffect(months, state.scope) { vm.reloadAnalytics(months) }
+
+    val monthly = remember(inPeriod, months, state.analyticsCashflow, state.demoActive) {
+        if (state.analyticsCashflow.isNotEmpty()) {
+            state.analyticsCashflow.map { p ->
+                MonthFlow(YearMonth.parse(p.key), p.incomeCents, p.expenseCents)
+            }
+        } else if (state.demoActive) {
+            val cur = YearMonth.from(today)
+            (months - 1 downTo 0).map { back ->
+                val ym = cur.minusMonths(back.toLong())
+                val bs = inPeriod.filter { YearMonth.from(it.bookingDate) == ym }
+                MonthFlow(
+                    ym,
+                    bs.filter { it.amountCents > 0 }.sumOf { it.amountCents },
+                    -bs.filter { it.amountCents < 0 }.sumOf { it.amountCents },
+                )
+            }
+        } else {
+            emptyList()
         }
     }
 
-    val categories = remember(inPeriod, state.data.categories) {
-        val byId = state.data.categories.associateBy { it.id }
-        val sums = HashMap<String?, Long>()
-        for (b in inPeriod) {
-            if (b.amountCents >= 0) continue
-            if (b.splits.isEmpty()) {
-                sums.merge(b.categoryId, -b.amountCents, Long::plus)
-            } else {
-                for (p in b.splits) sums.merge(p.categoryId, abs(p.amountCents), Long::plus)
+    val categories = remember(
+        inPeriod, state.data.categories, state.analyticsCategoryAmounts, state.demoActive,
+    ) {
+        if (state.analyticsCategoryAmounts.isNotEmpty()) {
+            state.analyticsCategoryAmounts.map { c ->
+                CategoryShare(c.id, c.name, parseColor(c.colorHex), c.amountCents, c.monthlyBudgetCents)
+            }.sortedByDescending { it.cents }
+        } else if (state.demoActive) {
+            val byId = state.data.categories.associateBy { it.id }
+            val sums = HashMap<String?, Long>()
+            for (b in inPeriod) {
+                if (b.amountCents >= 0) continue
+                if (b.splits.isEmpty()) {
+                    sums.merge(b.categoryId, -b.amountCents, Long::plus)
+                } else {
+                    for (p in b.splits) sums.merge(p.categoryId, abs(p.amountCents), Long::plus)
+                }
             }
+            sums.map { (id, cents) ->
+                val c = id?.let { byId[it] }
+                CategoryShare(id, c?.name ?: "Ohne Kategorie", Color.Gray, cents, c?.monthlyBudgetCents)
+            }.sortedByDescending { it.cents }.mapIndexed { i, s -> s.copy(color = paletteColor(i)) }
+        } else {
+            emptyList()
         }
-        sums.map { (id, cents) ->
-            val c = id?.let { byId[it] }
-            CategoryShare(id, c?.name ?: "Ohne Kategorie", Color.Gray, cents)
-        }.sortedByDescending { it.cents }.mapIndexed { i, s -> s.copy(color = paletteColor(i)) }
     }
 
     val tags = remember(inPeriod, state.data.tags) {
@@ -280,15 +307,10 @@ fun AnalyticsScreen(
         }
         item {
             var prorate by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-            val budgets = remember { androidx.compose.runtime.mutableStateMapOf("Lebensmittel" to 45000L, "Restaurants" to 15000L, "Freizeit" to 20000L) }
             var editing by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+            var addingBudget by remember { androidx.compose.runtime.mutableStateOf(false) }
             var newName by remember { androidx.compose.runtime.mutableStateOf("") }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
-            val curMonth = YearMonth.from(today)
-            val spent = remember(all) {
-                all.filter { it.amountCents < 0 && YearMonth.from(it.bookingDate) == curMonth }
-            }
-            val catNames = remember(state.data.categories) { state.data.categories.associate { it.id to it.name } }
             val income = monthly.lastOrNull()?.incomeCents ?: 0L
             val expense = monthly.lastOrNull()?.expenseCents ?: 0L
             Card(
@@ -304,20 +326,20 @@ fun AnalyticsScreen(
                         "Sparquote diesen Monat: " + (if (hide) "•••" else "%.0f %%".format(Locale.GERMANY, rate)),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    budgets.entries.sortedBy { it.key }.forEach { (name, limit) ->
-                        val used = spent.filter { (catNames[it.categoryId] ?: "").equals(name, ignoreCase = true) }.sumOf { -it.amountCents }
-                            .let { if (it == 0L && !prorate && spent.isEmpty()) 0L else it }
+                    categories.filter { it.budgetCents != null }.sortedBy { it.name }.forEach { c ->
+                        val limit = c.budgetCents ?: return@forEach
+                        val used = c.cents
                         val frac = if (limit > 0) used.toFloat() / limit else 0f
                         val col = if (frac > 1f) ExpenseColor else if (frac > 0.85f) Color(0xFFFF9500) else IncomeColor
-                        Column(Modifier.clickable { editing = name; editText = (limit / 100).toString() }) {
+                        Column(Modifier.clickable { editing = c.id; addingBudget = false; editText = (limit / 100).toString() }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(name, style = MaterialTheme.typography.bodyMedium)
+                                Text(c.name, style = MaterialTheme.typography.bodyMedium)
                                 Text("${formatEur(used, hide)} / ${formatEur(limit, hide)}", style = MaterialTheme.typography.bodySmall, color = col)
                             }
                             ShareBar(frac, col)
                         }
                     }
-                    androidx.compose.material3.TextButton(onClick = { editing = "Neues Budget"; editText = "100" }) {
+                    androidx.compose.material3.TextButton(onClick = { addingBudget = true; editing = null; newName = ""; editText = "100" }) {
                         Text("Budget hinzufügen / ändern")
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -326,13 +348,18 @@ fun AnalyticsScreen(
                     }
                 }
             }
-            editing?.let { key ->
+            if (addingBudget || editing != null) {
+                val editingName = editing?.let { id ->
+                    categories.firstOrNull { it.id == id }?.name
+                        ?: state.data.categories.firstOrNull { it.id == id }?.name
+                        ?: ""
+                }.orEmpty()
                 androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { editing = null },
-                    title = { Text(if (key == "Neues Budget") "Budget hinzufügen" else "Limit für $key (€)") },
+                    onDismissRequest = { editing = null; addingBudget = false },
+                    title = { Text(if (addingBudget) "Budget hinzufügen" else "Limit für $editingName (€)") },
                     text = {
                         Column {
-                            if (key == "Neues Budget") {
+                            if (addingBudget) {
                                 androidx.compose.material3.OutlinedTextField(
                                     value = newName, onValueChange = { newName = it }, label = { Text("Kategorie") }, singleLine = true,
                                 )
@@ -345,12 +372,35 @@ fun AnalyticsScreen(
                     confirmButton = {
                         androidx.compose.material3.TextButton(onClick = {
                             val v = editText.replace(',', '.').toDoubleOrNull()
-                            val name = if (key == "Neues Budget") newName.trim() else key
-                            if (v != null && name.isNotEmpty()) budgets[name] = (v * 100).toLong()
-                            editing = null; newName = ""
+                            val categoryId = if (addingBudget) {
+                                val name = newName.trim()
+                                categories.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id
+                                    ?: state.data.categories.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id
+                            } else {
+                                editing
+                            }
+                            if (v != null && categoryId != null) {
+                                vm.setCategoryBudget(categoryId, (v * 100).toLong())
+                                vm.reloadAnalytics(months)
+                            }
+                            editing = null; addingBudget = false; newName = ""
                         }) { Text("Speichern") }
                     },
-                    dismissButton = { androidx.compose.material3.TextButton(onClick = { editing = null }) { Text("Abbrechen") } },
+                    dismissButton = {
+                        Row {
+                            if (!addingBudget && editing != null) {
+                                androidx.compose.material3.TextButton(onClick = {
+                                    val categoryId = editing
+                                    if (categoryId != null) {
+                                        vm.setCategoryBudget(categoryId, null)
+                                        vm.reloadAnalytics(months)
+                                    }
+                                    editing = null; addingBudget = false
+                                }) { Text("Entfernen") }
+                            }
+                            androidx.compose.material3.TextButton(onClick = { editing = null; addingBudget = false }) { Text("Abbrechen") }
+                        }
+                    },
                 )
             }
         }

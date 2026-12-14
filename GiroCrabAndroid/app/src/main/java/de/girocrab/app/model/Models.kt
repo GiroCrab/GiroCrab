@@ -188,6 +188,29 @@ data class Category(
 )
 
 /**
+ * Ein Periodenschnitt der Zahlungsströmung über den Kern (planning.rs, `cashflow_by_period`): eine
+ * Zeile pro Periode, [key] im Format `JJJJ-MM`. [incomeCents] und [expenseCents] sind beide
+ * positiv — das Vorzeichen der Buchungen trägt der Kern.
+ */
+data class PeriodCashflow(
+    val key: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
+ * Ein Kategoriebetrag über den Kern (`list_categories_filtered_amount`): die Summe einer Kategorie
+ * über den gewählten Zeitraum. [amountCents] ist positiv (der Kern liefert Ausgaben negativ).
+ */
+data class CategoryAmount(
+    val id: String,
+    val name: String,
+    val colorHex: Long,
+    val monthlyBudgetCents: Long?,
+    val amountCents: Long,
+)
+
+/**
  * Die finanzielle Rolle einer Kategorie (ADR 0003, #931) — dieselben sechs Rollen wie im Kern
  * (`CategoryRole` in `models.rs`). Sie entscheidet, wie die Buchungen der Kategorie in
  * Auswertungen zählen; die Beschriftungen liefert der Kern, damit alle Oberflächen dieselben zeigen.

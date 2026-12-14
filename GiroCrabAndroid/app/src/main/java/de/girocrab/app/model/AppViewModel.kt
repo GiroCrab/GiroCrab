@@ -22,10 +22,15 @@ import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -108,6 +113,17 @@ data class AppUiState(
      * den Demodaten.
      */
     val knownRecipients: List<KnownRecipient> = emptyList(),
+    /**
+     * Die Periodensummen der Auswertung über den Kern (`cashflow_by_period`), eine Zeile pro
+     * Monat im Format `JJJJ-MM`; leer im Demo-Modus — dort rechnet die Oberfläche selbst aus den
+     * Demodaten.
+     */
+    val analyticsCashflow: List<PeriodCashflow> = emptyList(),
+    /**
+     * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
+     * positiv und über den gewählten Zeitraum; leer im Demo-Modus.
+     */
+    val analyticsCategoryAmounts: List<CategoryAmount> = emptyList(),
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /**
@@ -221,6 +237,7 @@ class AppViewModel(
      * Liste), sieht `_state.update` davon nichts.
      */
     private val recipientLock = Any()
+    private val analyticsLock = Any()
     /** A background lock that arrived before the vault did (import still running). */
     private var pendingBackgroundLock = false
     /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
@@ -345,6 +362,84 @@ class AppViewModel(
         // Erst nach dem Veröffentlichen lesen: sonst könnte das Lesen die Liste schreiben, bevor
         // dieser Zustandswechsel sie leert. Bankzugänge stehen nicht im Speicherabzug.
         if (vault != null) reloadBankConnections(vault)
+    }
+
+    /**
+     * Lädt die Auswertungsdaten aus dem Kern (`cashflow_by_period` und `list_categories_filtered_amount`).
+     * Ohne eigenen Tresor bleiben beide Listen leer und die Screens behalten ihren lokalen Fallback.
+     */
+    fun reloadAnalytics(months: Int) {
+        val vault = ownVault
+        if (vault == null) {
+            _state.update { it.copy(analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList()) }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val accountIds = _state.value.scopedAccountIds.map(String::toLong)
+            val outcome = try {
+                // `count` ist ein `Int` auf purpose: ein `u32`-Parameter erzeugt ein `int`, und
+                // Reflection lehne ein boxed `UInt` ab (siehe `previewRule`).
+                val cashflow = vault.cashflowByPeriod(
+                    granularity = CorePeriodGranularity.MONTH,
+                    count = months,
+                    accountIds = accountIds.ifEmpty { null },
+                    respectInTotal = false,
+                )
+                val categories = vault.listCategoriesFilteredAmount(
+                    dateFrom = null,
+                    dateTo = null,
+                    accountIds = accountIds,
+                    checked = null,
+                    direction = CoreBookingDirection.EXPENSE,
+                    amountMinCents = null,
+                    amountMaxCents = null,
+                    tagIds = emptyList(),
+                    untaggedOnly = false,
+                )
+                Result.success(
+                    AnalyticsResult(
+                        cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
+                        categories.map(::categoryAmount),
+                    ),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(analyticsLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { r ->
+                        _state.update { it.copy(analyticsCashflow = r.cashflow, analyticsCategoryAmounts = r.categories) }
+                    },
+                    onFailure = { e ->
+                        _state.update { it.copy(error = errorText("Auswertung", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    private data class AnalyticsResult(val cashflow: List<PeriodCashflow>, val categories: List<CategoryAmount>)
+
+    private fun categoryAmount(row: CoreCategory): CategoryAmount =
+        CategoryAmount(
+            id = row.id.toString(),
+            name = row.name,
+            colorHex = color(row.colorHex, 0xFF607D8B),
+            monthlyBudgetCents = row.budgetCents,
+            amountCents = abs(row.ownTotalCents),
+        )
+
+    /** Der Kern liefert `#RRGGBB`; die App-Modelle tragen ARGB als Long. */
+    private fun color(hex: String, fallback: Long): Long {
+        val digits = hex.removePrefix("#")
+        if (digits.length != 6) return fallback
+        val rgb = digits.toLongOrNull(16) ?: return fallback
+        return 0xFF000000L or rgb
     }
 
     fun showDemo() {
@@ -800,6 +895,17 @@ class AppViewModel(
             )
         },
     ) { v -> v.setTransactionCategory(coreId(bookingId), categoryId?.let(::coreId)) }
+
+    fun setCategoryBudget(categoryId: String, budgetCents: Long?) = writeThrough(
+        "Monatsbudget speichern",
+        local = { d ->
+            d.copy(
+                categories = d.categories.map {
+                    if (it.id == categoryId) it.copy(monthlyBudgetCents = budgetCents) else it
+                },
+            )
+        },
+    ) { v -> v.setCategoryBudget(coreId(categoryId), budgetCents) }
 
     /**
      * The tag set is replaced as a whole in the core, so it is computed inside the write — under
