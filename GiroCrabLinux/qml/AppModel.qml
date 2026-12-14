@@ -4469,6 +4469,7 @@ QtObject {
     }
 
     /// `bookings`: the bookings of the row menu's „Neue Kategorie …“ get the new category.
+    /// False when the category could not be created (`errorMessage` says why, #3053).
     function createCategory(name, parent, symbol, color, bookings) {
         const id = run(() => core("create_category", { name: name, parent_id: parent, sf_symbol: symbol, color_hex: color }))
         reloadCategories()
@@ -4476,6 +4477,7 @@ QtObject {
         // the menu's copy (a row the list dropped meanwhile still knows its parts)
         if (id !== undefined && bookings && bookings.length)
             setCategoryFor(bookings.map(b => bookingByID(b.id) || b), id, false, name)
+        return id !== undefined
     }
     /// Changes one property of a category and keeps the others (the core only
     /// updates a category as a whole).

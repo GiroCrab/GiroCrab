@@ -253,6 +253,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)
         run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
+      - name: Test the new category of the Linux categorizer (#3053)
+        run: node --test GiroCrabLinux/scripts/test-categorizer-new-category.mjs
       - name: Test the depot logos of the Linux app (#2231)
         run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
       - name: Test the budget row drilldown of the Linux app (#2500)
