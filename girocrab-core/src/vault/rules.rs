@@ -248,7 +248,10 @@ impl Vault {
             )));
         }
         let db = self.db()?;
-        let tag_uuids = crate::tags::rule_tag_uuids(&db, &rule.tag_ids)?;
+        // One transaction: a rule row without its account links would read as
+        // "all accounts" (`parse_account_ids`).
+        let tx = db.unchecked_transaction()?;
+        let tag_uuids = crate::tags::rule_tag_uuids(&tx, &rule.tag_ids)?;
         // 0 = no category (#580)
         let category = (rule.category_id != 0).then_some(rule.category_id);
         let kind = match rule.match_kind {
@@ -256,29 +259,31 @@ impl Vault {
             MatchKind::Regex => "regex",
             MatchKind::Expression => "expression",
         };
-        if rule.id == 0 {
-            db.execute(
+        let id = if rule.id == 0 {
+            tx.execute(
                 "INSERT INTO rules(name, category_id, field, match_kind, pattern, case_sensitive, min_amount_cents, max_amount_cents, account_id, priority, enabled, updated_ms, tag_uuids)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![rule.name, category, rule.field.as_str(), kind, rule.pattern, rule.case_sensitive as i64,
                         rule.min_amount_cents, rule.max_amount_cents, rule.account_ids.iter().min(), rule.priority, rule.enabled as i64,
                         crate::dates::now_ms(), tag_uuids],
             )?;
-            let id = db.last_insert_rowid();
-            crate::rules::store_rule_accounts(&db, id, &rule.account_ids)?;
-            crate::sync_merge::fill_missing_uuids(&db)?;
-            Ok(id)
+            let id = tx.last_insert_rowid();
+            crate::rules::store_rule_accounts(&tx, id, &rule.account_ids)?;
+            crate::sync_merge::fill_missing_uuids(&tx)?;
+            id
         } else {
-            db.execute(
+            tx.execute(
                 "UPDATE rules SET name=?1, category_id=?2, field=?3, match_kind=?4, pattern=?5, case_sensitive=?6, min_amount_cents=?7,
                         max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11, updated_ms=?13, tag_uuids=?14 WHERE id=?12",
                 params![rule.name, category, rule.field.as_str(), kind, rule.pattern, rule.case_sensitive as i64,
                         rule.min_amount_cents, rule.max_amount_cents, rule.account_ids.iter().min(), rule.priority, rule.enabled as i64, rule.id,
                         crate::dates::now_ms(), tag_uuids],
             )?;
-            crate::rules::store_rule_accounts(&db, rule.id, &rule.account_ids)?;
-            Ok(rule.id)
-        }
+            crate::rules::store_rule_accounts(&tx, rule.id, &rule.account_ids)?;
+            rule.id
+        };
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn delete_rule(&self, rule_id: i64) -> Result<(), CoreError> {

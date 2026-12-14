@@ -81,6 +81,7 @@ ApplicationWindow {
             Action { text: qsTr("Neues Darlehen …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openLoanEditor("create") }
             Action { text: qsTr("Neues Sachwerte-Konto …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.createTangibleAccount() }
             Action { text: qsTr("Neues Offline-Konto …"); enabled: AppModel.isUnlocked; onTriggered: OfflineAccounts.openNewAccount() }
+            Action { text: qsTr("Neuer Crypto-Bestand …"); enabled: AppModel.isUnlocked; onTriggered: Crypto.openNewAccount() }
             Action { text: qsTr("Neue Hauptkategorie …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.newCategoryRequest = { parent: null } }
             AppMenuSeparator {}
             Action { text: qsTr("Vorhandene Daten importieren …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openMoneyMoneyImport() }
@@ -158,6 +159,7 @@ ApplicationWindow {
                 Action { text: qsTr("Nach Kontoart"); checkable: true; checked: AppModel.accountView === "byKind"; onTriggered: AppModel.setAccountView("byKind") }
             }
             Action { text: qsTr("Kontogruppen bearbeiten …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openGroupManager() }
+            Action { text: qsTr("Kategorien bearbeiten …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openCategoryManager() }
             AppMenuSeparator {}
             Action { text: AppModel.demoActive ? qsTr("Eigenen Tresor anzeigen") : qsTr("Demo-Daten anzeigen"); shortcut: "Ctrl+Shift+D"
                      enabled: AppModel.isUnlocked
@@ -665,10 +667,12 @@ ApplicationWindow {
     // Offline accounts (OfflineAccountsUI.swift › offlineAccountSheets)
     Loader { active: OfflineAccounts.bookingRequest !== null; sourceComponent: Component { ManualBookingSheet {} } }
     OfflineAccountSheets {}
+    CryptoSheets {}
 
     // MARK: account groups & command palette (AccountGroupsUI.swift, CommandPalette.swift)
     AccountGroupDialogs {}
     Loader { active: AppModel.showGroupManager; sourceComponent: Component { GroupManagerSheet {} } }
+    Loader { active: AppModel.showCategoryManager; sourceComponent: Component { CategoryManagerSheet {} } }
     Loader { active: TagManager.shown; sourceComponent: Component { TagManagerSheet {} } }
     Loader { active: AppModel.accountSelectionConnection !== null; sourceComponent: Component { AccountSelectionSheet {} } }
     Loader { active: AppModel.showCommandPalette; sourceComponent: Component { CommandPaletteSheet {} } }

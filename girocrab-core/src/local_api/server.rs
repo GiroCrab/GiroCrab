@@ -17,8 +17,9 @@
 //!   out at once), so the app gets the vault at least half the time.
 //! - No polling: threads sleep in `poll(2)` on their socket and a stop pipe.
 //!   `stop()` never waits: it wakes them, removes the socket file and returns.
-//! - A request that changed bookings (`set_category`, `set_tags`) is reported to
-//!   the app's [`LocalApiListener`] after its answer went out, so the app reloads.
+//! - A request that changed bookings or rules (`set_category`, `set_tags`,
+//!   `create_rule`) is reported to the app's [`LocalApiListener`] after its answer
+//!   went out, so the app reloads.
 //! - Several instances (a debug build next to the app): a lock file next to the
 //!   socket (`<socket>.lock`, `flock`) decides who serves, and a server only removes the socket
 //!   file it created itself.
@@ -55,7 +56,8 @@ const MAX_PAUSE: Duration = Duration::from_millis(250);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Told on a server thread when a request changed bookings (their category
-/// or tags), after the answer went out. The app reloads on its main thread.
+/// or tags) or added a rule, after the answer went out. The app reloads on its
+/// main thread.
 #[uniffi::export(with_foreign)]
 pub trait LocalApiListener: Send + Sync {
     fn bookings_changed(&self);

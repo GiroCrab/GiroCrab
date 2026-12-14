@@ -2065,6 +2065,7 @@ pub(crate) fn store_fetch(
                                 new_holds.push(NewHold {
                                     account_id: *acc_id,
                                     cents: t.amount_cents,
+                                    currency: t.currency.clone(),
                                     iban: t.counterparty_iban.clone(),
                                     e2e: t.end_to_end_id.clone(),
                                 });
@@ -4115,6 +4116,8 @@ impl Vault {
 struct NewHold {
     account_id: i64,
     cents: i64,
+    /// empty when the bank leaves it out: then any currency matches
+    currency: String,
     iban: String,
     e2e: String,
 }
@@ -4125,8 +4128,8 @@ struct NewHold {
 /// hold that stays listed for days cannot take a later order of the same amount.
 /// A hold with an end-to-end id replaces the order with that id (also one of unclear
 /// status: the hold proves the bank has it), or nothing when the id is none of ours;
-/// a hold without one replaces the oldest order with the same amount and recipient
-/// IBAN, never one of unclear status. Holds with an id go first, so one without
+/// a hold without one replaces the oldest order with the same amount, currency and
+/// recipient IBAN, never one of unclear status. Holds with an id go first, so one without
 /// cannot take their order. Batches wait for the bank's booking.
 fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreResult<()> {
     if holds.is_empty() {
@@ -4136,7 +4139,7 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
     let mut by_iban = tx.prepare_cached(
         "SELECT id FROM transactions
           WHERE account_id = ?1 AND deleted_ms IS NULL AND amount_cents = ?2
-            AND counterparty_iban = ?3
+            AND counterparty_iban = ?3 AND (?5 = '' OR currency = ?5)
             AND external_id LIKE 'pending-%' AND external_id NOT LIKE 'pending-hold-%'
             AND booking_text NOT LIKE 'Sammelüberweisung%' AND booking_text NOT LIKE ?4
           ORDER BY imported_unix, id LIMIT 1",
@@ -4153,9 +4156,10 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
                 continue;
             }
             by_iban
-                .query_row(params![h.account_id, h.cents, h.iban, unclear], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    params![h.account_id, h.cents, h.iban, unclear, h.currency],
+                    |r| r.get(0),
+                )
                 .optional()?
         } else {
             by_id

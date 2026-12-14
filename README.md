@@ -54,6 +54,14 @@ zu Ihren Banken per **FinTS 3.0 / HBCI** und **PSD2 (Enable Banking)** – ohne 
 
 GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6 / QML) und – derzeit als Beta über TestFlight – für iPhone und iPad. Alle Daten liegen verschlüsselt auf deinem Gerät. GiroCrab ist ein junges Community-Projekt: Die Bankenabdeckung wächst noch (siehe Bank-Tabelle), und PSD2-Zugänge laufen über einen eigenen, kostenlosen Enable-Banking-Zugang.
 
+### ✨ Neu in v0.9.3
+
+- 🗑️ **Buchungen & Import (#2502, #2741, #3053, #3103, #3068, #3014):** Buchungen lassen sich löschen, auch mehrere auf einmal; im Kategorisieren-Dialog kann eine neue Kategorie direkt angelegt werden. Der Datenbank-Import zeigt abweichend übernommene Buchungen, und CSV-Importe erkennen weitere Exportformate sowie die IBAN im Kopfblock.
+- 🏦 **Banken & Konnektoren (#1784, #2633, #3086, #3112, #3002):** Trading 212 über die offizielle REST-API, Sparkasse-e-Postfach als Fallback beim Kontoauszug-Abruf, Kreditkartenabrechnungen werden am Buchungspaar erkannt (auch bei der comdirect-Visa), Bank-Logos für DKB, Revolut und weitere Banken.
+- 📈 **Depot & Vermögen (#3070, #3096, #2927, #3023):** Ausschüttungen im Depot und unter Vermögen › Wertpapiere, Depot-Ansichten mit Einstandskurs, ISIN-Suche und Sortierung, Tagesveränderung der Scalable-Positionen aus dem Tageskurs sowie Sondertilgungen im Tilgungsplan-Rechner.
+- 🖥️ **macOS & iOS:** Vor/Zurück-Navigation, Kopfbereich-Schalter und eigenständige Filterzeile, verfügbarer Kreditkartenbetrag in der Kopfzeile, Abruf des ausgewählten Kontos aus der Buchungsliste (#3116), Salden und Summen im Druck- und PDF-Bericht je Währung (#3098) sowie Splitbuchungen im Bericht (#1662).
+- 🐧 **Linux, Windows & Android (#2400, #2047, #2614, #2272, #1968):** Umsätze aus der Seitenleiste exportieren mit neuen CSV-Optionen, TAN-Verfahren je FinTS-Zugang wählen, Bank-Logos in der Seitenleiste, Cashflow-Balken mit Buchungen und Mehrfachauswahl in Belege & Postbox (Linux).
+
 ### ✨ Neu in v0.9.2
 
 - 🧾 **Splitbuchungen (#1662):** Teile einer Splitbuchung erscheinen in Liste und Details und zählen in Kategoriesummen, Tags, Sparplan-Übersicht und lokaler Schnittstelle nach den Kategorien ihrer Teile.
@@ -325,6 +333,14 @@ recognition, savings-plan view, loan repayment progress and direct connections t
 ### Who is GiroCrab for?
 
 GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML) and – currently in beta via TestFlight – for iPhone and iPad. All data stays encrypted on your device. GiroCrab is a young community project: bank coverage is still growing (see the bank table), and PSD2 access works through your own free Enable Banking account.
+
+### ✨ What's new in v0.9.3
+
+- 🗑️ **Transactions & import (#2502, #2741, #3053, #3103, #3068, #3014):** Transactions can be deleted, several at once; a new category can be created right in the categorise dialog. The database import shows transactions taken over differently, and CSV imports recognise more export formats as well as the IBAN in a header block.
+- 🏦 **Banks & connectors (#1784, #2633, #3086, #3112, #3002):** Trading 212 via the official REST API, Sparkasse e-mailbox as a fallback when fetching statements, card statements are recognised from the booking pair (including the comdirect Visa), bank logos for DKB, Revolut and more banks.
+- 📈 **Portfolio & wealth (#3070, #3096, #2927, #3023):** Distributions in the portfolio and under Wealth › Securities, portfolio views with cost price, ISIN search and sorting, daily change of Scalable positions from the daily price, and extra repayments in the repayment-plan calculator.
+- 🖥️ **macOS & iOS:** Back/forward navigation, header toggle and a standalone filter row, available card amount in the header, fetching the selected account from the booking list (#3116), balances and totals in the print and PDF report per currency (#3098) and split transactions in the report (#1662).
+- 🐧 **Linux, Windows & Android (#2400, #2047, #2614, #2272, #1968):** Export transactions from the sidebar with new CSV options, choose the TAN method per FinTS login, bank logos in the sidebar, cashflow bars with bookings and multi-select in Receipts & Mailbox (Linux).
 
 ### ✨ What's new in v0.9.2
 
