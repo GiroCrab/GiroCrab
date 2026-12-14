@@ -29,11 +29,17 @@ Du brauchst ein Bitvavo-Konto mit aktivierter Zwei-Faktor-Authentifizierung.
 2. Trage unter **API-Schlüssel** den Schlüssel von Bitvavo ein und füge den Zugang hinzu.
 3. Gib beim Abruf das **API-Geheimnis** ein. Nach dem Abruf findest du das Verrechnungskonto unter **Bitvavo EUR** und das Depot unter **Bitvavo**.
 
+Die Einrichtung ist unter macOS, iOS und Linux verfügbar. Die Banksuche unter Windows und Android bietet Bitvavo derzeit nicht an.
+
+### API-Schlüssel wechseln
+
+Öffne den bestehenden Bankzugang nur dann zum Schlüsselwechsel, wenn der neue Schlüssel zum selben Bitvavo-Konto gehört. Bestätige das im Zugang. Wenn du das Geheimnis speichern möchtest, gib das neue Geheimnis ein. Beim Schlüsselwechsel wird das bisherige Geheimnis aus dem Tresor entfernt. Für ein anderes Bitvavo-Konto lege einen neuen Zugang an. Die abgerufenen Daten enthalten keine eindeutige Kontokennung, mit der GiroCrab die Konten unterscheiden könnte.
+
 ## 📊 Was du siehst
 
 ### EUR-Verrechnungskonto
 
-Der Saldo kommt direkt von Bitvavo und umfasst auch EUR-Guthaben, das in offenen Aufträgen gebunden ist. GiroCrab übernimmt Buchungen aus dem gewählten Abrufzeitraum, wenn sich der EUR-Bestand dadurch ändert. Eine Gebühr in EUR zählt zum Buchungsbetrag.
+Der Saldo kommt direkt von Bitvavo und umfasst auch EUR-Guthaben, das in offenen Aufträgen gebunden ist. GiroCrab übernimmt Buchungen aus dem gewählten Abrufzeitraum, wenn sich der EUR-Bestand dadurch ändert. GiroCrab berechnet den Buchungsbetrag aus den empfangenen EUR abzüglich der gesendeten EUR und der separat gemeldeten EUR-Gebühr. Die Rechnung verwendet die ursprünglichen Beträge. Erst das Ergebnis und die Anzeige der EUR-Gebühr werden jeweils für sich auf Cent gerundet. Gebühren in Coins bleiben in der jeweiligen Einheit.
 
 | Buchung | Betrag | Beispiel für den Buchungstext |
 | --- | ---: | --- |
@@ -47,13 +53,15 @@ GiroCrab zeigt Menge, Kurs und Gebühr an, soweit sie aus dem Geschäft hervorge
 
 - **Menge** – verfügbarer Bestand und Bestand in offenen Aufträgen aus der [Saldoabfrage](https://docs.bitvavo.com/docs/rest-api/get-account-balance/) zuzüglich der separat gemeldeten [Fixed-Staking-Bestände](https://docs.bitvavo.com/docs/rest-api/get-staking-balance/).
 - **EUR-Kurs** – Preis des letzten Handels im jeweiligen Bitvavo-EUR-Markt, zum Beispiel `BTC-EUR`.
-- **Positionswert** – Menge mal EUR-Kurs.
+- **Positionswert** – Menge mal ungerundeter EUR-Kurs, anschließend auf Cent gerundet. Bei positivem Positionswert und einem Stückkurs, der auf null Cent gerundet würde, zeigt die Depotansicht „< 0,01 €“.
 
-Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Falls die Staking- oder die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten.
+Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. Der Wertverlauf erhält für diese Position weder einen Nullwert noch einen Verkauf. Bei einem Kurs und Positionswert von jeweils null Cent zeigt die Depotansicht nur die Menge. Das kann auch bei sehr kleinen Restbeständen vorkommen. GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Falls die Staking- oder die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten.
 
 ## 🗓️ Ältere Buchungen abrufen
 
 Wähle beim Bitvavo-Zugang unter **Umsätze → Beim nächsten Abruf** den gewünschten Zeitraum. GiroCrab übernimmt aus diesem Zeitraum nur Buchungen, die den EUR-Bestand verändern. Reine Krypto-Buchungen wie eine in Coins ausgezahlte Staking-Prämie erscheinen daher nicht auf dem EUR-Verrechnungskonto. Der aktuelle EUR-Saldo kommt unabhängig davon direkt von Bitvavo.
+
+Bei fehlerhaften Einträgen zeigt GiroCrab die Anzahl der übersprungenen Einträge an. Die übrigen Buchungen werden übernommen. Wenn Buchungen fehlen, kannst du den Zeitraum erneut anfordern. Fehlt eine ganze Seite oder ist das EUR-Konto abgewählt, bleibt ein vorgemerkter Zeitraum bis zum vollständigen Seitenabruf erhalten.
 
 ## 💬 Rückmeldungen
 
