@@ -18,6 +18,12 @@ final class BookingDensityTests: XCTestCase {
             XCTAssertEqual(standard.textStart, 16 + 32 * scale + 12, accuracy: 0.01)
             XCTAssertEqual(spacious.textStart, 16 + 36 * scale + 12, accuracy: 0.01)
             XCTAssertEqual(compact.textStart, 16 + 106 * scale + 16, accuracy: 0.01)
+            XCTAssertEqual(standard.amountTextInset, 0)
+            XCTAssertEqual(compact.amountTextInset, 8)
+            XCTAssertEqual(spacious.amountTextInset, 8)
+            let widthWithoutAmountInset = compact.textStart + ViewLayout.streamRowInset + 320 * scale
+            XCTAssertTrue(compact.stacksSummary(width: widthWithoutAmountInset + 4))
+            XCTAssertFalse(compact.stacksSummary(width: widthWithoutAmountInset + 12))
             XCTAssertTrue(compact.stacksSummary(width: 360))
             XCTAssertFalse(compact.stacksSummary(width: 850))
         }

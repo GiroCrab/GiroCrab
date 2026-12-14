@@ -51,9 +51,12 @@ struct NewBookingsHeaderLayout {
 
     var textStart: CGFloat { ViewLayout.streamRowInset + dateSlot + signetSize * scale + gap }
 
+    // Match the amount text inside the booking badge or its reserved space.
+    var amountTextInset: CGFloat { density == .standard ? 0 : 8 }
+
     func stacksSummary(width: CGFloat) -> Bool {
         // Keep room for the name and the pending total beside it.
-        width - textStart - ViewLayout.streamRowInset < 320 * scale
+        width - textStart - ViewLayout.streamRowInset - amountTextInset < 320 * scale
     }
 }
 #endif
@@ -138,6 +141,9 @@ private struct NewBookingsCardHeader: View {
                                 .foregroundStyle(Theme.secondary)
                         }
                     }
+                    #if os(macOS)
+                    .padding(.trailing, stacked ? 0 : layout.amountTextInset)
+                    #endif
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
