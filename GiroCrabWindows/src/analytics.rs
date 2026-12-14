@@ -1,8 +1,358 @@
-//! Inline analytics over the filtered booking rows: category breakdown and tag evaluation.
+//! Whole-view aggregates from the core and local breakdowns for text/document matches.
 
 use crate::daily::Row;
 
+use crate::{
+    amount_filter::AmountFilter,
+    daily::{Filter, StatusFilter},
+    nav::{self, Target},
+};
+use girocrab_core::{BookingDirection, BookingFilter, Category, CategoryRole, Vault};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub struct Page {
+    pub totals: (i64, i64),
+    pub truncated: bool,
+    pub filtered: HashMap<i64, (i64, i64)>,
+}
+
+#[derive(Default, Clone)]
+pub struct Report {
+    pub income: i64,
+    pub expenses: i64,
+    pub spending: Vec<Slice>,
+    pub earnings: Vec<Slice>,
+    pub by_tag: Vec<Slice>,
+    pub currency: String,
+    pub local: bool,
+}
+
+impl Report {
+    /// Search and document presence are Windows-only predicates on the held rows.
+    pub fn visible(rows: &[&Row], currency: String) -> Self {
+        let rows: Vec<_> = rows
+            .iter()
+            .copied()
+            .filter(|r| r.currency == currency)
+            .collect();
+        let (income, expenses, _) = totals(&rows);
+        Self {
+            income,
+            expenses,
+            spending: categories(&rows, true, 6),
+            earnings: categories(&rows, false, 6),
+            by_tag: tags(&rows, 8),
+            currency,
+            local: true,
+        }
+    }
+}
+
+/// Merge the sidebar, amount dialog and filter bar. Contradictory choices mean zero hits.
+pub fn query(
+    target: Target,
+    amount: AmountFilter,
+    bar: &Filter,
+    tag: Option<i64>,
+) -> Option<BookingFilter> {
+    let mut f = nav::booking_filter(target);
+    amount.apply(&mut f);
+    f.date_from = (!bar.from_date.is_empty()).then(|| bar.from_date.clone());
+    if !bar.tag.is_empty() {
+        f.tag_ids.push(tag?);
+    }
+    f.uncategorized_only |= bar.uncategorized_only;
+    if f.uncategorized_only && f.category_id.is_some() {
+        return None;
+    }
+    match bar.status {
+        StatusFilter::Checked | StatusFilter::Unchecked => {
+            let checked = bar.status == StatusFilter::Checked;
+            if f.checked.is_some_and(|c| c != checked) {
+                return None;
+            }
+            f.checked = Some(checked);
+        }
+        StatusFilter::Income | StatusFilter::Expenses => {
+            let d = if bar.status == StatusFilter::Income {
+                BookingDirection::Income
+            } else {
+                BookingDirection::Expense
+            };
+            if f.direction != BookingDirection::All && f.direction != d {
+                return None;
+            }
+            f.direction = d;
+        }
+        StatusFilter::All => {}
+    }
+    Some(f)
+}
+
+/// Use the category's own sum. Its subtree total would repeat every child in the list.
+/// The core reports subtree counts, so remove the direct children's counts once.
+fn breakdown(cats: &[Category], f: &BookingFilter, expenses: bool, n: usize) -> Vec<Slice> {
+    let mut children = HashMap::<i64, u32>::new();
+    for c in cats {
+        if let Some(parent) = c.parent_id {
+            *children.entry(parent).or_default() += c.transaction_count;
+        }
+    }
+    // The core returns parents before children. Restrict a category view to its subtree by id.
+    let mut scope = HashSet::new();
+    let mut bars = vec![];
+    for c in cats {
+        if let Some(root) = f.category_id {
+            if c.id != root
+                && !(f.include_subcategories && c.parent_id.is_some_and(|p| scope.contains(&p)))
+            {
+                continue;
+            }
+            scope.insert(c.id);
+        }
+        let income = matches!(
+            c.effective_role,
+            CategoryRole::Salary | CategoryRole::Income
+        );
+        if income == expenses || c.effective_role == CategoryRole::Neutral {
+            continue;
+        }
+        let cents = if expenses {
+            -c.own_total_cents
+        } else {
+            c.own_total_cents
+        };
+        if cents <= 0 {
+            continue;
+        }
+        bars.push(Slice {
+            name: c.path.clone(),
+            color_hex: c.color_hex.clone(),
+            cents,
+            count: c
+                .transaction_count
+                .saturating_sub(children.get(&c.id).copied().unwrap_or_default())
+                as usize,
+            share: 0.0,
+        });
+    }
+    finish(bars, n)
+}
+
+fn sums(vault: &Vault, f: &BookingFilter) -> Result<Vec<Category>, String> {
+    if f.uncategorized_only {
+        return Ok(vec![]);
+    }
+    vault
+        .list_categories_filtered_amount(
+            f.date_from.clone(),
+            f.date_to.clone(),
+            f.account_ids.clone(),
+            f.checked,
+            f.direction,
+            f.amount_min_cents,
+            f.amount_max_cents,
+            f.tag_ids.clone(),
+            f.untagged_only,
+        )
+        .map_err(|e| e.to_string())
+}
+
+pub fn top_spending(
+    vault: &Vault,
+    target: Target,
+    amount: AmountFilter,
+    year: i32,
+    month: u32,
+) -> Result<Vec<crate::cockpit::Budget>, String> {
+    let mut f = nav::booking_filter(target);
+    amount.apply(&mut f);
+    f.date_from = Some(format!("{year:04}-{month:02}-01"));
+    let first = jiff::civil::Date::new(year as i16, month as i8, 1).map_err(|e| e.to_string())?;
+    f.date_to = Some(first.last_of_month().to_string());
+    let bars = breakdown(&sums(vault, &f)?, &f, true, 4);
+    let largest = bars.first().map_or(1, |b| b.cents);
+    Ok(bars
+        .into_iter()
+        .map(|b| crate::cockpit::Budget {
+            name: b.name,
+            spent_cents: b.cents,
+            limit_cents: None,
+            progress: b.cents as f32 / largest as f32,
+            color_hex: b.color_hex,
+        })
+        .collect())
+}
+
+/// Only the requested account/date range fits selection_flow. For the other criteria the
+/// booking page already carries the core's sums for *all* matches, even with a small limit.
+pub fn load(
+    vault: &Vault,
+    f: BookingFilter,
+    currency: String,
+    page: Option<(i64, i64)>,
+) -> Result<Report, String> {
+    let (income, expenses) = if let Some(totals) = page {
+        totals
+    } else if f.checked.is_none()
+        && f.category_id.is_none()
+        && !f.uncategorized_only
+        && f.direction == BookingDirection::All
+        && f.amount_min_cents.is_none()
+        && f.amount_max_cents.is_none()
+        && f.tag_ids.is_empty()
+    {
+        let flow = vault
+            .selection_flow(
+                f.account_ids.clone(),
+                f.date_from.clone(),
+                f.date_to.clone(),
+            )
+            .map_err(|e| e.to_string())?;
+        (
+            flow.income_cents,
+            flow.consumption_cents + flow.invested_cents,
+        )
+    } else {
+        // A changed filter bar can narrow an already loaded page. Request the aggregate
+        // without materialising the matches (zero limit would request *every* booking).
+        let page = vault
+            .list_transactions(BookingFilter {
+                offset: u32::MAX,
+                limit: 1,
+                ..f.clone()
+            })
+            .map_err(|e| e.to_string())?;
+        (page.income_cents, -page.expense_cents)
+    };
+    let cats = sums(vault, &f)?;
+    let mut spending = breakdown(&cats, &f, true, 6);
+    let mut earnings = breakdown(&cats, &f, false, 6);
+    if f.uncategorized_only {
+        let count = vault
+            .count_transactions(f.clone())
+            .map_err(|e| e.to_string())? as usize;
+        for (cents, bars) in [(expenses, &mut spending), (income, &mut earnings)] {
+            if cents > 0 {
+                bars.push(Slice {
+                    name: "Ohne Kategorie".into(),
+                    color_hex: String::new(),
+                    cents,
+                    count,
+                    share: 1.0,
+                });
+            }
+        }
+    }
+    let labels: HashMap<_, _> = vault
+        .list_tags()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|t| (t.id, t))
+        .collect();
+    // tag_totals deliberately ignores its tag selector. With an active tag only its own
+    // total belongs to this view, never the independent totals of other tags.
+    let mut by_tag = vec![];
+    for t in vault.tag_totals(f.clone()).map_err(|e| e.to_string())? {
+        let Some(id) = t.tag_id else { continue };
+        if !f.tag_ids.is_empty() && !f.tag_ids.contains(&id) {
+            continue;
+        }
+        if let Some(tag) = labels.get(&id) {
+            by_tag.push(Slice {
+                name: tag.name.clone(),
+                color_hex: tag.color_hex.clone(),
+                cents: t.sum_cents,
+                count: t.booking_count as usize,
+                share: 0.0,
+            });
+        }
+    }
+    Ok(Report {
+        income,
+        expenses,
+        spending,
+        earnings,
+        by_tag: finish_tags(by_tag, 8),
+        currency,
+        local: false,
+    })
+}
+
+#[cfg(test)]
+mod aggregate_tests {
+    use super::*;
+    #[test]
+    fn contradictory_filters_never_widen_the_query() {
+        let bar = Filter {
+            status: StatusFilter::Checked,
+            ..Default::default()
+        };
+        assert!(query(Target::NewBookings, Default::default(), &bar, None).is_none());
+        let bar = Filter {
+            status: StatusFilter::Expenses,
+            ..Default::default()
+        };
+        assert!(
+            query(
+                Target::AllAccounts,
+                AmountFilter::parse("", "", 1).unwrap(),
+                &bar,
+                None
+            )
+            .is_none()
+        );
+        let bar = Filter {
+            tag: "Beispiel".into(),
+            ..Default::default()
+        };
+        assert!(query(Target::AllAccounts, Default::default(), &bar, None).is_none());
+    }
+
+    #[test]
+    fn split_category_and_tag_do_not_depend_on_page_size() {
+        let path = crate::test_tmp::path("analysis-page.sqlite");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let all = v.list_transactions(Default::default()).unwrap();
+        let b = all
+            .transactions
+            .iter()
+            .find(|r| r.amount_cents == -8240 && r.parts.len() == 2)
+            .unwrap();
+        let id = b.parts[0].category_id.unwrap();
+        let tag = v
+            .create_tag("Testaufteilung".into(), String::new())
+            .unwrap();
+        v.set_booking_tags(b.id, vec![tag.id]).unwrap();
+        let f = nav::booking_filter(Target::Category(id));
+        let full = v.list_transactions(f.clone()).unwrap();
+        let (_, _, page) =
+            crate::load_rows(&v, Target::Category(id), 1, Default::default()).unwrap();
+        assert_eq!(page.totals, (full.income_cents, -full.expense_cents));
+        let report = load(&v, f.clone(), "EUR".into(), Some(page.totals)).unwrap();
+        assert_eq!(
+            report
+                .by_tag
+                .iter()
+                .find(|s| s.name == tag.name)
+                .unwrap()
+                .cents,
+            -5890
+        );
+        let mut tagged = f;
+        tagged.tag_ids = vec![tag.id];
+        let report = load(&v, tagged, "EUR".into(), None).unwrap();
+        assert_eq!(report.spending.len(), 1);
+        assert!(report.spending[0].name.ends_with("Supermarkt"));
+        assert_eq!((report.spending[0].cents, report.expenses), (5890, 5890));
+        assert_eq!(report.income, 0);
+    }
+}
+
 /// One bar of a breakdown: name, summed cents, booking count, share of the total (0..=1).
+#[derive(Clone)]
 pub struct Slice {
     pub name: String,
     pub color_hex: String,
@@ -74,6 +424,10 @@ pub fn tags(rows: &[&Row], n: usize) -> Vec<Slice> {
             add(&mut v, &t.name, &t.color_hex, r.amount_cents);
         }
     }
+    finish_tags(v, n)
+}
+
+fn finish_tags(mut v: Vec<Slice>, n: usize) -> Vec<Slice> {
     let total: i64 = v.iter().map(|s| s.cents.abs()).sum();
     v.sort_by_key(|s| std::cmp::Reverse(s.cents.abs()));
     v.truncate(n);

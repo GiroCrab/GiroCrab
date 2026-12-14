@@ -1981,8 +1981,8 @@ export component MainWindow inherits Window {
                                 padding-right: 6px;
                                 spacing: 10px;
                                 Text { text: d.month; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                                Text { text: "Einnahmen " + d.month-income; color: Theme.positive; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                Text { text: "Ausgaben " + d.month-expense; color: Theme.muted; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                if d.month-income != "": Text { text: "Einnahmen " + d.month-income; color: Theme.positive; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                if d.month-expense != "": Text { text: "Ausgaben " + d.month-expense; color: Theme.muted; font-size: 11px; font-weight: 600; vertical-alignment: center; }
                             }
                             DayCard {
                                 day: d;

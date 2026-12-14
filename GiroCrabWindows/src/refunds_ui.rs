@@ -1484,6 +1484,34 @@ mod tests {
         }
         let count = reveal_count(&v, f.original).unwrap().unwrap();
         assert!(count > crate::ROW_LIMIT);
+        // The list stops before the original, but its totals and tag breakdown must include it.
+        let tag = v.create_tag("Älter".into(), String::new()).unwrap();
+        v.set_booking_tags(f.original, vec![tag.id]).unwrap();
+        let (_, _, page) = crate::load_rows(
+            &v,
+            crate::nav::Target::AllAccounts,
+            crate::ROW_LIMIT,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(page.truncated);
+        let report =
+            crate::analytics::load(&v, Default::default(), "EUR".into(), Some(page.totals))
+                .unwrap();
+        let full = v.list_transactions(Default::default()).unwrap();
+        assert_eq!(
+            (report.income, report.expenses),
+            (full.income_cents, -full.expense_cents)
+        );
+        assert_eq!(
+            report
+                .by_tag
+                .iter()
+                .find(|s| s.name == "Älter")
+                .unwrap()
+                .count,
+            1
+        );
         assert!(
             !crate::load_rows(
                 &v,
