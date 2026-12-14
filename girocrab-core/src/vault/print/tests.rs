@@ -526,3 +526,38 @@ fn balances_reach_bookings_after_today() {
     let all = v.print_booking_report(req).unwrap();
     assert_eq!(daily_column(&all.html), ["65,00 €", "70,00 €", "90,00 €"]);
 }
+
+/// #3098 review: a statement from the day of a dated start balance (#212) opens with it,
+/// although the account's history starts on that day.
+#[test]
+fn a_statement_opens_with_a_dated_start_balance() {
+    let (_dir, v) = empty_vault("print-start-balance");
+    let cash = account(&v, "Kasse", "EUR", 0);
+    v.set_account_opening_balance(cash, Some(10_000), "2025-03-01".into())
+        .unwrap();
+    book(&v, cash, "2025-03-01", 5_000);
+    let mut req = request(of_accounts(&[cash]), None);
+    req.options.statement_style = true;
+    let report = v.print_booking_report(req).unwrap();
+    assert_eq!(period_balances(&report.html), ["100,00 €", "150,00 €"]);
+}
+
+/// #3098 review: summed with other accounts, an account adds nothing before its dated start
+/// balance (as in `balance_history`), and the others keep their days.
+#[test]
+fn a_later_start_balance_adds_nothing_before_its_day() {
+    let (_dir, v) = empty_vault("print-later-start");
+    let giro = account(&v, "Giro", "EUR", 10_000);
+    let cash = account(&v, "Kasse", "EUR", 0);
+    v.set_account_opening_balance(cash, Some(100_000), "2025-03-02".into())
+        .unwrap();
+    book(&v, giro, "2025-03-01", 5_000);
+    book(&v, cash, "2025-03-02", -2_000);
+    let mut req = request(of_accounts(&[giro, cash]), None);
+    req.options.show_daily_balance = true;
+    let report = v.print_booking_report(req.clone()).unwrap();
+    assert_eq!(daily_column(&report.html), ["1.130,00 €", "150,00 €"]);
+    req.options.statement_style = true;
+    let statement = v.print_booking_report(req).unwrap();
+    assert_eq!(period_balances(&statement.html), ["100,00 €", "1.130,00 €"]);
+}

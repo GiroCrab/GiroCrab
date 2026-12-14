@@ -8,6 +8,7 @@ use super::Vault;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
+use crate::planning::entry_sql;
 
 pub(crate) type CategoryRow = (
     i64,
@@ -826,21 +827,17 @@ impl Vault {
         if let Some(max) = amount_max_cents {
             amount.push_str(&format!(" AND ABS(t.amount_cents) <= {max}"));
         }
-        // tags like the list (`BookingFilter`): none at all, or every listed tag (AND)
+        // tags like the list (`BookingFilter`): none at all, or every listed tag (AND), on
+        // the entry, so a split booking counts only the parts that carry them (#2773)
         let mut tags = String::new();
         if untagged_only {
-            tags.push_str(
-                " AND NOT EXISTS (SELECT 1 FROM transaction_tags x JOIN tags g ON g.id = x.tag_id \
-                 WHERE x.transaction_id = t.id AND g.deleted_ms IS NULL)",
-            );
+            tags.push_str(&format!(" AND {}", entry_sql::untagged()));
         } else {
             let mut ids = tag_ids.to_vec();
             ids.sort_unstable();
             ids.dedup();
             for tag in ids {
-                tags.push_str(&format!(
-                    " AND EXISTS (SELECT 1 FROM transaction_tags x WHERE x.transaction_id = t.id AND x.tag_id = {tag})"
-                ));
+                tags.push_str(&format!(" AND {}", entry_sql::tagged(&tag.to_string())));
             }
         }
         format!("{accounts}{side}{amount}{tags}")

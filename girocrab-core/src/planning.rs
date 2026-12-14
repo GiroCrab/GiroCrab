@@ -112,19 +112,21 @@ pub(crate) fn stored_effective_sql(extra: &str, condition: &str) -> String {
 }
 
 /// `scope`: the `refund_offset` scope literal when refunds are netted, `None` for plain amounts.
+/// `condition` may name the entry (`entry_sql::PART`, a part's tags, #2773).
 fn effective_rows(extra: &str, condition: &str, scope: Option<&str>) -> String {
-    use entry_sql::{is_split, part_amount, whole_amount};
+    use entry_sql::{for_part, for_whole, is_split, part_amount, whole_amount};
     let (whole, part) = (whole_amount(scope), part_amount("s", scope));
+    let (whole_condition, part_condition) = (for_whole(condition), for_part(condition, "s"));
     format!(
         "(
     SELECT t.category_id AS category_id, {whole} AS amount_cents, t.booking_date AS booking_date{extra}
       FROM transactions t
-     WHERE t.deleted_ms IS NULL{condition}
+     WHERE t.deleted_ms IS NULL{whole_condition}
        AND NOT {}
     UNION ALL
     SELECT s.category_id, {part}, t.booking_date{extra}
       FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id
-     WHERE t.deleted_ms IS NULL{condition}
+     WHERE t.deleted_ms IS NULL{part_condition}
 )",
         is_split("t")
     )
@@ -820,6 +822,9 @@ pub(crate) fn store_splits(
     for category in lines.iter().filter_map(|l| l.category_id) {
         ensure_live_category(conn, category)?;
     }
+    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
+    // changes no tag's sum (#2773)
+    let common_tags = crate::tags::common_tags(conn, id)?;
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
         .query_map([id], |r| r.get::<_, String>(0))?
@@ -888,7 +893,8 @@ pub(crate) fn store_splits(
         }
     }
     let mut loans_changed = false;
-    for uuid in existing.difference(&kept) {
+    let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
+    for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
             loans_changed = true;
@@ -902,6 +908,11 @@ pub(crate) fn store_splits(
         "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, note, uuid, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(uuid) DO UPDATE SET category_id=excluded.category_id, amount_cents=excluded.amount_cents, note=excluded.note, position=excluded.position",
     )?;
+    let added: Vec<String> = uuids
+        .iter()
+        .filter(|u| !existing.contains(*u))
+        .cloned()
+        .collect();
     for (position, (line, uuid)) in lines.iter().zip(uuids).enumerate() {
         if old_loan_amounts
             .get(&uuid)
@@ -922,6 +933,23 @@ pub(crate) fn store_splits(
         "UPDATE transactions SET splits_ms = MAX(splits_ms + 1, ?2) WHERE id = ?1",
     )?
     .execute(params![id, crate::dates::now_ms()])?;
+    // links added or dropped by the edit
+    let mut tags_changed = 0;
+    for uuid in &added {
+        tags_changed += crate::tags::tag_part(conn, id, uuid, &common_tags)?;
+    }
+    // removed parts drop their tags; without parts the booking keeps them all
+    if !lines.is_empty() {
+        for uuid in &dropped {
+            tags_changed += conn.execute(
+                "DELETE FROM transaction_tags WHERE transaction_id = ?1 AND part_uuid = ?2",
+                params![id, uuid],
+            )?;
+        }
+    }
+    if crate::tags::normalize_part_tags(conn, Some(id))? || tags_changed > 0 {
+        crate::tags::stamp_tags(conn, id)?;
+    }
     if loans_changed {
         crate::loans::refresh_all(conn)?;
     }
@@ -960,6 +988,9 @@ pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result
                                 WHERE l.transaction_id = ?1 AND l.part_uuid = ?3)",
             params![id, stable, uuid],
         )?;
+        if conn.changes() > 0 {
+            crate::tags::rename_part(conn, id, &uuid, &stable)?;
+        }
     }
     Ok(())
 }

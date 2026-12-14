@@ -108,8 +108,8 @@ impl rusqlite::types::FromSql for SecretJson {
 }
 
 impl rusqlite::ToSql for SecretJson {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        self.expose().to_sql()
+    fn to_sql(&self, a: rusqlite::types::Assign) -> rusqlite::Result<()> {
+        self.expose().to_sql(a)
     }
 }
 

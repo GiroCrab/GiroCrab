@@ -1432,38 +1432,44 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                     return;
                 }
             };
+            if apply {
+                if win.get_category_busy() || !win.get_replace_category().is_empty() {
+                    return;
+                }
+                win.set_category_busy(true);
+            }
             win.set_rule_status("Wird geprüft …".into());
             let weak = win.as_weak();
             std::thread::spawn(move || {
                 let category = rule.category_id;
                 let result = v.preview_rule(rule, 100_000).map_err(|e| e.to_string());
                 let result = result.and_then(|hits| {
-                    let open: Vec<i64> = hits
-                        .iter()
-                        .filter(|b| b.category_id.is_none())
-                        .map(|b| b.id)
-                        .collect();
+                    let batch = crate::category_edit::Batch::plan(
+                        hits.iter()
+                            .filter(|b| b.category_id.is_none() || b.split_count > 0)
+                            .map(|b| (b.id, b.split_count)),
+                    );
                     if apply {
-                        for id in &open {
-                            v.set_transaction_category(*id, Some(category))
-                                .map_err(|e| e.to_string())?;
-                        }
+                        batch.apply(&v, Some(category))?;
                     }
-                    Ok((hits.len(), open.len()))
+                    Ok((hits.len(), batch))
                 });
-                let _ = weak.upgrade_in_event_loop(move |win| match result {
-                    Ok((all, open)) => {
-                        win.set_rule_status(SharedString::new());
-                        win.set_rule_preview(
-                            if apply {
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    if !crate::is_current(&v) { return; }
+                    if apply { win.set_category_busy(false); crate::reload(&win, v); }
+                    match result {
+                        Ok((all, batch)) => {
+                            win.set_rule_status(SharedString::new());
+                            let open = batch.ids.len();
+                            let message = if apply {
                                 format!("{open} unkategorisierte Buchung(en) zugeordnet ({all} Treffer).")
                             } else {
                                 format!("{all} Treffer, davon {open} ohne Kategorie.")
-                            }
-                            .into(),
-                        );
+                            };
+                            win.set_rule_preview(format!("{message}{}", batch.notice()).into());
+                        }
+                        Err(e) => win.set_rule_status(e.into()),
                     }
-                    Err(e) => win.set_rule_status(e.into()),
                 });
             });
         };
