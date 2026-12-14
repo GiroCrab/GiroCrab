@@ -146,6 +146,23 @@ fn signature(secret: &[u8], timestamp: &str, path: &str) -> CoreResult<HeaderVal
     Ok(header)
 }
 
+fn retry_delay(
+    headers: &reqwest::header::HeaderMap,
+    now: i64,
+    retried: bool,
+) -> Option<std::time::Duration> {
+    let reset = headers
+        .get("bitvavo-ratelimit-resetat")?
+        .to_str()
+        .ok()?
+        .parse::<i64>()
+        .ok()?;
+    match reset.checked_sub(now)? {
+        ms @ 1..=5000 if !retried => Some(std::time::Duration::from_millis(ms as u64)),
+        _ => None,
+    }
+}
+
 async fn get<T: DeserializeOwned>(
     host: &str,
     http: &reqwest::Client,
@@ -172,16 +189,10 @@ async fn get<T: DeserializeOwned>(
         let response = request.send().await?;
         let status = response.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let delay = response
-                .headers()
-                .get("bitvavo-ratelimit-resetat")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<i64>().ok())
-                .map(|reset| reset.saturating_sub(dates::now_ms()));
-            if !retried && let Some(ms @ 1..=5000) = delay {
+            if let Some(delay) = retry_delay(response.headers(), dates::now_ms(), retried) {
                 retried = true;
                 drop(response);
-                tokio::time::sleep(std::time::Duration::from_millis(ms as u64)).await;
+                tokio::time::sleep(delay).await;
                 continue;
             }
             return Err(CoreError::Bank {
