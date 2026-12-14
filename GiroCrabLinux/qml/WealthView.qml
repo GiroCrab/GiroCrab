@@ -354,6 +354,7 @@ Rectangle {
     /// period only cuts what is shown.
     readonly property string depotHistoryKey: depotHistoryAccounts.map(a => a.id + ":" + a.balance_cents + ":" + a.balance_date + ":" + (a.archived_unix || 0) + ":" + a.in_history).join(",")
                                               + "|" + AssetClassification.version + "|" + AppModel.vaultGeneration + "|" + syncStamp
+                                              + "|" + Crypto.revision // backfilled crypto days (#2888) change no balance
     onDepotHistoryKeyChanged: Qt.callLater(loadDepotHistory)
     /// WealthSnapshotViewData.accountsFingerprint: balances, booking counts and valuation dates, and
     /// what the snapshot copies from the live account or what decides its scope (name, owner, kind,
@@ -371,7 +372,7 @@ Rectangle {
     readonly property string snapshotTaskKey: selectedDate === "" ? "live"
                                               : selectedDate + "|" + accountsFingerprint(AppModel.allAccounts)
                                                 + "|" + AppModel.vaultGeneration + "|" + AssetClassification.version + "|" + syncStamp + "|" + snapshotRetryToken
-                                                + "|" + OfflineAccounts.changeRevision + "|" + AppModel.assetsRevision
+                                                + "|" + OfflineAccounts.changeRevision + "|" + AppModel.assetsRevision + "|" + Crypto.revision
     onSnapshotTaskKeyChanged: Qt.callLater(loadSnapshot)
     property int depotHistoryGeneration: 0
     /// The depots `depotHistory` belongs to: another selection never shows the previous one's line.

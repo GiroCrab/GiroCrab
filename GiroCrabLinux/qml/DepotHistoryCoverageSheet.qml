@@ -18,8 +18,6 @@ Sheet {
     /// { kind: "loading" } | { kind: "failed", message } | { kind: "loaded", depots }
     property var load: ({ kind: "loading" })
     property int loads: 0
-    /// the account a backfill runs for (its button is off meanwhile)
-    property var backfilling: null
 
     /// `showsProgress` false keeps the shown depots while the new data loads (after a backfill).
     function reload(showsProgress) {
@@ -45,8 +43,8 @@ Sheet {
 
     /// Estimates the gaps of a crypto depot from daily prices, then shows the new data in place.
     function backfill(accountId) {
-        backfilling = accountId
-        Crypto.backfill(accountId, () => { backfilling = null; reload(false) })
+        // the sheet may have been closed meanwhile; reopening loads anew anyway
+        Crypto.backfill(accountId, () => { if (AppModel.coverageAccountIds !== null) reload(false) })
     }
 
     // MARK: CoverageAxis – one time axis for every timeline: the earliest first day of any depot
@@ -198,8 +196,17 @@ Sheet {
             x: 12; y: 12; width: sec.width - 24
             spacing: 12
             Item {
+                id: headItem
                 Layout.fillWidth: true
                 implicitHeight: head.implicitHeight
+                // a disclosure button: Tab reaches it, Space / Return opens and closes it
+                activeFocusOnTab: true
+                Keys.onSpacePressed: sec.expanded = !sec.expanded
+                Keys.onReturnPressed: sec.expanded = !sec.expanded
+                Keys.onEnterPressed: sec.expanded = !sec.expanded
+                Accessible.onPressAction: sec.expanded = !sec.expanded
+                Rectangle { visible: headItem.activeFocus; anchors.fill: parent; anchors.margins: -3
+                            radius: 6; color: "transparent"; border.width: 2; border.color: Theme.accent }
                 RowLayout {
                     id: head
                     width: parent.width
@@ -292,7 +299,7 @@ Sheet {
                     visible: sec.depot.crypto && sec.depot.gaps.length > 0
                     Layout.fillWidth: true; spacing: 4
                     Button { text: qsTr("Fehlende Kurse nachladen"); icon.name: SF.icon("arrow.down.circle")
-                             enabled: sheet.backfilling === null; onClicked: sheet.backfill(sec.depot.account_id) }
+                             enabled: Crypto.backfilling === null; onClicked: sheet.backfill(sec.depot.account_id) }
                     Text { text: qsTr("Lädt die Tageskurse der fehlenden Tage nach. Der Depotwert dieser Tage ergibt sich aus Kurs und heutiger Menge; hat sich der Bestand geändert, ist er nur ein Näherungswert. Abgerufene und importierte Werte bleiben unverändert.")
                            font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 }

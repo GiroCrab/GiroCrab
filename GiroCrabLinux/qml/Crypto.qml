@@ -22,6 +22,9 @@ QtObject {
     /// The position whose removal is being asked (same shape), or null.
     property var deleting: null
     property bool refreshing: false
+    /// The account a backfill runs for, or null: here and not in the sheet, so closing and
+    /// reopening it never starts a second backfill of the same gaps.
+    property var backfilling: null
     /// Counts the changes, so the depot view reloads even when its value stays the same
     /// (a position without a price is worth 0).
     property int revision: 0
@@ -68,8 +71,11 @@ QtObject {
     /// daily prices of the gaps of a crypto depot; the outcome shows as a toast. `done` runs in any
     /// case (also locked or swapped meanwhile).
     function backfill(accountId, done) {
+        if (backfilling !== null) return
+        backfilling = accountId
         const gen = AppModel.vaultGeneration
         AppModel.coreAsync("backfill_crypto_history", { account_id: accountId }, r => {
+            backfilling = null
             pricesLogged()
             if (gen === AppModel.vaultGeneration) {
                 changed()
@@ -81,6 +87,7 @@ QtObject {
             }
             if (done) done()
         }, err => {
+            backfilling = null
             pricesLogged()
             if (gen === AppModel.vaultGeneration) AppModel.toast = AppModel.parseCoreError(err).message
             if (done) done()
