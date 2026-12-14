@@ -603,11 +603,17 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
                 "DELETE FROM transaction_tags WHERE transaction_id = ?1",
                 [to],
             )?;
+            // `from` is never split (`fixed_data`): its tags are the whole booking's
             conn.execute(
-                "INSERT INTO transaction_tags(transaction_id, tag_id)
+                "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id)
                  SELECT ?2, tag_id FROM transaction_tags WHERE transaction_id = ?1",
                 params![from, to],
             )?;
+            // a split `to` carries them on its parts (#2773); steps 50, 58 and 65 run before
+            // step 68 adds `part_uuid`, which then moves them
+            if crate::schema::has_column(conn, "main", "transaction_tags", "part_uuid")? {
+                crate::tags::normalize_part_tags(conn, Some(to))?;
+            }
         }
         conn.execute(
             &format!(

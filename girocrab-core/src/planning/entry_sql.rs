@@ -37,13 +37,53 @@ pub(crate) fn part_amount(part: &str, scope: Option<&str>) -> String {
     )
 }
 
-/// Condition "booking `t` belongs to the categories `cat_match`" (e.g. `= ?3`, `IS NULL`):
-/// an unsplit booking by its own category, a split booking only by the categories of its parts.
-pub(crate) fn category_match(cat_match: &str) -> String {
+/// In an entry condition: the entry's category column. [`for_whole`] and [`for_part`] put in
+/// the column of the booking or of the part; left in, it is a syntax error, never a value.
+pub(crate) const CATEGORY: &str = "{entry_category}";
+/// In an entry condition: the entry's part uuid (`''` = the whole booking), like [`CATEGORY`].
+pub(crate) const PART: &str = "{entry_part}";
+
+/// Entry condition "the entry carries tag `tag`" (a SQL value, e.g. `?4`): a split booking's
+/// tags hang on its parts (#2773).
+pub(crate) fn tagged(tag: &str) -> String {
     format!(
-        "((t.category_id {cat_match} AND NOT {}) \
-         OR EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id AND sp.category_id {cat_match}))",
-        is_split("t")
+        "EXISTS (SELECT 1 FROM transaction_tags x WHERE x.transaction_id = t.id \
+         AND x.part_uuid = {PART} AND x.tag_id = {tag})"
+    )
+}
+
+/// Entry condition "the entry carries no live tag".
+pub(crate) fn untagged() -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM transaction_tags x JOIN tags g ON g.id = x.tag_id \
+         WHERE x.transaction_id = t.id AND x.part_uuid = {PART} AND g.deleted_ms IS NULL)"
+    )
+}
+
+/// `condition` on booking `t` as a whole.
+pub(crate) fn for_whole(condition: &str) -> String {
+    condition
+        .replace(CATEGORY, "t.category_id")
+        .replace(PART, "''")
+}
+
+/// `condition` on the part with alias `part` (a row of `transaction_splits`).
+pub(crate) fn for_part(condition: &str, part: &str) -> String {
+    condition
+        .replace(CATEGORY, &format!("{part}.category_id"))
+        .replace(PART, &format!("{part}.uuid"))
+}
+
+/// Condition "an entry of booking `t` meets `condition`" (category and tags, #2773): an
+/// unsplit booking itself, a split booking one of its parts.
+pub(crate) fn entry_match(condition: &str) -> String {
+    format!(
+        // the booking's own condition first: it rules most bookings out without a lookup
+        "(({} AND NOT {}) \
+         OR EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id AND {}))",
+        for_whole(condition),
+        is_split("t"),
+        for_part(condition, "sp")
     )
 }
 

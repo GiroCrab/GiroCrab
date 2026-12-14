@@ -120,12 +120,12 @@ pub fn group_by_day(rows: &[&Row]) -> Vec<DayBucket> {
         match out.last_mut() {
             Some(day) if day.date == date => {
                 day.indices.push(i);
-                day.sum_cents += r.amount_cents;
+                day.sum_cents += r.shown_cents.unwrap_or(r.amount_cents);
             }
             _ => out.push(DayBucket {
                 date: date.to_string(),
                 indices: vec![i],
-                sum_cents: r.amount_cents,
+                sum_cents: r.shown_cents.unwrap_or(r.amount_cents),
                 currency: r.currency.clone(),
             }),
         }
@@ -201,56 +201,6 @@ pub fn booking_type_label(text: &str) -> String {
         .join(" ")
 }
 
-/// Cashflow of the last `n` periods ending at `now`, summed from loaded rows (one account).
-/// `gran`: 0 month, 1 quarter, 2 year; keys match the core ("2026-03", "2026-Q1", "2026").
-pub fn cashflow_from_rows(
-    rows: &[Row],
-    gran: i32,
-    now: (i32, u32),
-    n: usize,
-) -> Vec<PeriodCashflow> {
-    let key = |y: i32, m: u32| match gran {
-        1 => format!("{y}-Q{}", (m - 1) / 3 + 1),
-        2 => format!("{y}"),
-        _ => format!("{y}-{m:02}"),
-    };
-    let step = match gran {
-        1 => 3,
-        2 => 12,
-        _ => 1,
-    };
-    let mut keys = Vec::new();
-    let (mut y, mut m) = now;
-    for _ in 0..n {
-        keys.push(key(y, m));
-        let total = y * 12 + (m as i32 - 1) - step;
-        y = total.div_euclid(12);
-        m = total.rem_euclid(12) as u32 + 1;
-    }
-    keys.reverse();
-    let mut out: Vec<PeriodCashflow> = keys
-        .into_iter()
-        .map(|k| PeriodCashflow {
-            key: k,
-            income_cents: 0,
-            expense_cents: 0,
-        })
-        .collect();
-    // Spending per period, signed, by the core's classification (ADR 0003) like the tiles:
-    // a refund lowers the spending of its period, below zero if nothing stands against it.
-    for r in rows {
-        let Some((y, m, _)) = parse_iso(&r.booking_date) else {
-            continue;
-        };
-        let k = key(y, m);
-        if let Some(p) = out.iter_mut().find(|p| p.key == k) {
-            p.income_cents += r.kpi_income_cents;
-            p.expense_cents -= r.kpi_expense_cents;
-        }
-    }
-    out
-}
-
 /// One bar pair of the chart: heights as a fraction (0..=1) of the axis maximum.
 #[derive(Debug, PartialEq)]
 pub struct Bars {
@@ -296,7 +246,7 @@ pub fn chart(periods: &[PeriodCashflow]) -> (Vec<Bars>, Vec<String>) {
 }
 
 /// A line of the budget card.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Budget {
     pub name: String,
     pub spent_cents: i64,
@@ -323,41 +273,6 @@ pub fn budgets(status: &[CategoryBudgetStatus]) -> Vec<Budget> {
     v
 }
 
-/// Fallback without budgets: the categories with the highest spending in `year`-`month`
-/// of the loaded rows; bars are relative to the largest one.
-pub fn top_spending(rows: &[Row], year: i32, month: u32, n: usize) -> Vec<Budget> {
-    // Signed, by the core's classification (ADR 0003): a refund lowers its category's sum.
-    let mut sums: Vec<(String, String, i64)> = Vec::new();
-    for r in rows.iter().filter(|r| r.kpi_expense_cents != 0) {
-        if parse_iso(&r.booking_date).map(|(y, m, _)| (y, m)) != Some((year, month)) {
-            continue;
-        }
-        let name = if r.category_name.is_empty() {
-            "Ohne Kategorie".to_string()
-        } else {
-            r.category_name.clone()
-        };
-        match sums.iter_mut().find(|s| s.0 == name) {
-            Some(s) => s.2 += -r.kpi_expense_cents,
-            None => sums.push((name, r.category_color_hex.clone(), -r.kpi_expense_cents)),
-        }
-    }
-    // a category whose refunds exceed its purchases is no spending
-    sums.retain(|s| s.2 > 0);
-    sums.sort_by_key(|s| std::cmp::Reverse(s.2));
-    sums.truncate(n);
-    let max = sums.first().map_or(1, |s| s.2).max(1);
-    sums.into_iter()
-        .map(|(name, color_hex, spent)| Budget {
-            name,
-            spent_cents: spent,
-            limit_cents: None,
-            progress: spent as f32 / max as f32,
-            color_hex,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -369,6 +284,8 @@ pub(crate) mod tests {
             refund_cents: 0,
             refunded_cents: 0,
             split_count: 0,
+            shown_cents: None,
+            parts: Vec::new(),
             account_name: "Giro".into(),
             booking_date: date.into(),
             value_date: String::new(),
@@ -461,27 +378,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cashflow_sums_rows_per_period() {
-        let rows = [
-            row("2026-11-02", -3000, "A"),
-            row("2026-11-05", 10000, "B"),
-            row("2026-10-30", -500, "A"),
-            row("2025-01-01", -999, "A"),
-        ];
-        let m = cashflow_from_rows(&rows, 0, (2026, 11), 3);
-        let keys: Vec<_> = m.iter().map(|p| p.key.as_str()).collect();
-        assert_eq!(keys, ["2026-09", "2026-10", "2026-11"]);
-        assert_eq!((m[2].income_cents, m[2].expense_cents), (10000, 3000));
-        assert_eq!(m[1].expense_cents, 500);
-        let q = cashflow_from_rows(&rows, 1, (2026, 11), 2);
-        assert_eq!(q[1].key, "2026-Q4");
-        assert_eq!(q[0].key, "2026-Q3");
-        assert_eq!(q[1].expense_cents, 3500);
-        let y = cashflow_from_rows(&rows, 2, (2026, 11), 2);
-        assert_eq!((y[0].key.as_str(), y[0].expense_cents), ("2025", 999));
-    }
-
-    #[test]
     fn booking_types_are_title_case() {
         assert_eq!(booking_type_label("KARTENZAHLUNG"), "Kartenzahlung");
         assert_eq!(booking_type_label("ÜBERWEISUNG"), "Überweisung");
@@ -496,62 +392,5 @@ pub(crate) mod tests {
         assert_eq!(budget_color_hex(0.8), "#d29922");
         assert_eq!(budget_color_hex(1.0), "#d29922");
         assert_eq!(budget_color_hex(1.01), "#f47067");
-    }
-
-    #[test]
-    fn top_spending_is_relative_to_the_largest() {
-        let rows = [
-            row("2026-11-02", -3000, "Essen"),
-            row("2026-11-03", -1500, "Essen"),
-            row("2026-11-04", -1500, "Reisen"),
-            row("2026-10-04", -9000, "Alt"),
-            row("2026-11-05", 5000, "Gehalt"),
-        ];
-        let top = top_spending(&rows, 2026, 11, 4);
-        assert_eq!(top.len(), 2);
-        assert_eq!(top[0].name, "Essen");
-        assert_eq!(top[0].spent_cents, 4500);
-        assert!((top[1].progress - 1500.0 / 4500.0).abs() < 1e-6);
-    }
-
-    /// Rows of a month: a purchase of 100 in "Essen" with a refund of 30, and "Reisen" with
-    /// only a refund of 50. ADR 0003: a refund (positive amount, expense share) lowers the
-    /// spending; `top_spending` leaves out a category it exceeds, the cashflow sums signed.
-    fn rows_with_refunds() -> [Row; 3] {
-        [
-            row("2026-11-02", -100, "Essen"),
-            Row {
-                kpi_income_cents: 0,
-                kpi_expense_cents: 30,
-                ..row("2026-11-03", 30, "Essen")
-            },
-            Row {
-                kpi_income_cents: 0,
-                kpi_expense_cents: 50,
-                ..row("2026-11-04", 50, "Reisen")
-            },
-        ]
-    }
-
-    /// ADR 0003: a refund lowers the spending of its period, like the expense tile (100 − 30 − 50).
-    #[test]
-    fn cashflow_refunds_lower_the_spending() {
-        let m = cashflow_from_rows(&rows_with_refunds(), 0, (2026, 11), 1);
-        assert_eq!((m[0].income_cents, m[0].expense_cents), (0, 20));
-        // a month with only a refund: its spending goes below zero, like the tile (the chart
-        // draws no bar below zero)
-        let refund_only = [rows_with_refunds()[2].clone()];
-        let m = cashflow_from_rows(&refund_only, 0, (2026, 11), 1);
-        assert_eq!((m[0].income_cents, m[0].expense_cents), (0, -50));
-    }
-
-    #[test]
-    fn top_spending_leaves_out_net_gains() {
-        let top = top_spending(&rows_with_refunds(), 2026, 11, 4);
-        assert_eq!(
-            (top.len(), top[0].name.as_str(), top[0].spent_cents),
-            (1, "Essen", 70)
-        );
-        assert_eq!(top[0].progress, 1.0);
     }
 }

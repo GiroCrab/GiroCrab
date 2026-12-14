@@ -290,6 +290,47 @@ fn tags_are_added_by_name_created_when_missing_and_removed() {
     assert_eq!(booking(&v, b)["tags"], json!(["Dienstreise"]));
 }
 
+/// #2773: the tags of a split booking belong to its parts; `set_tags` reports `split`
+/// and the parts list their own tags.
+#[test]
+fn a_split_booking_keeps_its_parts_tags() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    share(&v, &[giro], true);
+    let (a, b, _) = uncategorized(&v, giro);
+    let amount = booking(&v, a)["amount_cents"].as_i64().unwrap();
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(a, vec![part(amount / 2), part(amount - amount / 2)])
+        .unwrap();
+    let r = ok(
+        &v,
+        "set_tags",
+        json!({ "transaction_ids": [a, b], "add": ["Dienstreise"] }),
+    );
+    assert_eq!(statuses(&r), ["split", "changed"]);
+    let split = booking(&v, a);
+    assert_eq!(split["tags"], json!([]));
+    assert_eq!(split["parts"][0]["tags"], json!([]));
+
+    let uuid = v.list_transaction_splits(a).unwrap()[0].uuid.clone();
+    let tag = v
+        .list_tags()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "Dienstreise")
+        .unwrap();
+    v.set_part_tags(a, uuid, vec![tag.id]).unwrap();
+    let split = booking(&v, a);
+    assert_eq!(split["tags"], json!(["Dienstreise"]));
+    assert_eq!(split["parts"][0]["tags"], json!(["Dienstreise"]));
+    assert_eq!(split["parts"][1]["tags"], json!([]));
+}
+
 #[test]
 fn tag_counts_stay_within_the_shared_accounts() {
     let (_d, v) = demo();

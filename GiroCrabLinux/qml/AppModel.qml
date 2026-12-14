@@ -2624,7 +2624,12 @@ QtObject {
     onWebLoginConnectionChanged: {
         if (!webLoginConnection || (advanziaStatementRequest && advanziaStatementRequest.connection !== webLoginConnection.id))
             advanziaStatementRequest = null
+        if (!webLoginConnection || (postboxRequest && postboxRequest.connection !== webLoginConnection.id))
+            postboxRequest = null
     }
+    /// „Aus dem Postfach abrufen“ (PostboxDownloadSheet, #2379): { connection, url, identity }
+    /// while the login's online banking is open in WebLoginSheet (PostboxWebLoginFlow).
+    property var postboxRequest: null
     property var webLoginConnection: null    // portal login (QtWebEngine)
     /// The running sync was started by the schedule (AutoSync.qml): no login prompts, no error dialogs.
     property var quietSyncConnectionID: null
@@ -3625,6 +3630,22 @@ QtObject {
     property int statementsCountBefore: 0
     property var accountDocumentsFor: null      // AccountDocumentsSheet
     function openAccountDocuments(a) { accountDocumentsFor = a }
+    /// AccountDocumentsSheet › postboxURL (#2379): online banking whose Postfach holds the
+    /// login's documents (norisbank); "" when the bank has none.
+    function postboxWebURL(connectionID) {
+        if (connectionID === null || connectionID === undefined || !isUnlocked) return ""
+        try { return core("postbox_web_url", { connection_id: connectionID }) || "" } catch (e) { return "" }
+    }
+    /// Opens the Postfach in the browser window; downloads go to the vault it was opened for.
+    function openPostbox(connectionID, url) {
+        const c = connections.find(x => x.id === connectionID)
+        if (!c || !url || webLoginConnection !== null) return
+        postboxRequest = { connection: connectionID, url: url, identity: core("refund_vault_identity") }
+        webLoginConnection = c
+    }
+    function closePostbox() { webLoginConnection = null }
+    /// A download that is not taken: its private folder goes.
+    function discardPostboxDownload(path) { try { core("discard_postbox_dir", { path: path }) } catch (e) {} }
     /// The booking row counts its documents: no core call (which would wait for a running
     /// background load at the vault mutex) for the many bookings without one.
     function documents(b) {
@@ -6009,6 +6030,15 @@ QtObject {
             break
         }
         case "category": if (top) newCategoryRequest = { parent: top.id }; break
+        // „Aus dem Postfach abrufen“ (#2379): a norisbank login in the demo vault, its Postfach
+        // in the browser window (the bank's own sign-in page)
+        case "postbox": {
+            if (!demoActive) break
+            const id = core("add_fints_connection", { blz: "10077777", url: "https://fints.norisbank.de/", display_name: "norisbank",
+                                                      login_name: "demo", tan_medium: "" })
+            reloadAll(() => openPostbox(id, postboxWebURL(id)))
+            break
+        }
         // "Umsatz aufteilen" › „50 %“ of the first expense (#1663)
         case "split": {
             const b = bookings.find(x => x.amount_cents < 0)

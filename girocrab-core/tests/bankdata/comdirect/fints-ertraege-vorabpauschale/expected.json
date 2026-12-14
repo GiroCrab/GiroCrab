@@ -1,0 +1,45 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 9243
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:815J7QIC0KGW03F3/7",
+          "booking_date": "2024-05-23",
+          "value_date": "2024-05-24",
+          "amount_cents": 9828,
+          "counterparty": "",
+          "purpose": "ERTRAEGNISGUTSCHRIFT VOM 22.05.24 DEPOTBESTAND:           5011,052 VANG.FTSE A.-WO.U.ETF DLD A1JX52             USD 6,498268",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:4P5V83M73PFZUK6Q/7",
+          "booking_date": "2025-09-17",
+          "value_date": "2025-09-17",
+          "amount_cents": -9968,
+          "counterparty": "",
+          "purpose": "Steuerbelastung auf Vorabpauschale gem. § 67 InvStG Depotbestand: 610812534649924,052 AMC.AV.GLSMCV DLA A40GB9 EUR 99,68 weitere Informationen unter: www.comdirect.de/vorabpauschale",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Investment",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}
