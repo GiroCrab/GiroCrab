@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 pub struct Page {
     pub totals: (i64, i64),
     pub truncated: bool,
+    pub partial_month: bool,
+    pub tags: Vec<girocrab_core::tags::BookingTag>,
+    pub fully_categorized: HashSet<i64>,
     pub filtered: HashMap<i64, (i64, i64)>,
     pub shown: HashMap<i64, i64>,
 }
@@ -90,18 +93,11 @@ impl Report {
 }
 
 /// Merge the sidebar, amount dialog and filter bar. Contradictory choices mean zero hits.
-pub fn query(
-    target: Target,
-    amount: AmountFilter,
-    bar: &Filter,
-    tag: Option<i64>,
-) -> Option<BookingFilter> {
+pub fn query(target: Target, amount: AmountFilter, bar: &Filter) -> Option<BookingFilter> {
     let mut f = nav::booking_filter(target);
     amount.apply(&mut f);
     f.date_from = (!bar.from_date.is_empty()).then(|| bar.from_date.clone());
-    if !bar.tag.is_empty() {
-        f.tag_ids.push(tag?);
-    }
+    f.tag_ids.extend(bar.tag);
     f.uncategorized_only |= bar.uncategorized_only;
     if f.uncategorized_only && f.category_id.is_some() {
         return None;
@@ -132,7 +128,14 @@ pub fn query(
 
 /// Use the category's own sum. Its subtree total would repeat every child in the list.
 /// The core reports subtree counts, so remove the direct children's counts once.
-fn breakdown(cats: &[Category], f: &BookingFilter, expenses: bool, n: usize) -> Vec<Slice> {
+fn breakdown(
+    vault: &Vault,
+    cats: &[Category],
+    f: &BookingFilter,
+    expenses: bool,
+    n: usize,
+    uncategorized: (i64, i64),
+) -> Result<Vec<Slice>, String> {
     let mut children = HashMap::<i64, u32>::new();
     for c in cats {
         if let Some(parent) = c.parent_id {
@@ -142,6 +145,20 @@ fn breakdown(cats: &[Category], f: &BookingFilter, expenses: bool, n: usize) -> 
     // The core returns parents before children. Restrict a category view to its subtree by id.
     let mut scope = HashSet::new();
     let mut bars = vec![];
+    let other = if expenses {
+        uncategorized.1
+    } else {
+        uncategorized.0
+    };
+    if other > 0 {
+        bars.push(Slice {
+            name: "Ohne Kategorie".into(),
+            cents: other,
+            count: 0,
+            share: 0.0,
+            color_hex: String::new(),
+        });
+    }
     for c in cats {
         if let Some(root) = f.category_id {
             if c.id != root
@@ -158,7 +175,28 @@ fn breakdown(cats: &[Category], f: &BookingFilter, expenses: bool, n: usize) -> 
         if income == expenses || c.effective_role == CategoryRole::Neutral {
             continue;
         }
-        let cents = if expenses {
+        let count = c
+            .transaction_count
+            .saturating_sub(children.get(&c.id).copied().unwrap_or_default());
+        if count == 0 {
+            continue;
+        }
+        // Investment sales and loan payouts are neutral, even in a mixed-sign split.
+        // Only these roles need the core's per-entry expense KPI rather than a net sum.
+        let cents = if matches!(
+            c.effective_role,
+            CategoryRole::Investment | CategoryRole::Loan
+        ) {
+            aggregate(
+                vault,
+                &BookingFilter {
+                    category_id: Some(c.id),
+                    include_subcategories: false,
+                    ..f.clone()
+                },
+            )?
+            .1
+        } else if expenses {
             -c.own_total_cents
         } else {
             c.own_total_cents
@@ -170,14 +208,46 @@ fn breakdown(cats: &[Category], f: &BookingFilter, expenses: bool, n: usize) -> 
             name: c.path.clone(),
             color_hex: c.color_hex.clone(),
             cents,
-            count: c
-                .transaction_count
-                .saturating_sub(children.get(&c.id).copied().unwrap_or_default())
-                as usize,
+            count: count as usize,
             share: 0.0,
         });
     }
-    finish(bars, n)
+    Ok(finish(bars, n))
+}
+
+/// The same core pass as selection_flow, with the expense KPI that excludes sales and
+/// includes loan instalments. Skip every row: a zero limit would enrich the entire vault.
+fn aggregate(vault: &Vault, f: &BookingFilter) -> Result<(i64, i64), String> {
+    let page = vault
+        .list_transactions(BookingFilter {
+            offset: u32::MAX,
+            limit: 1,
+            ..f.clone()
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((page.flow.income_cents, -page.expense_cents))
+}
+
+fn uncategorized(
+    vault: &Vault,
+    f: &BookingFilter,
+    totals: Option<(i64, i64)>,
+) -> Result<(i64, i64), String> {
+    if f.category_id.is_some() {
+        return Ok((0, 0));
+    }
+    if f.uncategorized_only
+        && let Some(sums) = totals
+    {
+        return Ok(sums);
+    }
+    aggregate(
+        vault,
+        &BookingFilter {
+            uncategorized_only: true,
+            ..f.clone()
+        },
+    )
 }
 
 fn sums(vault: &Vault, f: &BookingFilter) -> Result<Vec<Category>, String> {
@@ -211,7 +281,8 @@ pub fn top_spending(
     f.date_from = Some(format!("{year:04}-{month:02}-01"));
     let first = jiff::civil::Date::new(year as i16, month as i8, 1).map_err(|e| e.to_string())?;
     f.date_to = Some(first.last_of_month().to_string());
-    let bars = breakdown(&sums(vault, &f)?, &f, true, 4);
+    let other = uncategorized(vault, &f, None)?;
+    let bars = breakdown(vault, &sums(vault, &f)?, &f, true, 4, other)?;
     let largest = bars.first().map_or(1, |b| b.cents);
     Ok(bars
         .into_iter()
@@ -225,66 +296,21 @@ pub fn top_spending(
         .collect())
 }
 
-/// Only the requested account/date range fits selection_flow. For the other criteria the
-/// booking page already carries the core's sums for *all* matches, even with a small limit.
+/// Reuse the page's full sums as long as the committed filter still matches.
 pub fn load(
     vault: &Vault,
     f: BookingFilter,
     currency: String,
     page: Option<(i64, i64)>,
 ) -> Result<Report, String> {
-    let (income, expenses) = if let Some(totals) = page {
-        totals
-    } else if f.checked.is_none()
-        && f.category_id.is_none()
-        && !f.uncategorized_only
-        && f.direction == BookingDirection::All
-        && f.amount_min_cents.is_none()
-        && f.amount_max_cents.is_none()
-        && f.tag_ids.is_empty()
-    {
-        let flow = vault
-            .selection_flow(
-                f.account_ids.clone(),
-                f.date_from.clone(),
-                f.date_to.clone(),
-            )
-            .map_err(|e| e.to_string())?;
-        (
-            flow.income_cents,
-            flow.consumption_cents + flow.invested_cents,
-        )
-    } else {
-        // A changed filter bar can narrow an already loaded page. Request the aggregate
-        // without materialising the matches (zero limit would request *every* booking).
-        let page = vault
-            .list_transactions(BookingFilter {
-                offset: u32::MAX,
-                limit: 1,
-                ..f.clone()
-            })
-            .map_err(|e| e.to_string())?;
-        (page.income_cents, -page.expense_cents)
+    let (income, expenses) = match page {
+        Some(totals) => totals,
+        None => aggregate(vault, &f)?,
     };
     let cats = sums(vault, &f)?;
-    let mut spending = breakdown(&cats, &f, true, 6);
-    let mut earnings = breakdown(&cats, &f, false, 6);
-    if f.uncategorized_only {
-        let count = vault
-            .count_transactions(f.clone())
-            .map_err(|e| e.to_string())? as usize;
-        for (cents, bars) in [(expenses, &mut spending), (income, &mut earnings)] {
-            if cents > 0 {
-                bars.push(Slice {
-                    name: "Ohne Kategorie".into(),
-                    color_hex: String::new(),
-                    cents,
-                    count,
-                    share: 1.0,
-                });
-            }
-        }
-    }
+    let other = uncategorized(vault, &f, Some((income, expenses)))?;
+    let spending = breakdown(vault, &cats, &f, true, 6, other)?;
+    let earnings = breakdown(vault, &cats, &f, false, 6, other)?;
     let labels: HashMap<_, _> = vault
         .list_tags()
         .map_err(|e| e.to_string())?
@@ -329,7 +355,7 @@ mod aggregate_tests {
             status: StatusFilter::Checked,
             ..Default::default()
         };
-        assert!(query(Target::NewBookings, Default::default(), &bar, None).is_none());
+        assert!(query(Target::NewBookings, Default::default(), &bar).is_none());
         let bar = Filter {
             status: StatusFilter::Expenses,
             ..Default::default()
@@ -339,15 +365,82 @@ mod aggregate_tests {
                 Target::AllAccounts,
                 AmountFilter::parse("", "", 1).unwrap(),
                 &bar,
-                None
             )
             .is_none()
         );
         let bar = Filter {
-            tag: "Beispiel".into(),
+            uncategorized_only: true,
             ..Default::default()
         };
-        assert!(query(Target::AllAccounts, Default::default(), &bar, None).is_none());
+        assert!(query(Target::Category(1), Default::default(), &bar).is_none());
+    }
+
+    #[test]
+    fn filtered_kpis_keep_purchases_separate_from_sales_and_count_refunds() {
+        let path = crate::test_tmp::path("analysis-roles.sqlite");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        let account = v
+            .create_offline_account(
+                "Kasse".into(),
+                girocrab_core::AccountKind::Cash,
+                "EUR".into(),
+                0,
+            )
+            .unwrap();
+        let category = |name: &str, role| {
+            let id = v
+                .create_category(name.into(), None, "cart".into(), "#2F6FDB".into())
+                .unwrap();
+            v.set_category_role(id, Some(role)).unwrap();
+            id
+        };
+        let investment = category("Anlage", CategoryRole::Investment);
+        let shopping = category("Einkauf", CategoryRole::Consumption);
+        let loan = category("Kreditrate", CategoryRole::Loan);
+        for (cents, cat) in [
+            (-10000, Some(investment)),
+            (15000, Some(investment)),
+            (-5000, Some(shopping)),
+            (2000, Some(shopping)),
+            (-4000, Some(loan)),
+            (-700, None),
+        ] {
+            v.save_manual_booking(
+                account,
+                None,
+                girocrab_core::offline::ManualBookingSetup {
+                    booking_date: "2026-03-02".into(),
+                    amount_cents: cents,
+                    counterparty: "Beispiel".into(),
+                    purpose: "Test".into(),
+                    category_id: cat,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        let target = Target::Account(account);
+        let f = query(
+            target,
+            Default::default(),
+            &Filter {
+                from_date: "2026-03-01".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let all = v.list_transactions(f.clone()).unwrap();
+        let report = load(&v, f, "EUR".into(), None).unwrap();
+        assert_eq!(report.expenses, -all.expense_cents);
+        assert_eq!(report.expenses, 17700);
+        let amounts: Vec<_> = report.spending.iter().map(|b| b.cents).collect();
+        assert_eq!(amounts, vec![10000, 4000, 3000, 700]);
+        let top = top_spending(&v, target, Default::default(), 2026, 3).unwrap();
+        assert_eq!(top[0].spent_cents, 10000);
+        assert_eq!(top.last().unwrap().name, "Ohne Kategorie");
+        let alone = top_spending(&v, Target::Uncategorized, Default::default(), 2026, 3).unwrap();
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].spent_cents, 700);
     }
 
     #[test]

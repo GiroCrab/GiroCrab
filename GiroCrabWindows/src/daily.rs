@@ -54,8 +54,8 @@ pub struct Filter {
     pub status: StatusFilter,
     /// Earliest booking date (ISO `YYYY-MM-DD`) that still passes; empty = no time limit.
     pub from_date: String,
-    /// Only bookings carrying a tag with this name; empty = any.
-    pub tag: String,
+    /// Tag id from the vault. None selects all tags.
+    pub tag: Option<i64>,
     /// Only bookings with at least one attached document.
     pub with_documents: bool,
 }
@@ -240,7 +240,10 @@ impl Filter {
         if self.with_documents && r.documents == 0 {
             return false;
         }
-        if !self.tag.is_empty() && !r.tags.iter().any(|t| t.name == self.tag) {
+        if self
+            .tag
+            .is_some_and(|id| !r.tags.iter().any(|t| t.id == id))
+        {
             return false;
         }
         let status_ok = match self.status {

@@ -1495,6 +1495,17 @@ mod tests {
         )
         .unwrap();
         assert!(page.truncated);
+        assert!(!page.partial_month, "all January rows fit exactly");
+        let index = crate::amount_filter::tag_index(&page.tags, Some(tag.id));
+        assert!(index > 0, "a tag beyond the page must remain selectable");
+        let bar = crate::daily::Filter {
+            tag: Some(tag.id),
+            ..Default::default()
+        };
+        let filtered =
+            crate::analytics::query(crate::nav::Target::AllAccounts, Default::default(), &bar)
+                .unwrap();
+        assert_eq!(filtered.tag_ids, vec![tag.id]);
         let report =
             crate::analytics::load(&v, Default::default(), "EUR".into(), Some(page.totals))
                 .unwrap();
