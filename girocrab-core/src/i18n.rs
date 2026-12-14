@@ -1712,6 +1712,34 @@ fn english(de: &str) -> Option<&'static str> {
         "Monefit SmartSaver: Saldo und alle Umsätze des Sparkontos. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich. Eine Anmeldung mit zweitem Faktor wird noch nicht unterstützt." => {
             "Monefit SmartSaver: balance and all bookings of the savings account. Unofficial: uses the web app's interface, changes are possible. A login with a second factor is not supported yet."
         }
+        // ------------------------------------------------------------ connectors/bitpanda.rs
+        "Bitpanda: Unerwartete Antwort der API (HTTP {0})." => {
+            "Bitpanda: Unexpected API response (HTTP {0})."
+        }
+        "Bitpanda: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen." => {
+            "Bitpanda: Incomplete data in the response. No data was taken over."
+        }
+        "Bitpanda: API-Schlüssel ungültig, abgelaufen oder ohne die Bereiche „balance“, „transaction“ und „trading“. Bitte bei Bitpanda unter Kontoeinstellungen → API-Schlüssel prüfen oder neu anlegen." => {
+            "Bitpanda: API key invalid, expired or without the scopes “balance”, “transaction” and “trading”. Please check it at Bitpanda under Account settings → API keys or create a new one."
+        }
+        "Bitpanda: Die API antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "Bitpanda: The API does not respond (HTTP {0}). Please try again later."
+        }
+        "Bitpanda: Die Liste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "Bitpanda: The list was not delivered completely. Please start the sync again."
+        }
+        "Bitpanda: API-Schlüssel erforderlich." => "Bitpanda: API key required.",
+        "Bitpanda Public API (eigener API-Schlüssel)" => "Bitpanda Public API (own API key)",
+        "Name (nur Anzeige)" => "Name (display only)",
+        "Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr." => {
+            "Bitpanda: depot with all positions (crypto, stocks, ETFs, metals) and the fiat balance with all bookings. Create the API key at Bitpanda under Account settings → API keys, with the reading scopes “balance”, “transaction” and “trading” only (no “-write” scopes). A key is valid for one year at most."
+        }
+        "Kauf (Fusion)" => "Buy (Fusion)",
+        "Verkauf (Fusion)" => "Sell (Fusion)",
+        "Trading-Prämie" => "Trading premium",
+        "{0} zu {1} {2}" => "{0} at {1} {2}",
+        "{0}, Gebühr {1} {2}" => "{0}, fee {1} {2}",
+        "{0} (Gebühr {1} {2})" => "{0} (fee {1} {2})",
         // ------------------------------------------------------------ connectors/goandgrow.rs
         "Go & Grow: Anmeldeseite nicht erkannt (Seite geändert?)." => {
             "Go & Grow: Login page not recognised (page changed?)."

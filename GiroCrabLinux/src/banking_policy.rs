@@ -436,6 +436,7 @@ pub fn display_name(id: &str) -> String {
         "goandgrow" => "Go & Grow",
         "ayvens" => "Ayvens Bank",
         "bwbank" => "BW-Bank Kreditkarte",
+        "bitpanda" => "Bitpanda",
         other => other,
     };
     match tail {
