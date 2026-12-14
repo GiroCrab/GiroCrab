@@ -1019,8 +1019,19 @@ struct BookingRow: View {
         true
         #endif
     }
+    private var rowSignetSize: CGFloat {
+        #if os(macOS)
+        density == .compact ? CompactBookingColumns.signetSize : 36
+        #else
+        isSingleLine ? 26 : 36
+        #endif
+    }
+
     private var detailInset: CGFloat {
-        36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0)
+        #if os(macOS)
+        if density == .compact { return CompactBookingColumns.textInset(scale: textScale) }
+        #endif
+        return 36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0)
     }
     private var isSingleLine: Bool { density == .compact && !showsDetails }
 
@@ -1268,12 +1279,12 @@ struct BookingRow: View {
                     .bookingNoteOccupied()
                     .frame(width: 80 * textScale, alignment: .leading)
             }
-            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: isSingleLine ? 26 : 36, showNewDot: !booking.checked)
+            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: rowSignetSize, showNewDot: !booking.checked)
                 .opacity(booking.isPending ? 0.7 : 1)
                 .overlay {
                     // not booked yet: dashed outline instead of a solid tile
                     if booking.isPending {
-                        RoundedRectangle(cornerRadius: (isSingleLine ? 26 : 36) * 0.28, style: .continuous)
+                        RoundedRectangle(cornerRadius: rowSignetSize * 0.28, style: .continuous)
                             .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                     }
                 }
@@ -2133,15 +2144,20 @@ extension EnvironmentValues {
 
 /// Shared width budget for the compact list, including its selected row.
 struct CompactBookingColumns {
+    static let signetSize: CGFloat = 26
+    static func textInset(scale: CGFloat) -> CGFloat {
+        (80 + signetSize) * scale + 2 * 8
+    }
+
     static let balanceWidth: CGFloat = 84
     let width: CGFloat
     let scale: CGFloat
     let hasBalance: Bool
 
     private var fixedWidth: CGFloat {
-        // Date, expanded signet, status slots and booked amount, with the
+        // Date, signet, status slots and booked amount, with the
         // four column gaps and the two gaps inside the status group.
-        (80 + 36 + 14 + 18 + 14 + BookingAmountColumn.width) * scale
+        (80 + Self.signetSize + 14 + 18 + 14 + BookingAmountColumn.width) * scale
             + 2 * ViewLayout.streamRowInset + 4 * 8 + 2 * 4
     }
 

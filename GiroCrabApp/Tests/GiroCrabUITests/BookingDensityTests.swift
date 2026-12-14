@@ -61,6 +61,14 @@ final class BookingDensityTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testCompactDetailsStartAtTheCollapsedMerchantColumn() {
+        for size in AppTextSize.allCases {
+            let scale = size.scale
+            let merchantStart = 80 * scale + 8 + 26 * scale + 8
+            XCTAssertEqual(CompactBookingColumns.textInset(scale: scale), merchantStart, accuracy: 0.01)
+        }
+    }
+
     func testCompactColumnsGiveUpOptionalWidthsBeforeTheAmount() {
         let scale = AppTextSize.larger.scale
         let narrow = CompactBookingColumns(width: 560, scale: scale, hasBalance: true)
@@ -68,7 +76,7 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertFalse(narrow.showsCategory)
         XCTAssertEqual(narrow.merchantMinimum, 0)
 
-        let medium = CompactBookingColumns(width: 690, scale: scale, hasBalance: true)
+        let medium = CompactBookingColumns(width: 670, scale: scale, hasBalance: true)
         XCTAssertTrue(medium.showsBalance)
         XCTAssertFalse(medium.showsCategory)
         XCTAssertGreaterThan(medium.merchantMinimum, 0)
