@@ -1151,11 +1151,16 @@ fn call(method: &str, a: &Value) -> R {
             ok(r)
         }
         "preview_moneymoney_database" => {
+            // the checksum search reports the PDFs it has read to `moneymoney_import_progress` (#3166)
+            *MM_PROGRESS.lock().unwrap() = None;
             let p = vault()?
-                .preview_moneymoney_database(
+                .preview_moneymoney_database_with_progress(
                     arg(a, "path")?,
                     arg(a, "password")?,
                     arg(a, "statements_dir")?,
+                    Vec::new(),
+                    true,
+                    Some(Arc::new(ImportProgressRelay)),
                 )
                 .map_err(|e| core_error_json(&e))?;
             ok(p)
@@ -4345,7 +4350,9 @@ mod tests {
         let csv = std::fs::read_to_string(&out).unwrap();
         assert!(csv.starts_with("\u{FEFF}Datum;Konto;"), "{csv}");
         assert!(csv.contains("Finanzamt") && csv.contains("REWE"), "{csv}");
-        // not a MoneyMoney database: an error, not a panic
+        // not a MoneyMoney database: an error, not a panic; the preview clears the progress of
+        // an earlier run, so its own reading starts at nothing (#3166)
+        *MM_PROGRESS.lock().unwrap() = Some(Default::default());
         let r: Value = serde_json::from_str(&call_json(
             "preview_moneymoney_database",
             &json!({ "path": path, "password": "x", "statements_dir": null }).to_string(),
