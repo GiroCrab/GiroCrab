@@ -434,6 +434,47 @@ QtObject {
     }
     function feeCents(t) { return t.direction === "Fee" ? Math.abs(t.value_cents !== 0 ? t.value_cents : t.fees_cents) : t.fees_cents }
     function taxCents(t) { return t.direction === "Tax" ? Math.abs(t.value_cents !== 0 ? t.value_cents : t.taxes_cents) : t.taxes_cents }
+    // MARK: ActivitySort (#3096)
+    readonly property var activitySortKeys: [
+        { id: "date", title: qsTr("Datum") }, { id: "security", title: qsTr("Wertpapier") }, { id: "kind", title: qsTr("Art") },
+        { id: "value", title: qsTr("Bruttobetrag") }, { id: "fees", title: qsTr("Gebühren") }, { id: "taxes", title: qsTr("Steuern") }]
+    function activitySortTitle(key) { return (activitySortKeys.find(k => k.id === key) || {}).title || "" }
+    /// Texts start at A, dates and amounts at the top.
+    function activityStartsAscending(key) { return key === "security" || key === "kind" }
+    function toggledActivitySort(sort, key) {
+        return sort.key === key ? { key: key, ascending: !sort.ascending } : { key: key, ascending: activityStartsAscending(key) }
+    }
+    function activityName(t) { return t.name !== "" ? t.name : (t.isin !== "" ? t.isin : t.wkn) }
+    /// DepotActivities.sorted: amounts of different currencies are never compared; the currencies stay
+    /// together (euro first) in either direction. Rows showing "–" come last. Equal rows keep the
+    /// store's order (newest first).
+    function sortedActivities(items, sort) {
+        function amount(t) {
+            if (sort.key === "value") return t.direction === "Fee" || t.direction === "Tax" ? null : t.value_cents
+            if (sort.key === "fees") return feeCents(t) === 0 ? null : feeCents(t)
+            if (sort.key === "taxes") return taxCents(t) === 0 ? null : taxCents(t)
+            return null
+        }
+        function order(a, b) { return a === b ? 0 : ((a < b) === sort.ascending ? -1 : 1) }
+        function text(a, b) { const r = a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }); return sort.ascending ? r : -r }
+        function compare(a, b) {
+            if (sort.key === "date") return order(a.booking_date, b.booking_date)
+            if (sort.key === "security") return text(activityName(a), activityName(b))
+            if (sort.key === "kind") return text(kindTitle(a), kindTitle(b))
+            const x = amount(a), y = amount(b)
+            if (x !== null && y !== null) {
+                const c = a.currency || "EUR", d = b.currency || "EUR"
+                if (c !== d) return c === "EUR" || (d !== "EUR" && c < d) ? -1 : 1
+                return order(x, y)
+            }
+            return x !== null ? -1 : y !== null ? 1 : 0
+        }
+        return items.map((t, i) => ({ t: t, i: i })).sort((a, b) => {
+            const r = compare(a.t, b.t)
+            if (r !== 0) return r
+            return a.t.booking_date === b.t.booking_date ? a.i - b.i : (a.t.booking_date > b.t.booking_date ? -1 : 1)
+        }).map(e => e.t)
+    }
     /// ISO dates compare as strings; an open end is null.
     function inPeriod(date, from, to) {
         if (from === null && to === null) return true
