@@ -456,7 +456,9 @@ mod aggregate_tests {
         let tag = v
             .create_tag("Testaufteilung".into(), String::new())
             .unwrap();
-        v.set_booking_tags(b.id, vec![tag.id]).unwrap();
+        // a split booking's tags belong to its parts (#2773): the tag sits on the part in `id`
+        v.set_part_tags(b.id, b.parts[0].uuid.clone(), vec![tag.id])
+            .unwrap();
         let f = nav::booking_filter(Target::Category(id));
         let full = v.list_transactions(f.clone()).unwrap();
         let (_, _, page) =
@@ -515,6 +517,13 @@ mod aggregate_tests {
                 .collect(),
         )
         .unwrap();
+        // the new parts carry no tag yet (#2773): tag both
+        let page = v.list_transactions(Default::default()).unwrap();
+        let row = page.transactions.iter().find(|r| r.id == b.id).unwrap();
+        for part in &row.parts {
+            v.set_part_tags(b.id, part.uuid.clone(), vec![tag.id])
+                .unwrap();
+        }
         let same = load(&v, tagged, "EUR".into(), None).unwrap();
         assert_eq!(same.spending.len(), 1);
         assert_eq!((same.spending[0].count, same.spending[0].cents), (2, 8240));
