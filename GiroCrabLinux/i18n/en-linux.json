@@ -355,5 +355,6 @@
   "Stand am %1 wird geladen …": "Loading figures as of %1 …",
   "Zeigt noch Stand am %1 …": "Still showing figures as of %1 …",
   "Zurück zu heute": "Back to today",
-  "Zurück zum heutigen Stand (Esc)": "Back to today's figures (Esc)"
+  "Zurück zum heutigen Stand (Esc)": "Back to today's figures (Esc)",
+  "Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.": "The TAN device shows the data that reached the bank. If it differs, do not approve."
 }
