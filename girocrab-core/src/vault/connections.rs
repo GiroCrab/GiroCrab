@@ -460,6 +460,21 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
+        if kind == ConnectorKind::Bitvavo && login != old_login {
+            if login.is_empty()
+                || tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE connector = ?1
+                 AND id <> ?2 AND deleted_ms IS NULL AND trim(login_name) = ?3 COLLATE NOCASE)",
+                    params![kind.as_str(), connection_id, login],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Err(CoreError::invalid(tr(
+                    "Bitvavo: Der API-Schlüssel fehlt oder gehört bereits zu einem anderen Zugang.",
+                )));
+            }
+            set_pin_inner(&tx, connection_id, None)?;
+        }
         let generic = crate::connectors::descriptor(kind).name;
         let name = if display_name.trim().is_empty() {
             generic.clone()

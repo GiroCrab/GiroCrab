@@ -2629,7 +2629,11 @@ QtObject {
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
         return true
     }
-    function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
+    function updateConnection(id, name, login) {
+        const updated = run(() => { core("update_bank_connection", { connection_id: id, display_name: name, login_name: login }); return true })
+        reloadAccounts()
+        return updated === true
+    }
     /// False when the vault did not take it (`errorMessage` says why).
     function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }
     /// Enable Banking application of one login (#824): its own, else the default one.

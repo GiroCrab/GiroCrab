@@ -524,3 +524,36 @@ fn sale_rounds_the_displayed_eur_fee_and_final_delta_independently() {
         "1000000 SHIB · Kurs: 0,00002 EUR · Gebühr: 0,25 EUR"
     );
 }
+
+#[test]
+fn key_rotation_keeps_the_account_but_never_another_logins_secret_or_history() {
+    let dir = crate::test_support::TempDir::new("bitvavo-rotation");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let add = |key: &str| {
+        vault
+            .add_bank_connection(ConnectorKind::Bitvavo, "Demo".into(), key.into())
+            .unwrap()
+    };
+    let id = add("fixture-one");
+    let other = add("fixture-two");
+    vault
+        .set_connection_pin(id, Some("invented-secret".into()))
+        .unwrap();
+    let change = |key: &str| vault.update_bank_connection(id, "Demo".into(), key.into());
+    assert!(change(" FIXTURE-TWO ").is_err());
+    assert!(change(" ").is_err());
+    assert!(vault.connection_status(id).unwrap().has_pin);
+    change("fixture-rotated").unwrap();
+    assert!(!vault.connection_status(id).unwrap().has_pin);
+    let logins = vault.list_bank_connections().unwrap();
+    assert!(
+        logins
+            .iter()
+            .any(|c| c.id == id && c.login_name == "fixture-rotated")
+    );
+    assert!(
+        logins
+            .iter()
+            .any(|c| c.id == other && c.login_name == "fixture-two")
+    );
+}

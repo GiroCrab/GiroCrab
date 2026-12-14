@@ -12946,6 +12946,17 @@
         }
       }
     },
+    "Den API-Schlüssel kannst du im Bankzugang ändern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can change the API key in the connection settings."
+          }
+        }
+      }
+    },
     "Den Abruf für alle restlichen Bankzugänge beenden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13766,6 +13777,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The last automatic fetch failed: %@"
+          }
+        }
+      }
+    },
+    "Der neue Schlüssel gehört zum selben Bitvavo-Konto." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The new key belongs to the same Bitvavo account."
           }
         }
       }
@@ -19776,6 +19798,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No securities activities are stored for this depot. Not every bank provides them – that does not mean there were no trades, distributions or costs."
+          }
+        }
+      }
+    },
+    "Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add a new connection for a different account. To store the new API secret, enter it here."
           }
         }
       }

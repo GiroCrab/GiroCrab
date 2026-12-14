@@ -28,7 +28,7 @@ Sheet {
     function start() {
         if (secret.text === "") return
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text.trim()
-        if (l !== connection.login_name) AppModel.updateConnection(connection.id, connection.display_name, l)
+        if (!isBitvavo && l !== connection.login_name) AppModel.updateConnection(connection.id, connection.display_name, l)
         const s = secret.text
         if (!AppModel.setConnectionPin(connection.id, savePin.checked ? s : null)) return
         secret.text = ""
@@ -57,7 +57,9 @@ Sheet {
         }
         ColumnLayout { spacing: 4; Layout.fillWidth: true
             Text { text: sheet.d ? sheet.d.login_label : qsTr("Anmeldung"); font.pixelSize: Theme.caption; color: Theme.secondary }
-            TextField { id: login; Layout.fillWidth: true; placeholderText: sheet.d ? sheet.d.login_label : ""; enabled: !sheet.isRah10; Sensitive {} }
+            TextField { id: login; Layout.fillWidth: true; placeholderText: sheet.d ? sheet.d.login_label : ""; enabled: !sheet.isRah10 && !sheet.isBitvavo; Sensitive {} }
+            Text { visible: sheet.isBitvavo; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption
+                   color: Theme.secondary; text: qsTr("Den API-Schlüssel kannst du im Bankzugang ändern.") }
             Text { visible: sheet.isTR && login.text !== ""; font.pixelSize: Theme.caption2; color: Theme.secondary
                    text: { const n = sheet.isTR ? AppModel.core("normalize_phone_number", { input: login.text }) : ""; return n === login.text ? qsTr("Format korrekt (E.164)") : qsTr("Wird gesendet als %1").arg(AppModel.masking(n)) } }
         }
