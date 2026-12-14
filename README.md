@@ -305,6 +305,20 @@ Aktuelle Version: **v0.9.3**. DMG öffnen und `GiroCrab.app` nach `/Programme` z
 
 **Intel-Macs:** Die offiziellen Binaries sind nur für Apple Silicon (`arm64`). Auf Intel-Macs lässt sich GiroCrab mit Swift/Xcode selbst aus dem Quellcode bauen (siehe [Schnellstart](#schnellstart)).
 
+### 📥 Android über Obtainium installieren (Alpha)
+
+Die Android-Alpha lässt sich statt per Hand auch mit [Obtainium](https://github.com/ImranR98/Obtainium) installieren und aktualisieren — die App holt APK-Updates dann selbstständig von den GitHub-Releases:
+
+1. [Obtainium](https://github.com/ImranR98/Obtainium) installieren (APK aus dessen Releases; „Apps aus unbekannten Quellen installieren" für Obtainium erlauben).
+2. In Obtainium unten auf **➕ hinzufügen** tippen.
+3. Als Quelle **GitHub** wählen und `GiroCrab/GiroCrab` eintragen (Anbieter `github.com`, oder den Link `https://github.com/GiroCrab/GiroCrab/releases/latest` einfügen — Obtainium erkennt das automatisch).
+4. Unter „Filter nach APK-Dateinamen" `GiroCrab-Android-alpha.apk` eintragen, damit nur die Android-Alpha gezählt wird (Release-Ordner enthält auch DMG/EXE/DEB, die Obtainium ignorieren soll). „Ereignisse prüfen" kann auf „Releases und Releases mit Assets" bleiben; Versionserkennung auf „Standard (APK-Version)" lassen.
+5. **App hinzufügen** → Obtainium lädt die APK → Installation bestätigen (Android fragt einmalig nach „unbekannte App installieren" für Obtainium).
+
+**Updates:** Die Alpha-APK ist mit einem **festen Signaturschlüssel** signiert — Android akzeptiert Updates, ohne dass die App einmal deinstalliert werden muss. Obtainium vergleicht für Update-Hinweise die im APK eingebettete Versionsnummer; siehe dazu den nächsten Punkt.
+
+**Hinweis:** Solange die Release-APKs die Version `1 / 0.1.0` eingebettet tragen, meldet Obtainium bei einer neuen APK keinen Versionssprung (Updates erfolgen dann per Hand durch „Aktualisieren" in Obtainium). Der Versionsstempel aus dem `v*`-Tag ist als Verbesserung in Arbeit (`#3197`); danach zeigt Obtainium Updates von selbst an.
+
 ### ⚖️ Rechtlicher Hinweis / Haftungsausschluss (ZAG / PSD2)
 
 GiroCrab ist ein **kostenloses, nicht-kommerzielles Open-Source-Werkzeug zur ausschließlich eigenen Nutzung** (selbst gehostete Software).
@@ -547,6 +561,20 @@ The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCra
 
 > 🧪 **Windows & Android (Early Alpha):** Experimental preview installers for [Windows (`x86_64-setup.exe`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe) and [Android (`.apk`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-Android-alpha.apk) are available for early testing (best tried in demo mode). Open the DMG and drag `GiroCrab.app` to `/Applications` – the app is **notarized by Apple** and updates itself via Sparkle.
 **iPhone / iPad:** [join the TestFlight beta](https://testflight.apple.com/join/KBmvKVpT).
+
+### 📥 Install the Android alpha via Obtainium
+
+Instead of installing the Android alpha by hand, [Obtainium](https://github.com/ImranR98/Obtainium) can install and update it — it fetches APK updates from the GitHub releases on its own:
+
+1. Install [Obtainium](https://github.com/ImranR98/Obtainium) (APK from its releases; allow "install apps from unknown sources" for Obtainium).
+2. In Obtainium, tap **➕ add app** at the bottom.
+3. Pick **GitHub** as the source and enter `GiroCrab/GiroCrab` (or paste `https://github.com/GiroCrab/GiroCrab/releases/latest` — Obtainium detects the provider automatically).
+4. Under "Filter APK filenames" enter `GiroCrab-Android-alpha.apk` so only the Android alpha is matched (the release also carries DMG/EXE/DEB assets that Obtainium should ignore). Leave "Check for events" on "Releases and Releases with Assets" and version detection on "Standard (APK version)".
+5. Tap **add app** → Obtainium downloads the APK → confirm the install (Android asks once for "install unknown apps" for Obtainium).
+
+**Updates:** The alpha APK is signed with a **stable signing key** — Android accepts updates without a one-time uninstall. For its update notices, Obtainium compares the version embedded in the APK; see the next point.
+
+**Note:** As long as the release APKs still embed version `1 / 0.1.0`, Obtainium will not report a version bump for a new APK (updates then happen manually via "Update" in Obtainium). Stamping the version from the `v*` tag is in progress (`#3197`); after that, Obtainium reports updates on its own.
 
 **Intel Macs:** the official binaries are Apple Silicon (`arm64`) only. On Intel Macs you can build GiroCrab yourself from source with Swift/Xcode (see [Quickstart](#quickstart)).
 
