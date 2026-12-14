@@ -1432,6 +1432,12 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                     return;
                 }
             };
+            if apply {
+                if win.get_category_busy() || !win.get_replace_category().is_empty() {
+                    return;
+                }
+                win.set_category_busy(true);
+            }
             win.set_rule_status("Wird geprüft …".into());
             let weak = win.as_weak();
             std::thread::spawn(move || {
@@ -1450,7 +1456,7 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                 });
                 let _ = weak.upgrade_in_event_loop(move |win| {
                     if !crate::is_current(&v) { return; }
-                    if apply { crate::reload(&win, v); }
+                    if apply { win.set_category_busy(false); crate::reload(&win, v); }
                     match result {
                         Ok((all, batch)) => {
                             win.set_rule_status(SharedString::new());

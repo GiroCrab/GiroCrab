@@ -1249,6 +1249,7 @@ export component MainWindow inherits Window {
     callback batch-clear();
     callback set-category(int);
     in property <string> replace-category;
+    in property <bool> category-busy;
     callback replace-answer(bool);
     callback set-checked(bool);
     callback save-note(string);
@@ -1863,6 +1864,7 @@ export component MainWindow inherits Window {
                     GhostButton { text: "Als geprüft"; clicked => { root.batch-checked(true); } }
                     GhostButton { text: "Als neu"; clicked => { root.batch-checked(false); } }
                     batch-cat := ComboBox {
+                        enabled: !root.category-busy && !root.privacy;
                         preferred-width: 130px; min-width: 90px; horizontal-stretch: 0;
                         model: root.category-names;
                         current-index: 0;
@@ -2290,7 +2292,7 @@ export component MainWindow inherits Window {
                                         border-color: on ? t.color : Theme.border;
                                         background: on ? t.color.with-alpha(0.2) : tile-ta.has-hover ? Theme.text.with-alpha(0.05) : transparent;
                                         tile-ta := TouchArea {
-                                            enabled: !root.inspector.read-only;
+                                            enabled: !root.inspector.read-only && !root.category-busy && !root.privacy;
                                             clicked => { root.set-category(t.index); }
                                         }
                                         HorizontalLayout {
@@ -2497,9 +2499,16 @@ export component MainWindow inherits Window {
 
     if root.replace-category != "" && root.unlocked && !root.privacy: Dialog {
         Text { text: "Aufteilung entfernen und Kategorie setzen?"; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
-        Text {
-            text: "Alle Teilbeträge und ihre Notizen werden entfernt. Für die ganze Buchung gilt danach „" + root.replace-category + "“.";
-            color: Theme.text; font-size: 13px; wrap: word-wrap;
+        replace-scroll := ScrollView {
+            vertical-stretch: 0;
+            min-height: 42px;
+            preferred-height: replace-text.preferred-height;
+            max-height: 180px;
+            replace-text := Text {
+                width: replace-scroll.visible-width;
+                text: "Alle Teilbeträge und ihre Notizen werden entfernt. Für die ganze Buchung gilt danach „" + root.replace-category + "“.";
+                color: Theme.text; font-size: 13px; wrap: word-wrap;
+            }
         }
         HorizontalLayout {
             spacing: 10px;
@@ -2951,7 +2960,7 @@ export component MainWindow inherits Window {
         HorizontalLayout {
             spacing: 8px;
             Button { text: "Vorschau"; clicked => { root.rule-preview-request(); } }
-            Button { text: "Auf unkategorisierte Treffer anwenden"; clicked => { root.rule-apply-scoped(); } }
+            Button { text: "Auf unkategorisierte Treffer anwenden"; enabled: !root.category-busy; clicked => { root.rule-apply-scoped(); } }
         }
         if root.rule-preview != "": Text { text: root.rule-preview; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
         if root.rule-status != "": Text { text: root.rule-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }

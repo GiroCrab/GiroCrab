@@ -69,7 +69,7 @@ pub(super) fn cancel(win: &MainWindow) {
 }
 
 fn choose(win: &MainWindow, index: i32, marked: bool) {
-    if privacy_on(win) || !win.get_replace_category().is_empty() {
+    if privacy_on(win) || win.get_category_busy() || !win.get_replace_category().is_empty() {
         return;
     }
     let choice = with_state(|st| {
@@ -113,6 +113,7 @@ fn choose(win: &MainWindow, index: i32, marked: bool) {
         win.set_sync_status(batch.notice().trim().into());
         return;
     }
+    win.set_category_busy(true);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let status = batch
@@ -121,6 +122,7 @@ fn choose(win: &MainWindow, index: i32, marked: bool) {
             .unwrap_or_else(|e| e);
         let _ = weak.upgrade_in_event_loop(move |win| {
             if is_current(&vault) {
+                win.set_category_busy(false);
                 win.set_sync_status(status.into());
                 reload(&win, vault);
             }
@@ -152,7 +154,7 @@ pub(super) fn wire(win: &MainWindow) {
             }
             Some((st.vault.upgrade()?, pending))
         });
-        if !yes || privacy_on(&win) {
+        if !yes || privacy_on(&win) || win.get_category_busy() {
             return;
         }
         let Some((vault, pending)) = request else {
@@ -162,6 +164,7 @@ pub(super) fn wire(win: &MainWindow) {
         if !is_current(&vault) {
             return;
         }
+        win.set_category_busy(true);
         let weak = win.as_weak();
         std::thread::spawn(move || {
             let result = vault.replace_split_with_category(pending.id, pending.category);
@@ -169,6 +172,7 @@ pub(super) fn wire(win: &MainWindow) {
                 if !is_current(&vault) {
                     return;
                 }
+                win.set_category_busy(false);
                 match result {
                     Ok(()) => win.set_sync_status("Aufteilung entfernt.".into()),
                     Err(e) => win.set_sync_status(e.to_string().into()),

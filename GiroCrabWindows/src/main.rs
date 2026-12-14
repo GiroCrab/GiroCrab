@@ -1798,6 +1798,7 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
     }
     if with_state(|st| !std::ptr::eq(st.vault.as_ptr(), Arc::as_ptr(vault))) {
         category_edit::cancel(win);
+        win.set_category_busy(false);
         // a direct switch (demo ↔ own vault) keeps the privacy toggle; only the first unlock (no
         // live vault before) starts with it off, so that paint shows real balances (CodeRabbit #1855)
         let switching = with_state(|st| st.vault.upgrade().is_some());
@@ -2989,6 +2990,7 @@ fn main() -> Result<(), slint::PlatformError> {
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
             category_edit::cancel(&win);
+            win.set_category_busy(false);
             SESSION.store(0, Ordering::SeqCst);
             win.set_busy(false);
             refunds_ui::reset(&win);
