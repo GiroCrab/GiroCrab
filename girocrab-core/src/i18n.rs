@@ -2973,6 +2973,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitvavo: Bitte API-Schlüssel, API-Geheimnis, Leserechte und Systemzeit prüfen." => {
             "Bitvavo: Please check the API key, API secret, read permissions and system clock."
         }
+        "Bitvavo: Der API-Schlüssel fehlt oder gehört bereits zu einem anderen Zugang." => {
+            "Bitvavo: The API key is missing or already belongs to another connection."
+        }
         "Bitvavo hat den Abruf abgelehnt." => "Bitvavo rejected the request.",
         "Kurs: {0}" => "Price: {0}",
         "Gebühr: {0}" => "Fee: {0}",

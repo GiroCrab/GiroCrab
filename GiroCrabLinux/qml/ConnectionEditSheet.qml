@@ -13,6 +13,9 @@ Sheet {
     property string name: ""
     property string login: ""
     property string pin: ""
+    readonly property bool changingBitvavoKey: kind === "Bitvavo" && !!connection && login.trim() !== connection.login_name
+    readonly property bool keyChangeBlocked: changingBitvavoKey && (!sameAccount.checked || !login.trim() || (storePin && !pin.trim()))
+    onLoginChanged: sameAccount.checked = false
     property bool storePin: false
     property var values: ({})
     /// Enable Banking application of this login as loaded (#824): saved per login, only when changed.
@@ -138,6 +141,7 @@ Sheet {
         capabilitiesCopied = false
         capabilitiesCopiedTimer.stop()
         name = connection.display_name
+        sameAccount.checked = false
         login = connection.login_name
         pin = ""
         status = AppModel.connectionStatus(connection.id)
@@ -195,6 +199,7 @@ Sheet {
     /// stored (the error is shown, nothing else saved): „Speichern & abrufen“ must not fetch with
     /// the previous switch.
     function save() {
+        if (keyChangeBlocked) return false
         if (!saveTanChoiceIfChanged()) return false
         if (!saveFullHistoryIfChanged(false)) return false
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
@@ -208,7 +213,8 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
-        AppModel.updateConnection(connection.id, name, l)
+        const updated = AppModel.updateConnection(connection.id, name, l)
+        if (changingBitvavoKey && !updated) return false
         // a secret the vault did not take: the sheet stays open with the draft for another try
         if (usesPin) {
             if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false
@@ -246,6 +252,7 @@ Sheet {
     /// saved together; a fetch only starts after the selection is stored (a switched-off
     /// account must not be fetched).
     function saveAll(thenSync) {
+        if (keyChangeBlocked) return
         if (!saveTanChoiceIfChanged()) return
         if (thenSync && !saveFullHistoryIfChanged(true)) return
         if (!save()) return
@@ -418,6 +425,11 @@ Sheet {
                     }
                     SettingsFormRow { label: sheet.descriptor ? sheet.descriptor.login_label : qsTr("Benutzerkennung")
                         TextField { text: sheet.login; onTextEdited: sheet.login = text; enabled: !sheet.isRah10; Layout.fillWidth: true; Layout.preferredWidth: 300; Sensitive {} } }
+                    CheckBox { id: sameAccount; visible: sheet.changingBitvavoKey
+                        text: qsTr("Der neue Schlüssel gehört zum selben Bitvavo-Konto.") }
+                    Text { visible: sheet.changingBitvavoKey; Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.caption; color: Theme.secondary
+                        text: qsTr("Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein.") }
                     SettingsFormRow { visible: sheet.isTR && sheet.login !== ""; label: qsTr("Gespeichert als"); personal: true
                               value: sheet.isTR && sheet.login !== "" ? AppModel.core("normalize_phone_number", { input: sheet.login }) : "" }
                     SettingsFormRow {
@@ -745,11 +757,12 @@ Sheet {
             Button { text: sheet.hasChanges ? qsTr("Abbrechen") : qsTr("Schließen"); onClicked: sheet.close() }
             Button {
                 icon.name: SF.icon("arrow.triangle.2.circlepath"); display: AbstractButton.IconOnly
+                enabled: !sheet.keyChangeBlocked
                 onClicked: sheet.saveAll(true)
                 Accessible.name: qsTr("Speichern & abrufen")
                 ToolTip.text: qsTr("Speichern & abrufen"); ToolTip.visible: hovered; ToolTip.delay: 600
             }
-            Button { text: qsTr("Speichern"); highlighted: true; enabled: sheet.hasChanges; onClicked: sheet.saveAll(false) }
+            Button { text: qsTr("Speichern"); highlighted: true; enabled: sheet.hasChanges && !sheet.keyChangeBlocked; onClicked: sheet.saveAll(false) }
         }
     }
 

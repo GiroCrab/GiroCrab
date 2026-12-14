@@ -107,7 +107,7 @@ test("a failed TAN write leaves the period of the next fetch unchanged", () => {
     m.setFullHistory = (id, value) => { periods.push(value); return true };
     m.failing = true;
     const s = {
-        isFinTs: true, tanChoice: "910", initialTanChoice: "", fullHistory: "max", initialFullHistory: "",
+        keyChangeBlocked: false, isFinTs: true, tanChoice: "910", initialTanChoice: "", fullHistory: "max", initialFullHistory: "",
         connection: { id: 7 }, AppModel: m, closed: 0, close() { s.closed++ },
     };
     vm.createContext(s);

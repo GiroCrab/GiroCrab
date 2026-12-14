@@ -39,13 +39,16 @@ struct PinSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(d?.loginLabel ?? String(localized: "Anmeldung")).appFont(.caption).foregroundStyle(Theme.secondary)
                 TextField(d?.loginLabel ?? String(localized: "Anmeldung"), text: $login)
-                    .disabled(isRah10)
+                    .disabled(isRah10 || connection.connector == .bitvavo)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .sensitive() // login names and card numbers
                     #if os(iOS)
                     .keyboardType(isTR ? .phonePad : .default)
                     #endif
+                if connection.connector == .bitvavo {
+                    Text("Den API-Schlüssel kannst du im Bankzugang ändern.").appFont(.caption).foregroundStyle(Theme.secondary)
+                }
                 if isTR && !login.isEmpty {
                     let n = normalizePhoneNumber(input: login)
                     Text(n == login ? "Format korrekt (E.164)" : "Wird gesendet als \(redaction.masking(n))")
@@ -126,7 +129,7 @@ struct PinSheet: View {
 
     private func saveLoginIfChanged() {
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
-        if l != connection.loginName {
+        if connection.connector != .bitvavo, l != connection.loginName {
             model.updateConnection(connection.id, name: connection.displayName, login: l)
         }
     }
@@ -172,6 +175,14 @@ struct ConnectionEditSheet: View {
     let connection: BankConnection
 
     @State private var name = ""
+    @State private var sameBitvavoAccount = false
+    private var changingBitvavoKey: Bool {
+        connection.connector == .bitvavo && login.trimmingCharacters(in: .whitespaces) != connection.loginName
+    }
+    private var keyChangeBlocked: Bool {
+        changingBitvavoKey && (!sameBitvavoAccount || login.trimmingCharacters(in: .whitespaces).isEmpty
+            || (storePin && pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+    }
     @State private var login = ""
     @State private var pin = ""
     @State private var advanziaSettings = AdvanziaConnectionSettingsState()
@@ -379,6 +390,12 @@ struct ConnectionEditSheet: View {
                         .disabled(isRah10)
                         .autocorrectionDisabled()
                         .sensitive() // login names and card numbers
+                        .onChange(of: login) { _, _ in sameBitvavoAccount = false }
+                    if changingBitvavoKey {
+                        Toggle("Der neue Schlüssel gehört zum selben Bitvavo-Konto.", isOn: $sameBitvavoAccount)
+                        Text("Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
                     if isTR && !login.isEmpty {
                         LabeledContent("Gespeichert als") { Text(normalizePhoneNumber(input: login)).sensitive() }
                     }
@@ -917,7 +934,7 @@ struct ConnectionEditSheet: View {
         Button("Speichern") { saveAll() }
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
             .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            .disabled(!hasChanges)
+            .disabled(!hasChanges || keyChangeBlocked)
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
@@ -952,6 +969,7 @@ struct ConnectionEditSheet: View {
     /// Icon only: "Speichern & abrufen".
     private var fetchBtn: some View {
         Button { saveAll(thenSync: true) } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+            .disabled(keyChangeBlocked)
             .help("Speichern & abrufen")
             .accessibilityLabel(Text("Speichern & abrufen"))
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
@@ -1105,6 +1123,7 @@ struct ConnectionEditSheet: View {
     }
 
     private func save() -> Bool {
+        guard !keyChangeBlocked else { return false }
         let saveCredentials = savesPortalLogin && Self.shouldSavePortalCredentials(
             amazonVisa: connection.connector == .amazonVisa, store: storePortalLogin,
             initialStore: initialStorePortalLogin, user: portalUser, initialUser: initialPortalUser, entered: pin)
@@ -1132,6 +1151,7 @@ struct ConnectionEditSheet: View {
         }
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
+        if changingBitvavoKey && !model.connections.contains(where: { $0.id == connection.id && $0.loginName == l }) { return false }
         if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }
         if saveCredentials {
             let key = AppModel.portalLoginKey(connection.id)
