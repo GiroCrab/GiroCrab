@@ -185,6 +185,8 @@ data class Category(
     val role: CategoryRole? = null,
     /** Die Rolle, die diese Kategorie beim Erben bekommt — der Kern löst sie auf (#931). */
     val inheritedRole: CategoryRole = CategoryRole.Consumption,
+    /** Hierarchiepfad („Reisen › Essen"); gleich wie `name` für Kategorien der obersten Ebene. */
+    val path: String = "",
 )
 
 /**

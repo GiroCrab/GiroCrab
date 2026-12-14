@@ -81,6 +81,13 @@ private data class CategoryShare(
     val budgetCents: Long? = null,
 )
 
+/**
+ * Anzeige im Budget-Dropdown: der Hierarchiepfad trennt gleichnamige Blätter
+ * („Reisen › Essen" vs. „Zuhause › Essen"; CodeRabbit #3189 review), sonst der Name.
+ */
+private val de.girocrab.app.model.Category.displayPath: String
+    get() = path.ifBlank { name }
+
 private data class TagStat(
     val id: String,
     val name: String,
@@ -368,9 +375,7 @@ fun AnalyticsScreen(
             }
             if (addingBudget || editing != null) {
                 val selectedName = selectedCategoryId?.let { id ->
-                    categories.firstOrNull { it.id == id }?.name
-                        ?: state.data.categories.firstOrNull { it.id == id }?.name
-                        ?: ""
+                    state.data.categories.firstOrNull { it.id == id }?.displayPath ?: ""
                 }.orEmpty()
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = {
@@ -388,7 +393,7 @@ fun AnalyticsScreen(
                                 }
                                 ExposedDropdownMenuBox(expanded = menuOpen, onExpandedChange = { menuOpen = it }) {
                                     androidx.compose.material3.OutlinedTextField(
-                                        value = categoryOptions.firstOrNull { it.id == selectedCategoryId }?.name.orEmpty(),
+                                        value = categoryOptions.firstOrNull { it.id == selectedCategoryId }?.displayPath.orEmpty(),
                                         onValueChange = {},
                                         readOnly = true,
                                         label = { Text("Kategorie") },
@@ -398,7 +403,7 @@ fun AnalyticsScreen(
                                     ExposedDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                         categoryOptions.forEach { c ->
                                             DropdownMenuItem(
-                                                text = { Text(c.name) },
+                                                text = { Text(c.displayPath) },
                                                 onClick = {
                                                     selectedCategoryId = c.id
                                                     categoryMissing = false
