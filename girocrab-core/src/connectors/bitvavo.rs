@@ -75,9 +75,7 @@ impl BankConnector for BitvavoConnector {
             && !ctx.skipped_accounts.contains(DEPOT)
             && let Err(error) = fetch_depot(&self.host, &http, ctx, &balances, &mut result).await
         {
-            result
-                .accounts
-                .push(account(DEPOT, "Bitvavo", AccountKind::Brokerage, 0));
+            result.accounts.push(depot_account(None));
             result.balances_unknown.push(DEPOT.into());
             result.warnings.push(warning(&error, tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten."))?);
             if matches!(error, CoreError::Bank { ref code, .. } if code == "429") {
@@ -266,6 +264,21 @@ struct Staked {
     amount: String,
 }
 
+// A new depot without a complete valuation has neither a reported total
+// nor a valuation date. Existing depots keep both via balances_unknown.
+fn depot_account(value: Option<i64>) -> RemoteAccount {
+    let mut depot = account(
+        DEPOT,
+        "Bitvavo",
+        AccountKind::Brokerage,
+        value.unwrap_or_default(),
+    );
+    if value.is_none() {
+        depot.balance_date.clear();
+    }
+    depot
+}
+
 async fn fetch_depot(
     host: &str,
     http: &reqwest::Client,
@@ -347,7 +360,7 @@ fn add_depot(
     out.holdings = holdings;
     out.holdings_fetched.push(DEPOT.into());
     out.accounts
-        .push(account(DEPOT, "Bitvavo", AccountKind::Brokerage, total));
+        .push(depot_account(unpriced.is_empty().then_some(total)));
     if !unpriced.is_empty() {
         out.unpriced_holdings.insert(DEPOT.into(), unpriced);
         out.balances_unknown.push(DEPOT.into());

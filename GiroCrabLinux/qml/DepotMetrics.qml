@@ -79,9 +79,23 @@ QtObject {
         const g = h.value_cents - cost
         return { cents: g, percent: g / cost * 100 }
     }
+    function awaitingDepotValuation(account) {
+        return !!account && account.connector === "Bitvavo" && account.kind === "Brokerage" && account.balance_date === ""
+    }
     function importedCoin(asset) {
         const c = asset && asset.classification
         return c && c.asset_class === "crypto" && c.asset_class_source === "Import"
+    }
+    function missingValueText(p) {
+        return importedCoin(p.asset) ? qsTr("Nicht verfügbar") : qsTr("Keine historischen Daten")
+    }
+    function footerTotals(positions) {
+        const valued = positions.filter(p => !p.hidesValue)
+        const shares = valued.filter(p => p.share != null)
+        return {
+            value: positions.length && !valued.length ? null : valued.reduce((t, p) => t + p.holding.value_cents, 0),
+            share: positions.length && !shares.length ? null : shares.reduce((t, p) => t + p.share, 0)
+        }
     }
     function unitPrice(p, h, currency) {
         return importedCoin(p && p.asset) && h.current_price_cents === 0 && h.value_cents > 0 && h.quantity > 0

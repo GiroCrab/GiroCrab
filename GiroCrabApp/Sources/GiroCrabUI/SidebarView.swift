@@ -1522,7 +1522,7 @@ struct AccountRow: View {
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        Text(Money.format(account.displayBalanceCents, currency: account.currency))
+        Text(account.awaitingDepotValuation ? "–" : Money.format(account.displayBalanceCents, currency: account.currency))
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)

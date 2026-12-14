@@ -216,6 +216,33 @@ test("imported crypto keeps subcent prices and omits unavailable values when cop
     assert.ok(!past.clipboardLine(coin.holding, "EUR", missing).includes("EUR"));
 });
 
+test("only an undated Bitvavo depot awaits its first valuation", () => {
+    const { awaitingDepotValuation } = load("DepotMetrics.qml", ["awaitingDepotValuation"]);
+    const depot = { connector: "Bitvavo", kind: "Brokerage", balance_date: "", balance_cents: 0 };
+    assert.equal(awaitingDepotValuation(depot), true);
+    assert.equal(awaitingDepotValuation({ ...depot, balance_date: "2026-01-05" }), false);
+    assert.equal(awaitingDepotValuation({ ...depot, kind: "Checking" }), false);
+    assert.equal(awaitingDepotValuation({ ...depot, connector: null }), false);
+    assert.equal(awaitingDepotValuation(null), false);
+});
+
+test("depot footer distinguishes unknown valuations from zero and excludes hidden rows", () => {
+    const coin = security("", "SHIB", 0, 123, 0);
+    coin.classification = { asset_class: "crypto", asset_class_source: "Import" };
+    const [missing] = past.makePositions([coin]);
+    const [known] = past.makePositions([security(WORLD, "ETF", 5000, 1, 5000)]);
+    const [zero] = past.makePositions([security(EM, "ETF", 0, 1, 0)]);
+    const { footerTotals, missingValueText } = load("DepotMetrics.qml", ["importedCoin", "footerTotals", "missingValueText"]);
+    assert.equal(missingValueText(missing), "Nicht verfügbar");
+    assert.equal(missingValueText(known), "Keine historischen Daten");
+    for (const [rows, value, share] of [[[missing], null, null], [[], 0, 0], [[zero], 0, null],
+        [[known, missing], 5000, 1], [[{ ...known, hidesValue: true }], null, null]]) {
+        const totals = footerTotals(rows);
+        assert.equal(totals.value, value);
+        assert.equal(totals.share, share);
+    }
+});
+
 test("another depot's missing quantity never hides the figures of the depot shown", () => {
     const hers = row(past.positionsAcrossDepots([depots[0]], held, gaps), WORLD);
     assert.equal(hers.hidesQuantity, false);

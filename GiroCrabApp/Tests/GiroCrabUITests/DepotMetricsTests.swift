@@ -744,6 +744,10 @@ final class DepotMetricsTests: XCTestCase {
         coin.classification.assetClassSource = .import
         let position = DepotPosition.make([coin])[0]
         XCTAssertTrue(position.hidesPrice && position.hidesValue)
+        XCTAssertEqual(position.missingValueText, String(localized: "Nicht verfügbar"))
+        XCTAssertNil(DepotPosition.footerTotals([position]).valueCents)
+        XCTAssertNil(DepotPosition.footerTotals([position]).share)
+        XCTAssertNil(position.day)
         XCTAssertFalse(position.hidesQuantity)
         XCTAssertTrue(position.clipboardLine.contains("123"))
         XCTAssertFalse(position.clipboardLine.contains(Money.format(0)))

@@ -268,6 +268,10 @@ struct DepotPosition: Identifiable, Equatable {
     /// An item the user named himself (Sachwert): its name is personal data.
     var isOwnItem: Bool { asset.assetItemId != nil }
     var holding: Holding { asset.holding }
+    var missingValueText: String {
+        asset.classification.assetClass == .crypto && asset.classification.assetClassSource == .import
+            ? String(localized: "Nicht verfügbar") : String(localized: "Keine historischen Daten")
+    }
     var subcent: Bool {
         asset.classification.assetClass == .crypto && asset.classification.assetClassSource == .import
             && holding.currentPriceCents == 0 && holding.valueCents > 0 && holding.quantity > 0
