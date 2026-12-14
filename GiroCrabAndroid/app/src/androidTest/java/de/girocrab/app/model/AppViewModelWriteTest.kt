@@ -382,6 +382,8 @@ class AppViewModelWriteTest {
         // 3.4 (#3148): die Auswertung liest die Summen aus dem Kern; der Fake hält beide Listen bereit.
         var analyticsCashflow: List<CorePeriodCashflow> = emptyList()
         var analyticsCategories: List<CoreCategory> = emptyList()
+        // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
+        var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
 
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
@@ -405,7 +407,9 @@ class AppViewModelWriteTest {
             untaggedOnly: Boolean,
         ): List<CoreCategory> {
             calls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction)"
-            return analyticsCategories
+            // Die Monats-Query beginnt am ersten des laufenden Monats (# CodeRabbit #3189 review).
+            val monthList = dateFrom != null && dateFrom == LocalDate.now().withDayOfMonth(1).toString()
+            return if (monthList) analyticsCategoriesMonth else analyticsCategories
         }
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) =
@@ -1588,14 +1592,25 @@ class AppViewModelWriteTest {
         val vm = AppViewModel()
         val vault = RecordingVault()
         vault.analyticsCashflow = listOf(
-            CorePeriodCashflow(key = "2026-11", incomeCents = 300L, expenseCents = -700L),
-            CorePeriodCashflow(key = "2026-12", incomeCents = 500L, expenseCents = -900L),
+            // Der Kern akkumuliert Ausgaben positiv (planning.rs, KpiSide::Expense → saturating_add).
+            CorePeriodCashflow(key = "2026-11", incomeCents = 300L, expenseCents = 700L),
+            CorePeriodCashflow(key = "2026-12", incomeCents = 500L, expenseCents = 900L),
         )
         vault.analyticsCategories = listOf(
             CoreCategory(
                 id = 3L, parentId = null, name = "Wohnen", editName = "Wohnen", sfSymbol = "",
                 colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Wohnen",
                 ownTotalCents = -12000L, totalCents = -12000L, transactionCount = 5u,
+                budgetCents = 10000L, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        vault.analyticsCategoriesMonth = listOf(
+            CoreCategory(
+                id = 3L, parentId = null, name = "Wohnen", editName = "Wohnen", sfSymbol = "",
+                colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Wohnen",
+                ownTotalCents = -5000L, totalCents = -5000L, transactionCount = 2u,
                 budgetCents = 10000L, role = null,
                 effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
                 inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
@@ -1613,9 +1628,14 @@ class AppViewModelWriteTest {
         assertEquals(2, vm.state.value.analyticsCashflow.size)
         assertEquals("2026-11", vm.state.value.analyticsCashflow.first().key)
         assertEquals(300L, vm.state.value.analyticsCashflow.first().incomeCents)
+        // Die Testdaten ergeben kein „Ohne Kategorie": die Kategoriesumme ist größer als die Ausgaben.
+        assertEquals(1, vm.state.value.analyticsCategoryAmounts.size)
+        assertEquals("3", vm.state.value.analyticsCategoryAmounts.first().id)
         assertEquals(12000L, vm.state.value.analyticsCategoryAmounts.first().amountCents)
         assertEquals(10000L, vm.state.value.analyticsCategoryAmounts.first().monthlyBudgetCents)
+        assertEquals(5000L, vm.state.value.analyticsBudgetUsage["3"])
         assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
+        assertEquals(2, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
     }
 
     /** 3.4 (#3148): das Budget-Speichern geht an den Kern, nicht in eine lokale Map. */
@@ -1628,6 +1648,10 @@ class AppViewModelWriteTest {
         vm.setCategoryBudget("7", 15000L)
         await(vm)
 
-        assertEquals(listOf("setCategoryBudget(7, 15000)"), vault.calls)
+        // Der VM stößt danach selbst einen Read an (# CodeRabbit #3189 review).
+        assertEquals(
+            listOf("setCategoryBudget(7, 15000)"),
+            vault.calls.filter { it.startsWith("setCategoryBudget") },
+        )
     }
 }

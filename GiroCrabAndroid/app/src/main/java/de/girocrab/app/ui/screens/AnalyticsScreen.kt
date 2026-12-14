@@ -18,6 +18,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement.spacedBy
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -130,12 +133,10 @@ fun AnalyticsScreen(
 
     LaunchedEffect(months, state.scope) { vm.reloadAnalytics(months) }
 
+    // Der Demo-Zweig zuerst: ein eigener-Tresor-Stand darf nicht unter dem Demo-Banner stehen
+    // (# CodeRabbit #3189 review).
     val monthly = remember(inPeriod, months, state.analyticsCashflow, state.demoActive) {
-        if (state.analyticsCashflow.isNotEmpty()) {
-            state.analyticsCashflow.map { p ->
-                MonthFlow(YearMonth.parse(p.key), p.incomeCents, p.expenseCents)
-            }
-        } else if (state.demoActive) {
+        if (state.demoActive) {
             val cur = YearMonth.from(today)
             (months - 1 downTo 0).map { back ->
                 val ym = cur.minusMonths(back.toLong())
@@ -146,19 +147,21 @@ fun AnalyticsScreen(
                     -bs.filter { it.amountCents < 0 }.sumOf { it.amountCents },
                 )
             }
+        } else if (state.analyticsCashflow.isNotEmpty()) {
+            state.analyticsCashflow.map { p ->
+                MonthFlow(YearMonth.parse(p.key), p.incomeCents, p.expenseCents)
+            }
         } else {
             emptyList()
         }
     }
 
+    // Der Demo-Zweig zuerst (# CodeRabbit #3189 review); `id == ""` sind die unkategorisierten
+    // Ausgaben und verhalten sich im Drill-down wie `null`.
     val categories = remember(
         inPeriod, state.data.categories, state.analyticsCategoryAmounts, state.demoActive,
     ) {
-        if (state.analyticsCategoryAmounts.isNotEmpty()) {
-            state.analyticsCategoryAmounts.map { c ->
-                CategoryShare(c.id, c.name, parseColor(c.colorHex), c.amountCents, c.monthlyBudgetCents)
-            }.sortedByDescending { it.cents }
-        } else if (state.demoActive) {
+        if (state.demoActive) {
             val byId = state.data.categories.associateBy { it.id }
             val sums = HashMap<String?, Long>()
             for (b in inPeriod) {
@@ -173,6 +176,13 @@ fun AnalyticsScreen(
                 val c = id?.let { byId[it] }
                 CategoryShare(id, c?.name ?: "Ohne Kategorie", Color.Gray, cents, c?.monthlyBudgetCents)
             }.sortedByDescending { it.cents }.mapIndexed { i, s -> s.copy(color = paletteColor(i)) }
+        } else if (state.analyticsCategoryAmounts.isNotEmpty()) {
+            state.analyticsCategoryAmounts.map { c ->
+                CategoryShare(
+                    c.id.takeIf { it.isNotEmpty() }, c.name,
+                    parseColor(c.colorHex), c.amountCents, c.monthlyBudgetCents,
+                )
+            }.sortedByDescending { it.cents }
         } else {
             emptyList()
         }
@@ -309,7 +319,8 @@ fun AnalyticsScreen(
             var prorate by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
             var editing by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var addingBudget by remember { androidx.compose.runtime.mutableStateOf(false) }
-            var newName by remember { androidx.compose.runtime.mutableStateOf("") }
+            var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+            var categoryMissing by remember { androidx.compose.runtime.mutableStateOf(false) }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
             val income = monthly.lastOrNull()?.incomeCents ?: 0L
             val expense = monthly.lastOrNull()?.expenseCents ?: 0L
@@ -328,10 +339,14 @@ fun AnalyticsScreen(
                     )
                     categories.filter { it.budgetCents != null }.sortedBy { it.name }.forEach { c ->
                         val limit = c.budgetCents ?: return@forEach
-                        val used = c.cents
+                        // Monatsaggregat aus dem Kern statt Periodensumme (# CodeRabbit #3189 review).
+                        val used = state.analyticsBudgetUsage[c.id] ?: 0L
                         val frac = if (limit > 0) used.toFloat() / limit else 0f
                         val col = if (frac > 1f) ExpenseColor else if (frac > 0.85f) Color(0xFFFF9500) else IncomeColor
-                        Column(Modifier.clickable { editing = c.id; addingBudget = false; editText = (limit / 100).toString() }) {
+                        Column(Modifier.clickable {
+                            editing = c.id; addingBudget = false; selectedCategoryId = c.id
+                            categoryMissing = false; editText = (limit / 100).toString()
+                        }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(c.name, style = MaterialTheme.typography.bodyMedium)
                                 Text("${formatEur(used, hide)} / ${formatEur(limit, hide)}", style = MaterialTheme.typography.bodySmall, color = col)
@@ -339,7 +354,10 @@ fun AnalyticsScreen(
                             ShareBar(frac, col)
                         }
                     }
-                    androidx.compose.material3.TextButton(onClick = { addingBudget = true; editing = null; newName = ""; editText = "100" }) {
+                    androidx.compose.material3.TextButton(onClick = {
+                        addingBudget = true; editing = null; selectedCategoryId = null
+                        categoryMissing = false; editText = "100"
+                    }) {
                         Text("Budget hinzufügen / ändern")
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -349,20 +367,50 @@ fun AnalyticsScreen(
                 }
             }
             if (addingBudget || editing != null) {
-                val editingName = editing?.let { id ->
+                val selectedName = selectedCategoryId?.let { id ->
                     categories.firstOrNull { it.id == id }?.name
                         ?: state.data.categories.firstOrNull { it.id == id }?.name
                         ?: ""
                 }.orEmpty()
                 androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { editing = null; addingBudget = false },
-                    title = { Text(if (addingBudget) "Budget hinzufügen" else "Limit für $editingName (€)") },
+                    onDismissRequest = {
+                        editing = null; addingBudget = false
+                        selectedCategoryId = null; categoryMissing = false
+                    },
+                    title = { Text(if (addingBudget) "Budget hinzufügen" else "Limit für $selectedName (€)") },
                     text = {
                         Column {
                             if (addingBudget) {
-                                androidx.compose.material3.OutlinedTextField(
-                                    value = newName, onValueChange = { newName = it }, label = { Text("Kategorie") }, singleLine = true,
-                                )
+                                // Kategorie per Id statt Namensvergleich (# CodeRabbit #3189 review).
+                                var menuOpen by remember { androidx.compose.runtime.mutableStateOf(false) }
+                                val categoryOptions = remember(state.data.categories) {
+                                    state.data.categories.sortedBy { it.name }
+                                }
+                                ExposedDropdownMenuBox(expanded = menuOpen, onExpandedChange = { menuOpen = it }) {
+                                    androidx.compose.material3.OutlinedTextField(
+                                        value = categoryOptions.firstOrNull { it.id == selectedCategoryId }?.name.orEmpty(),
+                                        onValueChange = {},
+                                        readOnly = true,
+                                        label = { Text("Kategorie") },
+                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(menuOpen) },
+                                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                                    )
+                                    ExposedDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                        categoryOptions.forEach { c ->
+                                            DropdownMenuItem(
+                                                text = { Text(c.name) },
+                                                onClick = {
+                                                    selectedCategoryId = c.id
+                                                    categoryMissing = false
+                                                    menuOpen = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                if (categoryMissing) {
+                                    Text("Kategorie wählen", color = MaterialTheme.colorScheme.error)
+                                }
                             }
                             androidx.compose.material3.OutlinedTextField(
                                 value = editText, onValueChange = { editText = it }, label = { Text("Limit pro Monat (€)") }, singleLine = true,
@@ -372,18 +420,14 @@ fun AnalyticsScreen(
                     confirmButton = {
                         androidx.compose.material3.TextButton(onClick = {
                             val v = editText.replace(',', '.').toDoubleOrNull()
-                            val categoryId = if (addingBudget) {
-                                val name = newName.trim()
-                                categories.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id
-                                    ?: state.data.categories.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id
-                            } else {
-                                editing
-                            }
-                            if (v != null && categoryId != null) {
+                            val categoryId = selectedCategoryId
+                            if (categoryId == null) {
+                                categoryMissing = true
+                            } else if (v != null) {
                                 vm.setCategoryBudget(categoryId, (v * 100).toLong())
-                                vm.reloadAnalytics(months)
+                                editing = null; addingBudget = false
+                                selectedCategoryId = null; categoryMissing = false
                             }
-                            editing = null; addingBudget = false; newName = ""
                         }) { Text("Speichern") }
                     },
                     dismissButton = {
@@ -393,12 +437,15 @@ fun AnalyticsScreen(
                                     val categoryId = editing
                                     if (categoryId != null) {
                                         vm.setCategoryBudget(categoryId, null)
-                                        vm.reloadAnalytics(months)
                                     }
                                     editing = null; addingBudget = false
+                                    selectedCategoryId = null; categoryMissing = false
                                 }) { Text("Entfernen") }
                             }
-                            androidx.compose.material3.TextButton(onClick = { editing = null; addingBudget = false }) { Text("Abbrechen") }
+                            androidx.compose.material3.TextButton(onClick = {
+                                editing = null; addingBudget = false
+                                selectedCategoryId = null; categoryMissing = false
+                            }) { Text("Abbrechen") }
                         }
                     },
                 )

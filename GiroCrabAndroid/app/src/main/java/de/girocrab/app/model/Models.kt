@@ -201,6 +201,7 @@ data class PeriodCashflow(
 /**
  * Ein Kategoriebetrag über den Kern (`list_categories_filtered_amount`): die Summe einer Kategorie
  * über den gewählten Zeitraum. [amountCents] ist positiv (der Kern liefert Ausgaben negativ).
+ * `id == ""` steht für die unkategorisierten Ausgaben (Drill-down wie `null`).
  */
 data class CategoryAmount(
     val id: String,
