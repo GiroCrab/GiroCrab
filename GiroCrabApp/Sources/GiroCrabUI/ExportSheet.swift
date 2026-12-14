@@ -24,6 +24,12 @@ struct ExportSheet: View {
     @State private var showAccountPicker = false
     /// Saved account choice, read once; a context-menu export writes it back unchanged.
     @State private var savedAccountIDs: [Int64] = []
+    /// Sidebar context menu (#2400): the sheet ticks exactly the right-clicked item's
+    /// accounts, and the saved account choice is not overwritten.
+    @State private var openedWithExplicitScope = false
+    /// The scope's accounts at open; its archived ones are what „Archivierte Konten
+    /// einbeziehen“ adds to or removes from the selection.
+    @State private var initialScopeIDs: Set<Int64> = []
     /// Privacy mode can be switched on while the dialog is open: the export button then greys out.
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
@@ -70,21 +76,29 @@ struct ExportSheet: View {
         options.scope == .selection ? markedIDs : nil
     }
 
-    /// Every active account; the sidebar scope only decides what is ticked on open.
+    /// Every account, archived ones too (the booking list counts them as well, #2400);
+    /// the sidebar scope only decides what is ticked on open.
     private var poolAccounts: [Account] {
-        model.allAccounts.filter { !$0.isArchived }
+        model.allAccounts
     }
 
-    /// Same bank grouping as the sidebar (`bankGroupKey`), "Ohne Bank" last.
+    /// Same bank grouping as the sidebar (`bankGroupKey`), "Ohne Bank" last; archived
+    /// accounts follow in a section of their own at the bottom (#2400).
     private var accountsByBank: [(bank: String, accounts: [Account])] {
-        let grouped = Dictionary(grouping: poolAccounts) { model.bankGroupKey(for: $0) }
-        return grouped.keys.sorted { a, b in
+        let grouped = Dictionary(grouping: poolAccounts.filter { !$0.isArchived }) { model.bankGroupKey(for: $0) }
+        var out = grouped.keys.sorted { a, b in
             if a.isEmpty != b.isEmpty { return b.isEmpty }
             return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
         }.map { bank in
             (bank.isEmpty ? String(localized: "Ohne Bank") : bank,
              grouped[bank]!.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
         }
+        let archived = poolAccounts.filter { $0.isArchived }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if !archived.isEmpty {
+            out.append((String(localized: "Archiviert"), archived))
+        }
+        return out
     }
 
     private var selectedAccounts: [Account] {
@@ -234,13 +248,15 @@ struct ExportSheet: View {
         return String(localized: "Umsätze exportieren")
     }
 
-    /// Saves the choices when the sheet closes. The context-menu export keeps the saved
-    /// accounts (it ticks the marked bookings' accounts).
+    /// Saves the choices when the sheet closes. The context-menu exports (marked bookings,
+    /// right-clicked sidebar item) keep the saved accounts (they tick their own).
     private func persistOptions() {
         var snapshot = options
         snapshot.scope = .filtered
-        snapshot.selectedAccountIDs = isSelectionExport ? savedAccountIDs : Array(selectedIDs).sorted()
+        snapshot.selectedAccountIDs = (isSelectionExport || openedWithExplicitScope)
+            ? savedAccountIDs : Array(selectedIDs).sorted()
         snapshot.save()
+        model.exportAccountScope = nil
     }
 
     // MARK: - Sections
@@ -291,6 +307,9 @@ struct ExportSheet: View {
                     LabeledContent("Konten") {
                         accountButton
                     }
+                    if showsIncludeArchived {
+                        Toggle("Archivierte Konten einbeziehen", isOn: includeArchivedBinding)
+                    }
                     if showsOutputMode {
                         Toggle("Pro Konto eine Datei", isOn: perAccountBinding)
                     }
@@ -330,6 +349,27 @@ struct ExportSheet: View {
         Binding(
             get: { options.accountOutput == .perAccount },
             set: { options.accountOutput = $0 ? .perAccount : .combined })
+    }
+
+    /// The scope's archived accounts: what „Archivierte Konten einbeziehen“ toggles.
+    private var scopeArchivedAccountIDs: Set<Int64> {
+        initialScopeIDs.intersection(Set(poolAccounts.filter { $0.isArchived }.map { $0.id }))
+    }
+
+    /// The checkbox shows whenever the scope holds archived accounts — except when the
+    /// scope is a single archived account on its own, which always stays ticked (#2400).
+    private var showsIncludeArchived: Bool {
+        !isSelectionExport && options.scope == .filtered && !options.format.isCamt
+            && !scopeArchivedAccountIDs.isEmpty && initialScopeIDs.count != 1
+    }
+
+    private var includeArchivedBinding: Binding<Bool> {
+        let archived = scopeArchivedAccountIDs
+        return Binding(
+            get: { archived.isSubset(of: selectedIDs) },
+            set: { on in
+                if on { selectedIDs.formUnion(archived) } else { selectedIDs.subtract(archived) }
+            })
     }
 
     /// Period pop-up entry: the marked bookings or a period preset.
@@ -414,12 +454,14 @@ struct ExportSheet: View {
 
     private var detailsSection: some View {
         Section {
+            Toggle("Notizen einschließen", isOn: $options.showNote)
             DisclosureGroup(isExpanded: $showDetails) {
                 Toggle("Kategorie", isOn: $options.showCategory)
-                Toggle("Notizen", isOn: $options.showNote)
                 if options.format == .csv {
                     Toggle("IBAN der Gegenseite", isOn: $options.showIban)
                     Toggle("Tags", isOn: $options.showTags)
+                    Toggle("Wertstellung", isOn: $options.showValueDate)
+                    Toggle("Bank", isOn: $options.showBank)
                 }
                 Toggle("Tagessaldo-Spalte", isOn: $options.showDailyBalance)
                 if options.format == .csv {
@@ -447,7 +489,25 @@ struct ExportSheet: View {
 
     private func bootstrap() {
         savedAccountIDs = options.selectedAccountIDs
-        if isSelectionExport {
+        openedWithExplicitScope = false
+        initialScopeIDs = []
+        if let explicit = model.exportAccountScope {
+            // Sidebar context menu (#2400): tick the right-clicked item's accounts, and only
+            // those — the last saved account choice neither pre-selects nor gets overwritten.
+            openedWithExplicitScope = true
+            options.scope = .filtered
+            if options.periodPreset == .custom { syncCustomDatesFromOptions() }
+            let pool = Set(poolAccounts.map(\.id))
+            let ids = Set(explicit).intersection(pool)
+            initialScopeIDs = ids
+            // CAMT.053 covers exactly one account: instead of silently shrinking the
+            // right-clicked group to a single account, the format falls back to CSV.
+            if options.format.isCamt, !camtSelectionOK(ids) {
+                options.format = .csv
+            }
+            selectedIDs = ids
+            showDetails = options.hasNonDefaultContent
+        } else if isSelectionExport {
             // Context menu: only the marked bookings.
             options.scope = .selection
             let bookingAccounts = accountIDsForSelectedBookings
@@ -465,6 +525,7 @@ struct ExportSheet: View {
             if options.format.isCamt, !camtSelectionOK(ids) {
                 ids = firstCamtAccount.map { [$0.id] } ?? []
             }
+            initialScopeIDs = scope
             selectedIDs = ids
             showDetails = options.hasNonDefaultContent
         }
@@ -491,9 +552,7 @@ struct ExportSheet: View {
             guard let bookings = try await loadBookings(accountIDs: key.accountIDs, bookingIDs: key.bookingIDs,
                                                         options: key.options, withKpi: false)?.bookings,
                   !Task.isCancelled, key == previewKey else { return }
-            let report = model.exportReport(bookings: bookings, accountIDs: key.accountIDs, period: period(for: key.options),
-                                            bookingIDs: key.bookingIDs, options: key.options)
-            previewCount = report.rows.count
+            previewCount = bookings.count
         } catch {
             guard !Task.isCancelled else { return }
             previewCount = 0
@@ -570,6 +629,7 @@ struct ExportSheet: View {
     private func finish(_ present: @escaping () -> Void) {
         model.exportBookingIDs = nil
         model.exportPreferSelection = false
+        model.exportAccountScope = nil
         dismiss()
         DispatchQueue.main.async {
             guard model.exportAllowed else {
@@ -594,58 +654,60 @@ struct ExportSheet: View {
             }
             return file.bookingCount > 0 ? (Data(file.text.utf8), file.filename) : nil
         }
+        if options.format == .pdf {
+            return try await buildPDF(accountIDs: accountIDs, bookingIDs: bookingIDs, options: options)
+        }
         // nil = vault locked or swapped while loading: nothing to export.
         guard let loaded = try await loadBookings(accountIDs: accountIDs, bookingIDs: bookingIDs, options: options,
-                                                  withBalances: options.format == .csv && options.showRunningBalance) else {
+                                                  withKpi: false) else {
             throw CancellationError()
         }
         guard !loaded.bookings.isEmpty else { return nil }
-        var report = model.exportReport(bookings: loaded.bookings, accountIDs: accountIDs, period: period,
-                                        bookingIDs: bookingIDs, options: options, kpi: loaded.kpi)
-        report.runningBalances = loaded.balances
-        report.generatedAt = Date()
-        report.logoDataURI = nil
-        report = BookingExportBuilder.prepareStatement(report)
-        let print = options.asPrintOptions
-        let needsDaily = options.format == .pdf
-        if needsDaily, let earliest = report.rows.map(\.date).min() {
-            let ids = Array(Set(report.rows.map(\.accountId))).sorted()
-            guard let balances = try await model.loadDailyBalances(accountIds: ids, from: earliest) else {
-                throw CancellationError()
-            }
-            report.dailyBalances = balances
+        // The core reads entries and booked balances from the vault. Marked
+        // bookings export their own period; a period export uses the same
+        // bounds as the list, without its search/category filters.
+        guard accountIDs.count == 1, let accountID = accountIDs.first else {
+            throw ExportError.camtMultiAccount
         }
         let range = camtRange(options: options, accountIDs: accountIDs, period: period, bookingIDs: bookingIDs)
-        let data: Data
-        switch options.format {
-        case .csv:
-            throw ExportError.unsupported
-        case .camt053v08, .camt053v02:
-            guard accountIDs.count == 1, let accountID = accountIDs.first else {
-                throw ExportError.camtMultiAccount
-            }
-            // The core reads entries and booked balances from the vault. Marked
-            // bookings export their own period; a period export uses the same
-            // bounds as the list, without its search/category filters.
-            let request = BookingExportBuilder.camtRequest(
-                accountID: accountID, format: options.format,
-                from: range?.from, to: range?.to, bookingIDs: bookingIDs)
-            guard let xml = try await model.vaultOffMain({ try $0.camt053Export(request: request) }) else {
-                throw CancellationError()
-            }
-            data = Data(xml.utf8)
-        case .pdf:
-            let html = PrintReportBuilder.html(report, options: print, paper: .a4)
-            #if os(macOS) || os(iOS)
-            data = try await HTMLPDFRenderer.shared.pdf(html: html, paper: .a4)
-            #else
-            throw ExportError.unsupported
-            #endif
+        let request = BookingExportBuilder.camtRequest(
+            accountID: accountID, format: options.format,
+            from: range?.from, to: range?.to, bookingIDs: bookingIDs)
+        guard let xml = try await model.vaultOffMain({ try $0.camt053Export(request: request) }) else {
+            throw CancellationError()
         }
         let name = BookingExportBuilder.defaultFilename(
-            accounts: report.accounts, rows: report.rows, format: options.format,
-            fallbackTitle: report.title, rangeFrom: range?.from, rangeTo: range?.to)
+            accountNames: accountNames(Set(loaded.bookings.map(\.accountId))),
+            firstDay: loaded.bookings.map(\.bookingDate).filter { !$0.isEmpty }.min(),
+            lastDay: loaded.bookings.map(\.bookingDate).filter { !$0.isEmpty }.max(),
+            format: options.format, fallbackTitle: model.title, rangeFrom: range?.from, rangeTo: range?.to)
+        return (Data(xml.utf8), name)
+    }
+
+    /// Umsatzliste PDF: the core writes the report HTML from the vault (#3066), WebKit renders it
+    /// on A4. No file when no booking matches.
+    @MainActor
+    private func buildPDF(accountIDs: [Int64], bookingIDs: Set<Int64>?,
+                          options: ExportOptions) async throws -> (data: Data, filename: String)? {
+        let request = model.exportPDFRequest(accountIDs: accountIDs, period: period(for: options),
+                                             bookingIDs: bookingIDs, options: options)
+        // nil = vault locked or swapped while loading: nothing to export.
+        guard let report = try await model.loadPrintReport(request) else { throw CancellationError() }
+        guard !report.accountIds.isEmpty else { return nil }
+        #if os(macOS) || os(iOS)
+        let data = try await HTMLPDFRenderer.shared.pdf(html: report.html, paper: .a4)
+        #else
+        throw ExportError.unsupported
+        #endif
+        let name = BookingExportBuilder.defaultFilename(
+            accountNames: accountNames(Set(report.accountIds)), firstDay: report.firstDay, lastDay: report.lastDay,
+            format: .pdf, fallbackTitle: report.title)
         return (data, name)
+    }
+
+    /// Names of the accounts `ids`, for the file name.
+    private func accountNames(_ ids: Set<Int64>) -> [String] {
+        model.allAccounts.filter { ids.contains($0.id) }.map(\.name)
     }
 }
 
@@ -776,6 +838,7 @@ private struct ExportAccountPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(account.isArchived ? 0.6 : 1)
         .disabled(!usable)
         .accessibilityAddTraits(on ? .isSelected : [])
     }

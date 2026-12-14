@@ -38,16 +38,38 @@ fn cents(v: &Value) -> CoreResult<i64> {
     }
     crate::money::json_number_to_cents(v).map_err(|_| invalid("Ungültiger Betrag."))
 }
-pub(super) fn parse_balance(raw: &str) -> CoreResult<i64> {
-    if raw.len() > 48 {
-        return Err(invalid("Ungültiger Bankkontostand."));
+pub(super) struct CardAmounts {
+    pub balance: i64,
+    pub credit_limit: Option<i64>,
+    pub available_credit: Option<i64>,
+}
+
+/// The projected portal response or the scalar balance from an older client.
+pub(super) fn parse_card_amounts(raw: &str) -> CoreResult<CardAmounts> {
+    const MAX_CENTS: i64 = 10_000_000_000;
+    let invalid_balance = || invalid("Ungültiger Bankkontostand.");
+    if raw.len() > 256 {
+        return Err(invalid_balance());
     }
-    let n: Value = serde_json::from_str(raw).map_err(|_| invalid("Ungültiger Bankkontostand."))?;
-    let c = cents(&n)?;
-    if !(-10_000_000_000..=10_000_000_000).contains(&c) {
-        return Err(invalid("Ungültiger Bankkontostand."));
+    let value: Value = serde_json::from_str(raw).map_err(|_| invalid_balance())?;
+    if !value.is_object() && raw.len() > 48 {
+        return Err(invalid_balance());
     }
-    Ok(c)
+    let optional_amount = |key| {
+        value
+            .get(key)
+            .and_then(|amount| cents(amount).ok())
+            .filter(|c| (-MAX_CENTS..=MAX_CENTS).contains(c))
+    };
+    let balance = cents(value.get("balance").unwrap_or(&value)).map_err(|_| invalid_balance())?;
+    if !(-MAX_CENTS..=MAX_CENTS).contains(&balance) {
+        return Err(invalid_balance());
+    }
+    Ok(CardAmounts {
+        balance,
+        credit_limit: optional_amount("creditLimit").filter(|c| *c >= 0),
+        available_credit: optional_amount("openToBuy"),
+    })
 }
 fn parse(raw: &str) -> CoreResult<Vec<Entry>> {
     if raw.len() > 3_000_000 {

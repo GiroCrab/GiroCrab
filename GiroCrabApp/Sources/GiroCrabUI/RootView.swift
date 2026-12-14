@@ -35,6 +35,7 @@ public struct GiroCrabScenes: Scene {
         #if os(macOS)
         MacAutoLock.install(for: model)
         MenuAppearanceFollowsWindow.install()
+        MenuBarTracking.install()
         #endif
         return model
     }
@@ -505,6 +506,7 @@ struct LockView: View {
 
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
     @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
@@ -600,6 +602,12 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        // The native sidebar leaves a window-background inset. Match it to the panes
+        // instead of exposing the blue start/lock-screen background around the list (#932).
+        .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
+        .background(Theme.row)
+        .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .sidebarDividerToTop()
     }
 
@@ -668,6 +676,9 @@ struct MainSplitView: View {
     /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
+    /// The booking column is wide enough for ‹ › in its toolbar (iPad).
+    @State private var navigationFits = false
+
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
@@ -687,7 +698,13 @@ struct MainSplitView: View {
                 sidebar
             } detail: {
                 bookingColumn
+                    .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
                     .toolbar {
+                        // ‹ › and the header switch need a wide column: in a narrower one they would push
+                        // „Abrufen“ and „Mehr“ into an overflow menu. iPhone keeps the system back button.
+                        if UIDevice.current.userInterfaceIdiom == .pad, navigationFits {
+                            NavigationToolbar()
+                        }
                         // Only where the column has room: in a narrower window the
                         // detail is a sheet anyway and the switch would do nothing.
                         if inspectorFits {
@@ -831,6 +848,7 @@ struct MainSplitView: View {
         .manualLoanSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
+        .bookingDeletionAlert(model)
         .cryptoHoldingSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())

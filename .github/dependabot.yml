@@ -1,4 +1,4 @@
-# Wöchentliche Abhängigkeits-Updates (#1801), pro Ökosystem gebündelt, damit keine PR-Flut entsteht.
+# Abhängigkeits-Updates (#1801), pro Ökosystem gebündelt. Cargo läuft nachts, GitHub Actions wöchentlich.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -7,11 +7,18 @@ updates:
       - "/GiroCrabLinux"
       - "/GiroCrabWindows"
     schedule:
-      interval: weekly
+      interval: cron
+      cronjob: "0 2 * * *"
+    allow:
+      - dependency-type: direct
+      - dependency-type: indirect
+        update-types: ["version-update:semver-patch"]
     open-pull-requests-limit: 5
     groups:
-      cargo-minor-patch:
-        update-types: ["minor", "patch"]
+      cargo-patch:
+        update-types: ["patch"]
+      cargo-minor:
+        update-types: ["minor"]
   # Swift (Sparkle) wird hier bewusst nicht verfolgt: GiroCrabApp/Package.swift hängt per lokalem
   # Pfad von ../generated/GiroCrabCorePackage ab, das gitignored ist und nur von
   # build-xcframework.sh erzeugt wird. Ob Dependabot das Manifest ohne dieses Paket auflösen

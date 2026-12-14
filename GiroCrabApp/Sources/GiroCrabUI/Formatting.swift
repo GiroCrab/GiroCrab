@@ -143,10 +143,11 @@ enum Theme {
     static let bandBarHover = Color(light: "#374151", dark: "#4B5563")
 
     static func surfaces(_ style: AppSurfaceStyle) -> SurfacePalette {
+        let palette: SurfacePalette
         switch style {
         // Golden Gate workbench (#1866): one calm light mode for both styles, graphite or slate in dark mode
         case .neutral:
-            SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
+            palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#1E2024"),
                            rowAlternate: ThemeShade(light: "#FAFBFC", dark: "#22252A"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#282C33"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#18191C"),
@@ -154,7 +155,7 @@ enum Theme {
                            headerBand: ThemeShade(light: "#F6F8FA", dark: "#202227"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#0A58CA"))
         case .tinted:
-            SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
+            palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
                            rowAlternate: ThemeShade(light: "#FAFBFC", dark: "#1C2534"),
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#222D3E"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#131923"),
@@ -162,6 +163,16 @@ enum Theme {
                            headerBand: ThemeShade(light: "#F6F8FA", dark: "#1D2636"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#1D4ED8"))
         }
+        #if os(macOS)
+        // The three main columns share one base surface (#932). Zebra rows,
+        // day bands and an explicitly chosen header colour still provide structure.
+        return SurfacePalette(row: palette.row, rowAlternate: palette.rowAlternate,
+                              dayBand: palette.dayBand, sidebar: palette.row,
+                              inspectorBackground: palette.row, headerBand: palette.row,
+                              rowSelection: palette.rowSelection)
+        #else
+        return palette
+        #endif
     }
     /// Wide diagonal stripes behind a booking that is not booked yet.
     static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
@@ -319,6 +330,12 @@ enum DateText {
     private static let full = make(template: "EEEEdMMMMyyyy")
     private static let monthShort = make(template: "MMMyy")
     private static let monthOnly = make(template: "MMM")
+    private static let monthAndYear: DateFormatter = {
+        let f = make(template: "MMMMyyyy")
+        // the buckets it names are Gregorian months
+        f.calendar = Calendar(identifier: .gregorian)
+        return f
+    }()
 
     /// Parsed ISO days. `DateFormatter` needs ~50 µs per string, and the balance
     /// chart parses every day of up to 15 years on each render.
@@ -386,6 +403,10 @@ enum DateText {
     /// "Jun" – month name without year (compact tables).
     static func monthName(_ ym: String) -> String {
         date(ym + "-01").map { monthOnly.string(from: $0) } ?? ym
+    }
+    /// "2026-05" -> "Mai 2026"
+    static func monthYear(_ ym: String) -> String {
+        date(ym + "-01").map { monthAndYear.string(from: $0) } ?? ym
     }
     static func monthLabel(_ ym: String) -> String {
         date(ym + "-01").map { monthShort.string(from: $0) } ?? ym
@@ -610,6 +631,7 @@ extension ConnectorKind {
         case .comdirect: return "comdirect"
         case .payPal: return "PayPal"
         case .tradeRepublic: return "Trade Republic"
+        case .trading212: return "Trading 212"
         case .americanExpress: return "American Express"
         case .amazonVisa: return "Amazon Visa"
         case .bunq: return "bunq"
@@ -658,6 +680,7 @@ extension ConnectorKind {
         case .comdirect: return "#3C3C3C"
         case .payPal: return "#003087"
         case .tradeRepublic: return "#111111"
+        case .trading212: return "#0B7A3B"
         case .americanExpress: return "#2E77BC"
         case .amazonVisa: return "#3C2A7A"
         case .bunq: return "#1F8F5F"
@@ -713,6 +736,7 @@ extension ConnectorKind {
         case .comdirect: return "cd"
         case .payPal: return "P"
         case .tradeRepublic: return "TR"
+        case .trading212: return "T2"
         case .americanExpress: return "AX"
         case .amazonVisa: return "AV"
         case .bunq: return "bq"

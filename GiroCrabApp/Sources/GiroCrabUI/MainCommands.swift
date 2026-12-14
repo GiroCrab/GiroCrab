@@ -59,6 +59,9 @@ struct FileCommands: Commands {
             Button("Alle Konten abrufen") { model.requestSyncAll() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!model.isUnlocked || model.bankingBlocksAll)
+            Button("Ausgewähltes Konto abrufen") { model.requestSelectedAccountSync() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(model.selectedAccountForSync == nil)
             Divider()
             Button("Regeln …") { model.openRuleEditor() }
                 .keyboardShortcut("k", modifiers: [.command, .option])
@@ -86,8 +89,10 @@ struct BookingCommands: Commands {
                 .disabled(!model.canAddManualBooking)
             Button("Buchung bearbeiten …") { if let b = model.selectedBooking { model.editManualBooking(b) } }
                 .disabled(model.selectedBooking.map { !model.isManuallyEditable($0) } ?? true)
-            Button("Buchung löschen …") { if let b = model.selectedBooking { model.offlineStore.deleting = b } }
-                .disabled(model.selectedBooking.map { !model.isManuallyEditable($0) } ?? true)
+            Button(model.selectedBookingIDs.count > 1
+                   ? String(localized: "\(model.selectedBookingIDs.count) Buchungen löschen …")
+                   : String(localized: "Buchung löschen …")) { model.askDeleteSelectedBookings() }
+                .disabled(model.selectedBookingIDs.isEmpty || !model.isUnlocked)
             Divider()
             // In the list, the single keys C and R do the same (kept for speed).
             Button("Kategorisieren …") { if model.selectedBooking != nil { model.showCategorizer = true } }
@@ -140,7 +145,9 @@ struct BookingCommands: Commands {
             Button("Vorherige Buchung") { model.moveSelection(-1) }
                 .keyboardShortcut(.upArrow, modifiers: [.command, .control])
             Divider()
-            ForEach(Array(BookingScope.ordered.enumerated()), id: \.offset) { i, s in
+            ForEach(0..<model.presentation.shortcutCount, id: \.self) { i in
+                // a depot has four tabs, a booking list three scopes: ⌘4 exists only in the depot
+                let s = BookingScope.ordered.indices.contains(i) ? BookingScope.ordered[i] : .all
                 Button(model.presentation.menuTitle(index: i, scope: s)) { model.applyScopeShortcut(index: i, scope: s) }
                     .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
             }
@@ -217,6 +224,8 @@ struct ViewCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
+            NavigationMenuItems(model: model)
+            Divider()
             Button(showInspector ? "Informationen ausblenden" : "Informationen einblenden") { showInspector.toggle() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(!model.isUnlocked)

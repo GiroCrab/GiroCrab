@@ -12,18 +12,23 @@ extension AppModel {
     /// credentials. The credentials alone don't count: they are shared with
     /// PSD2 banks such as C24 and must not move the cards off the web login.
     func usesPortal(_ c: BankConnection) -> Bool {
+        if let route = portalWithoutAppLookup(c) { return route }
+        let app = connectionEnableBankingApp(c.id)
+        return !Self.cardUsesEnableBanking(
+            optIn: settingEntry(Self.enableBankingOptInKey(c.connector))?.value,
+            hasApp: !(app?.applicationId.isEmpty ?? true),
+            hasKey: app?.hasKey ?? false)
+    }
+
+    /// Nil for cards whose route depends on their Enable Banking application.
+    func portalWithoutAppLookup(_ c: BankConnection) -> Bool? {
         if Self.isMagicDemoLogin(c.loginName) { return false }
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
         if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
-        // the card's own application (#824) or the default one
-        let app = connectionEnableBankingApp(c.id)
-        return !Self.cardUsesEnableBanking(
-            optIn: settingEntry(Self.enableBankingOptInKey(c.connector))?.value,
-            hasApp: !(app?.applicationId.isEmpty ?? true),
-            hasKey: app?.hasKey ?? false)
+        return nil
     }
 
     /// Connections fed by an export file the user picks (no login, no sync).
@@ -64,7 +69,7 @@ extension AppModel {
         kind == .amazonVisa ? "enablebanking.use.amazonvisa" : "enablebanking.use.amex"
     }
 
-    static func cardUsesEnableBanking(optIn: String?, hasApp: Bool, hasKey: Bool) -> Bool {
+    nonisolated static func cardUsesEnableBanking(optIn: String?, hasApp: Bool, hasKey: Bool) -> Bool {
         optIn?.trimmingCharacters(in: .whitespaces) == "1" && hasApp && hasKey
     }
 
@@ -236,13 +241,106 @@ extension ConnectorKind {
     }
 }
 
-/// Removes the persisted web-portal cookies/session for this connector.
+/// Removes the persisted web-portal cookies/session for this connector from the shared
+/// (default) data store: portals with a sheet of their own, and what `PortalWebSheet`
+/// logins kept there before #3001.
 @MainActor
 func clearPortalSession(_ kind: ConnectorKind) async {
     let store = WKWebsiteDataStore.default()
     let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
     let hosts = kind.portalHosts
     await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { r in hosts.contains { r.displayName.contains($0) } })
+}
+
+/// Deletes the data store of a removed login (`AppModel.removeDeletedPortalStores`).
+/// false: WebKit kept it (still in use), try again later.
+@MainActor
+@discardableResult
+func removePortalDataStore(_ id: UUID) async -> Bool {
+    do {
+        try await WKWebsiteDataStore.remove(forIdentifier: id)
+        return true
+    } catch {
+        return !(await WKWebsiteDataStore.allDataStoreIdentifiers).contains(id)
+    }
+}
+
+// MARK: - Own session per login (#3001)
+
+extension AppModel {
+    /// Vault setting naming the browser data store a `PortalWebSheet` login keeps its
+    /// session in (the core drops it with the login). All logins shared the default store
+    /// before: with two Amex logins the second sheet opened in the first login's session.
+    nonisolated static func portalStoreKey(_ id: Int64) -> String { "web.portal_store.\(id)" }
+
+    /// The login's own data store, made on first use. The session the portal kept in the
+    /// shared store before is dropped then: it may belong to another login. Locked vault:
+    /// a store that keeps nothing, never the shared one.
+    func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
+        let key = Self.portalStoreKey(c.id)
+        let found = try? await vaultOffMain { v -> (String, Bool) in
+            if let s = try v.getSetting(key: key), UUID(uuidString: s) != nil { return (s, false) }
+            let s = UUID().uuidString
+            try v.setSetting(key: key, value: s)
+            return (s, true)
+        }
+        guard let found, let id = UUID(uuidString: found.0) else { return .nonPersistent() }
+        if found.1 { await clearPortalSession(c.connector) }
+        return WKWebsiteDataStore(forIdentifier: id)
+    }
+
+    /// "Web-Sitzung löschen" of one login: its own store, and the portal's leftovers in
+    /// the shared one. The store is looked up first: a vault locked meanwhile must not
+    /// leave the session in place.
+    func forgetPortalSession(_ c: BankConnection) async {
+        let key = Self.portalStoreKey(c.id)
+        let stored = try? await vaultOffMain { try $0.getSetting(key: key) }
+        await clearPortalSession(c.connector)
+        guard let s = stored ?? nil, let id = UUID(uuidString: s) else { return }
+        let store = WKWebsiteDataStore(forIdentifier: id)
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        await store.removeData(ofTypes: types, for: await store.dataRecords(ofTypes: types))
+    }
+
+    /// Setting the core lists the stores of deleted logins in, whichever path deleted
+    /// them (the login, its last account, an iCloud merge): one identifier per line.
+    nonisolated static let removedPortalStoresKey = "web.portal_store.removed"
+
+    /// Removes the stores of deleted logins and takes them off the list. A store WebKit
+    /// still uses, and identifiers listed meanwhile, stay for the next time (after a
+    /// deletion and when a vault opens).
+    func removeDeletedPortalStores() async {
+        let key = Self.removedPortalStoresKey
+        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
+        var done: [String] = []
+        for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
+            if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
+            done.append(id)
+        }
+        guard !done.isEmpty else { return }
+        _ = try? await vaultOffMain { [done] v in
+            let now = (try v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+            try v.setSetting(key: key, value: now.filter { !done.contains($0) }.joined(separator: "\n"))
+        }
+    }
+}
+
+/// `PortalWebSheet` in the login's own data store, once that is known (#3001).
+struct PortalLoginSheet: View {
+    @Environment(AppModel.self) private var model
+    let connection: BankConnection
+    @State private var store: WKWebsiteDataStore?
+
+    var body: some View {
+        if let store {
+            PortalWebSheet(connection: connection, dataStore: store)
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .macFrame(minWidth: 760, minHeight: 520)
+                .task { store = await model.portalDataStore(connection) }
+        }
+    }
 }
 
 // MARK: - Embedded browser
@@ -1244,10 +1342,12 @@ struct PortalWebSheet: View {
     /// The older history (SMS code) is offered once per connection; later syncs close on their own.
     private var historyOfferedKey: String { "portal.historyOffered.\(connection.id)" }
 
-    init(connection: BankConnection) {
+    /// `dataStore`: the login's own (`AppModel.portalDataStore`, #3001).
+    init(connection: BankConnection, dataStore: WKWebsiteDataStore) {
         self.connection = connection
         _browser = State(initialValue: PortalBrowser(url: connection.connector.portalURL ?? URL(string: "about:blank")!,
-                                                     domains: PortalDomains(kind: connection.connector)))
+                                                     domains: PortalDomains(kind: connection.connector),
+                                                     websiteDataStore: dataStore))
     }
 
     private var info: String {

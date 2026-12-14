@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import GiroCrabUI
 import GiroCrabCore
 
@@ -21,5 +22,18 @@ final class InstitutionLogoTests: XCTestCase {
         let image = await model.institutionLogo(domain: "paypal.com")
         XCTAssertNil(image, "no request while off")
         XCTAssertNil(model.cachedInstitutionLogo(domain: "paypal.com"))
+    }
+
+    func testALocalOnlyLogoNeverAsksTheProvider() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.logoProvider = "duckduckgo"
+        let image = await model.institutionLogo(domain: "nothing-cached.example", localOnly: true)
+        XCTAssertNil(image)
+        XCTAssertTrue(model.institutionLogoInflight.isEmpty, "no request was started")
+
+        // a logo this device already has is shown
+        model.institutionLogoCache["cached.example"] = Image(systemName: "star")
+        let cached = await model.institutionLogo(domain: "cached.example", localOnly: true)
+        XCTAssertNotNil(cached)
     }
 }

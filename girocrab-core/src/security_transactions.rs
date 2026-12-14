@@ -21,7 +21,8 @@ pub(crate) fn upsert(
     account_id: i64,
     t: &SecurityTransaction,
 ) -> CoreResult<()> {
-    conn.execute(
+    // cached: a sync or the demo seed writes many of them in a row
+    conn.prepare_cached(
         "INSERT INTO security_transactions(account_id, external_id, booking_date, settlement_date,
                 isin, wkn, name, direction, quantity, price_cents, currency, value_cents,
                 fees_cents, taxes_cents, accrued_interest_cents, fx_rate, booking_text, changed_ms)
@@ -48,37 +49,37 @@ pub(crate) fn upsert(
             OR security_transactions.accrued_interest_cents IS NOT excluded.accrued_interest_cents
             OR security_transactions.name IS NOT excluded.name
             OR security_transactions.deleted_ms IS NOT NULL",
-        params![
-            account_id,
-            t.external_id,
-            t.booking_date,
-            t.settlement_date,
-            t.isin,
-            t.wkn,
-            t.name,
-            t.direction.as_str(),
-            t.quantity,
-            t.price_cents,
-            if t.currency.is_empty() {
-                "EUR"
-            } else {
-                &t.currency
-            },
-            t.value_cents,
-            t.fees_cents,
-            t.taxes_cents,
-            t.accrued_interest_cents,
-            t.fx_rate,
-            t.booking_text,
-            now_ms(),
-        ],
-    )?;
+    )?
+    .execute(params![
+        account_id,
+        t.external_id,
+        t.booking_date,
+        t.settlement_date,
+        t.isin,
+        t.wkn,
+        t.name,
+        t.direction.as_str(),
+        t.quantity,
+        t.price_cents,
+        if t.currency.is_empty() {
+            "EUR"
+        } else {
+            &t.currency
+        },
+        t.value_cents,
+        t.fees_cents,
+        t.taxes_cents,
+        t.accrued_interest_cents,
+        t.fx_rate,
+        t.booking_text,
+        now_ms(),
+    ])?;
     // a transaction the bank lists again is live again
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE security_transactions SET deleted_ms = NULL
          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NOT NULL",
-        params![account_id, t.external_id],
-    )?;
+    )?
+    .execute(params![account_id, t.external_id])?;
     Ok(())
 }
 

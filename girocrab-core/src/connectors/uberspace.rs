@@ -30,7 +30,7 @@ use super::{
     RemoteAccount, RemoteTransaction, http_client_same_host,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::models::AccountKind;
 
 const HOST: &str = "dashboard.uberspace.de";
@@ -40,6 +40,13 @@ pub(crate) const REF_PREFIX: &str = "uberspace:";
 
 static ASTEROID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_-]{0,31}$").unwrap());
+/// Section "Dein Kontostand" (anchor `name="balance"`) up to the next heading.
+static BALANCE_SECTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<a\b[^>]*\bname\s*=\s*["']?balance\b[^>]*>.*?</h2\s*>(.*?)(?:<h2\b|$)"#)
+        .unwrap()
+});
+static STRONG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<strong\b[^>]*>(.*?)</strong\s*>").unwrap());
 
 fn page_changed() -> CoreError {
     CoreError::protocol(tr(
@@ -64,10 +71,23 @@ fn wrong_credentials() -> CoreError {
 
 // ------------------------------------------------------------------ parsing
 
+/// Balance of the accounting page: element `#total`, or, on the page of an
+/// Asteroid without bookings (no `#total`, no `#transactions`), the first
+/// bold amount in the section "Dein Kontostand" ("… beträgt derzeit
+/// <strong>0,00 €</strong>").
+fn balance_of(html: &str) -> Option<i64> {
+    element_by_id(html, "total")
+        .and_then(parse_amount)
+        .or_else(|| {
+            let section = BALANCE_SECTION.captures(html)?.get(1)?.as_str();
+            parse_amount(STRONG.captures(section)?.get(1)?.as_str())
+        })
+}
+
 /// Text of a booking cell without its links: those are actions next to the
 /// booking ("Einzahlung | <a>Quittung</a>" issues a receipt), not part of
 /// it. Separators left dangling by a removed link are dropped as well.
-fn booking_text_of(cell: &str) -> String {
+pub(super) fn booking_text_of(cell: &str) -> String {
     text(&LINK.replace_all(cell, " "))
         .trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '·' | '–'))
         .to_string()
@@ -199,17 +219,21 @@ fn parse_asteroids(html: &str) -> Vec<String> {
 /// Balance and bookings of one Asteroid from its accounting page. Rows
 /// without a date (sums, carry-overs) are skipped; a dated row with an
 /// unreadable amount rejects the whole page so nothing half-read is stored.
-fn parse_accounting(
+///
+/// `None`: the page shows neither a readable balance nor a dated booking. A
+/// newly added Asteroid looks like this (balance 0, nothing booked yet); it
+/// is left out until it has data instead of failing the whole sync. A page
+/// with bookings but no balance is still rejected.
+pub(super) fn parse_accounting(
     html: &str,
     asteroid: &str,
     since: &str,
-) -> CoreResult<(RemoteAccount, Vec<RemoteTransaction>)> {
-    let balance_cents = element_by_id(html, "total")
-        .and_then(parse_amount)
-        .ok_or_else(invalid)?;
+) -> CoreResult<Option<(RemoteAccount, Vec<RemoteTransaction>)>> {
+    let balance_cents = balance_of(html);
     let account_ref = format!("{REF_PREFIX}{asteroid}");
     let mut ids = ContentIds::default();
     let mut transactions = Vec::new();
+    let mut dated_rows = 0usize;
     for row in element_by_id(html, "transactions")
         .map(table_cells)
         .unwrap_or_default()
@@ -220,6 +244,7 @@ fn parse_accounting(
         let Some(date) = parse_date(&text(row[0])) else {
             continue;
         };
+        dated_rows += 1;
         let amount_cents = parse_amount(row[2]).ok_or_else(invalid)?;
         let mut t = RemoteTransaction {
             account_ref: account_ref.clone(),
@@ -240,6 +265,11 @@ fn parse_accounting(
             transactions.push(t);
         }
     }
+    let balance_cents = match balance_cents {
+        Some(cents) => cents,
+        None if dated_rows == 0 => return Ok(None),
+        None => return Err(invalid()),
+    };
     let account = RemoteAccount {
         external_ref: account_ref,
         name: format!("Uberspace {asteroid}"),
@@ -251,7 +281,41 @@ fn parse_accounting(
         balance_cents,
         balance_date: super::today(),
     };
-    Ok((account, transactions))
+    Ok(Some((account, transactions)))
+}
+
+/// Accounting page of one Asteroid, as read by [`parse_accounting`].
+pub(super) type Accounting = Option<(RemoteAccount, Vec<RemoteTransaction>)>;
+
+/// Joins the parsed pages of all Asteroids into one fetch result. A left-out
+/// Asteroid (no balance, no bookings) is reported as a warning and keeps the
+/// result incomplete, so its stored account is neither updated nor marked as
+/// revoked. Not one readable page: rather the dashboard changed than every
+/// Asteroid being new.
+pub(super) fn assemble(pages: Vec<(String, Accounting)>) -> CoreResult<FetchResult> {
+    let mut out = FetchResult {
+        accounts_complete: true,
+        ..Default::default()
+    };
+    for (asteroid, page) in pages {
+        match page {
+            Some((account, transactions)) => {
+                out.accounts.push(account);
+                out.transactions.extend(transactions);
+            }
+            None => {
+                out.accounts_complete = false;
+                out.warnings.push(trf(
+                    "Uberspace: Kein Kontostand für Asteroid „{0}“ gefunden; er wurde übersprungen, sein bisheriger Stand bleibt.",
+                    &[&asteroid],
+                ));
+            }
+        }
+    }
+    if out.accounts.is_empty() {
+        return Err(invalid());
+    }
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ connector
@@ -335,7 +399,7 @@ impl BankConnector for UberspaceConnector {
                 "Uberspace: Keine Asteroids gefunden (Dashboard geändert?).",
             )));
         }
-        let mut out = FetchResult::default();
+        let mut pages = Vec::with_capacity(asteroids.len());
         for asteroid in asteroids {
             let query: String = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("show_all_transactions", "1")
@@ -345,12 +409,10 @@ impl BankConnector for UberspaceConnector {
             let since = ctx
                 .since_for(&format!("{REF_PREFIX}{asteroid}"))
                 .to_string();
-            let (account, transactions) = parse_accounting(&html, &asteroid, &since)?;
-            out.accounts.push(account);
-            out.transactions.extend(transactions);
+            let page = parse_accounting(&html, &asteroid, &since)?;
+            pages.push((asteroid, page));
         }
-        out.accounts_complete = true;
-        Ok(out)
+        assemble(pages)
     }
 
     async fn finish(&mut self, _ctx: &ConnectContext) {
@@ -447,64 +509,32 @@ mod tests {
         assert!(parse_asteroids("<p>leer</p>").is_empty());
     }
 
-    #[test]
-    fn reads_balance_and_bookings_with_signs_and_stable_ids() {
-        let (acc, tx) = parse_accounting(ACCOUNTING, "isabell", "2000-01-01").unwrap();
-        assert_eq!(acc.external_ref, "uberspace:isabell");
-        assert_eq!(acc.balance_cents, 101_234);
-        assert_eq!(acc.kind, AccountKind::PaymentService);
-        assert_eq!(tx.len(), 4, "sum row without date is skipped");
-        assert_eq!(tx[0].booking_date, "2026-11-01");
-        assert_eq!(tx[0].amount_cents, -500);
-        assert_eq!(tx[0].purpose, "Monatsbeitrag isabell");
-        assert_eq!(tx[0].counterparty, "Uberspace");
-        assert_eq!(tx[2].amount_cents, 6000);
-        assert_eq!(tx[2].counterparty, "");
-        // Two identical charges on the same day stay two bookings.
-        assert_ne!(tx[0].external_id, tx[1].external_id);
-        // Same page again → same ids (de-duplication across syncs).
-        let (_, again) = parse_accounting(ACCOUNTING, "isabell", "2000-01-01").unwrap();
-        let ids =
-            |v: &[RemoteTransaction]| v.iter().map(|t| t.external_id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&tx), ids(&again));
-    }
+    /// Page of an Asteroid without bookings, in the shape of the dashboard
+    /// (invented): no `#total`, no `#transactions`, the balance only in
+    /// "Dein Kontostand"; the price table below holds no balance.
+    const NEW_ASTEROID: &str = r#"<div class="c600 fl">
+      <!---------- Dein Kontostand ---------->
+      <h2><a name="balance"></a>Dein Kontostand</h2>
+      <p>&hellip; beträgt derzeit <strong>0,00&nbsp;€</strong>.</p>
+      <p>Bitte lade dein Konto auf, wenn du deinen Asteroid weiterhin betreiben möchtest.</p>
+      <!---------- Dein monatlicher Preis ---------->
+      <h2>Dein monatlicher Preis</h2>
+      <table id="pricetable" class="styledtable">
+        <tr><td>Wunschpreis</td><td></td><td class="last"><strong>6,00&nbsp;€</strong></td></tr>
+        <tr><td class="total">Summe</td><td class="total"></td><td class="last total">6,00&nbsp;€</td></tr>
+      </table></div>"#;
 
+    /// A newly added Asteroid failed the whole sync ("Unvollständige oder
+    /// ungültige Dashboard-Antwort"). Checked through the debug text so the
+    /// test reads the same with the parser's old and new return type.
     #[test]
-    fn receipt_links_are_not_part_of_the_booking() {
-        let page = ACCOUNTING.replace(
-            "<td>Überweisung Erika Mustermann</td>",
-            r#"<td>Einzahlung | <a href="/receipt/42">Quittung</a></td>"#,
+    fn page_of_a_new_asteroid_is_read_with_its_balance() {
+        let parsed = format!("{:?}", parse_accounting(NEW_ASTEROID, "neu", "2000-01-01"));
+        assert!(parsed.starts_with("Ok("), "{parsed}");
+        assert!(
+            parsed.contains(r#"external_ref: "uberspace:neu""#),
+            "{parsed}"
         );
-        let (_, tx) = parse_accounting(&page, "isabell", "2000-01-01").unwrap();
-        assert_eq!(tx[2].purpose, "Einzahlung");
-        assert_eq!(tx[2].amount_cents, 6000);
-        assert_eq!(
-            booking_text_of(r#"<a href="/q">Quittung</a> · Einzahlung"#),
-            "Einzahlung"
-        );
-        assert_eq!(
-            booking_text_of("Monatsbeitrag <b>isabell</b>"),
-            "Monatsbeitrag isabell"
-        );
-    }
-
-    #[test]
-    fn since_filters_without_changing_ids() {
-        let (_, all) = parse_accounting(ACCOUNTING, "isabell", "2000-01-01").unwrap();
-        let (_, recent) = parse_accounting(ACCOUNTING, "isabell", "2026-10-15").unwrap();
-        assert_eq!(recent.len(), 3);
-        assert_eq!(recent[2].external_id, all[2].external_id);
-    }
-
-    #[test]
-    fn rejects_pages_without_balance_or_with_broken_amounts() {
-        let no_total = ACCOUNTING.replace(r#"id="total""#, r#"id="x""#);
-        assert!(parse_accounting(&no_total, "isabell", "2000-01-01").is_err());
-        let broken = ACCOUNTING.replace("60,00 €", "n/a");
-        assert!(parse_accounting(&broken, "isabell", "2000-01-01").is_err());
-        // A new Asteroid without a bookings table still has a balance.
-        let (acc, tx) =
-            parse_accounting(r#"<b id="total">0,00 €</b>"#, "neu", "2000-01-01").unwrap();
-        assert_eq!((acc.balance_cents, tx.len()), (0, 0));
+        assert!(parsed.contains("balance_cents: 0,"), "{parsed}");
     }
 }

@@ -27,7 +27,7 @@ mod parser;
 mod settings;
 mod statements;
 mod tagesgeld;
-use parser::{parse_balance, parse_captures};
+use parser::{parse_captures, parse_card_amounts};
 #[cfg(test)]
 mod compatibility_tests;
 #[cfg(test)]
@@ -37,25 +37,12 @@ pub(crate) const HOLD_PREFIX: &str = "pending-hold-portal-advanzia-";
 
 /// A report can restore a snapshot withdrawal, but never a user tombstone.
 pub(super) fn report_open_hold(db: &Connection, id: i64, observed_ms: i64) -> CoreResult<bool> {
-    Ok(db.execute(
-        "UPDATE transactions
-            SET deleted_ms = NULL, advanzia_hold_ms = MAX(?2, ABS(advanzia_hold_ms) + 1)
-          WHERE id = ?1 AND (deleted_ms IS NULL
-             OR (advanzia_hold_ms < 0 AND deleted_ms = -advanzia_hold_ms))",
-        params![id, observed_ms],
-    )? != 0)
+    crate::sync_merge::restore_withdrawn_booking(db, id, observed_ms)
 }
 
 /// Stamp the withdrawal as reversible while keeping it hidden in booking queries.
 pub(super) fn withdraw_hold(db: &Connection, id: i64, observed_ms: i64) -> CoreResult<()> {
-    db.execute("DELETE FROM loan_links WHERE transaction_id = ?1", [id])?;
-    db.execute(
-        "UPDATE transactions SET advanzia_hold_ms = -MAX(?2, ABS(advanzia_hold_ms) + 1),
-                                 deleted_ms = MAX(?2, ABS(advanzia_hold_ms) + 1)
-          WHERE id = ?1 AND deleted_ms IS NULL",
-        params![id, observed_ms],
-    )?;
-    Ok(())
+    crate::sync_merge::withdraw_booking(db, id, observed_ms)
 }
 
 fn invalid(message: &'static str) -> CoreError {
@@ -308,6 +295,19 @@ fn prepare_tagesgeld_import(
 
 #[uniffi::export]
 impl Vault {
+    /// Read-only check for the account refresh control. Opening the control must
+    /// not create or change an Advanzia login profile.
+    pub fn advanzia_has_saved_card(&self, connection_id: i64) -> CoreResult<bool> {
+        let db = self.db()?;
+        let (_, state) = connection(&db, connection_id)?;
+        Ok(
+            settings::portal_or_default(&state.portal) != settings::PORTAL_TAGESGELD
+                && !state.profile_id.is_empty()
+                && state.bank_account_id.is_some()
+                && state.login_scope == login_scope(&db, connection_id)?,
+        )
+    }
+
     /// Initializes only a random namespace in the encrypted vault. No bank access.
     pub fn advanzia_profile(&self, connection_id: i64) -> CoreResult<AdvanziaProfile> {
         let db = self.db()?;
@@ -358,7 +358,8 @@ impl Vault {
     }
 
     /// The browser's last body is the freshly requested current snapshot. Older
-    /// bodies contribute posted history only. Balance is required: no estimated saldo.
+    /// bodies contribute posted history only. The balance is required. The
+    /// amount payload accepts older scalar balances and projected card details.
     pub fn import_advanzia_capture(
         self: Arc<Self>,
         connection_id: i64,
@@ -371,7 +372,7 @@ impl Vault {
         crate::banking_gate::check_connector("advanzia")?;
         let bank_id = uuid(&bank_account_id)?;
         let entries = parse_captures(&json_bodies)?;
-        let balance = parse_balance(&balance_json_number)?;
+        let amounts = parse_card_amounts(&balance_json_number)?;
         let (name, mut state, reference) = {
             let db = self.db()?;
             let (name, state) = connection(&db, connection_id)?;
@@ -397,10 +398,20 @@ impl Vault {
                 account_number: String::new(),
                 currency: "EUR".into(),
                 kind: AccountKind::CreditCard,
-                balance_cents: balance,
+                balance_cents: amounts.balance,
                 balance_date: super::today(),
             }],
             transactions: entries.into_iter().map(|e| e.remote(&reference)).collect(),
+            credit_limits: amounts
+                .credit_limit
+                .into_iter()
+                .map(|c| (reference.clone(), c))
+                .collect(),
+            available_credits: amounts
+                .available_credit
+                .into_iter()
+                .map(|c| (reference.clone(), c))
+                .collect(),
             balances_reported: vec![reference],
             state: Some(encode_state(&state)?),
             // Only the fresh last response contributes the complete open-hold inventory.
