@@ -807,11 +807,17 @@ fn render_booking_rows(win: &MainWindow) {
             win.set_has_inspector(true);
             tags_ui::refresh_inspector_tags(win);
         }
-        None => {
-            win.set_selected_booking(-1);
-            win.set_has_inspector(false);
-        }
+        None => clear_inspector(win),
     }
+}
+
+/// Hiding the inspector alone keeps the last booking's amounts and part notes in Slint.
+fn clear_inspector(win: &MainWindow) {
+    win.set_has_inspector(false);
+    win.set_inspector(InspectorData::default());
+    win.set_selected_booking(-1);
+    win.set_note_text(Default::default());
+    win.set_inspector_tags(Default::default());
 }
 
 /// Starts loading the logos of the loaded rows that are not known yet (off the UI thread).
@@ -3069,7 +3075,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_selection_balance("".into());
             win.set_selection_extra("".into());
             win.set_accounts(ModelRc::new(VecModel::from(Vec::<AccountRow>::new())));
-            win.set_has_inspector(false);
+            clear_inspector(&win);
             views_ui::on_lock(&win);
             offline_ui::reset(&win);
             win.set_first_run(false);
