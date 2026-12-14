@@ -2590,13 +2590,18 @@ pub(crate) fn store_fetch_with_portal_context(
             let positions: Option<Vec<&crate::models::Holding>> = by_account
                 .get(&id)
                 .map(|list| list.iter().map(|r| &r.holding).collect());
-            crate::depot_values::record_fetch(
+            let unpriced = by_account
+                .get(&id)
+                .and_then(|list| list.first())
+                .and_then(|r| data.unpriced_holdings.get(&r.account_ref));
+            crate::depot_values::record_fetch_with_unpriced(
                 &tx,
                 id,
                 positions.as_deref(),
                 previous.get(&id).map_or(&[][..], |p| p.as_slice()),
                 !unknown.contains(&id),
                 observed_ms,
+                unpriced,
             )?;
         }
         // Repeated deliveries alone cannot re-create a link that the user removed.

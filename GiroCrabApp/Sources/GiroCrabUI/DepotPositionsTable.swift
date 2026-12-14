@@ -252,6 +252,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         if let native = p.holding.nativeCurrency(accountCurrency: currency), let cents = p.holding.nativePriceCents {
             return Money.format(cents, currency: native)
         }
+        if p.subcent { return "< " + Money.format(1, currency: currency) }
         return Money.format(p.holding.currentPriceCents, currency: currency)
     }
 

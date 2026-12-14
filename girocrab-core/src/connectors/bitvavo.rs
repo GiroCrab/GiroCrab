@@ -14,6 +14,7 @@ use super::{
     BankConnector, ChallengeResponse, ConnectContext, FetchResult, Phase, RemoteAccount,
     RemoteHolding, RemoteTransaction,
 };
+use crate::asset_classification::{AssetClass, ClassificationValues, InstrumentKind};
 use crate::dates::{self, iso, local_date};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{self, Lang, tr, trf};
@@ -298,7 +299,7 @@ fn add_depot(
         })
         .collect();
     let mut holdings = Vec::new();
-    let mut unknown = false;
+    let mut unpriced = HashSet::new();
     let mut total = 0i64;
     for (symbol, quantity) in assets {
         if quantity.is_zero() {
@@ -310,7 +311,7 @@ fn add_depot(
                 (to_cents(price)?, to_cents(value)?)
             }
             None => {
-                unknown = true;
+                unpriced.insert(symbol.clone());
                 (0, 0)
             }
         };
@@ -318,6 +319,10 @@ fn add_depot(
         holdings.push(RemoteHolding {
             account_ref: DEPOT.into(),
             direct_crypto: true,
+            classification: ClassificationValues {
+                asset_class: Some(AssetClass::Crypto),
+                instrument: Some(InstrumentKind::DirectHolding),
+            },
             holding: Holding {
                 wkn: symbol.clone(),
                 name: symbol,
@@ -326,14 +331,14 @@ fn add_depot(
                 value_cents: value,
                 ..Default::default()
             },
-            ..Default::default()
         });
     }
     out.holdings = holdings;
     out.holdings_fetched.push(DEPOT.into());
     out.accounts
         .push(account(DEPOT, "Bitvavo", AccountKind::Brokerage, total));
-    if unknown {
+    if !unpriced.is_empty() {
+        out.unpriced_holdings.insert(DEPOT.into(), unpriced);
         out.balances_unknown.push(DEPOT.into());
         out.warnings
             .push(tr("Bitvavo: Für einzelne Krypto-Bestände fehlt ein EUR-Kurs.").into());
