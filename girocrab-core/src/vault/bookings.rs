@@ -147,8 +147,12 @@ fn text_flow(
     )
 }
 
-/// Tables behind a booking row; a deleted category or rule reads as none
-/// (what the old SET NULL did).
+// The list scan never reads rules. Even an unused LEFT JOIN on rule_id can
+// prevent SQLite from recognising the covering date index.
+const LIST_FROM_SQL: &str = "FROM transactions t JOIN accounts a ON a.id = t.account_id
+     LEFT JOIN categories cat ON cat.id = t.category_id AND cat.deleted_ms IS NULL";
+
+/// Display rows also need the live rule id.
 const BOOKING_FROM_SQL: &str = "FROM transactions t JOIN accounts a ON a.id = t.account_id
      LEFT JOIN categories cat ON cat.id = t.category_id AND cat.deleted_ms IS NULL
      LEFT JOIN rules r ON r.id = t.rule_id AND r.deleted_ms IS NULL";
@@ -2351,7 +2355,7 @@ impl Vault {
             ""
         };
         let sql = format!(
-            "{cte}SELECT t.id, t.booking_date, t.account_id, {share_sql}, t.currency {BOOKING_FROM_SQL} WHERE {where_sql}{order}"
+            "{cte}SELECT t.id, t.booking_date, t.account_id, {share_sql}, t.currency {LIST_FROM_SQL} WHERE {where_sql}{order}"
         );
         let mut stmt = db.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(f.args.iter().map(|b| b.as_ref())), |r| {
