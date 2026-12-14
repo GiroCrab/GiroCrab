@@ -84,7 +84,7 @@ Rectangle {
         if (p.basis === "percentOfNominal") return DepotMetrics.percent(p.holding.current_price_cents / 100)
         const trade = DepotMetrics.nativeCurrency(p.holding, currency)
         if (trade !== null && DepotMetrics.has(p.holding.native_price_cents)) return Fmt.money(p.holding.native_price_cents, trade)
-        return Fmt.money(p.holding.current_price_cents, currency)
+        return DepotMetrics.unitPrice(p, p.holding, currency)
     }
     /// "–" where the shown day has no valuation: unknown, not 0.
     function valueText(p) {

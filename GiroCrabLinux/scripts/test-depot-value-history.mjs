@@ -189,7 +189,7 @@ const past = load("DepotMetrics.qml",
     ["has", "makeGain", "calculatedGain", "gainOf", "matchesValue", "priceBasis", "isBond", "assetGain", "nativeCurrency", "share",
      "displayName", "compositionKey", "makePositions", "mergedPositions", "lacksField", "positionsAcrossDepots", "compareNames", "sortedPositions",
      "dayChange",
-     "clipboardLine", "tangibleGain", "tangibleAssets", "tangiblePositions"],
+     "importedCoin", "unitPrice", "clipboardLine", "tangibleGain", "tangibleAssets", "tangiblePositions"],
     { Fmt: { money }, Qt: { locale: () => undefined } });
 const security = (isin, name, value, quantity, price) => ({
     holding: { isin, wkn: "", name, quantity: quantity ?? 0, current_price_cents: price ?? 0, purchase_price_cents: 0, value_cents: value,
@@ -202,6 +202,19 @@ const held = { 1: [security(WORLD, "World ETF", 50000, 5, 10000), security(EM, "
                2: [security(WORLD, "World ETF", 30000, null, null), security(EM, "EM ETF", 30000, 3, 10000)] };
 const gaps = { unknownQuantityKeys: { 2: { [WORLD]: true } }, unknownPriceKeys: { 2: { [WORLD]: true } } };
 const row = (rows, isin) => Array.from(rows).find(p => p.holding.isin === isin);
+
+test("imported crypto keeps subcent prices and omits unavailable values when copied", () => {
+    const coin = security("", "SHIB", 2000, 1000000, 0);
+    coin.classification = { asset_class: "crypto", asset_class_source: "Import" };
+    const [priced] = past.makePositions([coin]);
+    assert.ok(past.clipboardLine(coin.holding, "EUR", priced).includes("< 0.01 EUR"));
+    coin.holding.value_cents = 0;
+    const [missing] = past.makePositions([coin]);
+    assert.equal(missing.hidesValue, true);
+    assert.equal(missing.hidesPrice, true);
+    assert.equal(missing.hidesQuantity, false);
+    assert.ok(!past.clipboardLine(coin.holding, "EUR", missing).includes("EUR"));
+});
 
 test("another depot's missing quantity never hides the figures of the depot shown", () => {
     const hers = row(past.positionsAcrossDepots([depots[0]], held, gaps), WORLD);

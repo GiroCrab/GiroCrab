@@ -164,6 +164,26 @@ pub(crate) fn record_fetch(
     balance_known: bool,
     observed_ms: i64,
 ) -> CoreResult<()> {
+    record_fetch_with_unpriced(
+        conn,
+        account_id,
+        holdings,
+        previous,
+        balance_known,
+        observed_ms,
+        None,
+    )
+}
+
+pub(crate) fn record_fetch_with_unpriced(
+    conn: &Connection,
+    account_id: i64,
+    holdings: Option<&[&crate::models::Holding]>,
+    previous: &[String],
+    balance_known: bool,
+    observed_ms: i64,
+    unpriced: Option<&std::collections::HashSet<String>>,
+) -> CoreResult<()> {
     let day = observations::record_fetch(
         conn,
         account_id,
@@ -171,6 +191,7 @@ pub(crate) fn record_fetch(
         previous,
         balance_known,
         observed_ms,
+        unpriced,
     )?;
     if let Some(day) = day {
         rebuild(conn, account_id, Some(&day))?;

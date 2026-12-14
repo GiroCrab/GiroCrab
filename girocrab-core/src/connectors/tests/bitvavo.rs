@@ -82,6 +82,16 @@ fn duplicate_fetch_and_missing_market_use_existing_storage_rules() {
         .find(|row| row.kind == AccountKind::Brokerage)
         .unwrap();
     assert_eq!(depot.balance_cents, 720_001);
+    let zeroes: i64 = vault
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM depot_observations WHERE account_id = ?1 AND value_cents = 0",
+            [depot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(zeroes, 0, "a missing quote is neither a loss nor a sale");
     assert_eq!(vault.list_holdings(depot.id).unwrap()[0].quantity, 0.12);
     assert_eq!(
         vault
@@ -455,6 +465,44 @@ async fn cancelled_fetch_sends_no_request() {
         fixture(&[]).fetch(&ctx).await,
         Err(CoreError::SessionClosed)
     ));
+}
+
+#[tokio::test]
+async fn no_fixed_staking_and_a_subcent_market_preserve_the_position_value() {
+    use crate::asset_classification::{AssetClass, InstrumentKind};
+    let mut api = fixture(&[
+        (
+            "balance ",
+            Some(r#"[{"symbol":"SHIB","available":"1000000","inOrder":"0"}]"#),
+        ),
+        ("stakingBalance ", Some("[]")),
+        (
+            "ticker/price ",
+            Some(r#"[{"market":"SHIB-EUR","price":"0.00002"}]"#),
+        ),
+    ]);
+    let result = api
+        .fetch(&ConnectContext {
+            only_account: Some(DEPOT.into()),
+            ..context()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.accounts[0].balance_cents, 2_000);
+    let position = &result.holdings[0];
+    assert_eq!(position.holding.value_cents, 2_000);
+    assert_eq!(
+        position.classification.asset_class,
+        Some(AssetClass::Crypto)
+    );
+    assert_eq!(
+        position.classification.instrument,
+        Some(InstrumentKind::DirectHolding)
+    );
+    assert_eq!(
+        crate::asset_classification::security_key(&position.holding, true),
+        None
+    );
 }
 
 #[test]

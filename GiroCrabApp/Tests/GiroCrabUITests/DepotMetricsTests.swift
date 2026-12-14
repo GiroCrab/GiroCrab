@@ -725,6 +725,31 @@ final class DepotMetricsTests: XCTestCase {
                        "tomorrow's dividend is no income of the last twelve months")
     }
 
+    func testImportedCryptoShowsSubcentPriceWithoutInventingPrecision() {
+        var coin = asset(holding("SHIB", qty: 1_000_000, price: 0, cost: 0), .crypto)
+        coin.classification.assetClassSource = .import
+        coin.holding.valueCents = 2_000
+        var position = DepotPosition.make([coin])[0]
+        XCTAssertTrue(position.subcent)
+        XCTAssertEqual(DepotCSV.priceColumns(position, accountCurrency: "EUR").current, "")
+        XCTAssertTrue(position.clipboardLine.contains("< " + Money.format(1)))
+        position.hidesPrice = true
+        XCTAssertFalse(position.clipboardLine.contains("< "))
+        coin.classification.assetClassSource = .rule
+        XCTAssertFalse(DepotPosition.make([coin])[0].subcent)
+    }
+
+    func testMissingCryptoQuoteKeepsQuantityWithoutCopyingZeroes() {
+        var coin = asset(holding("SHIB", qty: 123, price: 0, cost: 0), .crypto)
+        coin.classification.assetClassSource = .import
+        let position = DepotPosition.make([coin])[0]
+        XCTAssertTrue(position.hidesPrice && position.hidesValue)
+        XCTAssertFalse(position.hidesQuantity)
+        XCTAssertTrue(position.clipboardLine.contains("123"))
+        XCTAssertFalse(position.clipboardLine.contains(Money.format(0)))
+        XCTAssertFalse(DepotCSV.positions([position], currency: "EUR").contains(";0,00;"))
+    }
+
     func testClipboardLineLeavesOutWhatTheRowHides() {
         let h = holding("Gold", qty: 2, price: 3_500_00)
         let qty = 2.0.formatted(.number.precision(.fractionLength(0...4)))
