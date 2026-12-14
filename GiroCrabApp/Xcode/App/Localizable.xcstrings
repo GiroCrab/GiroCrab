@@ -6825,6 +6825,17 @@
         }
       }
     },
+    "Anthrazit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anthracite"
+          }
+        }
+      }
+    },
     "Antippen, um diesen Eintrag zu behalten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7140,6 +7151,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Assets"
+          }
+        }
+      }
+    },
+    "Aubergine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aubergine"
           }
         }
       }
@@ -21759,6 +21781,17 @@
         }
       }
     },
+    "Hellgrau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light grey"
+          }
+        }
+      }
+    },
     "Herz" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35397,6 +35430,17 @@
         }
       }
     },
+    "Schieferblau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slate blue"
+          }
+        }
+      }
+    },
     "Schlaf" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38395,6 +38439,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fuel station"
+          }
+        }
+      }
+    },
+    "Tannengrün" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fir green"
           }
         }
       }
