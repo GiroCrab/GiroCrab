@@ -61,7 +61,8 @@ Rectangle {
     readonly property real valueW: 104 * Theme.textScale
     readonly property real shareW: 64 * Theme.textScale
     readonly property real gainW: 124 * Theme.textScale
-    readonly property real editW: (historyAvailable ? 44 : 22) * Theme.textScale
+    /// pencil, chart (with a value history) and the ISIN search (where a row has an ISIN)
+    readonly property real editW: (22 + (historyAvailable ? 22 : 0) + (positions.some(p => DepotMetrics.isinSearchUrl(p.holding.isin) !== "") ? 22 : 0)) * Theme.textScale
     readonly property bool anyCalculatedGain: positions.some(p => p.gain && !p.gain.reported)
 
     implicitHeight: col.implicitHeight
