@@ -31,6 +31,12 @@ Sheet {
             for (const t of DepotState.depotTabs) add(t.title, view, "rectangle.split.3x1", () => DepotState.depotTab = t.id)
         if (m.canTransfer) add(qsTr("Überweisung senden"), action + " · " + Fmt.keys("Strg+N"), "paperplane", () => m.openTransfer())
         if (!m.bankingBlocksAll) add(qsTr("Alle Konten abrufen"), action + " · " + Fmt.keys("Strg+R"), "arrow.triangle.2.circlepath", () => m.requestSyncAll())
+        // CommandPalette.swift (#3116): runs once the palette is closed, for the account selected now
+        const syncable = m.selectedAccountForSync
+        if (syncable) {
+            const syncID = syncable.id
+            add(qsTr("Ausgewähltes Konto abrufen"), action + " · " + Fmt.keys("Strg+Umschalt+R"), "arrow.clockwise", () => m.requestSelectedAccountSync(syncID))
+        }
         add(qsTr("Regeln bearbeiten"), action, "wand.and.stars", () => m.openRuleEditor(null))
         add(qsTr("Umsätze exportieren"), action, "square.and.arrow.up", () => m.openBookingExport(false))
         add(qsTr("Buchungen drucken"), action + " · " + Fmt.keys("Strg+P"), "printer", () => m.openPrintSheet())

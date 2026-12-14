@@ -2647,8 +2647,16 @@ QtObject {
     /// keeps `polling` set, so „TAN auslassen“ stays off until the poll has settled.
     property int sessionPollsInFlight: 0
 
-    function requestSync(connection) {
+    /// `selectedAccountID` (#3116): „Aktualisieren“ of the selected account, strictly that account.
+    function requestSync(connection, selectedAccountID) {
+        const strictFor = selectedAccountID === undefined ? null : selectedAccountID
+        const generation = vaultGeneration
         withFreshBankingPolicy(() => {
+            // the selection, the vault or a sync may have changed while the policy was checked
+            if (strictFor !== null) {
+                const sel = selectedAccountForSync
+                if (vaultGeneration !== generation || !sel || sel.id !== strictFor || sel.connection_id !== connection.id) return
+            }
             const gate = bankingGate(connection)
             if (gate) {
                 statementsAccountID = null
@@ -2662,6 +2670,12 @@ QtObject {
                 }
                 return
             }
+            if (strictFor !== null) {
+                statementsAccountID = null
+                postboxConnectionID = null
+                syncAccountID = strictFor
+                strictAccountSyncConnectionID = connection.id
+            }
             requestSyncChecked(connection)
         })
     }
@@ -2672,11 +2686,13 @@ QtObject {
             toast = qsTr("%1: Bitte den Export in den Einstellungen der Verbindung importieren.").arg(connection.display_name)
             return
         }
-        if (usesPortal(connection)) { webLoginConnection = connection; return }
+        // a strict account sync never opens a login-wide browser login
+        const strict = strictAccountSyncConnectionID === connection.id
+        if (usesPortal(connection)) { if (strict) refuseScopedSync(); else webLoginConnection = connection; return }
         const magicDemo = isMagicDemoLogin(connection.login_name)
         if (!isDemo && !magicDemo && connection.connector === "TradeRepublic") {
             const st = connectionStatus(connection.id)
-            if (!(st && st.has_session)) { webLoginConnection = connection; return }
+            if (!(st && st.has_session)) { if (strict) refuseScopedSync(); else webLoginConnection = connection; return }
         }
         if (!isDemo) {
             const st = connectionStatus(connection.id)
@@ -2710,8 +2726,64 @@ QtObject {
         if (syncingConnectionID !== null || account.archived_unix !== null || account.connection_id === null) return
         const c = connections.find(x => x.id === account.connection_id)
         if (!c) return
+        strictAccountSyncConnectionID = null
         syncAccountID = supportsAccountSync(c) ? account.id : null
         requestSync(c)
+    }
+    /// AppModel+Sync.swift › strictAccountSyncConnectionID (#3116): the login whose pending
+    /// `syncAccountID` must be fetched on its own, without falling back to the whole login.
+    /// Any other change of `syncAccountID` ends it.
+    property var strictAccountSyncConnectionID: null
+    onSyncAccountIDChanged: strictAccountSyncConnectionID = null
+    /// The selected account when `account_has_scoped_sync` said yes (checked off the GUI
+    /// thread, refreshSelectedAccountEligibility); menu, palette and header only read it.
+    property var eligibleSelectedSyncAccountID: null
+    property int eligibilityGeneration: 0
+    /// selectedAccountForSync: the account „Aktualisieren“ fetches now, or null.
+    readonly property var selectedAccountForSync: {
+        const a = selectedAccount
+        if (!a || !isUnlocked || eligibleSelectedSyncAccountID !== a.id || a.archived_unix !== null || a.access_revoked
+            || syncingConnectionID !== null || syncBatchTotal > 0 || bankingPolicyChecking || pendingLogin !== null
+            || setupRequest !== null || webLoginConnection !== null || activeChallenge !== null || transferBusy) return null
+        const c = connections.find(x => x.id === a.connection_id)
+        return c && !bankingGate(c) ? a : null
+    }
+    /// refreshSelectedAccountEligibility: web-portal logins, the file import of Finpension and
+    /// Advanzia's card login fetch the whole login, Trade Republic needs a session; the rest
+    /// asks the core whether the account's bank reference allows a fetch of its own.
+    function refreshSelectedAccountEligibility() {
+        const gen = ++eligibilityGeneration
+        eligibleSelectedSyncAccountID = null
+        const a = selectedAccount
+        if (!a || !isUnlocked || a.archived_unix !== null || a.access_revoked || a.connection_id === null) return
+        const c = connections.find(x => x.id === a.connection_id)
+        const live = !isDemo && c && !isMagicDemoLogin(c.login_name)
+        if (!c || usesFileImport(c) || usesPortal(c) || (live && c.connector === "Advanzia")) return
+        if (live && c.connector === "TradeRepublic") {
+            const st = connectionStatus(c.id)
+            if (!(st && st.has_session)) return
+        }
+        const vault = vaultGeneration
+        coreAsync("account_has_scoped_sync", { account_id: a.id, connection_id: c.id }, allowed => {
+            if (gen !== eligibilityGeneration || vault !== vaultGeneration || !selectedAccount || selectedAccount.id !== a.id) return
+            if (allowed) eligibleSelectedSyncAccountID = a.id
+        }, () => {})
+    }
+    onSelectedAccountChanged: Qt.callLater(refreshSelectedAccountEligibility)
+    onVaultGenerationChanged: Qt.callLater(refreshSelectedAccountEligibility)
+    function refuseScopedSync() {
+        syncAccountID = null
+        refreshSelectedAccountEligibility()
+        if (syncBatchTotal <= 1) resetSyncBatch()
+        errorMessage = qsTr("Für dieses Konto ist kein Einzelabruf möglich.")
+    }
+    /// „Aktualisieren“, Konten › „Ausgewähltes Konto abrufen“ (Strg+Umschalt+R) and the palette:
+    /// the selected account only; `expectedAccountID` (palette) must still be the selection.
+    function requestSelectedAccountSync(expectedAccountID) {
+        const a = selectedAccountForSync
+        if (!a || (expectedAccountID !== undefined && a.id !== expectedAccountID)) return
+        const c = connections.find(x => x.id === a.connection_id)
+        if (c) requestSync(c, a.id)
     }
     /// "Abrufen" of a login: all its accounts, also after an earlier "<Konto> abrufen" of it
     /// ended in an error.
@@ -2764,7 +2836,9 @@ QtObject {
         resetSyncBatch()
     }
     function startSync(connection, secret) {
-        if (usesPortal(connection)) { webLoginConnection = connection; return }
+        const strict = quietSyncConnectionID !== connection.id && strictAccountSyncConnectionID === connection.id
+        if (usesPortal(connection)) { if (strict) refuseScopedSync(); else webLoginConnection = connection; return }
+        if (strict && ownAccount(syncAccountID, connection) === null) { refuseScopedSync(); return }
         // a manual sync never overwrites the running automatic session of another login
         if (quietSyncConnectionID !== null && quietSyncConnectionID !== connection.id) return
         // a manual sync of the same login while its automatic one runs: cancel that one, this one is not quiet
@@ -2817,6 +2891,8 @@ QtObject {
                 ? core("fetch_account_statements", { account_id: statementsFor, secret: secret, demo: isDemo })
                 : postboxNow
                 ? core("fetch_comdirect_postbox", { connection_id: connection.id, secret: secret, demo: isDemo })
+                : strict && accountOnly !== null
+                ? core("begin_strict_account_sync", { account_id: accountOnly, connection_id: connection.id, secret: secret, demo: isDemo })
                 : accountOnly !== null
                 ? core("begin_account_sync", { account_id: accountOnly, secret: secret, demo: isDemo })
                 : core("begin_sync", { connection_id: connection.id, secret: secret, demo: isDemo })
@@ -3967,7 +4043,7 @@ QtObject {
     /// Connections whose bank delivers documents but whose retrieval is switched off. Read once on
     /// a change of the connections and of the switch, so views never ask the core while they render.
     property var documentsOffConnectionIDs: []
-    onConnectionsChanged: refreshDocumentsOff()
+    onConnectionsChanged: { refreshDocumentsOff(); Qt.callLater(refreshSelectedAccountEligibility) }
     // an unlock publishes the connections before `vaultState` turns "open"
     onIsUnlockedChanged: refreshDocumentsOff()
     function refreshDocumentsOff() {
@@ -5770,7 +5846,7 @@ QtObject {
     /// Stored choice: "builtin", "own" or "" (not decided yet).
     property string fintsProductIDMode: ""
     property bool offerProductIDChoice: false
-    onSettingsChanged: reloadProductIDState()
+    onSettingsChanged: { reloadProductIDState(); Qt.callLater(refreshSelectedAccountEligibility) }
     /// AppModel+Connections.swift › reloadProductIDState (v0.8.6, #1092): with GiroCrab's
     /// registration on board it is always used (no choice any more); the own ID stays stored.
     function reloadProductIDState() {

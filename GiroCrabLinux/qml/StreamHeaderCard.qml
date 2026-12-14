@@ -58,6 +58,7 @@ Card {
         case "accounts": return AppModel.showsAccountFilter && AppModel.accountFilterCandidates.length > 1
         case "reset": return ListFilters.hasActive
         case "documents": return account !== null
+        case "refreshAccount": return account !== null && account.connection_id !== null
         case "analytics": return AppModel.showStatistics && AppModel.sidebarSelection !== "all" && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
         default: return true
         }
@@ -319,7 +320,8 @@ Card {
                     Layout.alignment: Qt.AlignVCenter
                     sourceComponent: BookingHeaderLayout.isSeparator(modelData) ? separatorControl
                         : ({ period: periodControl, filters: filtersControl, tags: tagsControl, accounts: accountsControl,
-                             amount: amountControl, reset: resetControl, documents: documentsControl, analytics: analyticsControl })[modelData]
+                             amount: amountControl, reset: resetControl, documents: documentsControl, analytics: analyticsControl,
+                             refreshAccount: refreshAccountControl })[modelData]
                 }
             }
             Item { Layout.fillWidth: true }
@@ -490,6 +492,16 @@ Card {
         Component { id: documentsControl
                 MenuLabel { symbol: "doc.text"; text: qsTr("Dokumente"); chevron: false
                             onClicked: AppModel.openAccountDocuments(card.account) }
+        }
+        // BalanceHeaderView.swift › refreshAccount (#3116): only the selected account, never its whole login
+        Component { id: refreshAccountControl
+            IconButton { onBand: true
+                symbol: "arrow.clockwise"; symbolSize: 15
+                enabled: AppModel.selectedAccountForSync !== null
+                ToolTip.text: qsTr("Aktualisieren") + " (" + Fmt.keys("Strg+Umschalt+R") + ")"
+                Accessible.name: qsTr("Aktualisieren")
+                onClicked: AppModel.requestSelectedAccountSync()
+            }
         }
         // headerSeparator: Divider().frame(height: 20)
         Component { id: separatorControl
