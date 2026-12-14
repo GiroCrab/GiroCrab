@@ -861,7 +861,6 @@ fn format_code_list(items: &[String]) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn append_matrix_entry_snippet(
     out: &mut String,
     name: &str,

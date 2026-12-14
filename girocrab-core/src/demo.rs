@@ -1789,6 +1789,7 @@ impl Vault {
             "system_id": "0",
             "sec_func": "946",
             "tan_method_name": "SecureGo plus",
+            "tan_medium": "",
             "bpd_version": "42",
             "versions": {
                 "HKSAL": [7],

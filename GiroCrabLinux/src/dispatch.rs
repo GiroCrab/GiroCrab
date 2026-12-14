@@ -3055,7 +3055,7 @@ mod tests {
         let unseeded = call_ok(
             "add_bank_connection",
             json!({
-                "kind": "FinTsGeneric",
+                "connector": "FinTsGeneric",
                 "display_name": "Unseeded FinTS",
                 "login_name": "demo-unseeded",
                 "bank_code": "10010010"
