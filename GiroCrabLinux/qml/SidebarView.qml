@@ -435,7 +435,7 @@ Rectangle {
                                      enabled: parent.gate === null
                                      ToolTip.text: parent.gate ? parent.gate.message : ""
                                      ToolTip.visible: pendingHover.hovered && ToolTip.text !== ""
-                                     onClicked: AppModel.requestSync(modelData.connection) }
+                                     onClicked: AppModel.requestFullSync(modelData.connection) }
                         }
                     }
                 } }
@@ -822,7 +822,7 @@ Rectangle {
             text: conn ? qsTr("%1 abrufen").arg(AppModel.menuText(AppModel.masking(accountMenu.a.name))) : ""
             icon.name: SF.icon("arrow.triangle.2.circlepath")
             enabled: conn !== null && AppModel.bankingGate(conn) === null
-            onTriggered: AppModel.requestSync(conn)
+            onTriggered: AppModel.requestSyncAccount(accountMenu.a)
         }
         // AccountCopyMenu (BalanceHeaderView.swift)
         AppMenu {
