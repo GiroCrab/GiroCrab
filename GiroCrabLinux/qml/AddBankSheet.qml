@@ -459,7 +459,11 @@ Sheet {
             spacing: 10
             readonly property string kind: sheet.selected.connector
             readonly property var d: AppModel.descriptor(kind)
-            readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
+            // KindAddForm.loginRequired: these connectors refuse to sign in without it
+            // (customer number, user name, token, API key)
+            readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "AlteLeipziger",
+                                                   "HanseaticBank", "Easybank", "Ibkr", "Trading212", "Kontist", "VolkswagenBank", "Uberspace", "FordMoney",
+                                                   "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard"].indexOf(kind) >= 0
             readonly property bool canAdd: !loginRequired || login.text.trim() !== ""
             function commit() {
                 AppModel.addConnection(kind, kind === "TradeRepublic" ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text)
