@@ -34,12 +34,11 @@ struct NewBookingsCards: View {
 }
 
 #if os(macOS)
-/// Match the date slot and scaled signet in the booking rows below the header.
+/// Keep the account signet at the row inset. Only bookings have a date column.
 struct NewBookingsHeaderLayout {
     let density: BookingDensity
     let scale: CGFloat
 
-    var dateSlot: CGFloat { density == .compact ? 80 * scale + 8 : 0 }
     var gap: CGFloat { density == .compact ? 8 : 12 }
     var signetSize: CGFloat {
         switch density {
@@ -49,7 +48,7 @@ struct NewBookingsHeaderLayout {
         }
     }
 
-    var textStart: CGFloat { ViewLayout.streamRowInset + dateSlot + signetSize * scale + gap }
+    var textStart: CGFloat { ViewLayout.streamRowInset + signetSize * scale + gap }
 
     // Match the amount text inside the booking badge or its reserved space.
     var amountTextInset: CGFloat { density == .standard ? 0 : 8 }
@@ -104,7 +103,6 @@ private struct NewBookingsCardHeader: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         VStack(spacing: 0) {
-            // signet size, gap and inset match `BookingRow`, so the name lines up with the rows below (#1556)
             HStack(alignment: .top, spacing: gap) {
                 if let a = section.account {
                     AccountSignet(account: a, size: signetSize, color: model.accountColor(a.id), onSelection: false)
@@ -149,7 +147,7 @@ private struct NewBookingsCardHeader: View {
             }
             #if os(macOS)
             // A missing account still has a title and bookings, but no signet.
-            .padding(.leading, section.account == nil ? layout.textStart - ViewLayout.streamRowInset : layout.dateSlot)
+            .padding(.leading, section.account == nil ? layout.textStart - ViewLayout.streamRowInset : 0)
             .padding(.horizontal, ViewLayout.streamRowInset)
             #else
             .padding(.horizontal, 14)

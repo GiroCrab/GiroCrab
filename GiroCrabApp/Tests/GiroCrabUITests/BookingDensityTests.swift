@@ -9,7 +9,7 @@ import AppKit
 @MainActor
 final class BookingDensityTests: XCTestCase {
     #if os(macOS)
-    func testNewBookingsHeadingMatchesTheMerchantInEachDensity() {
+    func testNewBookingsHeadingStartsAfterSignetWithoutDateColumn() {
         for size in AppTextSize.allCases {
             let scale = size.scale
             let standard = NewBookingsHeaderLayout(density: .standard, scale: scale)
@@ -17,13 +17,14 @@ final class BookingDensityTests: XCTestCase {
             let compact = NewBookingsHeaderLayout(density: .compact, scale: scale)
             XCTAssertEqual(standard.textStart, 16 + 32 * scale + 12, accuracy: 0.01)
             XCTAssertEqual(spacious.textStart, 16 + 36 * scale + 12, accuracy: 0.01)
-            XCTAssertEqual(compact.textStart, 16 + 106 * scale + 16, accuracy: 0.01)
+            XCTAssertEqual(compact.textStart, 16 + 26 * scale + 8, accuracy: 0.01)
             XCTAssertEqual(standard.amountTextInset, 0)
             XCTAssertEqual(compact.amountTextInset, 8)
             XCTAssertEqual(spacious.amountTextInset, 8)
             let widthWithoutAmountInset = compact.textStart + ViewLayout.streamRowInset + 320 * scale
             XCTAssertTrue(compact.stacksSummary(width: widthWithoutAmountInset + 4))
             XCTAssertFalse(compact.stacksSummary(width: widthWithoutAmountInset + 12))
+            XCTAssertFalse(compact.stacksSummary(width: 420 * scale))
             XCTAssertTrue(compact.stacksSummary(width: 360))
             XCTAssertFalse(compact.stacksSummary(width: 850))
         }
