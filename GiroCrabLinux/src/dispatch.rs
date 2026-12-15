@@ -391,8 +391,9 @@ fn postbox_dir(path: &std::path::Path) -> Option<&std::path::Path> {
 
 /// One finished download of the Postfach: read from its folder (only there, a regular file),
 /// the folder removed, the PDF handed to the core. `vault_identity` binds it to the vault
-/// the window was opened for, like `import_finpension_file`. Returns false for a file stored before.
-fn import_postbox_file(v: &Arc<Vault>, a: &Value) -> R {
+/// the window was opened for and held through the write (`with_pinned_vault`). The folder goes
+/// first, also when no vault is open any more. Returns false for a file stored before.
+fn import_postbox_file(a: &Value) -> R {
     use std::io::Read;
     let path: String = arg(a, "path")?;
     let path = std::path::Path::new(&path);
@@ -419,12 +420,14 @@ fn import_postbox_file(v: &Arc<Vault>, a: &Value) -> R {
     let file = read();
     let _ = std::fs::remove_dir_all(dir);
     let (name, bytes) = file?;
-    if !is_pinned_vault(v, &arg::<String>(a, "vault_identity")?) {
-        return Err(crate::i18n::tr("Tresor ist gesperrt"));
-    }
-    ok(v.clone()
-        .import_postbox_download(arg(a, "connection_id")?, name, bytes)
-        .map_err(|e| e.to_string())?)
+    let v = vault()?;
+    let identity: String = arg(a, "vault_identity")?;
+    let connection_id: i64 = arg(a, "connection_id")?;
+    with_pinned_vault(&v, &identity, || {
+        ok(v.clone()
+            .import_postbox_download(connection_id, name, bytes)
+            .map_err(|e| e.to_string())?)
+    })
 }
 
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
@@ -975,7 +978,7 @@ fn call(method: &str, a: &Value) -> R {
             }
             ok(true)
         }
-        "import_postbox_file" => import_postbox_file(&vault()?, a),
+        "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
         // Konten › „Mögliche Doppel …“ (#1497, #2576)
@@ -1006,6 +1009,29 @@ fn call(method: &str, a: &Value) -> R {
             let v = vault()?;
             let s = v
                 .begin_sync(arg(a, "connection_id")?, arg(a, "secret")?, arg(a, "demo")?)
+                .map_err(|e| core_error_json(&e))?;
+            ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
+        }
+        // "<Konto> abrufen" (AppModel+Sync.swift › requestSyncAccount, #1124): the same
+        // SyncSession, limited to one account of the login.
+        "begin_account_sync" => {
+            let v = vault()?;
+            let s = v
+                .begin_account_sync(arg(a, "account_id")?, arg(a, "secret")?, arg(a, "demo")?)
+                .map_err(|e| core_error_json(&e))?;
+            ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
+        }
+        // „Aktualisieren“ / „Ausgewähltes Konto abrufen“ (AppModel+Sync.swift ›
+        // requestSelectedAccountSync, #3116): only this account, never the whole login.
+        "begin_strict_account_sync" => {
+            let v = vault()?;
+            let s = v
+                .begin_strict_account_sync(
+                    arg(a, "account_id")?,
+                    arg(a, "connection_id")?,
+                    arg(a, "secret")?,
+                    arg(a, "demo")?,
+                )
                 .map_err(|e| core_error_json(&e))?;
             ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
         }
@@ -2250,6 +2276,8 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
+    account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)
@@ -2395,6 +2423,8 @@ vault_methods! {
     // --- Offline-Konten und manuelle Buchungen (OfflineAccountsUI.swift, #679, #81) ---
     create_offline_account(name, kind, currency, opening_cents)
     save_manual_booking(account_id, booking_id, setup) delete_manual_booking(booking_id)
+    // Buchungen löschen (BookingDeletion.swift, #2502)
+    delete_bookings(booking_ids)
     mirror_booking_to_offline_account(booking_id, account_id)
     correct_offline_balance(account_id, target_cents)
     // Offline-Darlehen mit manueller Tilgung (#1981)
@@ -3004,6 +3034,12 @@ mod tests {
             json!({ "path": file.display().to_string() }),
         );
         assert!(!dir.exists());
+        // the vault locked between download and import: refused, the folder still goes
+        let (dir, file) = postbox_download("c.pdf");
+        call_ok("lock", json!({}));
+        let r = import_postbox(&other, &file, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        assert!(!dir.exists(), "no decrypted PDF stays behind");
     }
 
     /// A norisbank FinTS login added like the app does has its online banking as Postfach; a
@@ -3183,6 +3219,78 @@ mod tests {
             crate::sessions::get(id).is_err(),
             "the session left the registry"
         );
+    }
+
+    /// "<Konto> abrufen" (#1124, AppModel.qml › requestSyncAccount): an account of a login
+    /// starts a sync session of its own; an account without a login is refused.
+    #[test]
+    fn begin_account_sync_of_one_account() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let linked = accounts
+            .iter()
+            .find(|a| !a["connection_id"].is_null())
+            .expect("the demo has accounts of a login");
+        let id = call_ok(
+            "begin_account_sync",
+            json!({ "account_id": linked["id"], "secret": "demo", "demo": true }),
+        );
+        let id = id.as_u64().expect("a session handle");
+        call_ok("session_cancel", json!({ "session": id }));
+        let offline = accounts
+            .iter()
+            .find(|a| a["connection_id"].is_null())
+            .expect("the demo has an account without a login");
+        let r: Value = serde_json::from_str(&call_json(
+            "begin_account_sync",
+            &json!({ "account_id": offline["id"], "secret": "demo", "demo": true }).to_string(),
+        ))
+        .unwrap();
+        assert!(r.get("err").is_some(), "{r}");
+    }
+
+    /// „Aktualisieren“ (#3116, AppModel.qml › requestSelectedAccountSync): an account with a
+    /// bank reference starts a session of its own; another login's id or an account without a
+    /// login is refused, never widened to a whole login.
+    #[test]
+    fn strict_account_sync_stays_with_its_account() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let scoped = |a: &Value| {
+            call_ok(
+                "account_has_scoped_sync",
+                json!({ "account_id": a["id"], "connection_id": a["connection_id"] }),
+            ) == json!(true)
+        };
+        let linked = accounts
+            .iter()
+            .find(|a| !a["connection_id"].is_null() && scoped(a))
+            .expect("the demo has an account that can be fetched on its own");
+        let start = |account: &Value, connection: &Value| -> Value {
+            serde_json::from_str(&call_json(
+                "begin_strict_account_sync",
+                &json!({ "account_id": account["id"], "connection_id": connection,
+                         "secret": "demo", "demo": true })
+                .to_string(),
+            ))
+            .unwrap()
+        };
+        let r = start(linked, &linked["connection_id"]);
+        let id = r["ok"].as_u64().expect("a session handle");
+        call_ok("session_cancel", json!({ "session": id }));
+        let other = linked["connection_id"].as_i64().unwrap() + 1000;
+        let r = start(linked, &json!(other));
+        assert!(r.get("err").is_some(), "{r}");
+        let offline = accounts
+            .iter()
+            .find(|a| a["connection_id"].is_null())
+            .expect("the demo has an account without a login");
+        let r = start(offline, &json!(1));
+        assert!(r.get("err").is_some(), "{r}");
     }
 
     /// Belege & Postbox (#934): read status, the sidebar's unread count and the export of
@@ -4578,6 +4686,44 @@ mod tests {
         );
         call("delete_manual_booking", json!({ "booking_id": booking }));
         assert_eq!(balance(&id), 10400);
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Buchungen löschen (#2502, BookingDeletion.qml): the selection goes in one call, the
+    /// answer is the count; unknown or already deleted ids are skipped.
+    #[test]
+    fn delete_bookings_call() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-delete-bookings-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let ids: Vec<i64> = v
+            .list_transactions(Default::default())
+            .unwrap()
+            .transactions
+            .iter()
+            .take(2)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            call("delete_bookings", json!({ "booking_ids": ids })),
+            json!(2)
+        );
+        let left = call("list_bookings_by_ids", json!({ "ids": ids }));
+        assert_eq!(left.as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            call("delete_bookings", json!({ "booking_ids": ids })),
+            json!(0)
+        );
         drop(v);
         let _ = std::fs::remove_file(&path);
     }
