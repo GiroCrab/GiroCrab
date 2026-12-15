@@ -297,6 +297,9 @@ struct BookingStreamView: View {
                                    searchLiterally: model.searchLiterally)
             }
         }
+        // ⌘F with the field in the toolbar overflow of a narrow window (#3225)
+        .modifier(ToolbarSearchFallback(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
+                                        searchLiterally: model.searchLiterally))
         #else
         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Händler, Zweck, IBAN …")
         #endif
