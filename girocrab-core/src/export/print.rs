@@ -214,6 +214,9 @@ pub struct PrintReportAccount {
     pub balance_date: String,
     pub currency: String,
     pub owner: String,
+    /// Day of a dated start balance (#212): the balance is known from that day on; "" =
+    /// throughout. Summed with other accounts, the account adds nothing before it.
+    pub known_from: String,
 }
 
 /// Everything one printout shows.

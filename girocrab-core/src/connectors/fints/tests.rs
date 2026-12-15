@@ -2253,6 +2253,21 @@ fn worst_vop_result_wins_and_bank_texts_are_cleaned() {
 }
 
 #[test]
+fn bank_notice_loses_html_tags_but_keeps_plain_angle_brackets() {
+    assert_eq!(
+        clean_bank_text(
+            "Name <b>stimmt nicht</b> überein.<br/>Bitte prüfen",
+            VOP_NAME_MAX
+        ),
+        "Name stimmt nicht überein. Bitte prüfen"
+    );
+    assert_eq!(
+        clean_bank_text("Betrag < 5 und > 3", VOP_NAME_MAX),
+        "Betrag < 5 und > 3"
+    );
+}
+
+#[test]
 fn evaluates_vop_results() {
     // Close match: bank reports the holder's name and a notice.
     let r = reply(b"HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3945::Freigabe ohne VOP-Best\xe4tigung nicht m\xf6glich.'HIVPP:5:1:3+@8@VOPID123+++++DE89370400440532013000::Erika Mustermann::RVMC+Trotzdem freigeben??'");

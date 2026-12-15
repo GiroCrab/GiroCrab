@@ -101,9 +101,15 @@ fn categories_and_tags_are_set_only_while_edits_are_allowed() {
     let page = call(
         &mut mcp,
         "list_transactions",
-        json!({ "uncategorized_only": true, "limit": 1 }),
+        json!({ "uncategorized_only": true }),
     );
-    let booking = &page["structuredContent"]["transactions"][0];
+    // without tags: the demo tags some uncategorized bookings (e.g. an insurer)
+    let booking = page["structuredContent"]["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["tags"].as_array().is_some_and(|t| t.is_empty()))
+        .expect("the demo has an uncategorized booking without tags");
     assert_eq!(booking["category_source"], "none");
     let id = booking["id"].clone();
     let categories = call(&mut mcp, "list_categories", json!({}));

@@ -47,13 +47,36 @@ android {
         applicationId = "de.girocrab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Version der APK (#Befund 14.12.2026): Obtainium vergleicht versionCode/versionName —
+        // ohne Stempel bliebe jede APK bei 1/0.1.0 und ein Update sähe aus wie ein Reinstall.
+        // CI (`android.yml`) und `scripts/signing.sh build` setzen die Variablen aus dem letzten
+        // `v*`-Tag; ohne Variablen (Fork-Builds, lokale Entwickler) bleiben die Fallbacks.
+        versionCode = (System.getenv("GIROCRAB_ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1)
+        versionName = System.getenv("GIROCRAB_ANDROID_VERSION_NAME") ?: "0.1.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Alpha APKs: a stable key from the maintainer's Mac (scripts/signing.sh, #3159). Without the
+    // variables (CI, other developers) the debug build keeps Android's per-machine debug key.
+    val releaseKeystore = System.getenv("GIROCRAB_ANDROID_KEYSTORE")
+    if (releaseKeystore != null) {
+        val keystorePassword = System.getenv("GIROCRAB_ANDROID_KEYSTORE_PASSWORD")
+        if (keystorePassword.isNullOrEmpty()) {
+            error("GIROCRAB_ANDROID_KEYSTORE is set but GIROCRAB_ANDROID_KEYSTORE_PASSWORD is empty (use scripts/signing.sh build)")
+        }
+        signingConfigs.create("girocrabAlpha") {
+            storeFile = file(releaseKeystore)
+            storePassword = keystorePassword
+            keyAlias = "girocrab"
+            keyPassword = keystorePassword
+        }
+    }
+
     buildTypes {
+        debug {
+            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("girocrabAlpha")
+        }
         release {
             isMinifyEnabled = true
             // UniFFI uses JNA reflection: keep generated bindings and JNA.

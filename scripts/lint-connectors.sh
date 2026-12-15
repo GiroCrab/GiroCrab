@@ -64,8 +64,14 @@ STORES = re.compile(r"RemoteDocument\s*\{|insert_doc\(|store_statement_pdf\(")
 # module -> the BANK_MATRIX row that stands for what they store.
 DOCUMENT_SOURCE = {
     "consorsbank_archive": "Consorsbank (Online-Archiv, inoffiziell)",  # its row has kind: None
-    "norisbank_postbox": "FinTS-Bank (BLZ + URL)",  # Postfach next to a norisbank FinTS login (#2379)
+    "norisbank_postbox": "norisbank (Postfach, inoffiziell)",  # Postfach next to a norisbank FinTS login (#2379)
     "sparkasse_postfach": "FinTS-Bank (BLZ + URL)",  # e-Postfach-Fallback next to a Sparkasse FinTS login (#2633)
+}
+# Browser-portal rows (kind: None) whose PDFs are stored via `importers/portal_statements.rs`
+# (`PortalUI.swift`) rather than a Rust connector module under `connectors/`.
+PORTAL_STATEMENT_ROWS = {
+    "Amazon Visa (Web-Portal)",
+    "American Express (Web-Portal)",
 }
 # Modules that store documents without such a row: module -> why it has none.
 NO_DOCUMENTS_ROW = {
@@ -129,7 +135,11 @@ for module in sorted(storing):
     elif not has_documents(module):
         errors.append(f"{module}: speichert Dokumente, aber keine BANK_MATRIX-Zeile mit Capability::Documents")
 for e in matrix:
-    if "Documents" in e["capabilities"] and not any(e in rows_of.get(m, []) for m in storing):
+    if (
+        "Documents" in e["capabilities"]
+        and e["name"] not in PORTAL_STATEMENT_ROWS
+        and not any(e in rows_of.get(m, []) for m in storing)
+    ):
         errors.append(f"{e['name']}: Capability::Documents, aber kein Modul speichert Dokumente")
 
 if errors:

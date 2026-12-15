@@ -1692,10 +1692,13 @@ pub(crate) fn fold_imported_parts(
         let identity = serde_json::to_vec(&("girocrab.import-part.v1", &bank_key, source))
             .expect("import part identity");
         let stable = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &identity).to_string();
-        db.execute(
+        if db.execute(
             "UPDATE OR IGNORE transaction_splits SET uuid=?2 WHERE transaction_id=?1 AND uuid=?3",
             params![bank_id, stable, uuid],
-        )?;
+        )? > 0
+        {
+            crate::tags::rename_part(db, bank_id, uuid, &stable)?;
+        }
     }
     let uuids = db
         .prepare_cached(
@@ -1703,6 +1706,15 @@ pub(crate) fn fold_imported_parts(
         )?
         .query_map([bank_id], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
+    // each imported booking's tags go to the part it became (#2773)
+    let mut tagged = 0;
+    for (part, uuid) in parts.iter().zip(&uuids) {
+        tagged += db.execute(
+            "INSERT OR IGNORE INTO transaction_tags(transaction_id, part_uuid, tag_id)
+             SELECT DISTINCT ?1, ?2, tag_id FROM transaction_tags WHERE transaction_id = ?3",
+            params![bank_id, uuid, part.0],
+        )?;
+    }
     let mut endpoints: std::collections::HashMap<_, _> = parts
         .iter()
         .zip(uuids.iter())
@@ -1749,23 +1761,8 @@ pub(crate) fn fold_imported_parts(
             params![bank_id, now],
         )?;
     }
-    let ids = parts
-        .iter()
-        .map(|p| p.0.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let tagged = db.execute(
-        &format!(
-            "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_id)
-             SELECT ?1, tag_id FROM transaction_tags WHERE transaction_id IN ({ids})"
-        ),
-        [bank_id],
-    )?;
     if tagged > 0 {
-        db.execute(
-            "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1",
-            params![bank_id, now],
-        )?;
+        crate::tags::stamp_tags(db, bank_id)?;
     }
     for (id, ..) in parts {
         crate::document_links::hand_over(db, *id, bank_id)?;

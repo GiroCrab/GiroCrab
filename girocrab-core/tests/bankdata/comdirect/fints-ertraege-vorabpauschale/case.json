@@ -1,0 +1,41 @@
+{
+  "connector": "fints",
+  "description": "comdirect per FinTS (camt), echtes Muster, anonymisiert. Verrechnungskonto, beide Buchungen ohne Gegenpartei und Buchungstext: eine Ausschüttung und die Steuer auf die Vorabpauschale (#3088). Die Ausschüttung ist Einnahme, die Steuer Investition.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "3454445191",
+          "balance_cents": 9243,
+          "balance_date": "2025-09-17",
+          "currency": "EUR",
+          "external_ref": "ACC07689575",
+          "iban": "DE66999999993454445191",
+          "kind": "checking",
+          "name": "Verrechnungskonto",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": 9828,
+          "booking_date": "2024-05-23",
+          "currency": "EUR",
+          "external_id": "camt:815J7QIC0KGW03F3/7",
+          "purpose": "ERTRAEGNISGUTSCHRIFT VOM 22.05.24 DEPOTBESTAND:           5011,052 VANG.FTSE A.-WO.U.ETF DLD A1JX52             USD 6,498268",
+          "value_date": "2024-05-24"
+        },
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": -9968,
+          "booking_date": "2025-09-17",
+          "currency": "EUR",
+          "external_id": "camt:4P5V83M73PFZUK6Q/7",
+          "purpose": "Steuerbelastung auf Vorabpauschale gem. § 67 InvStG Depotbestand: 610812534649924,052 AMC.AV.GLSMCV DLA A40GB9 EUR 99,68 weitere Informationen unter: www.comdirect.de/vorabpauschale",
+          "value_date": "2025-09-17"
+        }
+      ]
+    }
+  ]
+}

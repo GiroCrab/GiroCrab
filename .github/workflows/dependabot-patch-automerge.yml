@@ -1,53 +1,173 @@
 name: Dependabot Cargo patch auto-merge
 
+# Merges Dependabot's Cargo patch group (dependabot.yml, `cargo-patch`) once the required checks
+# pass. Dependabot only changes the lock files; this job adds what the repository derives from
+# them (Flatpak's cargo-sources.json, crate versions in THIRD_PARTY_NOTICES.md) as one commit on
+# the PR, then enables auto-merge for exactly that commit.
+#
+# Both the commit and the merge use a GitHub App token: a push or merge made with GITHUB_TOKEN
+# starts no workflow, so CI would neither test the added commit nor run on main after the merge.
+# Setup: repository variable DEPENDABOT_APP_CLIENT_ID and Actions secret
+# DEPENDABOT_APP_PRIVATE_KEY of an App installed on this repository with Contents and Pull
+# requests write. Without them, or without the strict ruleset checked below, the job merges
+# nothing and the PR stays open for a manual merge.
+
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
 jobs:
   automerge:
-    if: github.repository == 'GiroCrab/GiroCrab' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Only Dependabot's own pushes: the App's commit below does not start the job again, and a
+    # push by anyone else to the branch never enables auto-merge.
+    if: >-
+      github.repository == 'GiroCrab/GiroCrab'
+      && github.actor == 'dependabot[bot]'
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+    # The actor in the key: the App's push below queues a run that the `if` skips, and that run
+    # must not cancel this one before auto-merge is enabled.
+    concurrency:
+      group: dependabot-automerge-${{ github.event.pull_request.number }}-${{ github.actor }}
+      cancel-in-progress: true
     steps:
-      # pull_request_target has a write token. Read verified metadata without checking out PR code.
+      # pull_request_target runs with this repository's secrets. Nothing from the PR runs:
+      # its lock files are only read by main's scripts.
       - name: Read verified Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
-      - name: Enable auto-merge with strict CI requirements
-        if: steps.metadata.outputs.package-ecosystem == 'cargo' && steps.metadata.outputs.dependency-group == 'cargo-patch' && steps.metadata.outputs.update-type == 'version-update:semver-patch'
+      - name: Only the Cargo patch group, with an App to merge it
+        id: scope
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          GROUP: ${{ steps.metadata.outputs.dependency-group }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+          CLIENT_ID: ${{ vars.DEPENDABOT_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
-
+          [ "$ECOSYSTEM" = cargo ] && [ "$GROUP" = cargo-patch ] \
+            && [ "$UPDATE_TYPE" = version-update:semver-patch ] || exit 0
           # Every recorded dependency must be a patch, even on a grouped PR.
-          if ! jq -e 'length > 0 and all(.[]; .updateType == "version-update:semver-patch")' <<<"$DEPENDENCIES" >/dev/null; then
+          jq -e 'length > 0 and all(.[]; .updateType == "version-update:semver-patch")' \
+            <<<"$DEPENDENCIES" >/dev/null || exit 0
+          if [ -z "$CLIENT_ID" ] || [ "$HAS_KEY" != true ]; then
+            echo "::warning::DEPENDABOT_APP_CLIENT_ID / DEPENDABOT_APP_PRIVATE_KEY missing: merge this PR by hand (after GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh)."
             exit 0
           fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
 
-          # Require a branch ruleset that checks the latest base. GitHub accepts skipped
-          # matrix jobs for platforms that CI determines are unaffected by the PR.
+      # Only main is checked out. From Dependabot's commit the job takes five data files (the
+      # lock files, cargo-sources.json, THIRD_PARTY_NOTICES.md) and never checks it out, and it
+      # derives the two files before any write token exists.
+      - name: Scripts from main
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/update-notice-versions.py
+            GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Lock files and derived files of Dependabot's commit (as data)
+        if: steps.scope.outputs.run == 'true'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth=1 origin "$HEAD_SHA"
+          for f in Cargo.lock GiroCrabLinux/Cargo.lock GiroCrabWindows/Cargo.lock \
+                   GiroCrabLinux/packaging/flatpak/cargo-sources.json THIRD_PARTY_NOTICES.md; do
+            mkdir -p "$(dirname "$f")"
+            git show "$HEAD_SHA:$f" > "$f"
+          done
+
+      - name: Derive cargo-sources.json and notice versions from the lock files
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet 'aiohttp>=3.9.5,<4' 'PyYAML>=6.0.2,<7' 'tomlkit>=0.13.3,<1'
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          bash GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
+          # Rows it cannot follow (minor/major updates) are listed on the run's summary page.
+          python3 -I scripts/update-notice-versions.py . | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: App token
+        id: token
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DEPENDABOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Commit to the branch
+        id: commit
+        if: steps.scope.outputs.run == 'true'
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+          SLUG: ${{ steps.token.outputs.app-slug }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          # Dependabot's tree with the two derived files, built in a separate index: the
+          # branch is never checked out.
+          export GIT_INDEX_FILE="$RUNNER_TEMP/index"
+          git read-tree "$HEAD_SHA"
+          for f in GiroCrabLinux/packaging/flatpak/cargo-sources.json THIRD_PARTY_NOTICES.md; do
+            git update-index --cacheinfo "100644,$(git hash-object -w --no-filters "$f"),$f"
+          done
+          tree=$(git write-tree)
+          sha=$HEAD_SHA
+          if [ "$tree" != "$(git rev-parse "$HEAD_SHA^{tree}")" ]; then
+            id=$(GH_TOKEN="$TOKEN" gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+            sha=$(GIT_AUTHOR_NAME="${SLUG}[bot]" GIT_AUTHOR_EMAIL="${id}+${SLUG}[bot]@users.noreply.github.com" \
+                  GIT_COMMITTER_NAME="${SLUG}[bot]" GIT_COMMITTER_EMAIL="${id}+${SLUG}[bot]@users.noreply.github.com" \
+                  git commit-tree "$tree" -p "$HEAD_SHA" \
+                    -m "build(deps): cargo-sources.json und Lizenzhinweise zu den Lock-Dateien")
+            # Fast-forward only: if Dependabot pushed meanwhile, its push starts a new run.
+            git push -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${sha}:refs/heads/${BRANCH}"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Enable auto-merge with strict CI requirements
+        if: steps.scope.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.token.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Matrix-Checks covers Windows, Debian, Flatpak sources and the Flatpak build.
+          # The individual matrix check names can change when CI skips unaffected platforms.
           rules=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main")
           if ! jq -e '
-            ["audit", "deny", "rust", "swift", "windows-core", "windows-app (windows-latest)",
-             "windows-app (ubuntu-latest)", "Qt 6.6 (Mindestversion, x86_64)", "Debian 13 (amd64)"] as $required
+            ["audit", "deny", "rust", "swift", "windows-core",
+             "Qt 6.6 (Mindestversion, x86_64)", "Matrix-Checks"] as $required
             | any(.[]; .type == "required_status_checks"
                 and .parameters.strict_required_status_checks_policy == true
                 and ($required - [.parameters.required_status_checks[].context] | length == 0))
           ' <<<"$rules" >/dev/null; then
-            echo "::warning::Cargo auto-merge requires an active strict main ruleset covering the audit, policy, and platform CI checks."
+            echo "::warning::Cargo auto-merge requires an active strict main ruleset covering the audit, policy, Qt and Matrix-Checks jobs."
             exit 0
           fi
-
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"
+          # The App merges, so the push to main starts CI there.
+          GH_TOKEN="$MERGE_TOKEN" gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --auto --squash --match-head-commit "$HEAD_SHA"
