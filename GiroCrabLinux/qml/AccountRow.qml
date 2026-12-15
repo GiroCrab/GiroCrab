@@ -15,8 +15,9 @@ SidebarRow {
     readonly property var account: modelData.account
     readonly property bool archived: account.archived_unix !== null
     readonly property bool compact: SidebarModel.compact
-    /// SidebarView.swift › accountRow(syncing:): its bank login is being fetched
-    readonly property bool syncing: AppModel.syncingConnectionID !== null && AppModel.syncingConnectionID === account.connection_id
+    /// SidebarView.swift › accountRow(syncing:): its bank login is being fetched, not only another
+    /// of its accounts (#1572)
+    readonly property bool syncing: AppModel.isSyncing(account)
     /// right click: SidebarView opens accountMenu(_:)
     signal contextMenuRequested()
     readonly property var repaid: account.kind === "Loan" && account.initial_balance_cents > 0

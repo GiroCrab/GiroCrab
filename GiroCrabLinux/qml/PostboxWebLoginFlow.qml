@@ -17,13 +17,19 @@ WebLoginFlow {
     symbol: "arrow.down.doc"
     busy: pending > 0
     startURL: request ? request.url : ""
-    domains: { const u = browser.urlParts(startURL); return u ? [u.hostname] : [] }
+    // PortalDomains(includeBaseDomains:): the bank's domain too, the Postfach lives on a sibling
+    // host (postfach.norisbank.de next to meine.norisbank.de)
+    domains: {
+        const u = browser.urlParts(startURL)
+        if (!u) return []
+        const h = u.hostname.toLowerCase(), base = h.split(".").slice(-2).join(".")
+        return h === base ? [h] : [h, base]
+    }
     takesDownloads: true
     property int imported: 0
     property int known: 0
     property int pending: 0
     property string notice: ""
-    property int seq: 0
 
     function cancel() { AppModel.closePostbox() }
 
@@ -41,8 +47,8 @@ WebLoginFlow {
         if (!request) { AppModel.discardPostboxDownload(path); return }
         const args = { connection_id: request.connection, path: path, vault_identity: request.identity }
         pending++
-        // one channel per download: a second file must not supersede the first
-        AppModel.loadOffMain("postbox-" + (++seq), () => [["import_postbox_file", args]], r => {
+        // one channel per download, unique for the app's lifetime: no file supersedes another
+        AppModel.loadOffMain("postbox-" + (++AppModel.postboxImports), () => [["import_postbox_file", args]], r => {
             pending = Math.max(0, pending - 1)
             if (r[0]) { imported++; AppModel.documentsVersion++ } else known++
             notice = ""

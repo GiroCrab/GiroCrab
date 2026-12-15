@@ -8,9 +8,18 @@ Sheet {
     visible: AppModel.showCommandPalette
     sheetWidth: 560
     padding: 0
-    onAboutToShow: { query.text = ""; index = 0; query.forceActiveFocus() }
+    onAboutToShow: { query.text = ""; index = 0; highlighted = ""; query.forceActiveFocus() }
     onClosed: AppModel.showCommandPalette = false
     property int index: 0
+    /// The highlighted command (title and subtitle): a command that appears meanwhile, e.g.
+    /// „Ausgewähltes Konto abrufen“ once its check is back (#3116), must not move Enter to another one.
+    property string highlighted: ""
+    function keyOf(i) { return i ? i.title + "\u0001" + i.subtitle : "" }
+    onIndexChanged: highlighted = keyOf(items[index])
+    onItemsChanged: {
+        const at = highlighted === "" ? -1 : items.findIndex(i => keyOf(i) === highlighted)
+        if (at >= 0 && at !== index) index = at
+    }
 
     /// Item: { title, subtitle, symbol, action, hides, subtitleHides, moveName, moveGroup }:
     /// `hides` / `subtitleHides` = what the bug report hides of the title / subtitle (AppModel
@@ -31,6 +40,12 @@ Sheet {
             for (const t of DepotState.depotTabs) add(t.title, view, "rectangle.split.3x1", () => DepotState.depotTab = t.id)
         if (m.canTransfer) add(qsTr("Überweisung senden"), action + " · " + Fmt.keys("Strg+N"), "paperplane", () => m.openTransfer())
         if (!m.bankingBlocksAll) add(qsTr("Alle Konten abrufen"), action + " · " + Fmt.keys("Strg+R"), "arrow.triangle.2.circlepath", () => m.requestSyncAll())
+        // CommandPalette.swift (#3116): runs once the palette is closed, for the account selected now
+        const syncable = m.selectedAccountForSync
+        if (syncable) {
+            const syncID = syncable.id
+            add(qsTr("Ausgewähltes Konto abrufen"), action + " · " + Fmt.keys("Strg+Umschalt+R"), "arrow.clockwise", () => m.requestSelectedAccountSync(syncID))
+        }
         add(qsTr("Regeln bearbeiten"), action, "wand.and.stars", () => m.openRuleEditor(null))
         add(qsTr("Umsätze exportieren"), action, "square.and.arrow.up", () => m.openBookingExport(false))
         add(qsTr("Buchungen drucken"), action + " · " + Fmt.keys("Strg+P"), "printer", () => m.openPrintSheet())
@@ -117,7 +132,7 @@ Sheet {
                 placeholderText: qsTr("Befehl, Konto, Kategorie oder Händler …")
                 font.pixelSize: Theme.body + 5
                 background: null
-                onTextChanged: sheet.index = 0
+                onTextChanged: { sheet.index = 0; sheet.highlighted = "" }
                 onAccepted: sheet.run()
                 Keys.onDownPressed: { sheet.index = Math.min(sheet.index + 1, Math.max(sheet.items.length - 1, 0)); results.positionViewAtIndex(sheet.index, ListView.Contain) }
                 Keys.onUpPressed: { sheet.index = Math.max(sheet.index - 1, 0); results.positionViewAtIndex(sheet.index, ListView.Contain) }

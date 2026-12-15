@@ -13,6 +13,7 @@
 #   scripts/fints-registrierung.sh check-binary <binary>
 #   scripts/fints-registrierung.sh check-deb <package.deb>
 #   scripts/fints-registrierung.sh check-flatpak <bundle.flatpak>
+#   scripts/fints-registrierung.sh check-apk <app.apk>
 #                                              the ID is really inside the built binary
 #                                              (masked) and not readable as plain text
 #   scripts/fints-registrierung.sh scan           no ID-looking value committed in the repo
@@ -115,6 +116,14 @@ case "${1:-}" in
     [ -n "$ref" ] || die "check-flatpak: no app ref found in $bundle"
     ostree --repo="$tmp/repo" cat "$ref" /files/bin/girocrab > "$tmp/girocrab"
     check_binary "$tmp/girocrab"
+    ;;
+  check-apk)
+    apk="${2:-}"; [ -f "$apk" ] || die "check-apk: give the path to an .apk"
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    unzip -q -o "$apk" 'lib/*/libgirocrab_core.so' -d "$tmp"
+    libs=("$tmp"/lib/*/libgirocrab_core.so)
+    [ -f "${libs[0]}" ] || die "check-apk: no libgirocrab_core.so in $apk"
+    for lib in "${libs[@]}"; do check_binary "$lib"; done
     ;;
   scan)
     cd "$ROOT"
