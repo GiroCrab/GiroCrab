@@ -93,6 +93,13 @@ pub fn institution_domain(
         // connector or the import gave it, never the user's own label (`bank_label`).
         return bank_domain_by_name(&bank_name);
     };
+    // comdirect shares COBA with Commerzbank. Its eight-character BIC also covers branch codes.
+    if bic
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case("COBADEHD"))
+    {
+        return Some("comdirect.de".to_string());
+    }
     if let Some(code) = bic.get(..4)
         && let Some((_, domain)) = BY_BIC_INSTITUTION
             .iter()
@@ -204,6 +211,17 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn comdirect_bic_with_or_without_branch_maps_to_comdirect() {
+        let fints = Some(ConnectorKind::FinTsGeneric);
+        for iban in ["DE60200411770000000001", "DE78200411110000000001"] {
+            assert_eq!(
+                domain(fints, AccountKind::Checking, iban, "").as_deref(),
+                Some("comdirect.de")
+            );
+        }
     }
 
     #[test]
