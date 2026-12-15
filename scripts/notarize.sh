@@ -399,8 +399,8 @@ if GIROCRAB_FINTS_PRODUCT_ID="$(scripts/fints-registrierung.sh get 2>/dev/null)"
   echo "==> FinTS product ID: available, will be compiled in (value not shown)"
 else
   unset GIROCRAB_FINTS_PRODUCT_ID
-  if [ "$CHANNEL" = "stable" ] && [ "${ALLOW_NO_PRODUCT_ID:-0}" != "1" ]; then
-    echo "error: no FinTS product ID (scripts/fints-registrierung.sh set). Stable must ship it;" >&2
+  if [ "${ALLOW_NO_PRODUCT_ID:-0}" != "1" ]; then
+    echo "error: no FinTS product ID (scripts/fints-registrierung.sh set). Every channel ($CHANNEL) must ship it;" >&2
     echo "       override for a test run only: ALLOW_NO_PRODUCT_ID=1" >&2
     exit 1
   fi
