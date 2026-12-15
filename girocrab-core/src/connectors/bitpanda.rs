@@ -36,8 +36,8 @@ use rust_decimal::prelude::ToPrimitive;
 use serde_json::Value;
 
 use super::{
-    BankConnector, ChallengeResponse, ConnectContext, FetchResult, Phase, RemoteAccount,
-    RemoteHolding, RemoteTransaction,
+    BankConnector, CancelFlag, ChallengeResponse, ConnectContext, FetchResult, Phase,
+    RemoteAccount, RemoteHolding, RemoteTransaction,
 };
 use crate::asset_classification::{AssetClass, ClassificationValues};
 use crate::error::{CoreError, CoreResult};
@@ -199,6 +199,70 @@ fn parse_asset(a: &Value) -> Option<(String, Asset)> {
     ))
 }
 
+/// Whether `/assets` named every position of the depot.
+fn depot_identified(portfolio: &Portfolio, assets: &HashMap<String, Asset>) -> bool {
+    portfolio
+        .positions
+        .iter()
+        .all(|p| assets.contains_key(&p.asset_id))
+}
+
+/// The fiat wallets of a fetch as `(currency id, ISO code, balance)`: the home
+/// currency always, another one while it holds money or while GiroCrab has its
+/// account (`known`), so that the last withdrawal and the balance of zero of an
+/// emptied wallet still arrive. Home currency first, then by ISO code.
+fn wallets(
+    currencies: &HashMap<String, String>,
+    portfolio: &Portfolio,
+    known: impl Fn(&str) -> bool,
+) -> Vec<(String, String, Decimal)> {
+    let mut out: Vec<(String, String, Decimal)> = Vec::new();
+    for (id, symbol) in currencies {
+        let balance = portfolio
+            .fiats
+            .iter()
+            .find(|(c, _)| c == id)
+            .map(|(_, b)| *b);
+        if symbol == HOME_CURRENCY
+            || balance.is_some_and(|b| !b.is_zero())
+            || known(&format!("{FIAT_PREFIX}{symbol}"))
+        {
+            out.push((id.clone(), symbol.clone(), balance.unwrap_or_default()));
+        }
+    }
+    out.sort_by(|a, b| (a.1 != HOME_CURRENCY, &a.1).cmp(&(b.1 != HOME_CURRENCY, &b.1)));
+    out
+}
+
+/// The warning for a wallet the API did not answer for (network, 5xx, a rate
+/// limit that outlasted the retries): only this wallet is left out of the
+/// fetch. Every other error (key refused, cancelled, incomplete data) rejects
+/// the whole fetch.
+fn wallet_warning(symbol: &str, e: CoreError) -> CoreResult<String> {
+    match e {
+        CoreError::Network { .. } => Ok(trf(
+            "Bitpanda: Das Guthaben {0} konnte nicht abgerufen werden ({1}). Der gespeicherte Stand bleibt.",
+            &[&symbol, &e],
+        )),
+        e => Err(e),
+    }
+}
+
+/// The cursor of the next page, `None` on the last one. The API documents
+/// `has_next_page` (false on the last page) and leaves `next_cursor` out there.
+/// A list that announces another page without a cursor, or whose
+/// `has_next_page` is no boolean, is incomplete. Without `has_next_page` the
+/// cursor decides: not every list is known to send the field.
+fn next_cursor(v: &Value) -> CoreResult<Option<String>> {
+    let next = text(&v["next_cursor"]);
+    match &v["has_next_page"] {
+        Value::Bool(false) => Ok(None),
+        Value::Bool(true) | Value::Null if !next.is_empty() => Ok(Some(next.to_string())),
+        Value::Null => Ok(None),
+        _ => Err(incomplete()),
+    }
+}
+
 /// The depot as one account with one holding per position. Values come in
 /// EUR from `/portfolio`; the price is derived from them, so the depot value
 /// matches the Bitpanda app to the cent.
@@ -209,7 +273,9 @@ fn depot(
 ) -> CoreResult<()> {
     let mut total = 0i64;
     for p in &portfolio.positions {
-        let asset = assets.get(&p.asset_id).cloned().unwrap_or_default();
+        // callers check `depot_identified` first: a position without its asset
+        // would replace an identified holding by a nameless one
+        let asset = assets.get(&p.asset_id).ok_or_else(incomplete)?;
         let value_cents = cents_rounded(p.value).ok_or_else(incomplete)?;
         total += value_cents;
         let crypto = asset.is_crypto();
@@ -442,10 +508,20 @@ impl BitpandaConnector {
         Self::default()
     }
 
-    async fn get(&self, path: &str, query: &[(&str, &str)]) -> CoreResult<Value> {
+    /// One GET; nothing is sent once the user cancelled the sync, not even the
+    /// retry after a rate limit.
+    async fn get(
+        &self,
+        cancelled: &CancelFlag,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
         let mut tries = 0;
         let resp = loop {
+            if cancelled.is_set() {
+                return Err(CoreError::SessionClosed);
+            }
             let resp = client
                 .get(format!("{BASE}{path}"))
                 .query(query)
@@ -482,7 +558,12 @@ impl BitpandaConnector {
     }
 
     /// Every page of a cursor-paginated list.
-    async fn all_pages(&self, path: &str, query: &[(&str, &str)]) -> CoreResult<Vec<Value>> {
+    async fn all_pages(
+        &self,
+        cancelled: &CancelFlag,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> CoreResult<Vec<Value>> {
         let mut out = Vec::new();
         let mut cursor = String::new();
         for _ in 0..MAX_PAGES {
@@ -491,21 +572,24 @@ impl BitpandaConnector {
             if !cursor.is_empty() {
                 q.push(("cursor", cursor.as_str()));
             }
-            let v = self.get(path, &q).await?;
+            let v = self.get(cancelled, path, &q).await?;
             let page = items(&v)?;
             out.extend(page.iter().cloned());
-            let next = text(&v["next_cursor"]);
-            if v["has_next_page"].as_bool() != Some(true) || next.is_empty() {
-                return Ok(out);
+            match next_cursor(&v)? {
+                Some(next) => cursor = next,
+                None => return Ok(out),
             }
-            cursor = next.to_string();
         }
         Err(CoreError::protocol(tr(
             "Bitpanda: Die Liste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten.",
         )))
     }
 
-    async fn assets(&self, ids: Vec<&str>) -> CoreResult<HashMap<String, Asset>> {
+    async fn assets(
+        &self,
+        cancelled: &CancelFlag,
+        ids: Vec<&str>,
+    ) -> CoreResult<HashMap<String, Asset>> {
         let mut ids: Vec<&str> = ids;
         ids.sort_unstable();
         ids.dedup();
@@ -513,7 +597,7 @@ impl BitpandaConnector {
         for chunk in ids.chunks(ASSET_CHUNK) {
             let joined = chunk.join(",");
             for a in self
-                .all_pages("/assets", &[("id", joined.as_str())])
+                .all_pages(cancelled, "/assets", &[("id", joined.as_str())])
                 .await?
             {
                 out.extend(parse_asset(&a));
@@ -539,7 +623,7 @@ impl BankConnector for BitpandaConnector {
                 .build()?,
         );
         // checks the key; the answer is the first part of the fetch
-        self.portfolio = Some(self.get("/portfolio", &[]).await?);
+        self.portfolio = Some(self.get(&ctx.cancelled, "/portfolio", &[]).await?);
         Ok(Phase::Ready)
     }
 
@@ -547,41 +631,38 @@ impl BankConnector for BitpandaConnector {
         Ok(Phase::Ready)
     }
 
-    async fn fetch(&mut self, _ctx: &ConnectContext) -> CoreResult<FetchResult> {
+    async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
+        let cancelled = &ctx.cancelled;
         let portfolio = match self.portfolio.take() {
             Some(v) => v,
-            None => self.get("/portfolio", &[]).await?,
+            None => self.get(cancelled, "/portfolio", &[]).await?,
         };
         let portfolio = parse_portfolio(&portfolio)?;
-        let currencies: HashMap<String, String> = items(&self.get("/currencies", &[]).await?)?
-            .iter()
-            .map(|c| (text(&c["id"]).to_string(), text(&c["symbol"]).to_string()))
-            .filter(|(id, symbol)| !id.is_empty() && !symbol.is_empty())
-            .collect();
-
-        // the home currency always, others while they hold money
-        let mut fiats: Vec<(String, String, Decimal)> = Vec::new();
-        for (id, symbol) in &currencies {
-            let balance = portfolio
-                .fiats
+        let currencies: HashMap<String, String> =
+            items(&self.get(cancelled, "/currencies", &[]).await?)?
                 .iter()
-                .find(|(c, _)| c == id)
-                .map(|(_, b)| *b);
-            if symbol == HOME_CURRENCY || balance.is_some_and(|b| !b.is_zero()) {
-                fiats.push((id.clone(), symbol.clone(), balance.unwrap_or_default()));
-            }
-        }
-        fiats.sort_by(|a, b| (a.1 != HOME_CURRENCY, &a.1).cmp(&(b.1 != HOME_CURRENCY, &b.1)));
+                .map(|c| (text(&c["id"]).to_string(), text(&c["symbol"]).to_string()))
+                .filter(|(id, symbol)| !id.is_empty() && !symbol.is_empty())
+                .collect();
 
+        let fiats = wallets(&currencies, &portfolio, |account_ref| {
+            ctx.since_by_account.contains_key(account_ref)
+        });
+
+        let mut out = FetchResult::default();
         let mut ops_by_fiat = Vec::new();
         for (id, symbol, balance) in fiats {
             // always the whole history (a few pages): an account's start date or
             // last sync must not cut it, or the bookings stop adding up to the
             // balance – an earlier start date later never fetches what is missing
-            let ops = self
-                .all_pages("/operations", &[("currency_id", id.as_str())])
-                .await?;
-            ops_by_fiat.push((id, symbol, balance, ops));
+            match self
+                .all_pages(cancelled, "/operations", &[("currency_id", id.as_str())])
+                .await
+            {
+                Ok(ops) => ops_by_fiat.push((id, symbol, balance, ops)),
+                // left out: its stored bookings and balance stay, the others are stored
+                Err(e) => out.warnings.push(wallet_warning(&symbol, e)?),
+            }
         }
 
         let mut ids: Vec<&str> = portfolio
@@ -592,10 +673,16 @@ impl BankConnector for BitpandaConnector {
         for (.., ops) in &ops_by_fiat {
             ids.extend(asset_ids(ops));
         }
-        let assets = self.assets(ids).await?;
+        let assets = self.assets(cancelled, ids).await?;
 
-        let mut out = FetchResult::default();
-        depot(&portfolio, &assets, &mut out)?;
+        if depot_identified(&portfolio, &assets) {
+            depot(&portfolio, &assets, &mut out)?;
+        } else {
+            // left out as a whole: the stored positions stay as they are
+            out.warnings.push(tr(
+                "Bitpanda: Zu einer Depotposition fehlen die Stammdaten. Der gespeicherte Stand des Depots bleibt.",
+            ).into());
+        }
         for (id, symbol, balance, ops) in &ops_by_fiat {
             let account_ref = format!("{FIAT_PREFIX}{symbol}");
             for op in ops {
@@ -801,6 +888,159 @@ mod tests {
         let stock = kind(json!({"id": "a", "type": "equity_security", "group": "STOCK"}));
         assert!(!stock.is_crypto() && !stock.is_metal());
         assert!(parse_asset(&json!({"name": "ohne Kennung"})).is_none());
+    }
+
+    #[test]
+    fn a_page_that_announces_more_without_a_cursor_rejects_the_fetch() {
+        let next = |v: Value| next_cursor(&v).map_err(|e| e.to_string());
+        assert_eq!(next(json!({"data": [], "has_next_page": false})), Ok(None));
+        // the last page may still name a cursor: `has_next_page` decides
+        assert_eq!(
+            next(json!({"has_next_page": false, "next_cursor": "c2"})),
+            Ok(None)
+        );
+        assert_eq!(
+            next(json!({"has_next_page": true, "next_cursor": " c2 "})),
+            Ok(Some("c2".to_string()))
+        );
+        // a list without the field: the cursor decides
+        assert_eq!(next(json!({"data": []})), Ok(None));
+        assert_eq!(
+            next(json!({"next_cursor": "c2"})),
+            Ok(Some("c2".to_string()))
+        );
+        for broken in [
+            json!({"has_next_page": true}),
+            json!({"has_next_page": true, "next_cursor": ""}),
+            json!({"has_next_page": true, "next_cursor": null}),
+            json!({"has_next_page": "true", "next_cursor": "c2"}),
+            json!({"has_next_page": 1}),
+        ] {
+            let got = next(broken.clone());
+            assert!(
+                got.is_err(),
+                "accepted as a complete list: {broken} -> {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_emptied_wallet_is_fetched_while_girocrab_has_its_account() {
+        const USD: &str = "usd-id";
+        const CHF: &str = "chf-id";
+        let currencies: HashMap<String, String> = [(EUR, "EUR"), (USD, "USD"), (CHF, "CHF")]
+            .iter()
+            .map(|(id, symbol)| (id.to_string(), symbol.to_string()))
+            .collect();
+        let symbols = |p: &Portfolio, known: &[&str]| -> Vec<(String, Decimal)> {
+            wallets(&currencies, p, |r| known.contains(&r))
+                .into_iter()
+                .map(|(_, symbol, balance)| (symbol, balance))
+                .collect()
+        };
+        let money = |cents: i64| Decimal::new(cents, 2);
+        // EUR always, also when the portfolio does not list it; CHF holds money
+        let p = Portfolio {
+            positions: vec![],
+            fiats: vec![(USD.into(), Decimal::ZERO), (CHF.into(), money(500))],
+        };
+        assert_eq!(
+            symbols(&p, &[]),
+            vec![
+                ("EUR".to_string(), Decimal::ZERO),
+                ("CHF".to_string(), money(500))
+            ],
+            "an empty wallet GiroCrab never had is no account"
+        );
+        // USD was synced before and is empty now, listed with zero or not at all
+        for fiats in [vec![(USD.to_string(), Decimal::ZERO)], vec![]] {
+            let p = Portfolio {
+                positions: vec![],
+                fiats,
+            };
+            assert_eq!(
+                symbols(&p, &["bitpanda:fiat:USD", "bitpanda:depot"]),
+                vec![
+                    ("EUR".to_string(), Decimal::ZERO),
+                    ("USD".to_string(), Decimal::ZERO)
+                ],
+                "the emptied USD wallet must still be fetched, portfolio: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_unanswered_request_leaves_a_single_wallet_out() {
+        let network = CoreError::Network {
+            message: "HTTP 503".into(),
+        };
+        let warning = wallet_warning("USD", network).expect("a network error is a warning");
+        assert!(
+            warning.contains("USD") && warning.contains("503"),
+            "warning: {warning}"
+        );
+        for fatal in [
+            CoreError::Authentication {
+                message: "key".into(),
+            },
+            CoreError::SessionClosed,
+            incomplete(),
+        ] {
+            let text = fatal.to_string();
+            assert!(
+                wallet_warning("USD", fatal).is_err(),
+                "must reject the fetch: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_without_its_asset_leaves_the_depot_out() {
+        let p = parse_portfolio(&json!({"data": [
+            {"asset_id": BTC, "balance": {"value": "0.01"}, "currency_balance": {"value": "700.00"},
+             "average_buy_price": {"value": "60000"}, "total_return": {"value": "1"}},
+            {"asset_id": "unknown-id", "balance": {"value": "1"}, "currency_balance": {"value": "5.00"},
+             "average_buy_price": {"value": "5"}, "total_return": {"value": "0"}}
+        ]}))
+        .unwrap();
+        assert!(!depot_identified(&p, &assets()));
+        // and `depot` itself never stores a nameless position
+        let mut out = FetchResult::default();
+        assert!(depot(&p, &assets(), &mut out).is_err());
+        let known = Portfolio {
+            positions: p.positions[..1].to_vec(),
+            fiats: vec![],
+        };
+        assert!(depot_identified(&known, &assets()));
+        assert!(
+            depot_identified(&Portfolio::default(), &HashMap::new()),
+            "an empty depot is complete"
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_requested_once_the_sync_was_cancelled() {
+        let connector = BitpandaConnector {
+            client: Some(reqwest::Client::new()),
+            key: SecretString::new("test-key".to_string()),
+            portfolio: None,
+        };
+        let cancelled = CancelFlag::default();
+        cancelled.set();
+        // answers without a request: a request would fail as a network error or reach the API
+        for got in [
+            connector
+                .get(&cancelled, "/portfolio", &[])
+                .await
+                .map(|_| ()),
+            connector
+                .all_pages(&cancelled, "/operations", &[])
+                .await
+                .map(|_| ()),
+            connector.assets(&cancelled, vec![BTC]).await.map(|_| ()),
+        ] {
+            assert!(matches!(got, Err(CoreError::SessionClosed)), "got {got:?}");
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ GitHub-Repo `bitpanda-labs/bitpanda-public-api` ist veraltet (Pfade ohne `/v1`, 
 |---|---|---|---|
 | Bitpanda Depot | `bitpanda:depot` | Depot | eine Position je Asset mit Bestand > 0; Saldo = Summe der Marktwerte |
 | Bitpanda Cash (EUR) | `bitpanda:fiat:EUR` | Girokonto (Verrechnungskonto) | Saldo und Umsätze des Fiat-Guthabens |
-| Bitpanda Cash (USD …) | `bitpanda:fiat:<ISO>` | Girokonto | nur solange dort Guthaben liegt |
+| Bitpanda Cash (USD …) | `bitpanda:fiat:<ISO>` | Girokonto | sobald dort Guthaben liegt; danach bleibt das Konto im Abruf, auch mit Saldo 0 |
 
 ## Ablauf
 
@@ -71,7 +71,13 @@ GitHub-Repo `bitpanda-labs/bitpanda-public-api` ist veraltet (Pfade ohne `/v1`, 
   späterer Abruf holte das Fehlende nie nach. Nach 200 Seiten (20 000 Operationen je Währung) bricht der
   Abruf mit einer Meldung ab, statt endlos zu blättern.
 * **Unvollständige Daten** (Operation ohne ID, Transaktion ohne Betrag, Richtung oder Datum, Antwort ohne
-  Liste) verwerfen den ganzen Abruf.
+  Liste, eine angekündigte weitere Seite ohne Cursor) verwerfen den ganzen Abruf.
+* **Ausfall eines Teils:** Antwortet die API für ein Fiat-Guthaben nicht (Netzwerkfehler, `5xx`, `429` nach
+  allen Wiederholungen), bleibt dieses Konto mit seinem gespeicherten Stand stehen; Depot und die übrigen
+  Guthaben werden gespeichert, der Abruf meldet einen Hinweis. Fehlen zu einer Depotposition die Stammdaten
+  aus `/assets`, bleibt ebenso das Depot mit seinem gespeicherten Stand stehen.
+* **Abbruch:** Nach einem Abbruch durch den Nutzer geht keine weitere Anfrage an Bitpanda, auch keine
+  Wiederholung nach einem `429`.
 
 ## Datenbankimport aus einem anderen Finanzprogramm
 

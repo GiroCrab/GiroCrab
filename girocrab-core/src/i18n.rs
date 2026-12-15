@@ -1729,6 +1729,12 @@ fn english(de: &str) -> Option<&'static str> {
             "Bitpanda: The list was not delivered completely. Please start the sync again."
         }
         "Bitpanda: API-Schlüssel erforderlich." => "Bitpanda: API key required.",
+        "Bitpanda: Das Guthaben {0} konnte nicht abgerufen werden ({1}). Der gespeicherte Stand bleibt." => {
+            "Bitpanda: The {0} balance could not be fetched ({1}). The stored state stays."
+        }
+        "Bitpanda: Zu einer Depotposition fehlen die Stammdaten. Der gespeicherte Stand des Depots bleibt." => {
+            "Bitpanda: The master data of a depot position is missing. The stored state of the depot stays."
+        }
         "Bitpanda Public API (eigener API-Schlüssel)" => "Bitpanda Public API (own API key)",
         "Name (nur Anzeige)" => "Name (display only)",
         "Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr." => {
