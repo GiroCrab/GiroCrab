@@ -2498,6 +2498,7 @@ fn bank_booking_closer(
             "SELECT 1 FROM transactions
               WHERE account_id = ?1 AND amount_cents = ?2 AND id != ?3 AND deleted_ms IS NULL
                 AND external_id NOT LIKE 'mm-%' AND external_id NOT LIKE 'pending-%'
+                AND external_id NOT LIKE 'advanzia-hold-%'
                 AND import_fp = ''
                 AND booking_date BETWEEN date(?4, '-2 days') AND date(?4, '+2 days')
                 AND abs(julianday(booking_date) - julianday(?4)) < ?5",
@@ -4285,6 +4286,35 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             rows, expected,
             "one booking a day, each under the bank's id"
         );
+    }
+
+    /// A card hold is no booking of its day: the booking that follows two days
+    /// later still takes over the imported row, also a hold with the older Advanzia id.
+    #[test]
+    fn an_open_hold_of_the_same_amount_does_not_keep_the_booking_from_its_twin() {
+        for hold_id in ["pending-hold-portal-1", "advanzia-hold-1"] {
+            let (_dir, v) = vault();
+            let acc = mm_acct(&v, "14.11.2026;Laden;Einkauf;-12,34;;\n");
+            let db = v.db().unwrap();
+            let insert = |external_id: &str, date: &str| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, ?2, ?3, -1234, 'Laden', 'Einkauf')",
+                    params![acc, external_id, date],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            insert(hold_id, "2026-11-14");
+            let booked = insert("b16", "2026-11-16");
+            let merged =
+                merge_synced_twin(&db, booked, "2026-11-16", -1234, "", "Laden", "Einkauf")
+                    .unwrap();
+            assert!(
+                merged,
+                "the hold {hold_id} of the 14th kept the booking of the 16th from the imported row"
+            );
+        }
     }
 
     #[test]
