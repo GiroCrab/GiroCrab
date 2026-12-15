@@ -99,6 +99,20 @@ final class BookingListScrollTests: XCTestCase {
 
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
 
+    func testNativeScrollbarLeavesRoomAtBothEnds() async throws {
+        try await show(.allAccounts)
+        let scroll = try list()
+        let originalStyle = scroll.scrollerStyle
+        defer { scroll.scrollerStyle = originalStyle }
+        for style in [NSScroller.Style.legacy, .overlay] {
+            scroll.scrollerStyle = style
+            scroll.tile()
+            let scroller = try XCTUnwrap(scroll.verticalScroller)
+            XCTAssertGreaterThanOrEqual(scroller.frame.minY - scroll.bounds.minY, 4)
+            XCTAssertGreaterThanOrEqual(scroll.bounds.maxY - scroller.frame.maxY, 4)
+        }
+    }
+
     func test_new_bookings_scroll_with_selection() async throws {
         try await show(.newBookings)
         XCTAssertGreaterThan(model.visibleBookings.count, 10)
