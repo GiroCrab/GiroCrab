@@ -1021,6 +1021,20 @@ fn call(method: &str, a: &Value) -> R {
                 .map_err(|e| core_error_json(&e))?;
             ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
         }
+        // „Aktualisieren“ / „Ausgewähltes Konto abrufen“ (AppModel+Sync.swift ›
+        // requestSelectedAccountSync, #3116): only this account, never the whole login.
+        "begin_strict_account_sync" => {
+            let v = vault()?;
+            let s = v
+                .begin_strict_account_sync(
+                    arg(a, "account_id")?,
+                    arg(a, "connection_id")?,
+                    arg(a, "secret")?,
+                    arg(a, "demo")?,
+                )
+                .map_err(|e| core_error_json(&e))?;
+            ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
+        }
         // Automatischer Abruf (AutoSync.qml, PSD2Consent.swift › autoSyncTick, #546): the same
         // SyncSession without anything that needs a new approval (no comdirect Postbox, #838).
         "begin_quiet_sync" => {
@@ -2259,6 +2273,8 @@ vault_methods! {
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
     distribution_summary(account_ids, from, to)
+    // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
+    account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)
@@ -3268,6 +3284,48 @@ mod tests {
         ))
         .unwrap();
         assert!(bad.get("err").is_some(), "{bad}");
+    }
+
+    /// „Aktualisieren“ (#3116, AppModel.qml › requestSelectedAccountSync): an account with a
+    /// bank reference starts a session of its own; another login's id or an account without a
+    /// login is refused, never widened to a whole login.
+    #[test]
+    fn strict_account_sync_stays_with_its_account() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let scoped = |a: &Value| {
+            call_ok(
+                "account_has_scoped_sync",
+                json!({ "account_id": a["id"], "connection_id": a["connection_id"] }),
+            ) == json!(true)
+        };
+        let linked = accounts
+            .iter()
+            .find(|a| !a["connection_id"].is_null() && scoped(a))
+            .expect("the demo has an account that can be fetched on its own");
+        let start = |account: &Value, connection: &Value| -> Value {
+            serde_json::from_str(&call_json(
+                "begin_strict_account_sync",
+                &json!({ "account_id": account["id"], "connection_id": connection,
+                         "secret": "demo", "demo": true })
+                .to_string(),
+            ))
+            .unwrap()
+        };
+        let r = start(linked, &linked["connection_id"]);
+        let id = r["ok"].as_u64().expect("a session handle");
+        call_ok("session_cancel", json!({ "session": id }));
+        let other = linked["connection_id"].as_i64().unwrap() + 1000;
+        let r = start(linked, &json!(other));
+        assert!(r.get("err").is_some(), "{r}");
+        let offline = accounts
+            .iter()
+            .find(|a| a["connection_id"].is_null())
+            .expect("the demo has an account without a login");
+        let r = start(offline, &json!(1));
+        assert!(r.get("err").is_some(), "{r}");
     }
 
     /// Belege & Postbox (#934): read status, the sidebar's unread count and the export of

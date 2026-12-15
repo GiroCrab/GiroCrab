@@ -33,7 +33,7 @@ const visible = () => rows().filter(id => !hidden().includes(id));
 
 test("the standard order is the row as it was, without a separator", () => {
     ctx.reset();
-    assert.deepEqual(itemIDs, ["period", "filters", "tags", "accounts", "amount", "reset", "documents", "analytics"]);
+    assert.deepEqual(itemIDs, ["period", "filters", "tags", "accounts", "amount", "reset", "documents", "analytics", "refreshAccount"]);
     assert.deepEqual(rows(), itemIDs);
     assert.deepEqual(visible(), itemIDs);
 });
@@ -47,7 +47,7 @@ test("a broken or foreign value is read as the standard layout", () => {
 
 test("unknown rows are dropped, duplicates once, missing controls appended", () => {
     store.headerLayout = JSON.stringify({ order: ["amount", "categorySums", "amount", "separator:a", "separator:", "period"], hidden: ["uncategorized"] });
-    assert.deepEqual(rows(), ["amount", "separator:a", "period", "filters", "tags", "accounts", "reset", "documents", "analytics"]);
+    assert.deepEqual(rows(), ["amount", "separator:a", "period", "filters", "tags", "accounts", "reset", "documents", "analytics", "refreshAccount"]);
     assert.deepEqual(hidden(), []);
 });
 
@@ -65,14 +65,14 @@ test("a hidden control keeps its place and comes back there", () => {
 test("moving swaps neighbours and stops at both ends", () => {
     ctx.reset();
     assert.equal(ctx.canMove("period", -1), false);
-    assert.equal(ctx.canMove("analytics", 1), false);
+    assert.equal(ctx.canMove("refreshAccount", 1), false);
     ctx.move("filters", -1);
     assert.deepEqual(rows().slice(0, 3), ["filters", "period", "tags"]);
     ctx.move("period", -1);
     assert.equal(store.headerLayout, "", "moved back: the standard again");
     ctx.move("filters", -1);
-    ctx.move("analytics", 1);
-    assert.equal(rows().at(-1), "analytics");
+    ctx.move("refreshAccount", 1);
+    assert.equal(rows().at(-1), "refreshAccount");
     assert.equal(ctx.canMove("nothing", 1), false);
 });
 
@@ -99,4 +99,12 @@ test("Standard wiederherstellen: the layout and every account detail, the fetch 
     ctx.restoreDefaults();
     assert.equal(store.headerLayout, "");
     for (const t of infoToggles) assert.equal(ctx.infoShown(t.key), t.key !== "lastFetch", t.key);
+});
+
+test("a layout saved before „Aktualisieren“ (#3116) gets it at the end, shown", () => {
+    const before = ["analytics", "documents", "reset", "amount", "accounts", "tags", "filters", "period"];
+    store.headerLayout = JSON.stringify({ order: before, hidden: ["tags"] });
+    assert.deepEqual(rows(), before.concat(["refreshAccount"]));
+    assert.equal(ctx.isShown("refreshAccount"), true);
+    assert.equal(ctx.isShown("tags"), false);
 });

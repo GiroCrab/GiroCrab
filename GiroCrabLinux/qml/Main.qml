@@ -169,6 +169,9 @@ ApplicationWindow {
             title: qsTr("&Konten")
             Action { text: qsTr("Alle Konten abrufen"); shortcut: "Ctrl+R"; enabled: AppModel.isUnlocked && AppModel.syncingConnectionID === null && !AppModel.bankingBlocksAll
                      onTriggered: AppModel.requestSyncAll() }
+            // MainCommands.swift (#3116): only the selected account, never its whole login
+            Action { text: qsTr("Ausgewähltes Konto abrufen"); shortcut: "Ctrl+Shift+R"; enabled: AppModel.selectedAccountForSync !== null
+                     onTriggered: AppModel.requestSelectedAccountSync() }
             AppMenuSeparator {}
             Action { text: qsTr("Regeln …"); shortcut: "Ctrl+Alt+K"; enabled: AppModel.isUnlocked; onTriggered: AppModel.openRuleEditor(null) }
             // TagManagerView.swift (#228): while the sheet is up it takes Strg+N („Neuer Tag …“)
