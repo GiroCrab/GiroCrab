@@ -7,6 +7,7 @@ struct BookingInlineDetails: View {
     let booking: Booking
     var showsCategoryDropdown = false
     var categoryInSummary = false
+    var typeInSummary = false
     var onTextSingleClick: (() -> Void)?
     @Environment(\.textScale) private var textScale
 
@@ -17,7 +18,8 @@ struct BookingInlineDetails: View {
         let redaction: ReportRedaction
     }
 
-    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false) -> [Field] {
+    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false,
+                       typeInSummary: Bool = false) -> [Field] {
         var result: [Field] = []
         func add(_ id: String, _ title: String, _ raw: String, hides: ReportRedaction = .personal) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +39,7 @@ struct BookingInlineDetails: View {
         add("tags", String(localized: "Tags"), booking.tags.map(\.name).joined(separator: ", "))
         add("note", String(localized: "Notiz"), booking.note)
         let transactionType = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
-        add("type", String(localized: "Umsatzart"), transactionType)
+        if !typeInSummary { add("type", String(localized: "Umsatzart"), transactionType) }
         if booking.bookingText != title,
            booking.bookingText.caseInsensitiveCompare(transactionType) != .orderedSame,
            booking.bookingText != booking.cleanPurpose {
@@ -112,7 +114,8 @@ struct BookingInlineDetails: View {
         #endif
         layout {
             #if os(macOS)
-            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary)) { field in
+            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary,
+                                typeInSummary: typeInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
                     BookingCategoryLabel(booking: booking, showsPath: true)
                         .bookingNoteOccupied()
