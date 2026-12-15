@@ -114,6 +114,9 @@ extension AppModel {
 
     var isMultiSelection: Bool { selectedBookingIDs.count > 1 }
 
+    /// A multiple selection keeps its focus row, but has no single row to expand (#3161).
+    var singleSelectedBookingID: Booking.ID? { isMultiSelection ? nil : selectedBookingID }
+
     /// The selected-state flag of one sidebar row; a row reads `isSelected` instead of
     /// `sidebarSelection`, so a click re-runs only the rows whose state changes.
     func sidebarRowSelection(for item: SidebarItem) -> SidebarRowSelection {
