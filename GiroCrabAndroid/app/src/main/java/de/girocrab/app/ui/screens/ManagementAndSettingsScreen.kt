@@ -885,22 +885,11 @@ fun SettingsScreen(
 ) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AnnouncementsBanner(verifiedAnnouncements)
-        var couple by rememberSaveable { mutableStateOf(false) }
 
-        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
-        var newBank by rememberSaveable { mutableStateOf("") }
-        var newAmount by rememberSaveable { mutableStateOf("") }
-        val limit = if (couple) 2000 else 1000
-        val allocated = bankAlloc.values.sum()
-        var exportFormat by rememberSaveable { mutableStateOf(0) }
-        var exportCsvIban by rememberSaveable { mutableStateOf(false) }
-        var exportCsvTags by rememberSaveable { mutableStateOf(false) }
-        var exportRange by rememberSaveable { mutableStateOf("Dieser Monat") }
-        var exportAccount by rememberSaveable { mutableStateOf("Alle Konten") }
-        var exportMsg by remember { mutableStateOf<String?>(null) }
+
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
 
-        // iOS SettingsView.swift: Einstellungen als Tabs statt einer endlosen Spalte.
+        // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
         var settingsTab by rememberSaveable { mutableStateOf(0) }
         TabRow(selectedTabIndex = settingsTab) {
             listOf("Allgemein", "Banken", "Verwalten", "Tresor").forEachIndexed { i, title ->
@@ -996,6 +985,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+
             // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
             if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
                 // Privater Modus blendet diese Zeilen ganz aus (#2809 review): Kern-Warnungen können
@@ -1101,6 +1091,7 @@ fun SettingsScreen(
                     Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
                 }
             }
+            }
             2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Verwalten") {
                 ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
@@ -1108,13 +1099,13 @@ fun SettingsScreen(
                 ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
                 ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
             }
-            var couple by rememberSaveable { mutableStateOf(false) }
+        var couple by rememberSaveable { mutableStateOf(false) }
 
-            var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
-            var newBank by rememberSaveable { mutableStateOf("") }
-            var newAmount by rememberSaveable { mutableStateOf("") }
-            val limit = if (couple) 2000 else 1000
-            val allocated = bankAlloc.values.sum()
+        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
+        var newBank by rememberSaveable { mutableStateOf("") }
+        var newAmount by rememberSaveable { mutableStateOf("") }
+        val limit = if (couple) 2000 else 1000
+        val allocated = bankAlloc.values.sum()
             SettingsSection("Freistellungsaufträge & Sparer-Pauschbetrag") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "Einzelperson (1.000 €)", true to "Ehepaar (2.000 €)").forEachIndexed { i, (c, label) ->
@@ -1148,6 +1139,7 @@ fun SettingsScreen(
                 )
                 Text(if (state.demoActive) "Ausgeschöpft: 312,40 € aus Zinsen & Dividenden" else "Ausgeschöpft: noch keine Kapitalerträge erfasst")
             }
+
             var exportFormat by rememberSaveable { mutableStateOf(0) }
             var exportCsvIban by rememberSaveable { mutableStateOf(false) }
             var exportCsvTags by rememberSaveable { mutableStateOf(false) }
@@ -1183,7 +1175,6 @@ fun SettingsScreen(
             }
             }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-
             SettingsSection("Tresor wechseln / Neuer Tresor …") {
                 var newVault by rememberSaveable { mutableStateOf("") }
                 var pendingDelete by remember { mutableStateOf<String?>(null) }
@@ -1211,7 +1202,7 @@ fun SettingsScreen(
                         dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Abbrechen") } },
                     )
                 }
-
+            }
             SettingsSection("Tresor-Synchronisation (iCloud Drive / Cloud-Ordner)") {
                 var syncOn by rememberSaveable { mutableStateOf(false) }
                 var syncFolder by rememberSaveable { mutableStateOf("") }
@@ -1228,7 +1219,7 @@ fun SettingsScreen(
                     OutlinedButton(onClick = onCopyVaultKey, enabled = !state.demoActive) { Text("Tresor-Schlüssel kopieren") }
                 }
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
-
+            }
             SettingsSection("Verschlüsseltes Backup") {
                 var backupPw by remember { mutableStateOf("") }
                 val pwOk = backupPw.length >= 8
@@ -1268,6 +1259,7 @@ fun SettingsScreen(
                 onDismiss = onCloseTanChoice,
             )
         }
+
         // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
         // verwirft die gespeicherten Zugangsdaten. Das gehört vorher gesagt (Review #2659).
         val pending = bankToDelete
