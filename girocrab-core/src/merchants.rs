@@ -2091,6 +2091,21 @@ mod tests {
     }
 
     #[test]
+    fn aldi_sued_with_dot_is_not_aldi_nord() {
+        // Debit card bookings name the store "ALDI.SUED/<town>"; the dot is no separator,
+        // so only the catch-all "aldi" of ALDI Nord matched.
+        for cp in ["ALDI.SUED/Hanau", "ALDI.SUD Frankfurt"] {
+            let info = MerchantResolver::resolve(cp, "VISA Debitkartenumsatz vom 12.09.2026");
+            assert_eq!(info.key, "aldi-sued", "{cp}");
+        }
+        assert_eq!(MerchantResolver::resolve("ALDI Nord", "").key, "aldi-nord");
+        assert_eq!(
+            MerchantResolver::resolve("ALDI GmbH & Co. KG", "").key,
+            "aldi-nord"
+        );
+    }
+
+    #[test]
     fn security_booking_is_investment() {
         let p = "WP-ABRECHNUNG Kauf DE000BAY0017";
         let info = MerchantResolver::resolve("Depotbank", p);
