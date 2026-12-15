@@ -16,7 +16,9 @@
 //! A repayment change applies from the first payment due on or after its day,
 //! also after the end of the fixed rate. A payment wins over a repayment rate;
 //! a rate is taken from the loan amount (without it the balance) like at the
-//! start. Without a start payment the plan stays empty, even if a later change
+//! start. A rate that rounds to a payment of 0 keeps the previous payment (the
+//! plan must not run on without payments); a rate outside 0 to 30 % is
+//! rejected, even next to a payment. Without a start payment the plan stays empty, even if a later change
 //! has a payment: no payment is defined before it.
 
 use super::*;
@@ -158,9 +160,12 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
             )));
         }
         let pay = c.payment_cents.filter(|p| *p > 0);
-        let rate = c
-            .repayment_rate_ppm
-            .filter(|r| (1..=MAX_RATE_PPM).contains(r));
+        if !(0..=MAX_RATE_PPM).contains(&c.repayment_rate_ppm.unwrap_or(0)) {
+            return Err(CoreError::invalid(tr(
+                "Der Tilgungssatz muss zwischen 0 und 30 % liegen.",
+            )));
+        }
+        let rate = c.repayment_rate_ppm.filter(|r| *r > 0);
         if pay.is_none() && rate.is_none() {
             return Err(CoreError::invalid(tr(
                 "Ein Tilgungswechsel braucht eine Rate oder einen Tilgungssatz bis 30 %.",
@@ -211,7 +216,9 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
             break;
         };
         while let Some((_, pay, rate)) = changes.next_if(|(d, ..)| *d <= due) {
-            payment = pay.or(rate.map(from_rate)).unwrap_or(payment);
+            payment = pay
+                .or(rate.map(from_rate).filter(|p| *p > 0))
+                .unwrap_or(payment);
         }
         let int = interest(balance, ppm, crate::dates::days_between(last, due));
         balance = balance.saturating_add(int);

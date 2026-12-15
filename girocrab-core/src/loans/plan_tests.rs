@@ -391,6 +391,36 @@ fn a_payment_wins_over_a_repayment_rate_in_a_change() {
 }
 
 #[test]
+fn a_change_rate_out_of_range_is_rejected_even_with_a_payment() {
+    let i = input("2027-01-15", 12_000_00, None, 500_00);
+    for rate in [-1, MAX_RATE_PPM + 1] {
+        let r = compute_schedule(&with_changes(
+            i.clone(),
+            &[("2027-03-01", Some(900_00), Some(rate))],
+        ));
+        assert!(r.is_err(), "rate {rate}");
+    }
+}
+
+#[test]
+fn a_change_rate_that_rounds_to_no_payment_keeps_the_payment() {
+    let i = input("2027-01-15", 12_000_00, None, 1_000_00);
+    let p = compute_schedule(&with_changes(i, &[("2027-03-01", None, Some(1))])).unwrap();
+    assert!(p.months.iter().all(|m| m.payment_cents == 1_000_00));
+    assert_eq!(p.months.len(), 12);
+    assert!(p.payoff_date.is_some());
+}
+
+#[test]
+fn a_change_on_a_leap_day_applies_to_the_clamped_due_day() {
+    let i = input("2027-12-31", 12_000_00, None, 500_00);
+    let p = compute_schedule(&with_changes(i, &[("2028-02-29", Some(900_00), None)])).unwrap();
+    assert_eq!(p.months[1].period, "2028-02");
+    assert_eq!(p.months[0].payment_cents, 500_00);
+    assert_eq!(p.months[1].payment_cents, 900_00);
+}
+
+#[test]
 fn the_order_of_the_changes_does_not_matter() {
     let i = input("2027-01-15", 12_000_00, Some(20_000), 300_00);
     let a = [
