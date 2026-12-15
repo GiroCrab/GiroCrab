@@ -248,7 +248,11 @@ Item {
                             SchwaebischHall: "SchwaebischHallWebLoginFlow.qml", EquatePlus: "EquatePlusWebLoginFlow.qml", Advanzia: "AdvanziaWebLoginFlow.qml",
                             UnionInvestment: "UnionInvestmentWebLoginFlow.qml" }
             const args = { browser: sheet, connection: connection }
-            if (kind === "Advanzia") args.statementRequest = AppModel.advanziaStatementRequest
+            if (kind === "Advanzia") {
+                args.statementRequest = AppModel.advanziaStatementRequest
+                const r = AppModel.advanziaRefreshRequest
+                args.refreshRequest = r && r.connection === connection.id ? r : null
+            }
             // „Aus dem Postfach abrufen“ (#2379): the login's online banking, not its sync
             const postbox = AppModel.postboxRequest && AppModel.postboxRequest.connection === connection.id
             flowLoader.setSource(postbox ? "PostboxWebLoginFlow.qml" : (files[kind] || "PortalWebLoginFlow.qml"), args)
