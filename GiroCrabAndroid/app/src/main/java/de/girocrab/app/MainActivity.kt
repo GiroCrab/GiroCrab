@@ -235,6 +235,8 @@ fun GiroCrabRoot(
     val dialogStateHolder = rememberSaveableStateHolder()
     val scaffoldStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
+    // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
+    var settingsTab by rememberSaveable { mutableStateOf(0) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
@@ -460,6 +462,8 @@ fun GiroCrabRoot(
                         }
                         MainTab.More -> SettingsScreen(
                             state = state,
+                            settingsTab = settingsTab,
+                            onSettingsTab = { settingsTab = it },
                             onLanguage = { vm.setLanguage(it); onLanguage(it) },
                             onTogglePrivacy = vm::togglePrivacy,
                             onUseOwnFintsId = vm::setOwnFintsId,

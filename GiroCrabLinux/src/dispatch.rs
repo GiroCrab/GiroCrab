@@ -1177,11 +1177,16 @@ fn call(method: &str, a: &Value) -> R {
             ok(r)
         }
         "preview_moneymoney_database" => {
+            // the checksum search reports the PDFs it has read to `moneymoney_import_progress` (#3166)
+            let relay = ImportProgressRelay::start();
             let p = vault()?
-                .preview_moneymoney_database(
+                .preview_moneymoney_database_with_progress(
                     arg(a, "path")?,
                     arg(a, "password")?,
                     arg(a, "statements_dir")?,
+                    Vec::new(),
+                    true,
+                    Some(Arc::new(relay)),
                 )
                 .map_err(|e| core_error_json(&e))?;
             ok(p)
@@ -1322,6 +1327,13 @@ fn call(method: &str, a: &Value) -> R {
         "refresh_crypto_prices" => ok(crate::sessions::RUNTIME
             .block_on(vault()?.refresh_crypto_prices())
             .map_err(|e| e.to_string())?),
+        // "Fehlende Kurse nachladen" (#2888, DepotHistoryCoverageSheet.qml): daily prices of the gaps
+        "backfill_crypto_history" => {
+            let v = vault()?;
+            ok(crate::sessions::RUNTIME
+                .block_on(v.backfill_crypto_history(arg(a, "account_id")?))
+                .map_err(|e| core_error_json(&e))?)
+        }
         "fetch_crypto_price" => {
             let v = vault()?;
             ok(crate::sessions::RUNTIME
@@ -1465,14 +1477,33 @@ static MM_PROGRESS: Mutex<
 /// "Import abbrechen": the next progress callback tells the core to stop.
 static MM_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct ImportProgressRelay;
+/// The request whose relay may write `MM_PROGRESS`: a preview or import started later takes the
+/// slot over, so one still running (a closed preview waiting on its scan) cannot show its counters
+/// in the next one (#3166).
+static MM_PROGRESS_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct ImportProgressRelay(u64);
+
+impl ImportProgressRelay {
+    /// Claims the progress slot for a new request and clears it.
+    fn start() -> Self {
+        let mut slot = MM_PROGRESS.lock().unwrap();
+        let id = MM_PROGRESS_REQUEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        *slot = None;
+        ImportProgressRelay(id)
+    }
+}
 
 impl girocrab_core::importers::moneymoney_db::MoneyMoneyImportObserver for ImportProgressRelay {
     fn progress(
         &self,
         progress: girocrab_core::importers::moneymoney_db::MoneyMoneyDbImportProgress,
     ) -> bool {
-        *MM_PROGRESS.lock().unwrap() = Some(progress);
+        let mut slot = MM_PROGRESS.lock().unwrap();
+        if MM_PROGRESS_REQUEST.load(std::sync::atomic::Ordering::SeqCst) == self.0 {
+            *slot = Some(progress);
+        }
+        drop(slot);
         !MM_CANCEL.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -1481,13 +1512,13 @@ impl girocrab_core::importers::moneymoney_db::MoneyMoneyImportObserver for Impor
 fn import_moneymoney_database(a: &Value) -> R {
     let v = vault()?;
     MM_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-    *MM_PROGRESS.lock().unwrap() = None;
+    let relay = ImportProgressRelay::start();
     let r = v
         .import_moneymoney_database_with_progress(
             arg(a, "path")?,
             arg(a, "password")?,
             arg(a, "options")?,
-            Arc::new(ImportProgressRelay),
+            Arc::new(relay),
         )
         .map_err(|e| core_error_json(&e))?;
     ok(r)
@@ -2271,6 +2302,7 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    export_connection_capabilities(connection_id)
     // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
     account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
@@ -2297,6 +2329,8 @@ vault_methods! {
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
     set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
     // Crypto-Bestände (CryptoHoldingsUI.swift, #1836): a depot without a bank, positions kept by hand
+    // Datenlage der Depothistorie (DepotHistoryCoverageSheet.qml, #2725)
+    depot_history_coverage(account_ids)
     create_crypto_account(name) list_crypto_account_ids() list_crypto_positions(account_id)
     save_crypto_position(account_id, previous_symbol, symbol, quantity, purchase_price_eur)
     delete_crypto_position(account_id, symbol)
@@ -2355,8 +2389,9 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
-    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
-    booking_kpi_shares(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and, with split
+    // bookings narrowed by the list's filter, print totals
+    booking_kpi_shares(ids) booking_kpi_shares_for_filter(ids, filter)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -3084,6 +3119,20 @@ mod tests {
         let id = fints["id"].clone();
         assert_eq!(
             call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([{ "code": "946", "name": "SecureGo plus" }])
+        );
+        // An unseeded FinTS login without a cached BPD offers no TAN methods.
+        let unseeded = call_ok(
+            "add_bank_connection",
+            json!({
+                "connector": "FinTsGeneric",
+                "display_name": "Unseeded FinTS",
+                "login_name": "demo-unseeded",
+                "bank_code": "10010010"
+            }),
+        );
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": unseeded })),
             json!([])
         );
         let unknown: Value = serde_json::from_str(&call_json(
@@ -3214,6 +3263,26 @@ mod tests {
             crate::sessions::get(id).is_err(),
             "the session left the registry"
         );
+    }
+
+    /// Datenlage (#2725, DepotHistoryCoverageSheet.qml): every depot of the demo with its
+    /// sources; asked for one depot, only that one.
+    #[test]
+    fn depot_history_coverage_call() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let all = call_ok("depot_history_coverage", json!({ "account_ids": [] }));
+        let all = all.as_array().expect("a list of depots");
+        assert!(!all.is_empty());
+        assert!(
+            all.iter().any(|d| d["crypto"] == json!(true)),
+            "the demo has a crypto depot"
+        );
+        let first = all[0]["account_id"].clone();
+        let one = call_ok("depot_history_coverage", json!({ "account_ids": [first] }));
+        assert_eq!(one.as_array().map(Vec::len), Some(1));
+        assert_eq!(one[0]["account_id"], first);
+        assert!(one[0]["sources"].is_array() && one[0]["positions"].is_array());
     }
 
     /// "<Konto> abrufen" (#1124, AppModel.qml › requestSyncAccount): an account of a login
@@ -4453,7 +4522,9 @@ mod tests {
         let csv = std::fs::read_to_string(&out).unwrap();
         assert!(csv.starts_with("\u{FEFF}Datum;Konto;"), "{csv}");
         assert!(csv.contains("Finanzamt") && csv.contains("REWE"), "{csv}");
-        // not a MoneyMoney database: an error, not a panic
+        // not a MoneyMoney database: an error, not a panic; the preview clears the progress of
+        // an earlier run, so its own reading starts at nothing (#3166)
+        *MM_PROGRESS.lock().unwrap() = Some(Default::default());
         let r: Value = serde_json::from_str(&call_json(
             "preview_moneymoney_database",
             &json!({ "path": path, "password": "x", "statements_dir": null }).to_string(),
@@ -4464,6 +4535,30 @@ mod tests {
             call_ok("moneymoney_import_progress", json!({})),
             Value::Null
         );
+        // a preview still scanning after a newer one started does not write into the newer one's
+        // progress; only the newer relay does
+        use girocrab_core::importers::moneymoney_db::{
+            MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
+        };
+        let earlier = ImportProgressRelay::start();
+        let later = ImportProgressRelay::start();
+        let read = |done| MoneyMoneyDbImportProgress {
+            documents_done: done,
+            documents_total: 9,
+            ..Default::default()
+        };
+        earlier.progress(read(7));
+        assert_eq!(
+            call_ok("moneymoney_import_progress", json!({})),
+            Value::Null
+        );
+        later.progress(read(2));
+        earlier.progress(read(8));
+        assert_eq!(
+            call_ok("moneymoney_import_progress", json!({}))["documents_done"],
+            json!(2)
+        );
+        *MM_PROGRESS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5735,6 +5830,12 @@ mod tests {
             "filter_notes": ["Nur Ausgaben"], "generated_date": "2026-12-13",
             "generated_time": "21:45",
             "logo_url": "qrc:/qt/qml/GiroCrab/assets/app-icon.png" });
+        // the sheet's totals: KPI shares narrowed by the same filter (#1662, #3098)
+        let shares = call(
+            "booking_kpi_shares_for_filter",
+            json!({ "ids": ids, "filter": filter }),
+        );
+        assert_eq!(shares.as_array().unwrap().len(), 2);
         let report = call("print_booking_report", json!({ "request": request }));
         assert_eq!(report["booking_count"], 2);
         assert_eq!(report["title"], "Alle Konten");
