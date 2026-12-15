@@ -1046,10 +1046,6 @@ Rectangle {
                    visible: shown; height: shown ? implicitHeight : 0
                    text: qsTr("Buchung bearbeiten …"); icon.name: SF.icon("square.and.pencil")
                    onTriggered: OfflineAccounts.editManualBooking(stream.menuBooking) }
-        AppMenuItem { readonly property bool shown: OfflineAccounts.isManuallyEditable(stream.menuBooking)
-                   visible: shown; height: shown ? implicitHeight : 0
-                   text: qsTr("Buchung löschen …"); icon.name: SF.icon("trash")
-                   onTriggered: OfflineAccounts.deleting = stream.menuBooking }
         Instantiator {
             model: OfflineAccounts.mirrorTargets(stream.menuBooking).length > 0 ? 1 : 0
             delegate: OfflineMirrorMenu { booking: stream.menuBooking }
@@ -1086,6 +1082,14 @@ Rectangle {
         AppMenuSeparator {}
         AppMenuItem { text: stream.menuBooking && stream.menuBooking.checked ? qsTr("Als neu markieren") : qsTr("Als geprüft markieren"); icon.name: SF.icon("checkmark.circle")
                    onTriggered: AppModel.setChecked(!stream.menuBooking.checked, stream.menuBooking) }
+        AppMenuSeparator {}
+        // deleteMenuButton(for:) (#2502): the clicked booking, or the whole selection when the click is in it
+        AppMenuItem {
+            readonly property int count: stream.menuBooking ? BookingDeletion.idsFor(stream.menuBooking).length : 1
+            text: count > 1 ? qsTr("%1 Buchungen löschen …").arg(count) : qsTr("Buchung löschen …")
+            icon.name: SF.icon("trash")
+            onTriggered: BookingDeletion.ask(stream.menuBooking)
+        }
     }
 
     /// BookingRow.amazonExpanded (`@State` per row on the Mac): booking ids with an

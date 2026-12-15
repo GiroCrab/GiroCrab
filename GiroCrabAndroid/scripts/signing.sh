@@ -29,6 +29,31 @@ apksigner() {
 
 password() { security find-generic-password -s "$SERVICE" -a "$ALIAS" -w 2>/dev/null; }
 
+# APK-Version: versionName bevorzugt aus `GIROCRAB_VERSION` (der Release-Aufruf
+# `notarize.sh --upload <tag> --android` exportiert das Release-Tag, BEVOR der Tag
+# existiert — ein `git describe` würde den VORGÄNGER stempeln, #3197 review); sonst
+# aus dem letzten v*-Tag. versionCode aus der Commit-Anzahl, shallow-sicher.
+version_name() {
+  local tag
+  if [ -n "${GIROCRAB_VERSION:-}" ]; then echo "${GIROCRAB_VERSION#v}"; return 0; fi
+  tag="$(git -C "$ROOT" describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)"
+  if [ -n "$tag" ]; then echo "${tag#v}"; else echo "0.1.0"; fi
+}
+version_code() {
+  # Flacher Klon: `rev-list --count` zählt dann nur die geladenen Commits und liefert
+  # einen ZU KLEINEN Code — ein Update wäre als Downgrade abgelehnt (#3197 review).
+  # Erst historie nachholen, sonst ablehnen, statt still zu stempeln.
+  if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+    git -C "$ROOT" fetch --unshallow --tags -q 2>/dev/null || true
+    if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+      echo "error: flacher Git-Klon ohne volle Historie — versionCode wäre zu klein (git fetch --unshallow)" >&2
+      echo 1
+      return 1
+    fi
+  fi
+  git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1
+}
+
 case "${1:-}" in
   init)
     [ ! -e "$KEYSTORE" ] || { echo "error: $KEYSTORE exists; refusing to overwrite the signing key" >&2; exit 1; }
@@ -48,6 +73,7 @@ case "${1:-}" in
     "$ROOT/GiroCrabAndroid/scripts/build-rust-android.sh"
     pw="$(password)" || { echo "error: keychain item '$SERVICE' not found" >&2; exit 1; }
     (cd "$ROOT/GiroCrabAndroid" && GIROCRAB_ANDROID_KEYSTORE="$KEYSTORE" GIROCRAB_ANDROID_KEYSTORE_PASSWORD="$pw" \
+      GIROCRAB_ANDROID_VERSION_NAME="$(version_name)" GIROCRAB_ANDROID_VERSION_CODE="$(version_code)" \
       ./gradlew assembleDebug --console=plain -q)
     mkdir -p "$ROOT/dist"
     cp "$ROOT/GiroCrabAndroid/app/build/outputs/apk/debug/app-debug.apk" "$ROOT/dist/GiroCrab-Android-alpha.apk"

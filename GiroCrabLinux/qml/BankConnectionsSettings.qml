@@ -83,7 +83,7 @@ Item {
                                font.pixelSize: Theme.caption; color: Theme.secondary }
                         IconButton { symbol: "slider.horizontal.3"; ToolTip.text: qsTr("Bearbeiten / Details"); onClicked: editSheet.edit(row.modelData) }
                         IconButton { symbol: "arrow.triangle.2.circlepath"; ToolTip.text: qsTr("Jetzt abrufen")
-                                     enabled: AppModel.syncingConnectionID === null; onClicked: AppModel.requestSync(row.modelData) }
+                                     enabled: AppModel.syncingConnectionID === null; onClicked: AppModel.requestFullSync(row.modelData) }
                         IconButton { symbol: "trash"; ToolTip.text: qsTr("Bankzugang entfernen …")
                                      onClicked: { pane.confirmTarget = row.modelData; confirmRemove.open() } }
                     }
