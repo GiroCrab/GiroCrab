@@ -70,6 +70,7 @@ public struct GiroCrabScenes: Scene {
         #if os(macOS)
         // Fits a 13" MacBook Air (1470 × 956 pt) with room for the Dock.
         .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .windowResizability(.contentMinSize)
         .commands {
             FileCommands(model: model)
@@ -538,11 +539,16 @@ struct MainSplitView: View {
     private final class ColumnWidth { var value: CGFloat = 0 }
     #endif
 
+    private var sidebarMinimumWidth: CGFloat { 240 * textScale }
+
     private var sidebar: some View {
         SidebarView()
             .frame(minHeight: 0, maxHeight: .infinity)
+            #if os(macOS)
+            .toolbar(removing: .sidebarToggle)
+            #endif
             // wider with larger text (#343): balances must not be cut off
-            .macColumnWidth(min: 240 * textScale, ideal: 260 * textScale, max: 480 * textScale)
+            .macColumnWidth(min: sidebarMinimumWidth, ideal: 260 * textScale, max: 480 * textScale)
     }
 
     private var bookingColumn: some View {
@@ -560,11 +566,7 @@ struct MainSplitView: View {
         // the booking list and the asset account bring their own ⋯ menu (`MainToolbar`)
         .modifier(ColumnAppMenu(column: model.mainColumn))
         #else
-        // The toolbar belongs to the column, not to the view in it: its items
-        // stay when Belege replaces the booking list.
-        .modifier(MainToolbar())
-        // Window title for both views here too, so the toolbar keeps the same
-        // compact style (and height) when switching to Belege.
+        // Keep the window's title for the Window menu and accessibility.
         .modifier(WindowTitle())
         #endif
         .frame(minHeight: 0, maxHeight: .infinity)
@@ -602,13 +604,19 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
-        // The native sidebar leaves a window-background inset. Match it to the panes
-        // instead of exposing the blue start/lock-screen background around the list (#932).
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
-        .sidebarDividerToTop()
+        .toolbar(removing: .sidebarToggle)
+        .background {
+            MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown) {
+                MacWindowToolbar(columns: $columns)
+            }
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+        .sidebarDividerToTop(minimumSidebarWidth: sidebarMinimumWidth)
     }
 
     /// Draggable grip between the booking column and the inspector; the system
@@ -1239,6 +1247,7 @@ struct ToolbarSearchField: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Suche löschen")
+                .toolbarHelp(String(localized: "Suche löschen"))
             }
         }
         .appFont(.callout)
@@ -1312,17 +1321,12 @@ private struct SearchHostReader: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// The search field's capsule: from macOS 26 the toolbar item's Liquid Glass (the system draws
-/// it, and opaque with "Transparenz reduzieren"); before, a plain capsule with a hairline.
+/// The search field's surface when hosted in the toolbar row or the fallback overlay.
 private struct SearchCapsule: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-        } else {
-            content
-                .background(Theme.systemSurface, in: Capsule())
-                .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
-        }
+        content
+            .background(Theme.systemSurface, in: Capsule())
+            .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
     }
 }
 #endif

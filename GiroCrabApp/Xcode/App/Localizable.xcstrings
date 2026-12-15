@@ -6617,6 +6617,16 @@
         }
       }
     },
+    "Ansichtsfilter" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View filter"
+          }
+        }
+      }
+    },
     "Ansichtsfilter in der Mitte anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11221,6 +11231,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Type"
+          }
+        }
+      }
+    },
+    "Buchungsart-Filter" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaction direction filter"
           }
         }
       }
@@ -18292,6 +18312,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Done"
+          }
+        }
+      }
+    },
+    "Fester Zwischenraum" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fixed space"
           }
         }
       }
@@ -29284,6 +29314,16 @@
         }
       }
     },
+    "Navigation" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Navigation"
+          }
+        }
+      }
+    },
     "Neben die Suche" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35525,6 +35565,26 @@
         }
       }
     },
+    "Seitenleiste ausblenden" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Sidebar"
+          }
+        }
+      }
+    },
+    "Seitenleiste einblenden" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Sidebar"
+          }
+        }
+      }
+    },
     "Selbst hinzugefügte Rechnungen, Kassenbons und Fotos. PDF oder Foto hierher ziehen: GiroCrab sucht den passenden Umsatz." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36924,6 +36984,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search expression"
+          }
+        }
+      }
+    },
+    "Suche" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search"
           }
         }
       }
@@ -43385,6 +43455,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The clipboard contains text – use it as a payment?"
+          }
+        }
+      }
+    },
+    "Zwischenraum entfernen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove space"
+          }
+        }
+      }
+    },
+    "Zwischenraum hinzufügen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add space"
           }
         }
       }
