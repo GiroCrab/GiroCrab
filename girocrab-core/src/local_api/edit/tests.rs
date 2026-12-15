@@ -74,13 +74,17 @@ fn uncategorized(v: &Vault, account: i64) -> (i64, i64, i64) {
     let page = ok(
         v,
         "transactions",
-        json!({ "account_ids": [account], "uncategorized_only": true, "limit": 2 }),
+        json!({ "account_ids": [account], "uncategorized_only": true }),
     );
+    // without tags: the demo tags some uncategorized bookings by counterparty (e.g. an insurer),
+    // and the tag tests start from a booking that carries none
     let ids: Vec<i64> = page["transactions"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|b| b["tags"].as_array().is_some_and(|t| t.is_empty()))
         .map(|b| b["id"].as_i64().unwrap())
+        .take(2)
         .collect();
     assert_eq!(ids.len(), 2, "the demo has uncategorized bookings");
     let cats = ok(v, "categories", Value::Null);

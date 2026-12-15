@@ -405,6 +405,7 @@ pub fn display_name(id: &str) -> String {
         "comdirect" => "comdirect",
         "paypal" => "PayPal",
         "traderepublic" => "Trade Republic",
+        "trading212" => "Trading 212",
         "enablebanking" => "Enable Banking",
         "bunq" => "bunq",
         "scalable" => "Scalable Capital",
@@ -623,6 +624,14 @@ fn state_json(st: &State) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BankingGate.displayName (#1784): a blocked Trading 212 login is named like on the Mac.
+    #[test]
+    fn display_name_of_trading212() {
+        assert_eq!(display_name("trading212"), "Trading 212");
+        assert_eq!(display_name("traderepublic"), "Trade Republic");
+        assert_eq!(display_name("fints:50050201"), "FinTS (BLZ 50050201)");
+    }
 
     #[test]
     fn bundled_policy_verifies() {
