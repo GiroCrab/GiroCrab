@@ -57,3 +57,4 @@ and test results in audits. Use issues for plans and open questions.
 | [0005 – Rules for merging device vaults](0005-sync-merge-rules.md) | Proposed |
 | [0007 – Application log outside the vault](0007-app-log.md) | Proposed |
 | [0008 – The core names why a booking is a transfer](0008-core-flow-reasons.md) | Proposed |
+| [0009 – Bank data fixtures for regression tests](0009-bank-data-fixtures.md) | Proposed |

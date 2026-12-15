@@ -1,6 +1,6 @@
 //! Writes a fixture vault for the schema upgrade tests
 //! (`girocrab-core/tests/schema_fixtures.rs`): demo data (connections,
-//! accounts, categories, rules, bookings), a user group, a manual loan and own
+//! accounts, categories, rules, bookings), user groups, a manual loan and own
 //! merchants, so every table that matters has rows.
 //!
 //! Usage: cargo run -q -p girocrab-core --example make_fixture_vault
@@ -33,8 +33,17 @@ fn main() {
             Some(girocrab_core::asset_classification::AssetClass::Equity),
         )
         .unwrap();
-        v.create_user_group("Fixture-Gruppe".into(), "folder".into())
+        let group = v
+            .create_user_group("Fixture-Gruppe".into(), "folder".into())
             .unwrap();
+        // the same subgroup name in two groups (#2627)
+        let other = v
+            .create_user_group("Fixture-Depots".into(), "folder".into())
+            .unwrap();
+        for parent in [group, other] {
+            v.create_user_group_in("Aufgelöst".into(), "archivebox".into(), Some(parent))
+                .unwrap();
+        }
         v.create_manual_loan(LoanSetup {
             name: "Fixture-Kredit".into(),
             original_cents: Some(1_000_000),

@@ -68,7 +68,29 @@ enum BookingHeaderCopyAccess {
 }
 #endif
 
+struct CardAvailability: Equatable {
+    let available: Int64
+    let limit: Int64?
+    let isEstimated: Bool
+
+    init?(available: Int64?, limit: Int64?, balance: Int64) {
+        self.limit = limit
+        if let available {
+            self.available = available
+            self.isEstimated = false
+        } else if let limit {
+            self.available = max(0, limit + balance)
+            self.isEstimated = true
+        } else {
+            return nil
+        }
+    }
+}
+
 struct StreamHeaderCard: View {
+    /// macOS draws the card in two parts: the figures lie on the header band, the filter row below it.
+    enum Part { case all, figures, filters }
+    var part = Part.all
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
@@ -93,6 +115,8 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
+    @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing
     #endif
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
     @AppStorage(ViewLayout.headerChartCollapsedKey) private var chartCollapsed: Bool = false
@@ -262,6 +286,42 @@ struct StreamHeaderCard: View {
         }
     }
 
+    @ViewBuilder
+    private func cardAvailabilityLine(stacked: Bool, markEstimate: Bool) -> some View {
+        if let a = account, let credit = CardAvailability(
+            available: a.availableCreditCents, limit: a.creditLimitCents, balance: a.balanceCents
+        ) {
+            let available = Money.format(credit.available, currency: a.currency)
+            Group {
+                if let limit = credit.limit {
+                    let total = Money.format(limit, currency: a.currency)
+                    if credit.isEstimated && markEstimate {
+                        Text("Verfügbar \(available) von \(total) (berechnet)")
+                    } else {
+                        Text("Verfügbar \(available) von \(total)")
+                    }
+                } else {
+                    Text("Verfügbar \(available)")
+                }
+            }
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .foregroundStyle(BandText.secondary)
+            .lineLimit(stacked ? nil : 1)
+            .fixedSize(horizontal: false, vertical: stacked)
+        }
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private func cardAvailability(at position: CardAvailabilityPlacement) -> some View {
+        if showCardAvailability && cardPlacement == position {
+            cardAvailabilityLine(stacked: false, markEstimate: true)
+                .minimumScaleFactor(0.75)
+        }
+    }
+    #endif
+
     private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
         VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
             Text(Money.format(hb.cents, currency: model.balanceCurrency))
@@ -279,23 +339,8 @@ struct StreamHeaderCard: View {
                 if let overall = model.headerOverallTotal {
                     OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
                 }
-                // credit line the issuer reports (#1143): available of the whole line; the bank's own
-                // figure when it gave one, as it also deducts pending payments (#2626)
-                if let a = account, let available = a.availableCreditCents ?? a.creditLimitCents.map({ max(0, $0 + a.balanceCents) }) {
-                    Group {
-                        if let limit = a.creditLimitCents {
-                            Text("Verfügbar \(Money.format(available, currency: a.currency)) von \(Money.format(limit, currency: a.currency))")
-                        } else {
-                            Text("Verfügbar \(Money.format(available, currency: a.currency))")
-                        }
-                    }
-                        .sensitive(.amounts)
-                        .appFont(.caption, monospacedDigit: true)
-                        .foregroundStyle(BandText.secondary)
-                        .lineLimit(stacked ? nil : 1)
-                        .fixedSize(horizontal: false, vertical: stacked)
-                }
                 #if os(iOS)
+                cardAvailabilityLine(stacked: stacked, markEstimate: false)
                 if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
                     Text(fetch.text)
                         .sensitive()
@@ -306,6 +351,9 @@ struct StreamHeaderCard: View {
                 }
                 #endif
             }
+            #if os(macOS)
+            cardAvailability(at: .belowBalance)
+            #endif
             if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
                 Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
                     .sensitive(.amounts)
@@ -340,6 +388,16 @@ struct StreamHeaderCard: View {
     }
 
     var body: some View {
+        if part == .filters {
+            // an area of its own: a soft accent tint, whatever colour the band above has
+            filterRow.flatSection(vertical: 8).background(Theme.accent.opacity(0.1))
+        } else {
+            figures
+        }
+    }
+
+    @ViewBuilder
+    private var figures: some View {
         @Bindable var model = model
         let balance = model.headerBalance
         #if os(iOS)
@@ -405,9 +463,16 @@ struct StreamHeaderCard: View {
                 }
                 #endif
                 Spacer()
+                #if os(macOS)
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    cardAvailability(at: .trailing)
+                    if let balance { balanceSummary(balance, stacked: false).layoutPriority(1) }
+                }
+                #else
                 if !stackBalance, let balance {
                     balanceSummary(balance, stacked: false)
                 }
+                #endif
             }
 
             if stackBalance, let balance {
@@ -440,14 +505,9 @@ struct StreamHeaderCard: View {
                 kpis
             }
 
-            #if os(macOS)
-            VStack(spacing: 6) {
-                Divider()
+            if part == .all {
                 filterRow
             }
-            #else
-            filterRow
-            #endif
         }
         .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
     }
@@ -511,7 +571,7 @@ struct StreamHeaderCard: View {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.history, usesLargerAxisLabels: usesLargerBalanceAxes,
+            BalanceChart(points: model.history, currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
                          preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }
@@ -942,6 +1002,11 @@ struct StreamHeaderCard: View {
         case .search: naturalSearchChip
         case .reset: resetFiltersButton
         #endif
+        #if os(macOS)
+        case .refreshAccount:
+            headerIconButton("Aktualisieren", symbol: "arrow.clockwise") { model.requestSelectedAccountSync() }
+                .disabled(model.selectedAccountForSync == nil)
+        #endif
         case .documents: documentsButton
         case .analytics: analyticsButton
         }
@@ -1300,8 +1365,13 @@ struct BalanceChart: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// On the list's slate header band the balance is drawn in white, like chalk on a board.
     @Environment(\.onHeaderBand) private var onBand
+    @Environment(\.headerBandTone) private var bandTone
+    @Environment(\.surfaceStyle) private var surfaceStyle
+    @AppStorage(HeaderBand.defaultsKey) private var bandHex = ""
     private var ink: Color { onBand ? .white : Theme.accent }
     let points: [DailyBalance]
+    /// Currency of the points (the header chart: `AppModel.historyCurrency`).
+    var currency = "EUR"
     var usesLargerAxisLabels = false
     var preferredChartHeight: CGFloat? = nil
     /// Click on a day (jump to its bookings or pin a reference date).
@@ -1551,16 +1621,16 @@ struct BalanceChart: View {
             return String(localized: "Keine Daten")
         }
         let d = Date.FormatStyle.dateTime.day().month(.wide)
-        let cur = model.balanceCurrency
+        let cur = currency
         return String(localized: "Von \(Money.format(first.cents, currency: cur)) am \(first.date.formatted(d)) auf \(Money.format(last.cents, currency: cur)) am \(last.date.formatted(d)). Tiefststand \(Money.format(low.cents, currency: cur)) am \(low.date.formatted(d)), Höchststand \(Money.format(high.cents, currency: cur)) am \(high.date.formatted(d)).")
     }
 
     private var currentValue: String {
         if drawStyle == .bars, let b = hover.bar {
-            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: model.balanceCurrency)), Ende \(Money.format(b.closingCents, currency: model.balanceCurrency))")
+            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
         }
         guard let h = hover.point else { return summary }
-        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: model.balanceCurrency))"
+        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: currency))"
     }
 
     private func barTitle(_ b: BalanceBucket) -> String {
@@ -1626,7 +1696,7 @@ struct BalanceChart: View {
                 }
             }
             .accessibilityAction(named: selectAccessibilityAction) { selectHovered() }
-            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: model.balanceCurrency))
+            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency))
     }
 
     @ViewBuilder private var interactiveChart: some View {
@@ -1903,30 +1973,13 @@ struct BalanceChart: View {
     /// many times a second.
     @ViewBuilder private func barHighlight(in bars: [BalanceBucket], unit: BalanceBarUnit,
                                            proxy: ChartProxy, geo: GeometryProxy) -> some View {
-        // On the header band the bars stay white and only the one under the pointer turns dark grey.
-        if let b = onBand ? hover.bar : hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
+        if let b = hover.bar ?? followedBar(in: bars, unit: unit), let plot = proxy.plotFrame,
            let x0 = proxy.position(forX: b.start),
            let x1 = unit.end(after: b.start).flatMap({ proxy.position(forX: $0) }) {
             let frame = geo[plot]
-            if onBand, let yTop = proxy.position(forY: b.euros), let yZero = proxy.position(forY: 0.0) {
-                let width = (x1 - x0) * Self.bandBarRatio
-                ZStack(alignment: .topLeading) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Theme.bandBarHover)
-                        .frame(width: width, height: abs(yZero - yTop))
-                        .offset(x: frame.minX + (x0 + x1 - width) / 2, y: frame.minY + min(yTop, yZero))
-                    if !showsReadoutAbovePlot {
-                        PlotReadoutLayout(plot: frame, before: x0, after: x1, left: b.id * 2 > bars.count,
-                                          constrainsWidth: usesLargerAxisLabels) {
-                            readout(barTitle(b), prefix: "Ø ", cents: b.averageCents, plotWidth: frame.width)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .allowsHitTesting(false)
-            } else {
-            // The chart sits on a `.card()`: a bar at 0.85 under this shows at about 0.35.
-            let veil = Theme.card.opacity(0.59)
+            // In the colour the chart sits on, so only the bars fade and the plot stays invisible:
+            // a bar at 0.85 under this shows at about 0.35 (white ones on a dark band at about 0.4).
+            let veil = HeaderBand.chartSurface(tone: bandTone, hex: bandHex, style: surfaceStyle).opacity(0.59)
             let gapStart = min(max(0, x0), frame.width)
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
@@ -1945,11 +1998,10 @@ struct BalanceChart: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
-            }
         }
     }
 
-    /// Share of its day/month a bar takes on the header band (the hover bar is drawn to match).
+    /// Share of its day/month a bar takes on the header band.
     private static let bandBarRatio = 0.7
 
     private func followedBar(in bars: [BalanceBucket], unit: BalanceBarUnit) -> BalanceBucket? {
@@ -1987,7 +2039,7 @@ struct BalanceChart: View {
             AxisValueLabel {
                 if let d = v.as(Double.self) {
                     // fixed minimum width: changing values never shift the plot sideways
-                    Text(verbatim: Self.compactEuros(d, currency: model.balanceCurrency))
+                    Text(verbatim: Self.compactEuros(d, currency: currency))
                         .sensitive(.amounts)
                         .appFont(.caption2, monospacedDigit: true)
                         .foregroundStyle(BandText.tertiary)
@@ -2094,7 +2146,7 @@ struct BalanceChart: View {
                 .appFont(.caption2)
                 .foregroundStyle(BandText.secondary)
                 .fixedSize(horizontal: false, vertical: usesLargerAxisLabels)
-            Text(verbatim: prefix + Money.format(cents, currency: model.balanceCurrency))
+            Text(verbatim: prefix + Money.format(cents, currency: currency))
                 .sensitive(.amounts)
                 .appFont(.caption, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(cents < 0 ? Theme.outflow : Theme.text)

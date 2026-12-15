@@ -14,7 +14,10 @@ Sheet {
     sheetWidth: preview ? 760 : 560
     readonly property var docs: account ? AppModel.accountDocuments(account.id) : []
     readonly property bool advanzia: account !== null && account.connector === "Advanzia"
-    readonly property bool canFetch: AppModel.canFetchStatements(account)
+    /// Online banking whose Postfach holds this account's statements (norisbank, #2379):
+    /// then „Aus dem Postfach abrufen“ instead of „Kontoauszüge abrufen“.
+    readonly property string postboxURL: account ? AppModel.postboxWebURL(account.connection_id) : ""
+    readonly property bool canFetch: postboxURL === "" && AppModel.canFetchStatements(account)
     // DocumentPreviewSheet's "Schließen" (.cancelAction): Esc closes the preview, not the sheet
     closePolicy: preview ? Popup.NoAutoClose : Popup.CloseOnEscape
     Shortcut { sequences: ["Esc"]; enabled: sheet.visible && sheet.preview !== null && !saveDialog.visible; onActivated: sheet.preview = null }
@@ -63,6 +66,13 @@ Sheet {
             Button { visible: !sheet.advanzia && sheet.canFetch && sheet.preview === null; text: qsTr("Kontoauszüge abrufen"); icon.name: SF.icon("arrow.down.doc")
                      enabled: AppModel.statementsAccountID !== (sheet.account ? sheet.account.id : -1) && AppModel.syncingConnectionID === null
                      onClicked: { AppModel.fetchStatements(sheet.account); sheet.close() } }
+            Button {
+                visible: sheet.postboxURL !== "" && sheet.preview === null
+                enabled: AppModel.webLoginConnection === null && AppModel.syncingConnectionID === null
+                text: qsTr("Aus dem Postfach abrufen")
+                icon.name: SF.icon("arrow.down.doc")
+                onClicked: AppModel.openPostbox(sheet.account.connection_id, sheet.postboxURL)
+            }
             Button { visible: sheet.preview === null; text: qsTr("Fertig"); highlighted: true; onClicked: sheet.close() }
         }
         ColumnLayout {
@@ -84,7 +94,8 @@ Sheet {
             Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Keine Dokumente"); font.pixelSize: Theme.title3 + 1; font.weight: Font.Bold; color: Theme.text }
             Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.secondary
                    // not every bank with „Kontoauszüge abrufen“ uses FinTS (#2413)
-                   text: !sheet.advanzia && sheet.canFetch ? qsTr("Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN oder Freigabe).")
+                   text: sheet.postboxURL !== "" ? qsTr("Die Bank bietet Kontoauszüge nur im Postfach ihres Online-Bankings an. „Aus dem Postfach abrufen“ öffnet es; jedes dort heruntergeladene PDF landet beim Konto, zu dem es gehört.")
+                       : !sheet.advanzia && sheet.canFetch ? qsTr("Mit „Kontoauszüge abrufen“ lädt GiroCrab die PDF-Kontoauszüge von der Bank (ggf. mit TAN oder Freigabe).")
                        : sheet.account !== null && sheet.account.connector === "EnableBanking"
                            ? qsTr("Die PSD2-Schnittstelle der Banken liefert keine PDF-Kontoauszüge. Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.")
                            : qsTr("Importierte oder abgelegte Dokumente dieses Kontos erscheinen hier.") }

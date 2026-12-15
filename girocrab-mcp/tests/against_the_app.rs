@@ -32,7 +32,10 @@ fn serve(dir: &ShortDir) -> App {
         .set_local_api_scope(ShareScope {
             enabled: true,
             account_ids: vec![shared_account],
+            // creating rules needs account numbers shared
+            share_account_numbers: true,
             allow_edits: true,
+            allow_rule_edits: true,
             ..Default::default()
         })
         .unwrap();
@@ -98,9 +101,15 @@ fn categories_and_tags_are_set_only_while_edits_are_allowed() {
     let page = call(
         &mut mcp,
         "list_transactions",
-        json!({ "uncategorized_only": true, "limit": 1 }),
+        json!({ "uncategorized_only": true }),
     );
-    let booking = &page["structuredContent"]["transactions"][0];
+    // without tags: the demo tags some uncategorized bookings (e.g. an insurer)
+    let booking = page["structuredContent"]["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["tags"].as_array().is_some_and(|t| t.is_empty()))
+        .expect("the demo has an uncategorized booking without tags");
     assert_eq!(booking["category_source"], "none");
     let id = booking["id"].clone();
     let categories = call(&mut mcp, "list_categories", json!({}));
@@ -143,13 +152,41 @@ fn categories_and_tags_are_set_only_while_edits_are_allowed() {
     assert_eq!(booking["category_source"], "manual");
     assert_eq!(booking["tags"], json!(["Dienstreise"]));
 
+    let rule = call(
+        &mut mcp,
+        "create_rule",
+        json!({ "name": "Reisen", "pattern": "Hotel", "tags": ["Dienstreise"],
+                "account_ids": [app.shared_account] }),
+    );
+    assert_eq!(rule["isError"], false, "{}", text(&rule));
+    let rule_id = rule["structuredContent"]["id"].clone();
+    let rules = call(&mut mcp, "list_rules", json!({}));
+    let listed = rules["structuredContent"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == rule_id)
+        .expect("the new rule is listed")
+        .clone();
+    assert_eq!(listed["tags"], json!(["Dienstreise"]));
+    assert_eq!(listed["account_ids"], json!([app.shared_account]));
+
     let scope = app.vault.local_api_scope().unwrap();
     app.vault
         .set_local_api_scope(ShareScope {
             allow_edits: false,
+            allow_rule_edits: false,
             ..scope
         })
         .unwrap();
+    let refused = call(
+        &mut mcp,
+        "create_rule",
+        json!({ "name": "Reisen", "pattern": "Hotel", "tags": ["Dienstreise"],
+                "account_ids": [app.shared_account] }),
+    );
+    assert_eq!(refused["isError"], true);
+    assert!(text(&refused).contains("turned off"), "{}", text(&refused));
     let refused = call(
         &mut mcp,
         "set_tags",
@@ -189,6 +226,13 @@ fn the_adapter_speaks_the_cores_protocol() {
             "direction" => json!("all"),
             "search" => Value::Null, // needs every field shared; checked below
             "cursor" => Value::Null,
+            "name" => json!("Probe"),
+            "pattern" => json!("Probe"),
+            "field" => json!("any"),
+            "match_kind" => json!("keyword"),
+            "apply" => json!("none"),
+            "tags" => Value::Null, // existing tags only
+            "min_amount_cents" | "max_amount_cents" => json!(-100),
             _ => match schema["type"].as_str() {
                 Some("integer") => json!(1),
                 Some("boolean") => json!(false),

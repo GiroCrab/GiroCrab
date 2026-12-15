@@ -1,0 +1,42 @@
+name: Neue Bank / neuer Broker
+description: Unterstützung für eine neue Bank oder einen Broker anfragen (oder anbieten)
+title: "[Bank] <Name der Bank>"
+labels: ["triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ Keine echten IBANs, Kontonummern, Zugangsdaten oder Kontoauszüge einfügen. Erfundene Daten verwenden.
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / Broker
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Verfügbares Interface
+      options:
+        - FinTS (HBCI) — die Bank bietet Online-Banking-Zugang an
+        - PSD2 über Enable Banking
+        - Offizielle öffentliche REST-API
+        - Nur CSV/MT940-Export
+        - Unbekannt / Hilfe beim Herausfinden nötig
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Link zur öffentlichen Dokumentation
+  - type: input
+    id: client
+    attributes:
+      label: Welchen Client nutzt du?
+      description: "z. B. macOS 0.9.2 — hilft uns, auf der betroffenen Plattform zu testen"
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Mitarbeit
+      options:
+        - label: Ich will es selbst umsetzen (siehe `CONTRIBUTING.md` und `connectors/template.rs`)

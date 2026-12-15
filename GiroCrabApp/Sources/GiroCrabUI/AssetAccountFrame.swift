@@ -150,6 +150,9 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     /// A securities depot has no pay cycle, so its period menu hides "since last salary".
     var periodForDepot = false
     var valueHelp: LocalizedStringKey?
+    /// Name, subtitle and value only: no chart, no period menu, no fold button (a depot's "Ausschüttungen"
+    /// tab, which has its own period and figures). A header the user folded stays folded.
+    var plain = false
     let subtitle: () -> Subtitle
     let valueNote: () -> ValueNote
     /// The chart below the value (an `AssetValueChart`): finished data, no query of its own.
@@ -163,6 +166,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         valueLabel: String,
         periodForDepot: Bool = false,
         valueHelp: LocalizedStringKey? = nil,
+        plain: Bool = false,
         @ViewBuilder subtitle: @escaping () -> Subtitle,
         @ViewBuilder valueNote: @escaping () -> ValueNote,
         @ViewBuilder accessory: @escaping () -> Accessory,
@@ -174,6 +178,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.valueLabel = valueLabel
         self.periodForDepot = periodForDepot
         self.valueHelp = valueHelp
+        self.plain = plain
         self.subtitle = subtitle
         self.valueNote = valueNote
         self.accessory = accessory
@@ -195,20 +200,20 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                 HStack(alignment: .firstTextBaseline) {
                     valueBlock.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !compactHeader {
+                if !compactHeader && !plain {
                     accessory()
                 }
-                footer
+                if !plain { footer }
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     titleBlock
                     Spacer(minLength: 8)
                     valueBlock
                 }
-                if !compactHeader {
+                if !compactHeader && !plain {
                     accessory()
                 }
-                footer
+                if !plain { footer }
             }
         }
         .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
@@ -228,7 +233,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         HStack(alignment: compactHeader ? .center : .top, spacing: 8) {
             // Minimise the header: more room for the content (GitHub #358); the chart goes away with it.
             // Left of the title, like in the cash views' header, so the button stays in one place (#1536).
-            CardChevron(collapsed: $compactHeader, customTitle: compactTitle)
+            if !plain { CardChevron(collapsed: $compactHeader, customTitle: compactTitle) }
             VStack(alignment: .leading, spacing: 3) {
                 if compactHeader, !stacked, !compactLine.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -389,9 +394,9 @@ struct AssetValueChart: View {
         }
     }
 
-    /// A line to draw: at least two values.
+    /// A line to draw: at least two valued days.
     private var drawnPoints: [DepotValuePoint]? {
-        if case .depot(let points, _, _) = content, points.count > 1 { return points }
+        if case .depot(let points, _, _) = content, DepotValueHistory.valued(points).count > 1 { return points }
         return nil
     }
 
@@ -437,15 +442,15 @@ struct AssetValueChart: View {
     /// The amount change only between days with the same coverage (a joining depot is no gain); the
     /// percentage continues across a join (`DepotValueHistory.percentChange`).
     private func changeLine(_ points: [DepotValuePoint], fixed: Bool = true) -> some View {
-        let first = points[0]
-        let percents = DepotValueHistory.percentChange(points)
-        // a hovered day before the first value has no value: it never borrows the last one
-        let hovered = hoveredDay.flatMap { day in points.lastIndex { $0.date <= day } }
+        let valued = DepotValueHistory.valued(points)
+        let first = valued[0]
+        // a hovered day before the first value, past the last value or in a gap has no value
+        let hovered = hoveredDay.flatMap { DepotValueHistory.hoveredPoint(on: $0, in: points) }
         let unknown = hoveredDay != nil && hovered == nil
-        let index = hovered ?? points.count - 1
-        let point = points[index]
+        let point = hovered ?? valued[valued.count - 1]
+        let index = points.lastIndex { $0.date == point.date } ?? points.count - 1
         let change = unknown ? nil : DepotValueHistory.periodChange(points, upTo: index)
-        let percent = unknown ? nil : percents?[index]
+        let percent = unknown ? nil : DepotValueHistory.percentChange(of: [point], in: points)?.first
         let tint = DepotFormat.tint(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
         let parts = [change.map { Money.signed($0.cents, currency: currency) },
                      percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
@@ -486,9 +491,10 @@ struct AssetValueChart: View {
 
     @ViewBuilder
     private func depotChart(_ points: [DepotValuePoint], from: String?, to: String?) -> some View {
-        if points.isEmpty {
+        let valued = DepotValueHistory.valued(points)
+        if valued.isEmpty {
             note(String(localized: "Keine Bewertungen im gewählten Zeitraum"))
-        } else if points.count == 1, let only = points.first {
+        } else if valued.count == 1, let only = valued.first {
             Text("Nur eine Bewertung: \(DateText.medium(only.date)) · \(Money.format(only.valueCents, currency: currency))")
                 .sensitive(.amounts)
                 .appFont(.caption).foregroundStyle(BandText.secondary)

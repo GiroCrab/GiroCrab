@@ -2,11 +2,14 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// PlanningUI.swift › SplitSheet: split one booking (`AppModel.splitBooking`)
+// PlanningUI.swift › SplitSheet: split one booking (`AppModel.splitBookingID`)
 // into category parts that add up to its amount.
 Sheet {
     id: sheet
-    readonly property var booking: AppModel.splitBooking
+    /// The booking at the vault's current state (#2710); the typed parts stay as they are.
+    readonly property var booking: AppModel.bookingByID(AppModel.splitBookingID)
+    /// Deleted or merged on sync while the sheet is open: nothing can be saved.
+    readonly property bool gone: AppModel.isBookingGone(AppModel.splitBookingID)
     /// [{ uid, categoryID, amount, note }] – edits bump `revision` instead of
     /// rebuilding the list, so the field being typed in keeps its focus.
     /// The first part keeps the rest (#1663): its amount follows from the others, so the
@@ -32,10 +35,10 @@ Sheet {
     property int pickUid: -1
     /// Removing a split whose parts carry loan links asks first (#2345).
     property bool confirmRemoveSplit: false
-    visible: booking !== null
+    visible: AppModel.splitBookingID !== null
     sheetWidth: 600
     padding: 22
-    onClosed: { AppModel.splitBooking = null; parts = [] }
+    onClosed: { AppModel.splitBookingID = null; parts = [] }
 
     property string bookingCents: ""
     readonly property bool expense: bookingCents.startsWith("-")
@@ -64,14 +67,22 @@ Sheet {
     }
     function part(categoryID, amount, note, uuid) { return { uid: nextUid++, uuid: uuid || null, categoryID: categoryID, amount: amount, note: note } }
 
-    onAboutToShow: {
+    onAboutToShow: load()
+    /// Reads the stored split and the booking's amount. Also run while the sheet is open when
+    /// the booking's amount changed (a sync): typed parts would not add up any more.
+    function load() {
+        bookingChangedDuringRead = false
         ready = false; error = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
         const b = booking
+        // not known (any more): nothing to read; `canWrite` keeps the sheet from saving
+        if (!b) return
         AppModel.splitEditorData(b, data => {
-            if (sheet.booking !== b) return
+            if (AppModel.splitBookingID !== b.id) return
             if (data === null) {
+                // a booking deleted meanwhile says so (`gone`) instead of a read error
+                AppModel.refreshHeldBookings()
                 // never offer a fresh split over one that could not be read
-                error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden.")
+                if (!gone) error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden.")
                 return
             }
             bookingCents = data.booking_cents
@@ -90,10 +101,23 @@ Sheet {
                 const percent = AppModel.splitPresetPercent
                 ignoredShare = percent === null ? "" : qsTr("%1 %").arg(percent)
             }
+            // the booking changed while this read ran: compare its amount once now
+            if (bookingChangedDuringRead) followBooking()
         })
     }
+    /// The held booking changed while a read ran (`followBooking` waits for its answer).
+    property bool bookingChangedDuringRead: false
+    function followBooking() {
+        if (!booking) return
+        if (!ready) { bookingChangedDuringRead = true; return }
+        bookingChangedDuringRead = false
+        if (String(booking.amount_cents) !== bookingCents) load()
+    }
+    onBookingChanged: followBooking()
+    /// Nothing is saved for a booking that is gone or not known (any more).
+    readonly property bool canWrite: booking !== null && !gone
     function save() {
-        if (!valid) return
+        if (!valid || !canWrite) return
         const amounts = draft.amounts_to_save
         const inputs = parts.map((p, i) => ({ uuid: p.uuid, category_id: p.categoryID, amount_cents: amounts[i], note: p.note }))
         error = AppModel.saveSplits(inputs, booking)
@@ -251,11 +275,13 @@ Sheet {
             text: qsTr("Der Rest in der ersten Zeile ist negativ und bucht die anderen Teile gegen. Ist das nicht gewollt, bitte die Beträge prüfen.")
             font.pixelSize: Theme.callout + 1; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true
         }
+        Text { visible: sheet.gone || sheet.booking === null; text: qsTr("Die Buchung ist nicht mehr vorhanden."); font.pixelSize: Theme.callout + 1; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         Text { visible: sheet.error !== ""; text: sheet.error; font.pixelSize: Theme.callout + 1; color: Theme.negative; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         RowLayout {
             Layout.fillWidth: true
             Button {
                 visible: sheet.hasSplits
+                enabled: sheet.canWrite
                 text: qsTr("Aufteilung aufheben")
                 palette.buttonText: Theme.negative
                 onClicked: {
@@ -272,7 +298,7 @@ Sheet {
             }
             Item { Layout.fillWidth: true }
             Button { text: qsTr("Abbrechen"); onClicked: sheet.close() }
-            Button { text: qsTr("Speichern"); highlighted: true; enabled: sheet.valid; onClicked: sheet.save() }
+            Button { text: qsTr("Speichern"); highlighted: true; enabled: sheet.valid && sheet.canWrite; onClicked: sheet.save() }
         }
     }
     ConfirmDialog {
@@ -283,6 +309,7 @@ Sheet {
         message: qsTr("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
         actionTitle: qsTr("Aufteilung aufheben")
         onConfirmed: {
+            if (!sheet.canWrite) return
             sheet.error = AppModel.saveSplits([], sheet.booking)
             if (sheet.error === "") sheet.close()
         }

@@ -24,7 +24,9 @@ public final class AppModel {
         didSet {
             vaultRevision &+= 1
             if vault !== oldValue { dropVaultUndoSteps() }
-            refundPickerBooking = nil
+            // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
+            refundPickerBookingID = nil; splitBookingID = nil; customRecurringBookingID = nil
+            heldBookings = [:]; goneBookingIDs = []
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
             showRuleEditor = false
@@ -34,13 +36,14 @@ public final class AppModel {
             historyIncomplete = [:]
             // account ids of another vault: an archived account of this one must not stay in the menu
             if vault !== oldValue { documentAccountIDs = [] }
+            refreshSelectedAccountEligibility()
             if vault != nil { refreshSidebarCounts() }
         }
     }
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
-    var depotTab: DepotTab = .positions
+    var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
@@ -77,7 +80,11 @@ public final class AppModel {
     /// "Nach Gruppe" sidebar view (user groups, then "Ohne Gruppe").
     var userGroups: [UserGroup] = []
     /// Lookups for booking rows (see `rebuildAccountIndex`).
-    var accountsByID: [Int64: Account] = [:]
+    var accountsByID: [Int64: Account] = [:] {
+        didSet { refreshSelectedAccountEligibility() }
+    }
+    var eligibleSelectedSyncAccountID: Int64?
+    @ObservationIgnored var selectedAccountEligibilityTask: Task<Void, Never>?
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
@@ -152,6 +159,9 @@ public final class AppModel {
     var listSuggestions: [Booking.ID: CategorySuggestion] = [:]
     var rules: [Rule] = []
     var history: [DailyBalance] = []
+    /// Currency of `history`, set with it (`publishHistory`): the chart's accounts are not always
+    /// the list's, a group with one active dollar account and an archived euro one plots dollars.
+    var historyCurrency = "EUR"
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
     var categoryHistory: [CategoryPeriodSum] = []
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
@@ -160,14 +170,19 @@ public final class AppModel {
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
     var connections: [BankConnection] = [] {
-        didSet { refreshDocumentsOff() }
+        didSet {
+            refreshDocumentsOff()
+            refreshSelectedAccountEligibility()
+        }
     }
     /// Connections whose bank delivers documents but whose retrieval is switched off ("Dokumente
     /// abrufen"). Kept here so views never ask the core while they render (`refreshDocumentsOff`).
     var documentsOffConnectionIDs: Set<Int64> = []
     /// Login with accounts that another login already delivers: asks which to fetch (#346).
     var accountSelectionConnection: BankConnection?
-    var settings: [SettingEntry] = []
+    var settings: [SettingEntry] = [] {
+        didSet { refreshSelectedAccountEligibility() }
+    }
     /// "off" (default), "duckduckgo" or "google" – normalised by the core
     /// (legacy "1"/"true" from the old toggle count as "google").
     var logoProvider = "off"
@@ -190,6 +205,10 @@ public final class AppModel {
     @ObservationIgnored var institutionLogoInflight: [String: (vault: Vault, task: Task<Image?, Never>)] = [:]
 
     // UI state
+    /// Visited views behind ‹ › (`AppModel+Navigation`).
+    var navigationHistory = NavigationHistory(current: ViewLocation(item: .allAccounts))
+    /// A step through the history is applying its view: it is not a new visit.
+    @ObservationIgnored var isNavigatingHistory = false
     var sidebarSelection: SidebarItem? = .allAccounts {
         willSet {
             // The account views and the category views each have their own list filters (#1469).
@@ -199,6 +218,8 @@ public final class AppModel {
             // Without a background load the column follows at once; otherwise when the load publishes.
             defer { if selectionLoadTask == nil { showSelection() } }
             if oldValue != sidebarSelection {
+                noteNavigation()
+                refreshSelectedAccountEligibility()
                 oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
                 sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
                 requestStreamTop()
@@ -302,6 +323,7 @@ public final class AppModel {
         resetsSelectionBeforeReloadAll = true
         sidebarSelection = .allAccounts
         resetsSelectionBeforeReloadAll = false
+        resetNavigationHistory()
     }
     /// Merchant whose bookings the list shows across all accounts and categories (#495);
     /// only the period still applies. Set by `focusMerchant(of:)`, ended by
@@ -315,7 +337,9 @@ public final class AppModel {
     @ObservationIgnored var appliesMerchantFocus = false
     /// Segmented control of the wealth view (shown in the toolbar instead of the booking scope).
     var assetClassificationVersion = 0
-    var wealthScope: WealthScope = .all
+    var wealthScope: WealthScope = .all { didSet { if oldValue != wealthScope { noteNavigation() } } }
+    /// Vermögen › Wertpapiere shows the distributions instead of the holdings.
+    var wealthShowsDistributions = false { didSet { if oldValue != wealthShowsDistributions { noteNavigation() } } }
 
     /// Categories that hold bookings of `scope` (nil = the filter shows every category); the sidebar
     /// lists only these while a filter is on, so no category is picked that leaves the list empty.
@@ -425,8 +449,8 @@ public final class AppModel {
     var showAddBank = false
     /// Series hidden with "Nicht wiederkehrend" (can be shown again).
     var recurringHidden: [IgnoredRecurring] = []
-    /// Booking whose custom recurrence dates are being edited.
-    var customRecurringBooking: Booking?
+    /// Booking whose custom recurrence dates are being edited (its id; `customRecurringBooking`, #2710).
+    var customRecurringBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
     /// New / checked only; filtered in the core like the direction filter, so
     /// the count, the pages and the printout follow.
     var statusFilter: StatusFilter = .all {
@@ -559,10 +583,7 @@ public final class AppModel {
     var selectedBookingID: Booking.ID? {
         didSet {
             if stickyBookingID != selectedBookingID { stickyBookingID = nil }
-            // only the selected booking is held (#2710): a read of another one is stale
-            if heldBookings.keys.contains(where: { $0 != selectedBookingID }) {
-                heldBookings = heldBookings.filter { $0.key == selectedBookingID }
-            }
+            pruneHeldBookings()
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
             if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
             if let id = lingeringBookingID, id != selectedBookingID {
@@ -621,9 +642,11 @@ public final class AppModel {
     /// in the inspector until the user selects something else, like in Mail.
     /// Only its id: the booking comes from `heldBookings` (`stickyBooking`, #2710).
     var stickyBookingID: Booking.ID?
-    /// The selected booking as read again by its id (#2710): after a write in `runCore` and
-    /// with every list load. It counts before the list row (`selectedBooking`).
+    /// The held bookings (the selected one, those of open windows) as read again by their id (#2710):
+    /// after a write in `runCore` and with every list load. They count before the list row.
     var heldBookings: [Booking.ID: Booking] = [:]
+    /// Held bookings the last read did not find (deleted, merged on sync): a window shows that and saves nothing.
+    var goneBookingIDs: Set<Booking.ID> = []
     /// Bumped by every read of the held bookings: a list load that started before one
     /// does not put its older read back (`publish`).
     @ObservationIgnored var heldReadGeneration = 0
@@ -821,6 +844,8 @@ public final class AppModel {
     /// Run after the command palette sheet has been dismissed (opens the next sheet).
     @ObservationIgnored var afterPaletteDismiss: (@MainActor () -> Void)?
     var showCategorizer = false
+    /// Waiting for the answer of "Buchung löschen …" (#2502, `BookingDeletion.swift`); empty: no question.
+    var bookingsToDelete: [Booking.ID] = []
     /// Booking whose inspector note field should take focus (double-click / Return in the list).
     /// Carries the id because the NoteCard is recreated per booking and claims it on appear.
     var pendingNoteFocus: Booking.ID?
@@ -1024,6 +1049,8 @@ public final class AppModel {
     /// When set, the export sheet defaults to these booking ids (context menu).
     var exportBookingIDs: Set<Int64>?
     var exportPreferSelection = false
+    /// When set, the export sheet ticks exactly these accounts (sidebar context menu, #2400).
+    var exportAccountScope: [Int64]?
     /// Print dialog (GitHub #53).
     var showPrintSheet = false
     var transferDraft = TransferDraft()
@@ -1050,11 +1077,17 @@ public final class AppModel {
     var transferCancelNotice: UnconfirmedTransferCancel?
     /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
     var splitCategoryRequest: SplitCategoryRequest?
-    /// The booking whose SplitSheet is open; closing it drops the preset share.
-    var splitBooking: Booking? { didSet { if splitBooking == nil { splitPresetPercent = nil } } }
+    /// The booking whose SplitSheet is open (its id; `splitBooking`, #2710); closing it drops the preset share.
+    var splitBookingID: Booking.ID? {
+        didSet {
+            if splitBookingID == nil { splitPresetPercent = nil }
+            pruneHeldBookings()
+        }
+    }
     /// Share of the booking the sheet puts into the second part (#1663, row menu `SplitMath.shares`).
     var splitPresetPercent: Int64?
-    var refundPickerBooking: Booking?
+    /// The booking whose refund picker is open (its id; `refundPickerBooking`, #2710).
+    var refundPickerBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
     var refundUndo: RefundUndo?
     weak var refundUndoHistoryStep: RefundHistoryStep?
     var refundBusy = false
@@ -1170,7 +1203,10 @@ public final class AppModel {
     /// Account whose login syncs only it ("<Konto> abrufen", #1124). Set by
     /// `requestSyncAccount`, kept through prompts and retries, cleared by a
     /// finished or cancelled sync and by `requestFullSync`.
-    var syncAccountID: Int64?
+    var syncAccountID: Int64? {
+        didSet { strictAccountSyncConnectionID = nil }
+    }
+    var strictAccountSyncConnectionID: Int64?
     /// Decrypted copy shown in QuickLook; removed again as soon as the
     /// preview closes or shows another document (and on lock / quit).
     var quickLookURL: URL? {
@@ -1257,6 +1293,7 @@ public final class AppModel {
             case "vermoegen", "vermögen", "wealth": sidebarSelection = .wealth
             case "vermoegen-cash": sidebarSelection = .wealth; wealthScope = .cash
             case "vermoegen-wertpapiere": sidebarSelection = .wealth; wealthScope = .securities
+            case "vermoegen-ausschuettungen": sidebarSelection = .wealth; wealthScope = .securities; wealthShowsDistributions = true
             case "vermoegen-sachwerte": sidebarSelection = .wealth; wealthScope = .tangibles
             default: break
             }
@@ -1269,6 +1306,7 @@ public final class AppModel {
                 } else if let a = allAccounts.first(where: { $0.name.lowercased().contains(q) }) {
                     sidebarSelection = .account(a.id)
                     if options.depotTab == "activities" { depotTab = .activities }
+                    if options.depotTab == "distributions" { depotTab = .distributions }
                     if options.depotTab == "plans" { depotTab = .plans }
                     selectedBookingID = bookings.first?.id
                 } else if let g = userGroups.first(where: { $0.name.lowercased().contains(q) && !$0.isUngrouped }) {
@@ -1329,6 +1367,8 @@ public final class AppModel {
                     self?.requestSyncAll()
                 }
             }
+            // the start view of the launch arguments is where the history begins
+            resetNavigationHistory()
         }
     }
 
@@ -1452,6 +1492,10 @@ public final class AppModel {
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true
+        case "delete-bookings":
+            // the question before deleting two bookings (#2502)
+            selectedBookingIDs = Set(bookings.prefix(2).map(\.id))
+            askDeleteSelectedBookings()
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
@@ -1471,7 +1515,7 @@ public final class AppModel {
                 args.firstIndex(of: "--demo-sheet").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? n)
             demoAddBank = String(raw.dropFirst("add-bank".count)).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
             showAddBank = true
-        case "moneymoney-db", "moneymoney-db:categories":
+        case "moneymoney-db", "moneymoney-db:categories", "moneymoney-db:done":
             #if os(macOS)
             demoDbPreview = Self.demoMoneyMoneyDbPreview(existingGiro: allAccounts.first { $0.kind == .checking })
             #endif
@@ -2077,7 +2121,8 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBooking != nil
+            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil
+            || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
             || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
@@ -2100,6 +2145,8 @@ public final class AppModel {
             guard let self else { return }
             if self.vault === v {
                 self.reloadAllInBackground()
+                // a merged deletion listed the login's portal session (#3001)
+                Task { await self.removeDeletedPortalStores() }
             } else if self.ownVault === v {
                 self.adoptPopulatedOwnVaultIfDeferred()
             }
@@ -2155,6 +2202,8 @@ public final class AppModel {
             self.adoptPopulatedOwnVaultIfDeferred()
         } else if self.vault === v {
             self.reloadAllInBackground()
+            // a merged deletion listed the login's portal session (#3001)
+            Task { await self.removeDeletedPortalStores() }
         }
         return ran
     }
@@ -2166,6 +2215,14 @@ public final class AppModel {
     /// `useVault(v, demo: false)` for the unlock: the lock screen stays (crab animated)
     /// while the first lists load off the main thread; the main view appears with them.
     func useOwnVaultAfterUnlock(_ v: Vault, hop: Task<Void, Never>) async {
+        #if os(macOS)
+        // The vault swap below changes the menu bar's menus: not while one is open (#3055).
+        if MenuBarTracking.isMenuOpen {
+            await MenuBarTracking.closeOpenMenu()
+            // locked, or switched to the demo, meanwhile
+            guard vaultState == .unlocking else { return }
+        }
+        #endif
         demoIsEmptyVaultFallback = false
         // Without a vault the selection reset loads nothing: its `didSet` would
         // otherwise scan the bookings synchronously, before the load below.
@@ -2173,6 +2230,7 @@ public final class AppModel {
         resetSubscriptionState()
         selectedBookingID = nil
         sidebarSelection = .allAccounts
+        resetNavigationHistory()
         vault = v
         demoActive = false
         AppDefaults.store.set(true, forKey: Self.realDataKey)
@@ -2191,6 +2249,10 @@ public final class AppModel {
         await selectionLoadTask?.value
         await hop.value
         StartupClock.mark("own vault loaded (background)")
+        #if os(macOS)
+        // again: one opened while loading would be rebuilt with the main view (#3055)
+        await MenuBarTracking.closeOpenMenu()
+        #endif
         // locked, or switched to the demo, while loading
         guard vault === v, vaultState == .unlocking else { return }
         vaultState = .open
@@ -2198,6 +2260,8 @@ public final class AppModel {
         startAutoSync()
         reconcileEnableBankingKey()
         writeSuggestionEvalIfAsked()
+        // portal sessions of logins deleted while locked or not yet removed (#3001)
+        Task { await removeDeletedPortalStores() }
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2209,6 +2273,10 @@ public final class AppModel {
             // their bookings are the previous vault's: a confirmation must not write them here
             newCategoryRequest = nil
             splitCategoryRequest = nil
+            // their filter and ticked bookings are the previous vault's: the core would print
+            // or export this vault's bookings with them (#3066)
+            showPrintSheet = false
+            showExportSheet = false
         }
         resetSubscriptionState()
         vault = v
@@ -2226,6 +2294,8 @@ public final class AppModel {
         if demo { stopAutoSync() } else { startAutoSync() }
         if !demo { reconcileEnableBankingKey() }
         if !demo { writeSuggestionEvalIfAsked() }
+        // portal sessions of logins deleted while locked or not yet removed (#3001)
+        if !demo { Task { await removeDeletedPortalStores() } }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).
@@ -2338,6 +2408,7 @@ public final class AppModel {
         demoIsEmptyVaultFallback = false
         vault = nil
         resetSubscriptionState()
+        resetNavigationHistory()
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]

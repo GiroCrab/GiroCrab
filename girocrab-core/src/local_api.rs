@@ -9,8 +9,10 @@
 //!   read on every request, so revoking takes effect at once.
 //! - Read-only unless the user also allows edits (`ShareScope::allow_edits`, off by
 //!   default). Then a client may set the category and the tags of bookings on
-//!   shared accounts ([`edit`]); nothing else is ever written: no amounts, texts,
-//!   accounts, rules, connection logins, credentials, keys or documents
+//!   shared accounts ([`edit`]). With its own switch (`ShareScope::allow_rule_edits`)
+//!   a client may add rules limited to shared accounts ([`rules`]). Nothing else is
+//!   ever written: no amounts, texts, accounts, other rules, connection logins,
+//!   credentials, keys or documents
 //!   (`accounts` uses `list_accounts`, which may refresh stale derived asset
 //!   values, as on every app reload).
 //! - Only the accounts in the scope are visible, also through search, loan views
@@ -68,6 +70,9 @@ pub struct ShareScope {
     /// Clients may set the category and tags of bookings on shared accounts
     /// (`set_category`, `set_tags`). Off = strictly read-only.
     pub allow_edits: bool,
+    /// Clients may add rules limited to shared accounts (`create_rule`, #3101).
+    #[uniffi(default)]
+    pub allow_rule_edits: bool,
     /// SHA-256 (hex) of the access token; "" = none, socket requests are refused.
     /// Only `create_local_api_token` / `revoke_local_api_token` change it.
     pub token_sha256: String,
@@ -83,6 +88,7 @@ impl Default for ShareScope {
             share_purpose: true,
             share_notes: false,
             allow_edits: false,
+            allow_rule_edits: false,
             token_sha256: String::new(),
         }
     }
@@ -101,6 +107,8 @@ pub struct ApiInfo {
     pub shares_notes: bool,
     /// `set_category` and `set_tags` are allowed.
     pub allows_edits: bool,
+    /// `create_rule` is allowed.
+    pub allows_rule_edits: bool,
     /// Newest successful bank sync of a shared account (Unix seconds), single-account
     /// fetches included (the same per-account value as `accounts`).
     pub last_sync_unix: Option<i64>,
@@ -193,6 +201,8 @@ pub struct ApiPart {
     pub category_path: String,
     /// Like a booking's `flow`, never `split`.
     pub flow: String,
+    /// Names of the part's own tags (#2773); the booking's `tags` are those of all parts.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -479,11 +489,25 @@ impl Vault {
                  (Settings › Analysis)",
             ));
         }
+        if req.method == "create_rule" && !scope.allow_rule_edits {
+            return Err(ApiError::new(
+                ApiErrorCode::ReadOnly,
+                "creating rules is turned off in GiroCrab (Settings › Analysis)",
+            ));
+        }
         let value = match req.method.as_str() {
             "info" => to_value(self.api_info(&scope)?),
             "accounts" => to_value(self.shared_accounts(&scope)?),
             "categories" => to_value(self.api_categories()?),
             "tags" => to_value(self.api_tags(&scope)?),
+            "rules" => to_value(self.api_rules(&scope)?),
+            // a new rule changes the app's rule list even when it categorised nothing
+            "create_rule" => {
+                return Ok((
+                    to_value(self.api_create_rule(&scope, params(req.params)?)?),
+                    true,
+                ));
+            }
             "transactions" => to_value(self.api_transactions(&scope, params(req.params)?)?),
             "summary" => to_value(self.api_summary(&scope, params(req.params)?)?),
             "set_category" => {
@@ -554,6 +578,7 @@ impl Vault {
             shares_purpose: scope.share_purpose,
             shares_notes: scope.share_notes,
             allows_edits: scope.allow_edits,
+            allows_rule_edits: scope.allow_rule_edits,
             last_sync_unix: last_sync,
         })
     }
@@ -648,12 +673,7 @@ impl Vault {
         } else {
             None
         };
-        let split: Vec<i64> = rows
-            .iter()
-            .filter(|t| !t.parts.is_empty())
-            .map(|t| t.id)
-            .collect();
-        let flows = self.split_part_flows(&db, &split, Some(&shared))?;
+        let flows = self.entry_flows(&db, &rows, Some(&shared))?;
         Ok(ApiTransactionPage {
             transactions: rows
                 .iter()
@@ -694,8 +714,7 @@ impl Vault {
             ..Default::default()
         };
         let bookings = self.booking_page_after(&db, &filter, &accounts, &shared, None, 0)?;
-        let ids: Vec<i64> = bookings.iter().map(|t| t.id).collect();
-        let parts = self.split_part_flows(&db, &ids, Some(&shared))?;
+        let entries = self.entry_flows(&db, &bookings, Some(&shared))?;
         let mut totals: BTreeMap<String, ApiCurrencyTotals> = BTreeMap::new();
         for t in bookings {
             let e = totals
@@ -707,8 +726,7 @@ impl Vault {
                     booking_count: 0,
                 });
             e.booking_count += 1;
-            let whole = [(String::new(), t.flow, t.amount_cents)];
-            for &(_, flow, cents) in parts.get(&t.id).map_or(&whole[..], Vec::as_slice) {
+            for &(_, flow, cents) in entries.get(&t.id).map_or(&[][..], Vec::as_slice) {
                 match kpi_side(flow, cents) {
                     KpiSide::Income => e.income_cents += cents,
                     KpiSide::Expense => e.expense_cents -= cents,
@@ -956,14 +974,14 @@ fn is_calendar_date(s: &str) -> bool {
         .any(|d| (1900..=2100).contains(&d.year()))
 }
 
-/// `part_flows`: the flows of a split booking's parts by uuid (`split_part_flows`).
+/// `part_flows`: the flows of a booking's entries by uuid (`Vault::entry_flows`).
 fn api_transaction(
     scope: &ShareScope,
     t: &Booking,
-    part_flows: Option<&Vec<(String, FlowKind, i64)>>,
+    part_flows: Option<&Vec<(Option<String>, FlowKind, i64)>>,
 ) -> ApiTransaction {
     let part_flow = |uuid: &str| {
-        let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u == uuid));
+        let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u.as_deref() == Some(uuid)));
         // both come from the same stored parts; the booking's flow is only a fallback
         debug_assert!(found.is_some(), "no flow for part {uuid}");
         found.map_or(t.flow, |(_, flow, _)| *flow)
@@ -1014,12 +1032,14 @@ fn api_transaction(
                 category_id: p.category_id,
                 category_path: p.category_path.clone(),
                 flow: flow_str(part_flow(&p.uuid)).into(),
+                tags: p.tags.iter().map(|g| g.name.clone()).collect(),
             })
             .collect(),
     }
 }
 
 mod edit;
+mod rules;
 #[cfg(unix)]
 pub mod server;
 

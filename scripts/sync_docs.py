@@ -46,58 +46,84 @@ REPO_URL = "https://github.com/GiroCrab/GiroCrab"
 
 CAPS = ["Transactions", "Balances", "Securities", "SecurityTransactions", "Transfers", "StandingOrders", "Documents"]
 INTERFACES = {
-    "Fints": "FinTS 3.0",
-    "RestApi": "REST-API",
-    "EnableBanking": "Enable Banking (PSD2)",
-    "WebPortal": "Web-Portal",
-    "FileImport": "Datei-Import",
+    "de": {
+        "Fints": "FinTS 3.0",
+        "RestApi": "Offizielle API",
+        "EnableBanking": "PSD2 (Enable Banking)",
+        "DirectPortal": "Direkt-API (inoffiziell)",
+        "WebPortal": "Browser-Portal (inoffiziell)",
+        "FileImport": "Datei-Import",
+    },
+    "en": {
+        "Fints": "FinTS 3.0",
+        "RestApi": "Official API",
+        "EnableBanking": "PSD2 (Enable Banking)",
+        "DirectPortal": "Direct API (unofficial)",
+        "WebPortal": "Browser portal (unofficial)",
+        "FileImport": "File import",
+    },
 }
+GENERIC_ENTRIES = (
+    "FinTS-Bank (BLZ + URL)",
+    "Bank per PSD2 (Enable Banking)",
+)
 STATUSES = ["Verified", "TestingWanted", "Limited"]
 
 # catalog.rs entry names -> display names per language (everything else is shown as is).
 NAMES = {
-    "de": {"Bank per PSD2 (Enable Banking)": "Weitere Banken per PSD2 (Enable Banking)"},
+    "de": {
+        "FinTS-Bank (BLZ + URL)": "FinTS-Banken (BLZ + URL)",
+        "Bank per PSD2 (Enable Banking)": "Weitere Banken per PSD2 (Enable Banking)",
+    },
     "en": {
+        "FinTS-Bank (BLZ + URL)": "FinTS banks (bank code + URL)",
         "Bank per PSD2 (Enable Banking)": "More banks via PSD2 (Enable Banking)",
         "Amazon Bestellungen": "Amazon orders",
-        "FinTS-Bank (BLZ + URL)": "FinTS bank (bank code + URL)",
+        "Amazon Visa (Web-Portal)": "Amazon Visa (web portal)",
+        "American Express (Web-Portal)": "American Express (web portal)",
+        "Consorsbank (Online-Archiv, inoffiziell)": "Consorsbank (Online-Archiv, unofficial)",
+        "norisbank (Postfach, inoffiziell)": "norisbank (post box, unofficial)",
     },
 }
 
 TEXT = {
     "de": {
-        "heading": ["Bank", "Schnittstelle", "Umsätze", "Salden", "Depot", "Depot-Aktivitäten", "Überweisung",
+        "heading": ["Bank", "Zugangsart", "Umsätze", "Salden", "Depot", "Depot-Aktivitäten", "Überweisung",
                     "Dauerauftrag", "PDF/Postfach", "Status"],
         "status": {"Verified": "✅ Verifiziert", "TestingWanted": "🧪 Test gesucht",
                    "Limited": "⚠️ Mit Einschränkungen"},
         "legend": ("✅ mit echten Konten getestet · 🧪 implementiert, Rückmeldungen aus der Praxis "
                    "willkommen (Issue verlinkt) · ⚠️ bekannte Einschränkungen · ✓ umgesetzt · "
-                   "– nicht umgesetzt. Bei FinTS hängen Depot und PDF-Kontoauszüge vom Angebot "
-                   "der jeweiligen Bank ab. Depot: Positionen; Depot-Aktivitäten: Käufe, Verkäufe und "
-                   "Ausschüttungen als eigene Einträge. Anlageklasse und Instrument ermittelt GiroCrab "
-                   "für jedes Depot selbst, einige Konnektoren übernehmen sie von der Bank."),
+                   "– nicht umgesetzt. Bei FinTS hängen Depot, Überweisung, Dauerauftrag und "
+                   "PDF-Kontoauszüge vom Angebot der jeweiligen Bank ab. Depot: Positionen; "
+                   "Depot-Aktivitäten: Käufe, Verkäufe und Ausschüttungen als eigene Einträge. "
+                   "Anlageklasse und Instrument ermittelt GiroCrab für jedes Depot selbst, einige "
+                   "Konnektoren übernehmen sie von der Bank."),
         "more": ("Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und "
-                 "FinTS-URL anbinden ({n} Institute im FinTS-Verzeichnis); europäische "
+                 "FinTS-URL anbinden ({n} Institute im [FinTS-Verzeichnis]({fints_tsv}), u. a. "
+                 "Sparkassen, Volksbanken/VR-Banken, DKB, Deutsche Bank, Postbank); europäische "
                  "PSD2-Banken über Enable Banking mit einer eigenen, kostenlosen Anwendung."),
         "title": "🇩🇪 Deutsch",
-        "details": "Alle Funktionen und der Teststatus je Bank: [docs/connectors.md](docs/connectors.md).",
+        "details": "Zugangsarten, Stärken/Einschränkungen und bankzentrierte Funktionsmatrix: [docs/connectors.md](docs/connectors.md).",
     },
     "en": {
-        "heading": ["Bank", "Interface", "Transactions", "Balances", "Securities", "Securities activity", "Transfers",
+        "heading": ["Bank", "Access type", "Transactions", "Balances", "Securities", "Securities activity", "Transfers",
                     "Standing orders", "PDF/post box", "Status"],
         "status": {"Verified": "✅ Verified", "TestingWanted": "🧪 Testing wanted",
                    "Limited": "⚠️ Limited"},
         "legend": ("✅ tested with real accounts · 🧪 implemented, feedback from real accounts "
                    "welcome (issue linked) · ⚠️ known limitations · ✓ implemented · – not "
-                   "implemented. For FinTS, securities and PDF statements depend on what the "
-                   "individual bank offers. Securities: positions; securities activity: buys, sells "
-                   "and distributions as entries of their own. GiroCrab works out asset class and "
-                   "instrument for every depot itself; some connectors take them over from the bank."),
+                   "implemented. For FinTS, securities, transfers, standing orders and PDF statements "
+                   "depend on what the individual bank offers. Securities: positions; securities "
+                   "activity: buys, sells and distributions as entries of their own. GiroCrab works "
+                   "out asset class and instrument for every depot itself; some connectors take them "
+                   "over from the bank."),
         "more": ("Further German banks with FinTS 3.0 (PIN/TAN) can be connected via bank code "
-                 "and FinTS URL ({n} institutions in the FinTS directory); European PSD2 banks "
+                 "and FinTS URL ({n} institutions in the [FinTS directory]({fints_tsv}), e.g. "
+                 "Sparkassen, Volksbanken, DKB, Deutsche Bank, Postbank); European PSD2 banks "
                  "via Enable Banking with your own free application."),
         "title": "🇬🇧 English",
-        "details": "All features and the test status of every bank: [docs/connectors.md](docs/connectors.md).",
+        "details": "Access types, trade-offs and bank-centric feature matrix: [docs/connectors.md](docs/connectors.md).",
     },
 }
 
@@ -112,7 +138,7 @@ def parse_matrix(text):
     out = []
     for name, kind, iface, official, caps, status, issues in pat.findall(text):
         caps = re.findall(r"Capability::(\w+)", caps)
-        if iface not in INTERFACES or status not in STATUSES or not set(caps) <= set(CAPS):
+        if iface not in INTERFACES["de"] or status not in STATUSES or not set(caps) <= set(CAPS):
             sys.exit(f"error: unknown interface/status/capability in catalog.rs entry {name!r}")
         out.append({"name": name, "kind": kind or None, "interface": iface, "capabilities": caps,
                     "official": None if official == "None" else official == "Some(true)", "status": status,
@@ -172,9 +198,19 @@ CAPABILITY_NOTES = {
     ),
 }
 
-# BANK_MATRIX row name -> docs/<key>-connector.md that documents it.
-DOC_BY_ROW = {row: f"{key}-connector.md" for key, rows in CONNECTOR_DOCS.items()
-              for row in (rows[0], *EXTRA_CAPABILITY_ROWS.get(key, ()))}
+# Extra doc links for matrix rows that share or use a non-*-connector.md doc (filename inside docs/).
+EXTRA_DOC_LINKS = {
+    "Amazon Visa (Web-Portal)": "amazon-visa-connector.md",
+    "norisbank": "norisbank-postfach.md",
+    "norisbank (Postfach, inoffiziell)": "norisbank-postfach.md",
+}
+
+# BANK_MATRIX row name -> filename inside docs/ that documents it.
+DOC_BY_ROW = {
+    **{row: f"{key}-connector.md" for key, rows in CONNECTOR_DOCS.items()
+       for row in (rows[0], *EXTRA_CAPABILITY_ROWS.get(key, ()))},
+    **EXTRA_DOC_LINKS,
+}
 
 
 
@@ -241,25 +277,48 @@ def _cells(lang, e, fmt, doc_base="docs/"):
         status += f' <a href="{link}">#{i}</a>' if fmt == "html" else f" [#{i}]({link})"
     caps = ["✓" if c in e["capabilities"] else "–" for c in CAPS]
     esc = html.escape if fmt == "html" else (lambda s: s)
-    return [_bank_name(lang, e, fmt, doc_base), esc(INTERFACES[e["interface"]])] + caps + [status]
+    return [_bank_name(lang, e, fmt, doc_base), esc(INTERFACES[lang][e["interface"]])] + caps + [status]
 
 
 def _sorted(lang, matrix):
-    """Keep the catalog's interface groups, alphabetize their displayed names."""
+    """Keep the catalog's interface groups, alphabetize their displayed names (used for README overview)."""
     groups = {interface: i for i, interface in enumerate(dict.fromkeys(e["interface"] for e in matrix))}
     return sorted(matrix, key=lambda e: (
         groups[e["interface"]], NAMES[lang].get(e["name"], e["name"]).casefold()))
+
+
+def _sorted_bank_centric(lang, matrix):
+    """Generic FinTS/PSD2 rows pinned at top, then all banks alphabetically by displayed name."""
+    def key(e):
+        if e["name"] in GENERIC_ENTRIES:
+            return (0, GENERIC_ENTRIES.index(e["name"]), "")
+        return (1, 0, NAMES[lang].get(e["name"], e["name"]).casefold())
+
+    return sorted(matrix, key=key)
 
 
 def _count(n_fints, lang):
     return f"{n_fints:,}" if lang == "en" else f"{n_fints:,}".replace(",", ".")
 
 
+def _more_html(more_md):
+    parts = []
+    pos = 0
+    for m in re.finditer(r"\[([^\]]+)\]\((girocrab-core/[^)]+)\)", more_md):
+        parts.append(html.escape(more_md[pos:m.start()]))
+        label, target = html.escape(m.group(1)), html.escape(m.group(2), quote=True)
+        parts.append(f'<a href="{REPO_URL}/blob/main/{target}">{label}</a>')
+        pos = m.end()
+    parts.append(html.escape(more_md[pos:]))
+    return "".join(parts)
+
+
 def matrix_text(lang, matrix, n_fints, fmt="md"):
-    """Matrix + note for one marker block. fmt: 'md' (docs/connectors.md) or 'html' (website, no inline JS/CSS)."""
-    matrix = _sorted(lang, matrix)
+    """Bank-centric matrix + note for one marker block. fmt: 'md' (docs/connectors.md) or 'html' (website, no inline JS/CSS)."""
+    matrix = _sorted_bank_centric(lang, matrix)
     t = TEXT[lang]
-    more, legend = t["more"].format(n=_count(n_fints, lang)), t["legend"]
+    fints_tsv = "../girocrab-core/data/fints_directory.tsv" if fmt == "md" else "girocrab-core/data/fints_directory.tsv"
+    more, legend = t["more"].format(n=_count(n_fints, lang), fints_tsv=fints_tsv), t["legend"]
     if fmt == "md":
         rows = ["| " + " | ".join(t["heading"]) + " |", "|" + "---|" * len(t["heading"])]
         rows += ["| " + " | ".join(_cells(lang, e, fmt, "")) + " |" for e in matrix]
@@ -271,7 +330,7 @@ def matrix_text(lang, matrix, n_fints, fmt="md"):
         for e in matrix)
     return (f'<div class="matrix-wrap"><table class="bank-matrix"><thead><tr>{head}</tr></thead>'
             f"<tbody>{body}</tbody></table></div>"
-            f'<p class="matrix-note">{html.escape(more)}</p>'
+            f'<p class="matrix-note">{_more_html(more)}</p>'
             f'<p class="matrix-note"><small>{html.escape(legend)}</small></p>')
 
 
@@ -282,8 +341,8 @@ def overview_text(lang, matrix, n_fints):
         if not lines or lines[-1][0] != e["interface"]:
             lines.append((e["interface"], []))
         lines[-1][1].append(_bank_name(lang, e, "md", "docs/"))
-    paragraphs = [f"**{INTERFACES[iface]}:** " + ", ".join(names) for iface, names in lines]
-    paragraphs.append(TEXT[lang]["more"].format(n=_count(n_fints, lang)))
+    paragraphs = [f"**{INTERFACES[lang][iface]}:** " + ", ".join(names) for iface, names in lines]
+    paragraphs.append(TEXT[lang]["more"].format(n=_count(n_fints, lang), fints_tsv="girocrab-core/data/fints_directory.tsv"))
     paragraphs.append(TEXT[lang]["details"])
     return "\n\n".join(paragraphs)
 

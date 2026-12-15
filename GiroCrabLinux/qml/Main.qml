@@ -81,6 +81,7 @@ ApplicationWindow {
             Action { text: qsTr("Neues Darlehen …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openLoanEditor("create") }
             Action { text: qsTr("Neues Sachwerte-Konto …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.createTangibleAccount() }
             Action { text: qsTr("Neues Offline-Konto …"); enabled: AppModel.isUnlocked; onTriggered: OfflineAccounts.openNewAccount() }
+            Action { text: qsTr("Neuer Crypto-Bestand …"); enabled: AppModel.isUnlocked; onTriggered: Crypto.openNewAccount() }
             Action { text: qsTr("Neue Hauptkategorie …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.newCategoryRequest = { parent: null } }
             AppMenuSeparator {}
             Action { text: qsTr("Vorhandene Daten importieren …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openMoneyMoneyImport() }
@@ -118,6 +119,8 @@ ApplicationWindow {
                      onToggled: { ListBalances.setShown(checked); checked = Qt.binding(() => ListBalances.shown) } }
             // RootView.swift › Toggle("Kopfbereich minimieren") (#358)
             Action { text: qsTr("Kopfbereich minimieren"); checkable: true; checked: AppModel.compactHeader; enabled: AppModel.isUnlocked; onToggled: AppModel.compactHeader = checked }
+            // ToolbarCustomizeSheet.swift › „Kopfleiste anpassen …“ (#2876): a window of its own
+            Action { text: qsTr("Kopfleiste anpassen …"); enabled: AppModel.isUnlocked; onTriggered: BookingHeaderLayout.showCustomizer = true }
             // RootView.swift › Toggle("Letzten Abruf anzeigen") (#815)
             Action { text: qsTr("Letzten Abruf anzeigen"); checkable: true; checked: LastFetch.shown; enabled: AppModel.isUnlocked
                      onToggled: { LastFetch.setShown(checked); checked = Qt.binding(() => LastFetch.shown) } }
@@ -156,6 +159,7 @@ ApplicationWindow {
                 Action { text: qsTr("Nach Kontoart"); checkable: true; checked: AppModel.accountView === "byKind"; onTriggered: AppModel.setAccountView("byKind") }
             }
             Action { text: qsTr("Kontogruppen bearbeiten …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openGroupManager() }
+            Action { text: qsTr("Kategorien bearbeiten …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.openCategoryManager() }
             AppMenuSeparator {}
             Action { text: AppModel.demoActive ? qsTr("Eigenen Tresor anzeigen") : qsTr("Demo-Daten anzeigen"); shortcut: "Ctrl+Shift+D"
                      enabled: AppModel.isUnlocked
@@ -165,6 +169,9 @@ ApplicationWindow {
             title: qsTr("&Konten")
             Action { text: qsTr("Alle Konten abrufen"); shortcut: "Ctrl+R"; enabled: AppModel.isUnlocked && AppModel.syncingConnectionID === null && !AppModel.bankingBlocksAll
                      onTriggered: AppModel.requestSyncAll() }
+            // MainCommands.swift (#3116): only the selected account, never its whole login
+            Action { text: qsTr("Ausgewähltes Konto abrufen"); shortcut: "Ctrl+Shift+R"; enabled: AppModel.selectedAccountForSync !== null
+                     onTriggered: AppModel.requestSelectedAccountSync() }
             AppMenuSeparator {}
             Action { text: qsTr("Regeln …"); shortcut: "Ctrl+Alt+K"; enabled: AppModel.isUnlocked; onTriggered: AppModel.openRuleEditor(null) }
             // TagManagerView.swift (#228): while the sheet is up it takes Strg+N („Neuer Tag …“)
@@ -178,8 +185,11 @@ ApplicationWindow {
             Action { text: qsTr("Neue Buchung …"); shortcut: "Ctrl+Alt+N"; enabled: OfflineAccounts.canAddManualBooking; onTriggered: OfflineAccounts.openManualBooking() }
             Action { text: qsTr("Buchung bearbeiten …"); enabled: OfflineAccounts.isManuallyEditable(AppModel.selectedBooking)
                      onTriggered: OfflineAccounts.editManualBooking(AppModel.selectedBooking) }
-            Action { text: qsTr("Buchung löschen …"); enabled: OfflineAccounts.isManuallyEditable(AppModel.selectedBooking)
-                     onTriggered: OfflineAccounts.deleting = AppModel.selectedBooking }
+            // BookingDeletion.swift (#2502): every account, the whole selection
+            Action { readonly property int count: Object.keys(AppModel.selectedBookingIDs).length
+                     text: count > 1 ? qsTr("%1 Buchungen löschen …").arg(count) : qsTr("Buchung löschen …")
+                     enabled: count > 0 && AppModel.isUnlocked
+                     onTriggered: BookingDeletion.askSelected() }
             AppMenuSeparator {}
             // In the list, the single keys C and R do the same (kept for speed).
             Action { text: qsTr("Kategorisieren …"); shortcut: "Ctrl+Meta+C"; enabled: AppModel.selectedBooking !== null
@@ -214,7 +224,7 @@ ApplicationWindow {
                 Action { text: AppModel.intervalLabels.Yearly; checkable: true; checked: recurringMenu.series !== null && recurringMenu.series.interval === "Yearly"
                          onTriggered: AppModel.markRecurring(AppModel.selectedBooking, "Yearly") }
                 Action { text: qsTr("Individuell …"); checkable: true; checked: recurringMenu.series !== null && recurringMenu.series.interval === "Custom"
-                         onTriggered: { checked = Qt.binding(() => recurringMenu.series !== null && recurringMenu.series.interval === "Custom"); AppModel.customRecurringBooking = AppModel.selectedBooking } }
+                         onTriggered: { checked = Qt.binding(() => recurringMenu.series !== null && recurringMenu.series.interval === "Custom"); AppModel.openCustomRecurring(AppModel.selectedBooking) } }
                 AppMenuSeparator {}
                 Action { text: qsTr("Automatisch erkennen"); enabled: recurringMenu.series !== null && recurringMenu.series.source === "Manual"
                          onTriggered: AppModel.resetRecurring(recurringMenu.series.series_key) }
@@ -503,6 +513,7 @@ ApplicationWindow {
     // Settings & recurring: sheets of the main window, separate windows.
     RecurringSheet {}
     DuplicatesSheet {}
+    CashflowDetailSheet {}
     CustomDatesSheet {}
     CustomPeriodForm {}
     // Separate windows, created when opened (built eagerly they cost start-up time
@@ -514,6 +525,8 @@ ApplicationWindow {
     Loader { active: AppModel.showHelp; sourceComponent: Component { HelpWindow {} }
              onLoaded: { item.requestActivate(); item.raise(); item.focusSearch() } }
     Loader { active: Announcements.showWindow; sourceComponent: Component { AnnouncementsWindow {} } }
+    Loader { active: BookingHeaderLayout.showCustomizer; sourceComponent: Component { BookingHeaderCustomizeWindow {} }
+             onLoaded: { item.requestActivate(); item.raise() } }
     // BugReportView: its own window, so the main window stays free to be captured.
     Loader { active: AppModel.showBugReport
              sourceComponent: Component { BugReportWindow { mainWindow: window; captureItem: rootLayout; settingsWindow: settingsLoader.item } }
@@ -595,8 +608,8 @@ ApplicationWindow {
     // categorizing, rules, categories
     Loader { active: AppModel.showRuleEditor; sourceComponent: Component { RuleEditorView {} } }
     Loader { active: AppModel.showCategorizer; sourceComponent: Component { CategorizerSheet {} } }
-    Loader { active: AppModel.splitBooking !== null; sourceComponent: Component { SplitSheet {} } }
-    Loader { active: AppModel.isUnlocked && AppModel.refundBooking !== null; sourceComponent: Component { RefundSheet {} } }
+    Loader { active: AppModel.splitBookingID !== null; sourceComponent: Component { SplitSheet {} } }
+    Loader { active: AppModel.isUnlocked && AppModel.refundBookingID !== null; sourceComponent: Component { RefundSheet {} } }
     Loader { active: AppModel.newCategoryRequest !== null; sourceComponent: Component { NewCategoryDialog {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
     CategoryDialogs {}
@@ -660,10 +673,24 @@ ApplicationWindow {
     // Offline accounts (OfflineAccountsUI.swift › offlineAccountSheets)
     Loader { active: OfflineAccounts.bookingRequest !== null; sourceComponent: Component { ManualBookingSheet {} } }
     OfflineAccountSheets {}
+    // BookingDeletion.swift › BookingDeletionAlert (#2502)
+    ConfirmDialog {
+        visible: BookingDeletion.pending.length > 0
+        heading: ids.length > 1 ? qsTr("%1 Buchungen löschen?").arg(ids.length) : qsTr("Buchung löschen?")
+        message: qsTr("Gelöschte Buchungen verschwinden auch auf Ihren anderen Geräten. Buchungen, die Ihre Bank liefert, kommen beim nächsten Abruf wieder; importierte und selbst angelegte bleiben gelöscht. Das lässt sich nicht widerrufen. Legen Sie vorher eine Sicherung an: Einstellungen › Sicherheit › „Tresor sichern …“.")
+        actionTitle: qsTr("Löschen")
+        // kept here: the dialog closes (and clears `pending`) before `confirmed` arrives
+        property var ids: []
+        onAboutToShow: ids = BookingDeletion.pending
+        onConfirmed: { const d = ids; ids = []; BookingDeletion.remove(d) }
+        onClosed: BookingDeletion.pending = []
+    }
+    CryptoSheets {}
 
     // MARK: account groups & command palette (AccountGroupsUI.swift, CommandPalette.swift)
     AccountGroupDialogs {}
     Loader { active: AppModel.showGroupManager; sourceComponent: Component { GroupManagerSheet {} } }
+    Loader { active: AppModel.showCategoryManager; sourceComponent: Component { CategoryManagerSheet {} } }
     Loader { active: TagManager.shown; sourceComponent: Component { TagManagerSheet {} } }
     Loader { active: AppModel.accountSelectionConnection !== null; sourceComponent: Component { AccountSelectionSheet {} } }
     Loader { active: AppModel.showCommandPalette; sourceComponent: Component { CommandPaletteSheet {} } }

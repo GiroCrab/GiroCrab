@@ -17,11 +17,44 @@ Rectangle {
     /// Document type (`types`) and calendar year of the document date; null = all.
     property var typeFilter: null
     property var yearFilter: null
-    /// List selection by id; the shown document is looked up in `docs`, so one that is
-    /// filtered out or deleted leaves the preview (Swift: `docs.first { $0.id == selected }`).
-    property var selectedID: null
+    /// List selection by id, several with Ctrl/Shift (#1968); the shown document is looked up in
+    /// `docs`, so one that is filtered out or deleted leaves the preview (Swift: `docs.first { $0.id == selected }`).
+    property var selectedIDs: []
+    /// Where a Shift click starts: the last document clicked without Shift.
+    property var anchorID: null
+    /// One document chosen: the preview shows it (and opening reads it). Several: no preview.
+    readonly property var selectedID: selectedIDs.length === 1 ? selectedIDs[0] : null
     readonly property var selected: selectedID === null ? null : (docs.find(d => d.id === selectedID) || null)
-    property var docToDelete: null
+    /// The chosen documents still in the list (`selected.formIntersection(ids)`).
+    readonly property var chosen: docs.filter(d => selectedIDs.indexOf(d.id) >= 0)
+    /// "Beleg löschen …" / "N Belege löschen …": the documents waiting for the answer.
+    property var docsToDelete: []
+
+    /// List(selection:) on the Mac: a plain click chooses one document, Ctrl adds or removes one,
+    /// Shift takes the documents from the anchor to the clicked one in list order.
+    /// Returns { ids, anchor }.
+    function clickSelection(listed, current, anchor, id, ctrl, shift) {
+        if (shift && anchor !== null && listed.indexOf(anchor) >= 0) {
+            const a = listed.indexOf(anchor), b = listed.indexOf(id)
+            return { ids: listed.slice(Math.min(a, b), Math.max(a, b) + 1), anchor: anchor }
+        }
+        if (ctrl) {
+            const ids = current.indexOf(id) >= 0 ? current.filter(x => x !== id) : current.concat([id])
+            return { ids: ids, anchor: id }
+        }
+        return { ids: [id], anchor: id }
+    }
+    function choose(id, modifiers) {
+        const r = clickSelection(docs.map(d => d.id), selectedIDs, anchorID, id,
+                                 (modifiers & Qt.ControlModifier) !== 0, (modifiers & Qt.ShiftModifier) !== 0)
+        selectedIDs = r.ids
+        anchorID = r.anchor
+    }
+    /// .contextMenu(forSelectionType:): the whole selection when the click is inside it, else only
+    /// the clicked document; the selection itself stays (#934).
+    function menuTargets(d, chosenDocs) {
+        return chosenDocs.length > 1 && chosenDocs.some(x => x.id === d.id) ? chosenDocs : [d]
+    }
     /// model.allDocuments(search:unlinkedOnly:accountId:connectionId:scope:)
     readonly property var found: {
         void DocumentsScope.current
@@ -32,7 +65,13 @@ Rectangle {
     /// document stays (it must not vanish from the list the moment it is read).
     readonly property var docs: found.filter(d => (typeFilter === null || d.doc_type === typeFilter)
         && (yearFilter === null || String(d.doc_date || "").startsWith(yearFilter + "-"))
-        && (!unseenOnly || !d.seen || d.id === selectedID))
+        && (!unseenOnly || !d.seen || selectedIDs.indexOf(d.id) >= 0))
+    // `.onChange(of: docs.map(\.id)) { selected.formIntersection(ids) }`: a filter that hides a chosen
+    // document drops it from the selection, so the one left is shown again (CodeRabbit #2902)
+    onDocsChanged: {
+        const ids = docs.map(d => d.id), kept = selectedIDs.filter(id => ids.indexOf(id) >= 0)
+        if (kept.length !== selectedIDs.length) selectedIDs = kept
+    }
     /// Nothing filtered: the general empty state instead of „Keine passenden Dokumente“.
     readonly property bool unfiltered: DocumentsScope.current === "all" && AppModel.documentsAccountFilter === null
         && AppModel.documentsConnectionFilter === null && !unlinkedOnly
@@ -117,30 +156,40 @@ Rectangle {
         // account and bank-login ids belong to the vault: another vault starts unfiltered
         // (like TagFilter and UndoManager), also with the list open
         function onVaultReplaced() {
+            // document ids belong to the vault too (#1968): nothing stays chosen or asked for deletion
+            view.selectedIDs = []
+            view.anchorID = null
+            view.docsToDelete = []
             AppModel.documentsAccountFilter = null
             AppModel.documentsConnectionFilter = null
         }
     }
 
-    // One context menu for all documents (built once, not per row).
-    property var menuDoc: null
+    // One context menu for all documents (built once, not per row). With several documents only
+    // unlink, move to an account and delete work; the rest stays visible but off (#1968).
+    property var menuDocs: []
+    readonly property var menuDoc: menuDocs.length === 1 ? menuDocs[0] : null
+    readonly property var menuIDs: menuDocs.map(d => d.id)
+    readonly property var menuLinked: menuDocs.filter(d => d.booking_id !== null && d.booking_id !== undefined).map(d => d.id)
+    function allIn(accountID) { return menuDocs.length > 0 && menuDocs.every(d => (d.account_id === undefined ? null : d.account_id) === accountID) }
     AppMenu { id: docMenu
-        AppMenuItem { text: qsTr("Vorschau"); onTriggered: AppModel.quickLook(view.menuDoc) }
-        AppMenuItem { text: view.menuDoc && view.menuDoc.seen ? qsTr("Als ungelesen markieren") : qsTr("Als gelesen markieren")
+        AppMenuItem { text: qsTr("Vorschau"); enabled: view.menuDoc !== null; onTriggered: AppModel.quickLook(view.menuDoc) }
+        AppMenuItem { text: view.menuDoc && !view.menuDoc.seen ? qsTr("Als gelesen markieren") : qsTr("Als ungelesen markieren")
+                      enabled: view.menuDoc !== null
                       onTriggered: AppModel.markDocumentsSeen([view.menuDoc.id], !view.menuDoc.seen) }
         // „Im Finder anzeigen“ (#622)
-        AppMenuItem { text: qsTr("Im Dateimanager anzeigen"); onTriggered: AppModel.showInFileManager(view.menuDoc) }
-        AppMenuItem { text: qsTr("Pfad kopieren"); onTriggered: AppModel.copyDocumentPath(view.menuDoc) }
+        AppMenuItem { text: qsTr("Im Dateimanager anzeigen"); enabled: view.menuDoc !== null; onTriggered: AppModel.showInFileManager(view.menuDoc) }
+        AppMenuItem { text: qsTr("Pfad kopieren"); enabled: view.menuDoc !== null; onTriggered: AppModel.copyDocumentPath(view.menuDoc) }
         AppMenuItem { text: qsTr("Zuordnung aufheben")
-                      enabled: !!view.menuDoc && view.menuDoc.booking_id !== null && view.menuDoc.booking_id !== undefined
-                      onTriggered: AppModel.linkDocument(view.menuDoc, null) }
+                      enabled: view.menuLinked.length > 0
+                      onTriggered: AppModel.unlinkDocuments(view.menuLinked) }
         // move to another account or none (#838), one submenu per sidebar section
         AppMenu {
             id: accountMenu
             title: qsTr("Konto zuordnen")
             AppMenuItem { text: qsTr("Ohne Konto")
-                          enabled: !!view.menuDoc && view.menuDoc.account_id !== null && view.menuDoc.account_id !== undefined
-                          onTriggered: AppModel.setDocumentAccount(view.menuDoc, null) }
+                          enabled: view.menuDocs.length > 0 && !view.allIn(null)
+                          onTriggered: AppModel.setDocumentsAccount(view.menuIDs, null) }
             Instantiator {
                 model: AppModel.accountMenuSections
                 delegate: AppMenu {
@@ -152,8 +201,8 @@ Rectangle {
                         delegate: AppMenuItem {
                             required property var modelData
                             text: AppModel.menuText(modelData.name)
-                            enabled: !!view.menuDoc && view.menuDoc.account_id !== modelData.id
-                            onTriggered: AppModel.setDocumentAccount(view.menuDoc, modelData.id)
+                            enabled: view.menuDocs.length > 0 && !view.allIn(modelData.id)
+                            onTriggered: AppModel.setDocumentsAccount(view.menuIDs, modelData.id)
                         }
                         onObjectAdded: (index, object) => sectionMenu.insertItem(index, object)
                         onObjectRemoved: (index, object) => sectionMenu.removeItem(object)
@@ -164,7 +213,8 @@ Rectangle {
             }
         }
         AppMenuSeparator {}
-        AppMenuItem { text: qsTr("Beleg löschen …"); onTriggered: view.docToDelete = view.menuDoc } }
+        AppMenuItem { text: view.menuDocs.length > 1 ? qsTr("%1 Belege löschen …").arg(view.menuDocs.length) : qsTr("Beleg löschen …")
+                      onTriggered: view.docsToDelete = view.menuDocs } }
 
     RowLayout {
         anchors.fill: parent
@@ -318,7 +368,7 @@ Rectangle {
                     readonly property bool bank: DocumentsScope.isBankDocument(modelData)
                     width: ListView.view.width; height: rowCol.implicitHeight + 14
                     radius: 6
-                    color: view.selectedID === modelData.id ? Theme.selection : "transparent"
+                    color: view.selectedIDs.indexOf(modelData.id) >= 0 ? Theme.selection : "transparent"
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 10
                         SFIcon {
@@ -341,8 +391,8 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton
                         // .contextMenu leaves the selection alone: opening selects (and reads) a document, the menu does not (#934)
-                        onClicked: m => { if (m.button === Qt.RightButton) { view.menuDoc = modelData; docMenu.popup() }
-                                          else view.selectedID = modelData.id }
+                        onClicked: m => { if (m.button === Qt.RightButton) { view.menuDocs = view.menuTargets(modelData, view.chosen); docMenu.popup() }
+                                          else view.choose(modelData.id, m.modifiers) }
                         onDoubleClicked: AppModel.quickLook(modelData)
                     }
                 }
@@ -363,11 +413,14 @@ Rectangle {
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 520
             DocumentPreview { anchors.fill: parent; visible: view.selected !== null; doc: view.selected }
             ColumnLayout {
+                readonly property bool several: view.chosen.length > 1
                 anchors.centerIn: parent; visible: view.selected === null; spacing: 8; width: Math.min(parent.width - 40, 360)
-                SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "doc.richtext"; size: 30 }
-                Text { Layout.alignment: Qt.AlignHCenter; text: qsTr("Dokument auswählen"); font.pixelSize: Theme.title3 + 1; font.weight: Font.Bold; color: Theme.text }
+                SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: parent.several ? "doc.on.doc" : "doc.richtext"; size: 30 }
+                Text { Layout.alignment: Qt.AlignHCenter; font.pixelSize: Theme.title3 + 1; font.weight: Font.Bold; color: Theme.text
+                       text: parent.several ? qsTr("%1 Dokumente ausgewählt").arg(view.chosen.length) : qsTr("Dokument auswählen") }
                 Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: Theme.secondary
-                       text: qsTr("Ein Dokument aus der Liste auswählen, um die Vorschau zu öffnen.") }
+                       text: parent.several ? qsTr("Die Vorschau zeigt ein einzelnes Dokument.")
+                                            : qsTr("Ein Dokument aus der Liste auswählen, um die Vorschau zu öffnen.") }
             }
         }
     }
@@ -402,15 +455,28 @@ Rectangle {
     FolderDialog { id: folderDialog; title: qsTr("Ordner für die exportierten Belege wählen"); acceptLabel: qsTr("Exportieren")
                    onAccepted: AppModel.exportAllDocuments(AppModel.localPath(selectedFolder), view.exportIDs, view.exportSubfolder) }
     Sheet {
-        visible: view.docToDelete !== null
-        onClosed: view.docToDelete = null
+        id: deleteSheet
+        visible: view.docsToDelete.length > 0
+        onClosed: view.docsToDelete = []
         sheetWidth: 380
+        readonly property var list: view.docsToDelete
+        /// the vault the documents were chosen in: the ids were confirmed for it, not for one opened meanwhile
+        property int generation: -1
+        onAboutToShow: generation = AppModel.vaultGeneration
         ColumnLayout { width: parent.width; spacing: 12
-            Text { text: qsTr("Beleg löschen?"); font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text }
-            Text { text: view.docToDelete ? qsTr("„%1“ wird unwiderruflich gelöscht.").arg(view.docToDelete.title) : ""; wrapMode: Text.WordWrap; Layout.fillWidth: true; color: Theme.text
-                   Sensitive {} }
+            Text { text: deleteSheet.list.length > 1 ? qsTr("%1 Belege löschen?").arg(deleteSheet.list.length) : qsTr("Beleg löschen?")
+                   font.pixelSize: Theme.body + 2; font.weight: Font.Bold; color: Theme.text }
+            Text { text: deleteSheet.list.length === 1 ? qsTr("„%1“ wird unwiderruflich gelöscht.").arg(deleteSheet.list[0].title)
+                       : qsTr("%1 Belege werden unwiderruflich gelöscht.").arg(deleteSheet.list.length)
+                   wrapMode: Text.WordWrap; Layout.fillWidth: true; color: Theme.text
+                   Sensitive { when: deleteSheet.list.length === 1 } }   // the title; a count is no personal data
             RowLayout { Item { Layout.fillWidth: true }
-                Button { text: qsTr("Abbrechen"); onClicked: view.docToDelete = null }
-                Button { text: qsTr("Löschen"); onClicked: { AppModel.deleteDocument(view.docToDelete); view.docToDelete = null } } } }
+                Button { text: qsTr("Abbrechen"); onClicked: view.docsToDelete = [] }
+                Button { text: qsTr("Löschen")
+                         onClicked: {
+                             const ids = deleteSheet.list.map(d => d.id)
+                             if (deleteSheet.generation === AppModel.vaultGeneration) AppModel.deleteDocuments(ids)
+                             view.docsToDelete = []
+                         } } } }
     }
 }

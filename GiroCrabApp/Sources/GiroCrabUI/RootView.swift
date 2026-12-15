@@ -35,6 +35,7 @@ public struct GiroCrabScenes: Scene {
         #if os(macOS)
         MacAutoLock.install(for: model)
         MenuAppearanceFollowsWindow.install()
+        MenuBarTracking.install()
         #endif
         return model
     }
@@ -505,6 +506,7 @@ struct LockView: View {
 
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
     @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
@@ -512,6 +514,11 @@ struct MainSplitView: View {
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
+    /// Booking column while the inspector splitter is dragged: it keeps its width (cut off at the
+    /// edge) and lays out once on release; laying it out at every mouse step took ~190 ms (#2914).
+    @State private var bookingHold = SplitDragGate()
+    /// Its width as a reference: it changes with every window resize, which must not run `body`.
+    @State private var bookingWidth = ColumnWidth()
     @State private var splitterHovered = false
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
@@ -525,6 +532,10 @@ struct MainSplitView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var span = WindowSpan()
+    #endif
+
+    #if os(macOS)
+    private final class ColumnWidth { var value: CGFloat = 0 }
     #endif
 
     private var sidebar: some View {
@@ -570,6 +581,7 @@ struct MainSplitView: View {
         } detail: {
             HStack(spacing: 0) {
                 bookingColumn
+                    .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {
@@ -581,6 +593,8 @@ struct MainSplitView: View {
                 }
             }
             .frame(minHeight: 0, maxHeight: .infinity)
+            // while the sidebar divider is dragged the columns keep their width until release (#2914)
+            .freezesWidthWhileDraggingDivider()
             // min widths: 240 (sidebar) + 560 + 280 (inspector) keep the minimum window size.
             // Must not depend on `inspectorWidth`: the split view re-lays out whenever these
             // change, which made the column jump while the splitter was dragged (#828).
@@ -588,6 +602,12 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        // The native sidebar leaves a window-background inset. Match it to the panes
+        // instead of exposing the blue start/lock-screen background around the list (#932).
+        .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
+        .background(Theme.row)
+        .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .sidebarDividerToTop()
     }
 
@@ -610,6 +630,7 @@ struct MainSplitView: View {
             .onDisappear {
                 splitterHovered = false
                 inspectorDragStart = nil
+                bookingHold.release()
                 updateSplitterCursor()
             }
             .gesture(
@@ -618,13 +639,17 @@ struct MainSplitView: View {
                 // Window coordinates stay put.
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        if inspectorDragStart == nil { inspectorDragStart = inspectorWidth }
+                        if inspectorDragStart == nil {
+                            inspectorDragStart = inspectorWidth
+                            bookingHold.hold(liveWidth: bookingWidth.value)
+                        }
                         inspectorWidth = InspectorWidth.dragged(from: inspectorDragStart ?? inspectorWidth,
                                                                 translation: value.translation.width,
                                                                 textScale: textScale)
                         updateSplitterCursor()
                     }
                     .onEnded { _ in
+                        bookingHold.release()
                         inspectorDragStart = nil
                         updateSplitterCursor()
                     }
@@ -651,6 +676,9 @@ struct MainSplitView: View {
     /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
+    /// The booking column is wide enough for ‹ › in its toolbar (iPad).
+    @State private var navigationFits = false
+
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
@@ -670,7 +698,13 @@ struct MainSplitView: View {
                 sidebar
             } detail: {
                 bookingColumn
+                    .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
                     .toolbar {
+                        // ‹ › and the header switch need a wide column: in a narrower one they would push
+                        // „Abrufen“ and „Mehr“ into an overflow menu. iPhone keeps the system back button.
+                        if UIDevice.current.userInterfaceIdiom == .pad, navigationFits {
+                            NavigationToolbar()
+                        }
                         // Only where the column has room: in a narrower window the
                         // detail is a sheet anyway and the switch would do nothing.
                         if inspectorFits {
@@ -814,6 +848,7 @@ struct MainSplitView: View {
         .manualLoanSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
+        .bookingDeletionAlert(model)
         .cryptoHoldingSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
@@ -880,8 +915,9 @@ struct MainSplitView: View {
             DuplicatesSheet()
                 .environment(model)
         }
-        .capturableSheet(item: $model.customRecurringBooking) { b in
-            CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? []) { dates in
+        .capturableSheet(item: $model.customRecurringBooking, onDismiss: { model.bookingWindowDismissed() }) { b in
+            CustomDatesSheet(initialDates: model.recurringSeries(for: b).flatMap { $0.interval == .custom ? $0.customDates : nil } ?? [],
+                             gone: model.goneBookingIDs.contains(b.id)) { dates in
                 model.markRecurring(b, .custom, customDates: dates)
             }
             .environment(model)
@@ -905,12 +941,29 @@ struct MainSplitView: View {
         } message: {
             Text("Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Bitte zuerst im Online-Banking prüfen, ob der Dauerauftrag angelegt, geändert oder gelöscht wurde, bevor Sie es erneut versuchen.\n\nBank: \(model.standingUnknown ?? "")")
         }
+        .overlay {
+            // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
+            // nothing else would show that the app is working
+            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .shadow(radius: 8, y: 2)
+                .accessibilityElement(children: .combine)
+            }
+        }
         .capturableSheet(isPresented: $model.showTransferSheet) {
             TransferSheetView()
                 .environment(model)
                 .interactiveDismissDisabled(model.transferBusy)
         }
-        .capturableSheet(isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } })) {
+        .capturableSheet(
+            isPresented: Binding(get: { model.splitBooking != nil }, set: { if !$0 { model.splitBooking = nil } }),
+            onDismiss: { model.bookingWindowDismissed() }
+        ) {
             if let b = model.splitBooking { SplitSheet(booking: b, presetPercent: model.splitPresetPercent).environment(model) }
         }
         .capturableSheet(isPresented: Binding(get: { model.refundPickerBooking != nil }, set: { if !$0 { model.refundPickerBooking = nil } })) {

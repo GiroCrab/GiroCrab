@@ -28,3 +28,44 @@ final class InspectorWidthTests: XCTestCase {
         XCTAssertEqual(first, again)
     }
 }
+
+#if os(macOS)
+final class SplitDragGateTests: XCTestCase {
+    func testMouseDragFreezesColumnAtItsWidthBeforeTheFirstStep() {
+        var gate = SplitDragGate()
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: false)
+        gate.resizeStep(liveWidth: 850, mouseDown: true, windowResizing: false) // later steps do not move it
+        XCTAssertEqual(gate.frozenWidth, 900)
+    }
+
+    func testReleaseEndsTheFreezeInTheTimerAndInTheNextStep() {
+        var gate = SplitDragGate()
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: false)
+        gate.poll(mouseDown: true)
+        XCTAssertEqual(gate.frozenWidth, 900)
+        gate.poll(mouseDown: false)
+        XCTAssertNil(gate.frozenWidth)
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: false)
+        gate.resizeStep(liveWidth: 800, mouseDown: false, windowResizing: false) // final step after release
+        XCTAssertNil(gate.frozenWidth)
+    }
+
+    func testWindowResizeAndToggleAreNeverFrozen() {
+        var gate = SplitDragGate()
+        gate.resizeStep(liveWidth: 900, mouseDown: true, windowResizing: true) // window edge dragged
+        XCTAssertNil(gate.frozenWidth)
+        gate.resizeStep(liveWidth: 900, mouseDown: false, windowResizing: false) // sidebar toggle animation
+        XCTAssertNil(gate.frozenWidth)
+    }
+
+    /// Inspector splitter: the booking column keeps the width it had at the first drag step.
+    func testInspectorDragHoldsTheBookingColumnUntilRelease() {
+        var gate = SplitDragGate()
+        gate.hold(liveWidth: 1000)
+        gate.hold(liveWidth: 940) // the column shrinks under the held content: ignored
+        XCTAssertEqual(gate.frozenWidth, 1000)
+        gate.release()
+        XCTAssertNil(gate.frozenWidth)
+    }
+}
+#endif

@@ -11,12 +11,12 @@
 <p align="center">FinTS 3.0 · PSD2 · SEPA · Datenimport — 100&nbsp;% lokal verschlüsselt, kostenlos, Daten bleiben auf deinem Gerät.</p>
 
 <p align="center">
-  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.2 · Apple Silicon (.dmg)" width="260" height="56"></a>
+  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.3 · Apple Silicon (.dmg)" width="260" height="56"></a>
   &nbsp;
   <a href="https://testflight.apple.com/join/KBmvKVpT"><img src="docs/assets/download-ios.svg" alt="iOS &amp; iPadOS App – kostenlos via Apple TestFlight" width="260" height="56"></a>
 </p>
 
-<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.2</sub></p>
+<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.3</sub></p>
 <p align="center">
   <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe"><img src="docs/assets/download-windows-alpha.svg" alt="Für Windows laden (Alpha – Frühe Vorschau)" width="260" height="56"></a>
   &nbsp;
@@ -53,6 +53,14 @@ zu Ihren Banken per **FinTS 3.0 / HBCI** und **PSD2 (Enable Banking)** – ohne 
 ### Für wen ist GiroCrab?
 
 GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6 / QML) und – derzeit als Beta über TestFlight – für iPhone und iPad. Alle Daten liegen verschlüsselt auf deinem Gerät. GiroCrab ist ein junges Community-Projekt: Die Bankenabdeckung wächst noch (siehe Bank-Tabelle), und PSD2-Zugänge laufen über einen eigenen, kostenlosen Enable-Banking-Zugang.
+
+### ✨ Neu in v0.9.3
+
+- 🗑️ **Buchungen & Import (#2502, #2741, #3053, #3103, #3068, #3014):** Buchungen lassen sich löschen, auch mehrere auf einmal; im Kategorisieren-Dialog kann eine neue Kategorie direkt angelegt werden. Der Datenbank-Import zeigt abweichend übernommene Buchungen, und CSV-Importe erkennen weitere Exportformate sowie die IBAN im Kopfblock.
+- 🏦 **Banken & Konnektoren (#1784, #2633, #3086, #3112, #3002):** Trading 212 über die offizielle REST-API, Sparkasse-e-Postfach als Fallback beim Kontoauszug-Abruf, Kreditkartenabrechnungen werden am Buchungspaar erkannt (auch bei der comdirect-Visa), Bank-Logos für DKB, Revolut und weitere Banken.
+- 📈 **Depot & Vermögen (#3070, #3096, #2927, #3023):** Ausschüttungen im Depot und unter Vermögen › Wertpapiere, Depot-Ansichten mit Einstandskurs, ISIN-Suche und Sortierung, Tagesveränderung der Scalable-Positionen aus dem Tageskurs sowie Sondertilgungen im Tilgungsplan-Rechner.
+- 🖥️ **macOS & iOS:** Vor/Zurück-Navigation, Kopfbereich-Schalter und eigenständige Filterzeile, verfügbarer Kreditkartenbetrag in der Kopfzeile, Abruf des ausgewählten Kontos aus der Buchungsliste (#3116), Salden und Summen im Druck- und PDF-Bericht je Währung (#3098) sowie Splitbuchungen im Bericht (#1662).
+- 🐧 **Linux, Windows & Android (#2400, #2047, #2614, #2272, #1968):** Umsätze aus der Seitenleiste exportieren mit neuen CSV-Optionen, TAN-Verfahren je FinTS-Zugang wählen, Bank-Logos in der Seitenleiste, Cashflow-Balken mit Buchungen und Mehrfachauswahl in Belege & Postbox (Linux).
 
 ### ✨ Neu in v0.9.2
 
@@ -162,7 +170,10 @@ GiroCrab kann Umsätze, Kategorien und Notizen aus unterstützten Exportdateien 
 Kategorien (`Haushalt\Lebensmittel`) bleiben als Baum erhalten, Notizen stehen in der Buchungsdetail-Ansicht.
 Jeder Umsatz erhält einen Fingerabdruck (Datum, Betrag, IBAN/Name, Verwendungszweck): Ein erneuter Import
 oder später per FinTS abgerufene, überlappende Tage werden als Duplikate erkannt und nicht doppelt angelegt – vorhandene Buchungen werden
-nur um Kategorie und Notiz ergänzt.
+um Kategorie und Notiz ergänzt. Beim Datenbankimport muss ein bereits verwendetes Zielkonto ausdrücklich
+ausgewählt werden. Ein gelöschtes Zielkonto kann mit den Daten des aktuellen Imports neu angelegt werden.
+Bei sicher zugeordneten Buchungen kann ein erneuter Datenbankimport auch Verwendungszweck und Buchungstext
+aktualisieren. Eine lokale Textkorrektur hat Vorrang.
 
 **Komfort-Funktionen im Alltag:**
 * **📋 Überweisung aus Zwischenablage (`⌘V` / `⇧⌘V`):** Rechnungstexte oder Bankverbindungen aus der Zwischenablage direkt ins Überweisungsfenster einfügen – Empfänger, prüfsummengültige IBAN, BIC, Betrag und Verwendungszweck werden automatisch erkannt.
@@ -238,17 +249,19 @@ Kurz: `girocrab-core` (Rust, per UniFFI) enthält Tresor, Regeln, Händler-Erken
 ### Unterstützte Banken & Schnittstellen
 
 <!-- sync:connectors:start -->
-**Web-Portal:** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), Amazon Bestellungen, [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Union Investment](docs/unioninvestment-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
+**Browser-Portal (inoffiziell):** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), Amazon Bestellungen, [Amazon Visa (Web-Portal)](docs/amazon-visa-connector.md), American Express (Web-Portal), [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), [norisbank (Postfach, inoffiziell)](docs/norisbank-postfach.md), [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Union Investment](docs/unioninvestment-connector.md)
 
-**FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS-Bank (BLZ + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), Volksbank Kassel Göttingen
+**FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS-Banken (BLZ + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), [norisbank](docs/norisbank-postfach.md), Volksbank Kassel Göttingen
 
-**REST-API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, [Scalable Capital](docs/scalable-capital-connector.md)
+**Direkt-API (inoffiziell):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
-**Enable Banking (PSD2):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, N26, PayPal (DE), Revolut, Weitere Banken per PSD2 (Enable Banking)
+**Offizielle API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
 
-Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-URL anbinden (2.010 Institute im FinTS-Verzeichnis); europäische PSD2-Banken über Enable Banking mit einer eigenen, kostenlosen Anwendung.
+**PSD2 (Enable Banking):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, N26, PayPal (DE), Revolut, Weitere Banken per PSD2 (Enable Banking)
 
-Alle Funktionen und der Teststatus je Bank: [docs/connectors.md](docs/connectors.md).
+Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-URL anbinden (2.410 Institute im [FinTS-Verzeichnis](girocrab-core/data/fints_directory.tsv), u. a. Sparkassen, Volksbanken/VR-Banken, DKB, Deutsche Bank, Postbank); europäische PSD2-Banken über Enable Banking mit einer eigenen, kostenlosen Anwendung.
+
+Zugangsarten, Stärken/Einschränkungen und bankzentrierte Funktionsmatrix: [docs/connectors.md](docs/connectors.md).
 <!-- sync:connectors:end -->
 
 quirion: Einrichtung, technische Details und geprüfter Umfang stehen in [docs/quirion-connector.md](docs/quirion-connector.md).
@@ -287,10 +300,22 @@ Die Demo enthält fiktive Konten und erfundene Buchungen – keine echten Daten.
 ### 📦 Download (macOS)
 
 Das fertige Disk-Image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) gibt es unter [GitHub Releases](../../releases) – ohne Rust oder Xcode.
-Aktuelle Version: **v0.9.2**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
+Aktuelle Version: **v0.9.3**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
 **iPhone / iPad:** [TestFlight-Beta beitreten](https://testflight.apple.com/join/KBmvKVpT).
 
 **Intel-Macs:** Die offiziellen Binaries sind nur für Apple Silicon (`arm64`). Auf Intel-Macs lässt sich GiroCrab mit Swift/Xcode selbst aus dem Quellcode bauen (siehe [Schnellstart](#schnellstart)).
+
+### 📥 Android über Obtainium installieren (Alpha)
+
+Die Android-Alpha lässt sich statt per Hand auch mit [Obtainium](https://github.com/ImranR98/Obtainium) installieren und aktualisieren — die App holt APK-Updates dann selbstständig von den GitHub-Releases:
+
+1. [Obtainium](https://github.com/ImranR98/Obtainium) installieren (APK aus dessen Releases; „Apps aus unbekannten Quellen installieren" für Obtainium erlauben).
+2. In Obtainium unten auf **➕ hinzufügen** tippen.
+3. Als Quelle **GitHub** wählen und `GiroCrab/GiroCrab` eintragen (Anbieter `github.com`, oder den Link `https://github.com/GiroCrab/GiroCrab/releases/latest` einfügen — Obtainium erkennt das automatisch).
+4. Unter „Filter nach APK-Dateinamen" `GiroCrab-Android-alpha.apk` eintragen, damit nur die Android-Alpha gezählt wird (Release-Ordner enthält auch DMG/EXE/DEB, die Obtainium ignorieren soll). „Ereignisse prüfen" kann auf „Releases und Releases mit Assets" bleiben; Versionserkennung auf „Standard (APK-Version)" lassen.
+5. **App hinzufügen** → Obtainium lädt die APK → Installation bestätigen (Android fragt einmalig nach „unbekannte App installieren" für Obtainium).
+
+**Updates:** Die Alpha-APK ist mit einem **festen Signaturschlüssel** signiert — Android akzeptiert Updates, ohne dass die App einmal deinstalliert werden muss. Jede Release-APK trägt die Version ihres `v*`-Tags (Versionsname) und einen mit jedem Commit wachsenden Versionscode — Obtainium vergleicht genau diese eingebettete Version und meldet Updates von selbst.
 
 ### ⚖️ Rechtlicher Hinweis / Haftungsausschluss (ZAG / PSD2)
 
@@ -322,6 +347,14 @@ recognition, savings-plan view, loan repayment progress and direct connections t
 ### Who is GiroCrab for?
 
 GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML) and – currently in beta via TestFlight – for iPhone and iPad. All data stays encrypted on your device. GiroCrab is a young community project: bank coverage is still growing (see the bank table), and PSD2 access works through your own free Enable Banking account.
+
+### ✨ What's new in v0.9.3
+
+- 🗑️ **Transactions & import (#2502, #2741, #3053, #3103, #3068, #3014):** Transactions can be deleted, several at once; a new category can be created right in the categorise dialog. The database import shows transactions taken over differently, and CSV imports recognise more export formats as well as the IBAN in a header block.
+- 🏦 **Banks & connectors (#1784, #2633, #3086, #3112, #3002):** Trading 212 via the official REST API, Sparkasse e-mailbox as a fallback when fetching statements, card statements are recognised from the booking pair (including the comdirect Visa), bank logos for DKB, Revolut and more banks.
+- 📈 **Portfolio & wealth (#3070, #3096, #2927, #3023):** Distributions in the portfolio and under Wealth › Securities, portfolio views with cost price, ISIN search and sorting, daily change of Scalable positions from the daily price, and extra repayments in the repayment-plan calculator.
+- 🖥️ **macOS & iOS:** Back/forward navigation, header toggle and a standalone filter row, available card amount in the header, fetching the selected account from the booking list (#3116), balances and totals in the print and PDF report per currency (#3098) and split transactions in the report (#1662).
+- 🐧 **Linux, Windows & Android (#2400, #2047, #2614, #2272, #1968):** Export transactions from the sidebar with new CSV options, choose the TAN method per FinTS login, bank logos in the sidebar, cashflow bars with bookings and multi-select in Receipts & Mailbox (Linux).
 
 ### ✨ What's new in v0.9.2
 
@@ -495,17 +528,19 @@ your bank directly. Optional iCloud sync exchanges an encrypted snapshot via you
 ### Supported Banks & Interfaces
 
 <!-- sync:connectors:start -->
-**Web-Portal:** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), Amazon orders, [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Union Investment](docs/unioninvestment-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
+**Browser portal (unofficial):** [Advanzia Bank](docs/advanzia-connector.md), [AirPlus Corporate Card](docs/airplus-connector.md), Amazon orders, [Amazon Visa (web portal)](docs/amazon-visa-connector.md), American Express (web portal), [AXA Mitarbeiter Shareplan](docs/axashareplan-connector.md), [Berghaus & Cie (Weindepot)](docs/berghauscie-connector.md), Edenred, [EquatePlus](docs/equateplus-connector.md), [norisbank (post box, unofficial)](docs/norisbank-postfach.md), [quirion](docs/quirion-connector.md), [Raisin / WeltSparen](docs/raisin-connector.md), [Schwäbisch Hall (Bausparen)](docs/schwaebisch-hall-connector.md), [Sharinbox (Société Générale)](docs/sharinbox-connector.md), [Union Investment](docs/unioninvestment-connector.md)
 
-**FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS bank (bank code + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), Volksbank Kassel Göttingen
+**FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS banks (bank code + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), [norisbank](docs/norisbank-postfach.md), Volksbank Kassel Göttingen
 
-**REST-API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, [Scalable Capital](docs/scalable-capital-connector.md)
+**Direct API (unofficial):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, unofficial)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
-**Enable Banking (PSD2):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, More banks via PSD2 (Enable Banking), N26, PayPal (DE), Revolut
+**Official API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
 
-Further German banks with FinTS 3.0 (PIN/TAN) can be connected via bank code and FinTS URL (2,010 institutions in the FinTS directory); European PSD2 banks via Enable Banking with your own free application.
+**PSD2 (Enable Banking):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, More banks via PSD2 (Enable Banking), N26, PayPal (DE), Revolut
 
-All features and the test status of every bank: [docs/connectors.md](docs/connectors.md).
+Further German banks with FinTS 3.0 (PIN/TAN) can be connected via bank code and FinTS URL (2,410 institutions in the [FinTS directory](girocrab-core/data/fints_directory.tsv), e.g. Sparkassen, Volksbanken, DKB, Deutsche Bank, Postbank); European PSD2 banks via Enable Banking with your own free application.
+
+Access types, trade-offs and bank-centric feature matrix: [docs/connectors.md](docs/connectors.md).
 <!-- sync:connectors:end -->
 
 Adding a bank usually takes under 100 lines – start from
@@ -520,10 +555,22 @@ Adding a bank usually takes under 100 lines – start from
 ### Download (macOS)
 
 The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) is available under
-[GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.2**.
+[GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.3**.
 
 > 🧪 **Windows & Android (Early Alpha):** Experimental preview installers for [Windows (`x86_64-setup.exe`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe) and [Android (`.apk`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-Android-alpha.apk) are available for early testing (best tried in demo mode). Open the DMG and drag `GiroCrab.app` to `/Applications` – the app is **notarized by Apple** and updates itself via Sparkle.
 **iPhone / iPad:** [join the TestFlight beta](https://testflight.apple.com/join/KBmvKVpT).
+
+### 📥 Install the Android alpha via Obtainium
+
+Instead of installing the Android alpha by hand, [Obtainium](https://github.com/ImranR98/Obtainium) can install and update it — it fetches APK updates from the GitHub releases on its own:
+
+1. Install [Obtainium](https://github.com/ImranR98/Obtainium) (APK from its releases; allow "install apps from unknown sources" for Obtainium).
+2. In Obtainium, tap **➕ add app** at the bottom.
+3. Pick **GitHub** as the source and enter `GiroCrab/GiroCrab` (or paste `https://github.com/GiroCrab/GiroCrab/releases/latest` — Obtainium detects the provider automatically).
+4. Under "Filter APK filenames" enter `GiroCrab-Android-alpha.apk` so only the Android alpha is matched (the release also carries DMG/EXE/DEB assets that Obtainium should ignore). Leave "Check for events" on "Releases and Releases with Assets" and version detection on "Standard (APK version)".
+5. Tap **add app** → Obtainium downloads the APK → confirm the install (Android asks once for "install unknown apps" for Obtainium).
+
+**Updates:** The alpha APK is signed with a **stable signing key** — Android accepts updates without a one-time uninstall. Every release APK carries the version of its `v*` tag (version name) and a version code that grows with every commit — Obtainium compares exactly this embedded version and reports updates on its own.
 
 **Intel Macs:** the official binaries are Apple Silicon (`arm64`) only. On Intel Macs you can build GiroCrab yourself from source with Swift/Xcode (see [Quickstart](#quickstart)).
 

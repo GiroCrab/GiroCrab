@@ -47,8 +47,12 @@ Der normale Rust-Anmeldepfad signalisiert `BrowserLoginRequired`. Die Swift-Ober
 führt die WebKit-Anmeldung aus und importiert Kreditkartendaten über
 `Vault.import_advanzia_capture` sowie Tagesgelddaten über
 `Vault.import_advanzia_tagesgeld_capture` – jeweils ausschließlich ausgewählte
-Felder und einen geprüften skalaren Bankkontostand. Ein fehlender Kontostand wird
-nicht geschätzt. Ein gemeldeter Nullsaldo ist ein gültiger Bankkontostand.
+Felder und einen geprüften Bankkontostand. Beim Kreditkartenabruf liefert
+`/api/accounts/…/details` zusätzlich `creditLimit` (Kreditrahmen) und `openToBuy`
+(aktuell verfügbar). Der gemeinsame Kontospeicher übernimmt gültige Werte getrennt
+vom Saldo. Fehlt der verfügbare Betrag im neuen Abruf, wird der vorige Wert
+verworfen. Fehlende oder ungültige optionale Beträge blockieren den Abruf nicht.
+Ein fehlender Kontostand wird nicht geschätzt. Ein gemeldeter Nullsaldo ist gültig.
 Die Tagesgeld-API liefert Beträge als Euro-Dezimalzahlen; der Core wandelt sie
 streng in Cent um. Datum, Währung, IBAN und Buchungsreferenz werden validiert.
 

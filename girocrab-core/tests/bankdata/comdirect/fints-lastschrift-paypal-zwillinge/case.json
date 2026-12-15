@@ -1,0 +1,90 @@
+{
+  "connector": "fints",
+  "description": "comdirect per FinTS (camt), Girokonto, echtes Muster, anonymisiert. Zwei PayPal-Lastschriften am selben Tag mit gleichem Betrag und gleichem Mandat; nur die Referenz im Verwendungszweck unterscheidet sie. Abruffolge nachgestellt: Der zweite Abruf liefert beide erneut und dazu eine neue Lastschrift. Erwartet: Beide bleiben erhalten, keine wird doppelt angelegt, alle zählen als Konsum, und der Verwendungszweck mit Referenz, Mandat und Gläubiger-ID bleibt vollständig.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "0220649888",
+          "balance_cents": 605978,
+          "balance_date": "2025-09-02",
+          "currency": "EUR",
+          "external_ref": "ACC19499167",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -10493,
+          "booking_date": "2025-09-02",
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "currency": "EUR",
+          "external_id": "camt:J79M46Z7838Z5PU2/92539",
+          "purpose": "8077436427648/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 8077436427648 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "value_date": "2025-09-02"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -10493,
+          "booking_date": "2025-09-02",
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "currency": "EUR",
+          "external_id": "camt:IB5J66J710AP851K/98696",
+          "purpose": "9834192529453/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 9834192529453 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "value_date": "2025-09-02"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "account_number": "0220649888",
+          "balance_cents": 605978,
+          "balance_date": "2026-07-20",
+          "currency": "EUR",
+          "external_ref": "ACC19499167",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -10493,
+          "booking_date": "2025-09-02",
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "currency": "EUR",
+          "external_id": "camt:J79M46Z7838Z5PU2/92539",
+          "purpose": "8077436427648/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 8077436427648 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "value_date": "2025-09-02"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -10493,
+          "booking_date": "2025-09-02",
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "currency": "EUR",
+          "external_id": "camt:IB5J66J710AP851K/98696",
+          "purpose": "9834192529453/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 9834192529453 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "value_date": "2025-09-02"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": -2937,
+          "booking_date": "2026-07-20",
+          "counterparty": "PAYPAL EUROPE S.A.R.L. ET C IE S.C.A",
+          "currency": "EUR",
+          "external_id": "camt:TQ9H18CR97F2L3TQ/98735",
+          "purpose": "0374081626480/SI.3174.SI/. , Ihr Ei nkauf bei End-to-End-Ref.: 0374081626480 CORE / Mandatsref.: 7C1D0342CNAMF Gläubiger-ID: DE24ZZZ04749654492",
+          "value_date": "2026-07-20"
+        }
+      ]
+    }
+  ]
+}

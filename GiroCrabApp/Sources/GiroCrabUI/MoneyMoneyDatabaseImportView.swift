@@ -33,15 +33,14 @@ struct MoneyMoneyDatabaseImportView: View {
         var kind: AccountKind
         /// nil = new account
         var target: Int64?
-        /// The IBAN fits several accounts (#1993): no target, not even a new account,
-        /// until the user picks one.
+        /// The import needs a valid target before it can continue.
         var undecided = false
         /// The user picked the target; otherwise it follows the preview.
         var picked = false
 
         /// What the preview suggests for `a`.
         static func suggested(_ a: MoneyMoneyDbAccount) -> Choice {
-            Choice(selected: true, kind: a.suggestedKind, target: a.existingAccountId, undecided: a.targetNeedsChoice)
+            Choice(selected: true, kind: a.suggestedKind, target: a.existingAccountId, undecided: a.targetNeedsChoice || a.reusedAccountId != nil)
         }
 
         /// This choice after the preview was read again (statements folder): selection and
@@ -50,8 +49,23 @@ struct MoneyMoneyDatabaseImportView: View {
             guard !picked else { return self }
             var c = self
             c.target = a.existingAccountId
-            c.undecided = a.targetNeedsChoice
+            c.undecided = a.targetNeedsChoice || a.reusedAccountId != nil
             return c
+        }
+
+        var pickerTarget: Target {
+            if undecided && !picked { return .undecided }
+            return target.map(Target.account) ?? .new
+        }
+
+        mutating func select(_ selection: Target, for account: MoneyMoneyDbAccount) {
+            switch selection {
+            case .undecided: return
+            case .new: target = nil
+            case .account(let id): target = id
+            }
+            picked = true
+            undecided = selection == .new && account.reusedAccountId != nil
         }
 
         /// Whether the accounts step can go on: an account to import, each with a target.
@@ -106,6 +120,8 @@ struct MoneyMoneyDatabaseImportView: View {
     /// background once the accounts step shows.
     @State private var statementSearch = StatementSearch.idle
     @State private var statementSearchTask: Task<Void, Never>?
+    /// When the current phase of the search began, for the running clock in its row.
+    @State private var statementPhaseStart = Date()
     /// Changes with every new or stopped search, so an older one never writes its result.
     @State private var statementSearchID = UUID()
     /// PDFs the search found; the import takes them along (`extraStatementFiles`).
@@ -164,6 +180,7 @@ struct MoneyMoneyDatabaseImportView: View {
                     step = .banks
                     showCategoryTree = true
                 }
+                if model.options.demoSheetName == "moneymoney-db:done" { runImport() } // the summary
             }
         }
         .onDisappear {
@@ -177,7 +194,7 @@ struct MoneyMoneyDatabaseImportView: View {
     @ViewBuilder
     private var header: some View {
         if step == .done, let r = result {
-            let ok = r.accountChecks.allSatisfy(\.ok)
+            let ok = Self.summaryChecksOK(r.accountChecks, issues: r.bookingIssues)
             ImportAssistantHeader(title: stepTitle, subtitle: stepSubtitle,
                                   symbol: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
                                   tint: ok ? Theme.inflow : Theme.warning)
@@ -218,13 +235,22 @@ struct MoneyMoneyDatabaseImportView: View {
             let line = String(localized: "\(r.bookingsNew.formatted()) Buchungen aus \(accounts) Konten übernommen.")
             let checks = r.accountChecks
             let problems = checks.filter { !$0.ok }.count
-            if checks.isEmpty { return line }
+            let issues = r.bookingIssues.count
+            var parts = [line]
             if problems > 0 {
-                return line + " " + String(localized: "\(problems) von \(checks.count) Konten weichen von den importierten Daten ab.")
+                parts.append(String(localized: "\(problems) von \(checks.count) Konten weichen von den importierten Daten ab."))
+            } else if !checks.isEmpty {
+                parts.append(checks.count == 1
+                    ? String(localized: "Das Konto stimmt mit den importierten Daten überein.")
+                    : String(localized: "Alle \(checks.count) Konten stimmen mit den importierten Daten überein."))
             }
-            return line + " " + (checks.count == 1
-                ? String(localized: "Das Konto stimmt mit den importierten Daten überein.")
-                : String(localized: "Alle \(checks.count) Konten stimmen mit den importierten Daten überein."))
+            // the accounts can agree while single bookings came over otherwise
+            if issues > 0 {
+                parts.append(issues == 1
+                    ? String(localized: "Eine Buchung fehlt oder weicht von den importierten Daten ab.")
+                    : String(localized: "\(issues) Buchungen fehlen oder weichen von den importierten Daten ab."))
+            }
+            return parts.joined(separator: " ")
         }
     }
 
@@ -391,7 +417,14 @@ struct MoneyMoneyDatabaseImportView: View {
                         return .handled
                     }
                 if choices.values.contains(where: { $0.selected && $0.undecided }) {
-                    Text("Bei „Bitte wählen“ passen mehrere Konten zur IBAN. Wählen Sie das Ziel, „Neues Konto“ oder nehmen Sie das Konto aus dem Import.")
+                    let alreadyImported = p.accounts.contains {
+                        $0.reusedAccountId != nil && choices[$0.mmId]?.selected == true
+                            && choices[$0.mmId]?.undecided == true
+                    }
+                    let help: LocalizedStringKey = alreadyImported
+                        ? "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel."
+                        : "Bei „Bitte wählen“ passen mehrere Konten zur IBAN. Wählen Sie das Ziel, „Neues Konto“ oder nehmen Sie das Konto aus dem Import."
+                    Text(help)
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -415,7 +448,7 @@ struct MoneyMoneyDatabaseImportView: View {
             Table(rows, selection: $tableSelection) {
                 TableColumn("") { r in selectCell(r.a) }.width(22)
                 TableColumn("Konto") { r in nameCell(r.a) }
-                TableColumn("Buchungen") { r in bookingsCell(r.a) }.width(80 * textScale)
+                TableColumn("Buchungen") { r in bookingsCell(r.a) }.width((p.accounts.contains { $0.changedBookingCount > 0 } ? 132 : 80) * textScale)
                 TableColumn("Saldo") { r in balanceCell(r.a) }.width(110 * textScale)
                 TableColumn("Kontoart") { r in kindCell(r.a) }.width(150 * textScale)
                 TableColumn("Ziel") { r in targetCell(r.a) }.width(170 * textScale)
@@ -437,7 +470,13 @@ struct MoneyMoneyDatabaseImportView: View {
     }
 
     private func bookingsCell(_ a: MoneyMoneyDbAccount) -> some View {
-        Text(a.bookingCount.formatted())
+        Group {
+            if a.changedBookingCount > 0, binding(a).wrappedValue.target == a.existingAccountId {
+                Text("\(a.changedBookingCount) geändert, \(a.newBookingCount) neu")
+            } else {
+                Text(a.bookingCount.formatted())
+            }
+        }
             .monospacedDigit()
             .frame(maxWidth: .infinity, alignment: .trailing)
             .help(bookingSummary(a))
@@ -458,27 +497,18 @@ struct MoneyMoneyDatabaseImportView: View {
         .labelsHidden()
     }
 
+    static func allowsTargetSelection(redaction: ReportRedaction) -> Bool {
+        !redaction.contains(.personal)
+    }
+
     private func targetCell(_ a: MoneyMoneyDbAccount) -> some View {
         let choice = binding(a)
         let target = Binding<Target>(
-            get: {
-                let c = choice.wrappedValue
-                return c.undecided ? .undecided : c.target.map(Target.account) ?? .new
-            },
-            set: { t in
-                var c = choice.wrappedValue
-                switch t {
-                case .undecided: return
-                case .new: c.target = nil
-                case .account(let id): c.target = id
-                }
-                c.undecided = false
-                c.picked = true
-                choice.wrappedValue = c
-            }
+            get: { choice.wrappedValue.pickerTarget },
+            set: { choice.wrappedValue.select($0, for: a) }
         )
         return Picker("Ziel", selection: target) {
-            if choice.wrappedValue.undecided {
+            if choice.wrappedValue.pickerTarget == .undecided {
                 Text("Bitte wählen").tag(Target.undecided)
             }
             Text("Neues Konto").tag(Target.new)
@@ -493,6 +523,8 @@ struct MoneyMoneyDatabaseImportView: View {
             }
         }
         .labelsHidden()
+        .disabled(!Self.allowsTargetSelection(redaction: redaction))
+        .help(a.reusedAccountId == nil ? "" : String(localized: "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel."))
         // shows the chosen account's name (privacy mode); "Neues Konto" / "Bitte wählen" stay readable
         .sensitive(choice.wrappedValue.undecided || choice.wrappedValue.target == nil ? [] : .personal)
     }
@@ -599,13 +631,23 @@ struct MoneyMoneyDatabaseImportView: View {
                         Text("\(progress.scanned) PDFs geprüft, \(progress.found) von \(p.missingStatementFilenames.count) fehlenden gefunden")
                             .appFont(.caption, monospacedDigit: true)
                             .foregroundStyle(Theme.secondary)
+                        elapsedHint(String(localized: "Läuft seit"), String(localized: "Die Suche endet spätestens nach 90 Sekunden."))
                     }
                 }
             }
         case .checking:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Gefundene Dateien werden geprüft …")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Gefundene Dateien werden geprüft …")
+                    let done = progress.value.documentsDone, total = progress.value.documentsTotal
+                    if total > 0 {
+                        Text("\(done) von \(total) PDFs gelesen")
+                            .appFont(.caption, monospacedDigit: true)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    elapsedHint(String(localized: "Läuft seit"), String(localized: "Jede PDF wird gelesen; bei vielen Dateien kann das einige Minuten dauern."))
+                }
             }
         case .done(let added):
             Text(added > 0
@@ -622,6 +664,19 @@ struct MoneyMoneyDatabaseImportView: View {
                     .foregroundStyle(Theme.secondary)
             }
         }
+    }
+
+    /// A running clock and a note, so a long phase without counts visibly lives.
+    private func elapsedHint(_ prefix: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            TimelineView(.periodic(from: statementPhaseStart, by: 1)) { context in
+                let secs = max(0, Int(context.date.timeIntervalSince(statementPhaseStart)))
+                Text(verbatim: "\(prefix) \(secs / 60):\(String(format: "%02d", secs % 60))")
+                    .appFont(.caption, monospacedDigit: true)
+            }
+            Text(note).appFont(.caption)
+        }
+        .foregroundStyle(Theme.secondary)
     }
 
     // MARK: - 3. Bank connections
@@ -768,6 +823,7 @@ struct MoneyMoneyDatabaseImportView: View {
                 // what still needs the user comes first
                 if !r.psd2Connections.isEmpty { consentSection(r.psd2Connections) }
                 if !problems.isEmpty { checkSection(r.accountChecks, problems: problems) }
+                issuesSection(r.bookingIssues)
                 importedSection(r)
                 skippedSection(r)
                 if problems.isEmpty, !r.accountChecks.isEmpty { checkSection(r.accountChecks, problems: []) }
@@ -828,7 +884,7 @@ struct MoneyMoneyDatabaseImportView: View {
             countRow("Regeln", r.rulesCreated,
                      detail: r.rulesDisabled > 0 ? String(localized: "\(r.rulesDisabled) davon ausgeschaltet") : nil)
             countRow("Kontogruppen", r.groupsCreated)
-            countRow("Kontoauszüge und Dokumente", r.documentsImported)
+            documentsRow(r)
             countRow("Depotpositionen", r.holdingsImported)
             countRow("Überweisungsvorlagen", r.transferTemplatesCreated,
                      detail: r.transferTemplatesExisting > 0 ? String(localized: "\(r.transferTemplatesExisting) bereits vorhanden") : nil)
@@ -836,6 +892,25 @@ struct MoneyMoneyDatabaseImportView: View {
             countRow("Bankzugänge", r.connectionsCreated,
                      detail: r.connectionsExisting > 0 ? String(localized: "\(r.connectionsExisting) bereits vorhanden") : nil)
         } header: { Text("Übernommen").appSectionHeader() }
+    }
+
+    /// How many of the listed PDFs are in the archive now, and whether any is missing.
+    @ViewBuilder
+    private func documentsRow(_ r: MoneyMoneyDbImportResult) -> some View {
+        let left = r.documentsMissing + r.documentsMismatched + r.documentsTooLarge
+        let total = r.documentsImported + r.documentsExisting + left
+        if total > 0 {
+            LabeledContent {
+                Text("\((total - left).formatted()) von \(total.formatted())").monospacedDigit()
+            } label: {
+                Text("Kontoauszüge und Dokumente")
+                if left == 0 {
+                    Text("Alle PDFs der Datenbank gefunden")
+                } else {
+                    Text("\(left.formatted()) nicht übernommen, Gründe unten")
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -896,6 +971,90 @@ struct MoneyMoneyDatabaseImportView: View {
                     footerText("Für diese Banken hat GiroCrab noch keinen Zugang. Ihre Konten und Buchungen sind übernommen, werden aber nicht automatisch aktualisiert.")
                 }
             }
+        }
+    }
+
+    static func summaryChecksOK(_ checks: [MoneyMoneyDbAccountCheck], issues: [MoneyMoneyDbBookingIssue]) -> Bool {
+        checks.allSatisfy(\.ok) && issues.isEmpty
+    }
+
+    struct IssueGroup {
+        let key: String
+        let title: String
+        let issues: [MoneyMoneyDbBookingIssue]
+    }
+
+    static func issueGroups(_ issues: [MoneyMoneyDbBookingIssue]) -> [IssueGroup] {
+        let byKey = Dictionary(grouping: issues, by: \.mmAccountKey)
+        var seen = Set<String>()
+        let accounts = issues.filter { seen.insert($0.mmAccountKey).inserted }
+        let byName = Dictionary(grouping: accounts, by: \.account)
+        var occurrences: [String: Int] = [:]
+        return accounts.map { issue in
+            let name = issue.account
+            let index = occurrences[name, default: 0] + 1
+            occurrences[name] = index
+            let title = (byName[name]?.count ?? 0) > 1 ? "\(name) (\(index))" : name
+            return IssueGroup(key: issue.mmAccountKey, title: title, issues: byKey[issue.mmAccountKey] ?? [])
+        }
+    }
+
+    /// Bookings that did not come over as in the imported data, each with its reason;
+    /// grouped by account when there are several.
+    @ViewBuilder
+    private func issuesSection(_ issues: [MoneyMoneyDbBookingIssue]) -> some View {
+        if !issues.isEmpty {
+            let groups = Self.issueGroups(issues)
+            Section {
+                ForEach(groups, id: \.key) { group in
+                    if groups.count > 1 {
+                        Text(group.title).appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary).sensitive()
+                    }
+                    ForEach(Array(group.issues.enumerated()), id: \.offset) { _, i in
+                        Self.issueRow(i)
+                    }
+                }
+            } header: {
+                Text("Abweichend übernommen").appSectionHeader()
+            } footer: {
+                footerText("Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste.")
+            }
+        }
+    }
+
+    static func issueRow(_ i: MoneyMoneyDbBookingIssue) -> some View {
+        LabeledContent {
+            if let cents = i.amountCents {
+                Text(Money.format(cents, currency: i.currency)).monospacedDigit().sensitive(.amounts)
+            } else {
+                Text("Ohne Betrag")
+            }
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(i.name.isEmpty ? String(localized: "Ohne Namen") : i.name).lineLimit(1).sensitive()
+                    Text((i.bookingDate.isEmpty ? String(localized: "Ohne Datum") : DateText.medium(i.bookingDate))
+                         + " · " + Self.issueReason(i.kind))
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            }
+        }
+    }
+
+    static func issueReason(_ kind: MoneyMoneyDbIssueKind) -> String {
+        switch kind {
+        case .missingDateOrAmount: String(localized: "Ohne Datum oder Betrag, nicht übernommen")
+        case .splitSumDiffers: String(localized: "Teile ergeben nicht den Betrag")
+        case .splitCurrencyDiffers: String(localized: "Ein Teil in anderer Währung, einzeln übernommen")
+        case .splitWithoutBooking: String(localized: "Splitbuchung nicht gebucht, Teile einzeln übernommen")
+        case .oldPartsAmbiguous: String(localized: "Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")
+        case .oldPartsChanged: String(localized: "Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case .oldPartsLinked: String(localized: "Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+        case .bookingChanged: String(localized: "Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case .oldPartsTaken: String(localized: "Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+        case .oldPartsIncomplete: String(localized: "Frühere Teilbuchungen nur zum Teil da, bitte prüfen")
         }
     }
 
@@ -1198,17 +1357,17 @@ struct MoneyMoneyDatabaseImportView: View {
         }
     }
 
-    private func readPreview(files: [String], scanChecksums: Bool, pin: VaultPin) async -> Result<MoneyMoneyDbPreview, Error> {
+    private func readPreview(files: [String], scanChecksums: Bool, pin: VaultPin, observer: ImportProgressRelay? = nil) async -> Result<MoneyMoneyDbPreview, Error> {
         guard let url = fileURL else { return .failure(CancellationError()) }
         let statements = statementsURL
         let pw = password
         return await Result(catchingAsync: {
             try await pin.run { vault in
                 try withSecurityScope(url, statements) {
-                    try vault.previewMoneymoneyDatabaseWithFiles(
+                    try vault.previewMoneymoneyDatabaseWithProgress(
                         path: url.path, password: pw,
                         statementsDir: (statements ?? MoneyMoneyLocations.autoStatementsDirectory(near: url))?.path,
-                        extraStatementFiles: files, scanChecksums: scanChecksums)
+                        extraStatementFiles: files, scanChecksums: scanChecksums, observer: observer)
                 }
             }
         })
@@ -1224,6 +1383,7 @@ struct MoneyMoneyDatabaseImportView: View {
         statementSearchID = id
         foundStatementFiles = []
         let before = p.statementsFound
+        statementPhaseStart = Date()
         statementSearch = .searching(.init())
         statementSearchTask = Task {
             let found = await MoneyMoneyStatementSearch.run(missing: p.missingStatementFilenames) { progress in
@@ -1231,10 +1391,12 @@ struct MoneyMoneyDatabaseImportView: View {
             }
             guard statementSearchID == id else { return }
             guard !Task.isCancelled else { statementSearch = .cancelled; return }
+            statementPhaseStart = Date()
             statementSearch = .checking
             let files = Array(Set(statementFiles + found)).sorted()
             foundStatementFiles = files
-            let result = await readPreview(files: files, scanChecksums: true, pin: pin)
+            progress.value = MoneyMoneyDbImportProgress(fraction: 0, accountIndex: 0, accountCount: 0, accountName: "", bookingsDone: 0, bookingsTotal: 0, documentsDone: 0, documentsTotal: 0)
+            let result = await readPreview(files: files, scanChecksums: true, pin: pin, observer: ImportProgressRelay(state: progress))
             guard statementSearchID == id, model.isCurrent(pin) else { return }
             guard !Task.isCancelled else { statementSearch = .cancelled; return }
             if case .success(let checked) = result {
@@ -1336,7 +1498,11 @@ struct MoneyMoneyDatabaseImportView: View {
                                          mmBalanceCents: a.computedBalanceCents, mmBalanceShown: true,
                                          girocrabBalanceCents: a.computedBalanceCents, balanceFromBank: false, ok: true)
             },
-            psd2Connections: psd2)
+            psd2Connections: psd2,
+            bookingIssues: [MoneyMoneyDbBookingIssue(mmAccountKey: p.accounts.first.map { String($0.mmId) } ?? "",
+                                                     account: p.accounts.first?.name ?? "", bookingDate: "2026-03-07",
+                                                     amountCents: -15_000, currency: "EUR", name: "Kaufhaus Muster",
+                                                     kind: .splitSumDiffers)])
     }
 }
 
@@ -1403,7 +1569,8 @@ extension AppModel {
                  from: String?, to: String?, balance: Int64, group: String = "Privat", bankId: Int64? = nil) -> MoneyMoneyDbAccount {
             MoneyMoneyDbAccount(mmId: id, name: name, iban: iban, accountNumber: number, currency: currency, bankCode: code, bankName: bank,
                                 owner: "Max Mustermann", groupName: group, mmBankId: bankId, isPortfolio: portfolio, suggestedKind: kind,
-                                existingAccountId: existing?.id, existingAccountName: existing?.name, bookingCount: count, pendingCount: pending, holdingCount: portfolio ? 3 : 0,
+                                existingAccountId: existing?.id, existingAccountName: existing?.name, bookingCount: count, changedBookingCount: 0,
+                                newBookingCount: count, pendingCount: pending, holdingCount: portfolio ? 3 : 0,
                                 notesCount: 0, firstDate: from, lastDate: to, statementCount: kind == .checking ? 48 : 0, computedBalanceCents: balance,
                                 balanceSource: "Anfangssaldo laut Saldenverlauf der Datenbank + Umsätze", closed: false,
                                 reusedAccountId: nil)

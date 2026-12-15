@@ -163,10 +163,35 @@ pub(super) fn vop_parameters(seg: &Segment) -> (String, Vec<String>) {
 pub(super) const VOP_NAME_MAX: usize = 70;
 const VOP_TEXT_MAX: usize = 500;
 
-/// Bank free text for display / the form: control characters dropped,
+/// `s` without HTML tags (`<b>`, `</b>`, `<br/>`): banks put them into the notices of the name
+/// check. A tag is a `<` followed by a letter or `/` up to the next `>`; a tag stands for a space.
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let is_tag = tail.starts_with('/') || tail.starts_with(|c: char| c.is_ascii_alphabetic());
+        match tail.find('>').filter(|_| is_tag) {
+            Some(end) => {
+                out.push(' ');
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('<');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Bank free text for display / the form: HTML tags and control characters dropped,
 /// whitespace collapsed, cut to `max` characters.
 pub(super) fn clean_bank_text(s: &str, max: usize) -> String {
-    s.chars()
+    strip_html_tags(s)
+        .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()

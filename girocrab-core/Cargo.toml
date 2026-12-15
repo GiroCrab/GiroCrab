@@ -25,7 +25,7 @@ fuzzing = []
 [dependencies]
 uniffi = { version = "0.33", features = ["tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
-rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "backup", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "backup", "functions"] }
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
 async-trait = "0.1"
 thiserror = "2"
@@ -74,6 +74,8 @@ libc = "0.2"
 # the bundled copy "today" would silently be the UTC date there.
 [target.'cfg(target_os = "android")'.dependencies]
 jiff = { version = "1.0.1", features = ["tzdb-bundle-always"] }
+# JNI entry point that initializes rustls-platform-verifier (android_jni.rs).
+jni = "0.22"
 
 [dev-dependencies]
 # Independent XML parser for the payment invariant tests (#947); tests only.

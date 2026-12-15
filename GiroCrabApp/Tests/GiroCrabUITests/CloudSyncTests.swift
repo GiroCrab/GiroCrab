@@ -1,5 +1,6 @@
 // test: serial-defaults
 import XCTest
+import WebKit
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -465,6 +466,41 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertFalse(sync.hasAutoVaultForTesting, "automatic sync must not hold the locked vault")
     }
 
+    /// A login deleted on another device: the merge with the vault open removes its
+    /// portal session on this one (#3001).
+    @MainActor
+    func test_merged_login_deletion_removes_its_portal_session() async throws {
+        let folder = try tempDir()
+        let peer = try device(folder, seeded: true)
+        let own = try device(folder)
+        XCTAssertTrue(try peer.1.write(vault: peer.0).wrote)
+        _ = own.1.merge(vault: own.0, peers: own.1.peers(), remoteKey: nil)
+        let login = try XCTUnwrap(own.0.listBankConnections().first)
+        let id = UUID()
+        do { try await PortalSessionStoreTests.signIn(WKWebsiteDataStore(forIdentifier: id)) }
+        try own.0.setSetting(key: AppModel.portalStoreKey(login.id), value: id.uuidString)
+        let there = try XCTUnwrap(peer.0.listBankConnections().first { $0.displayName == login.displayName })
+        try peer.0.deleteBankConnection(connectionId: there.id)
+        XCTAssertTrue(try peer.1.write(vault: peer.0).wrote)
+
+        try await withCloudSyncTestEnv(folder: folder) {
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            defer { model.stopAutoSync() }
+            model.vaultState = .unlocking
+            await model.adoptOpenedOwnVault(own.0, isEmpty: false)
+            model.stopAutoSync()
+            XCTAssertNotNil(try own.0.getSetting(key: AppModel.portalStoreKey(login.id)))
+
+            let ran = await model.performSyncOrAutoAdopt(vault: own.0)
+            XCTAssertTrue(ran)
+
+            XCTAssertFalse(try own.0.listBankConnections().contains { $0.id == login.id }, "deletion merged")
+            let removed = try await PortalSessionStoreTests.storeRemoved(id, from: own.0)
+            if !removed { await removePortalDataStore(id) }
+            XCTAssertTrue(removed)
+        }
+    }
+
     /// Runs `body` with iCloud Sync enabled against `folder` and restores shared defaults afterwards.
     @MainActor
     private func withCloudSyncTestEnv(folder: URL, _ body: () async throws -> Void) async throws {
@@ -538,6 +574,37 @@ final class CloudSyncTests: XCTestCase {
 
             XCTAssertFalse(model.demoActive, "once Settings closes, deferred fallback adoption should proceed")
             XCTAssertTrue(model.vault === v)
+        }
+    }
+
+    @MainActor
+    func test_sync_adopts_populated_vault_when_booking_windows_close() async throws {
+        let folder = try tempDir()
+        let peer = try device(folder, seeded: true)
+        XCTAssertTrue(try peer.1.write(vault: peer.0).wrote)
+        let (vault, _) = try device(folder, seeded: false)
+        try await withCloudSyncTestEnv(folder: folder) {
+            let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            defer { model.stopAutoSync() }
+            model.vaultState = .unlocking
+            await model.adoptOpenedOwnVault(vault, isEmpty: true)
+            let booking = try XCTUnwrap(model.bookings.first { !$0.isPending })
+            model.splitBooking = booking
+            model.customRecurringBooking = booking
+
+            let ran = await model.performSyncOrAutoAdopt(vault: vault)
+            XCTAssertTrue(ran)
+            XCTAssertGreaterThan(try vault.accountCount(), 0)
+            XCTAssertTrue(model.demoActive)
+
+            model.splitBooking = nil
+            model.bookingWindowDismissed()
+            XCTAssertTrue(model.demoActive, "Custom Dates still holds a booking")
+
+            model.customRecurringBooking = nil
+            model.bookingWindowDismissed()
+            XCTAssertFalse(model.demoActive)
+            XCTAssertTrue(model.vault === vault)
         }
     }
 

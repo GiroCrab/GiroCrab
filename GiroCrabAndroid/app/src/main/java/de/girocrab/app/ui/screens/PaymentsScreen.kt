@@ -876,6 +876,10 @@ private fun TransferSheet(
     val canSend = accountId != null && recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager: Bitwarden
+        // schlägt sonst hier das Tresor-/Backup-Passwort vor (Match läuft über die App-ID,
+        // nicht über das Feld). Das Sheet ist ein eigenes Fenster → Exclusion ist zulässig.
+        excludeWindowFromAutofill()
         Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state.demoActive) DemoHintBanner()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

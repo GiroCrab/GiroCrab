@@ -560,8 +560,8 @@ enum StreamItem: Identifiable {
 enum StreamSlot: Hashable {
     case header(Int)
     case row(Int)
-    /// A row of „Neue Umsätze“. A type of its own: a bare booking id could be the id of an
-    /// account's card there.
+    // Separate identity for headers and rows even when account and booking IDs coincide.
+    case newBookingsHeading(Int64)
     case newBooking(Booking.ID)
 }
 

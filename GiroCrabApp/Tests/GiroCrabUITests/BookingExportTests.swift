@@ -6,23 +6,6 @@ import GiroCrabCore
 
 @MainActor
 final class BookingExportTests: XCTestCase {
-    private let rows = [
-        PrintRow(id: 1, accountId: 10, accountName: "Giro", date: "2025-03-01", amountCents: 250_000,
-                 counterparty: "Arbeitgeber", purpose: "Gehalt März\nPersonalnummer 42", category: "Einkommen"),
-        PrintRow(id: 2, accountId: 10, accountName: "Giro", date: "2025-03-02", amountCents: -4_599,
-                 counterparty: "Supermarkt <Nord>", purpose: "Einkauf", category: "Lebensmittel", note: "Wocheneinkauf"),
-    ]
-
-    private func report() -> PrintReport {
-        var r = PrintReport(title: "Giro", periodLabel: "März 2025", rows: rows,
-                            accounts: [PrintAccount(id: 10, name: "Giro", iban: "DE02120300000000202051",
-                                                    balanceCents: 1_000_000, balanceDate: "2025-03-31", currency: "EUR",
-                                                    owner: "Max Mustermann")])
-        r.dailyBalances = [0: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000],
-                           10: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000]]
-        return r
-    }
-
     func testCSVRequestUsesCoreForSelectionAndColumns() async throws {
         let model = demoModel()
         let bookings = try await demoBookings(model)
@@ -63,6 +46,22 @@ final class BookingExportTests: XCTestCase {
             accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil)
         let plain = try XCTUnwrap(plainPage)
         XCTAssertTrue(plain.balances.isEmpty)
+    }
+
+    /// A mere count asks for no KPI shares (a second core pass); an export gets one per row.
+    func testExportPageSharesOnlyWhenWanted() async throws {
+        let model = demoModel()
+        let account = try camtAccount(model)
+        model.sidebarSelection = .account(account.id)
+        let countPage = try await model.loadExportPage(
+            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let counted = try XCTUnwrap(countPage)
+        XCTAssertFalse(counted.bookings.isEmpty)
+        XCTAssertTrue(counted.kpi.isEmpty)
+        let exportPage = try await model.loadExportPage(
+            accountIDs: [account.id], period: .all, bookingIDs: nil, options: nil)
+        let exported = try XCTUnwrap(exportPage)
+        XCTAssertEqual(Set(exported.kpi.keys), Set(exported.bookings.map(\.id)))
     }
 
     // MARK: - CAMT.053
@@ -162,14 +161,17 @@ final class BookingExportTests: XCTestCase {
     func testCamt053MarkedBookingsUseTheirOwnPeriod() async throws {
         let model = demoModel()
         let account = try camtAccount(model)
-        let bookings = Array(try await demoBookings(model, account: account.id).filter { !$0.isPending }.prefix(2))
-        XCTAssertEqual(bookings.count, 2)
+        // The demo data is relative to today, so a day can hold several bookings. A statement of
+        // marked bookings must have no booked booking left out between its first and last day:
+        // mark every booked booking of the two newest booking days, not "the first two".
+        let booked = try await demoBookings(model, account: account.id).filter { !$0.isPending }
+        let days = Set(booked.map(\.bookingDate)).sorted(by: >).prefix(2)
+        let bookings = booked.filter { days.contains($0.bookingDate) }
+        XCTAssertEqual(days.count, 2)
         let xml = try await camtXML(model, account: account.id, format: .camt053v08,
                                     bookingIDs: Set(bookings.map(\.id)))
-        XCTAssertEqual(xml.components(separatedBy: "<Ntry>").count - 1, 2, xml)
-        let dates = bookings.map(\.bookingDate).sorted()
-        XCTAssertTrue(xml.contains("<Dt>\(dates[0])</Dt>"), xml)
-        XCTAssertTrue(xml.contains("<Dt>\(dates[1])</Dt>"), xml)
+        XCTAssertEqual(xml.components(separatedBy: "<Ntry>").count - 1, bookings.count, xml)
+        for day in days { XCTAssertTrue(xml.contains("<Dt>\(day)</Dt>"), xml) }
     }
 
     func testCamtFilterIgnoresListFilters() {
@@ -187,12 +189,6 @@ final class BookingExportTests: XCTestCase {
 
     // MARK: - CSV / XML edge cases, files
 
-
-    func testEscapeDropsXMLForbiddenControlCharacters() {
-        XCTAssertEqual(PrintReportBuilder.esc("a\u{0}b\u{1F}c\u{FFFE}"), "abc")
-        XCTAssertEqual(PrintReportBuilder.esc("a\tb\nc\r\nd"), "a\tb\nc\r\nd")
-        XCTAssertEqual(PrintReportBuilder.esc("<&>\"'"), "&lt;&amp;&gt;&quot;&#39;")
-    }
 
     func testFreeURLNeverOverwrites() {
         let dir = URL(fileURLWithPath: "/tmp/export")
@@ -217,59 +213,26 @@ final class BookingExportTests: XCTestCase {
 
     func testDefaultFilenameUsesAccountAndDateRange() {
         let name = BookingExportBuilder.defaultFilename(
-            accounts: report().accounts, rows: rows, format: .pdf)
-        XCTAssertTrue(name.hasPrefix("Umsaetze-Giro-"), name)
-        XCTAssertTrue(name.contains("2025-03-01_2025-03-02"), name)
-        XCTAssertTrue(name.hasSuffix(".pdf"), name)
+            accountNames: ["Giro"], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .pdf)
+        XCTAssertEqual(name, "Umsaetze-Giro-2025-03-01_2025-03-02.pdf")
 
         let camt = BookingExportBuilder.defaultFilename(
-            accounts: report().accounts, rows: rows, format: .camt053v08)
+            accountNames: ["Giro"], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .camt053v08)
         XCTAssertTrue(camt.contains("CAMT053-001-08"), camt)
 
         // A statement's name uses its statement period, not the booking days.
         let stated = BookingExportBuilder.defaultFilename(
-            accounts: report().accounts, rows: rows, format: .camt053v08,
+            accountNames: ["Giro"], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .camt053v08,
             rangeFrom: "2025-02-28", rangeTo: "2025-03-31")
         XCTAssertTrue(stated.contains("CAMT053-001-08-2025-02-28_2025-03-31"), stated)
 
-        let prepared = BookingExportBuilder.prepareStatement(report())
-        XCTAssertEqual(prepared.title, "Giro")
-        XCTAssertEqual(prepared.periodLabel, "01.03.2025 – 02.03.2025")
-    }
-
-    func testStatementStyleUsesGermanDatesIBANAndPeriodBalances() {
-        var o = ExportOptions()
-        o.format = .pdf
-        var prepared = BookingExportBuilder.prepareStatement(report())
-        prepared.dailyBalances = [10: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000],
-                                  0: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000]]
-        let html = PrintReportBuilder.html(prepared, options: o.asPrintOptions, paper: .a4)
-        XCTAssertTrue(o.asPrintOptions.statementStyle)
-        XCTAssertFalse(html.contains("Kontoauszug"), html)
-        XCTAssertTrue(html.contains("Giro"), html)
-        XCTAssertTrue(html.contains("01.03.2025") || html.contains("02.03.2025"), html)
-        XCTAssertTrue(html.contains("DE02 1203 0000 0000 2020 51") || html.contains("DE021203"), html)
-        XCTAssertTrue(html.contains("Max Mustermann"), html)
-        XCTAssertTrue(html.contains("Anfangssaldo"), html)
-        XCTAssertTrue(html.contains("Endsaldo"), html)
-        XCTAssertTrue(html.contains("period-balances"), html)
-        XCTAssertTrue(html.contains("Erstellt am"), html) // in page footer script
-        XCTAssertFalse(html.contains("Einnahmen"), html)
-        XCTAssertFalse(html.contains("Ausgaben"), html)
-        // Opening 01.03 = 10045,99 − 2500,00 = 7545,99
-        XCTAssertTrue(html.contains("7.545,99") || html.contains("7545,99"), html)
-        XCTAssertTrue(html.contains("10.000,00") || html.contains("10000,00"), html)
-    }
-
-    func testOpeningAndClosingBalanceFromDaily() {
-        let open = PrintReportBuilder.openingBalance(
-            rows: rows, endOfDay: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000])
-        XCTAssertEqual(open?.date, "2025-03-01")
-        XCTAssertEqual(open?.cents, 1_004_599 - 250_000)
-        let close = PrintReportBuilder.closingBalance(
-            rows: rows, endOfDay: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000])
-        XCTAssertEqual(close?.date, "2025-03-02")
-        XCTAssertEqual(close?.cents, 1_000_000)
+        // One day, several accounts, and no account (the title names the file).
+        XCTAssertEqual(BookingExportBuilder.defaultFilename(
+            accountNames: ["Giro", "Karte"], firstDay: "2025-03-01", lastDay: "2025-03-01", format: .pdf),
+                       "Umsaetze-2-Konten-2025-03-01.pdf")
+        XCTAssertEqual(BookingExportBuilder.defaultFilename(
+            accountNames: [], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .csv, fallbackTitle: "Alle Konten"),
+                       "Umsaetze-Alle-Konten-2025-03-01_2025-03-02.csv")
     }
 
 
@@ -384,15 +347,20 @@ final class BookingExportTests: XCTestCase {
         XCTAssertTrue(model.showExportSheet)
     }
 
+    /// The Umsatzliste PDF of one demo account through the core (#3066): A4 portrait, upright,
+    /// titled with the account.
     func testPDFA4PageMediaBox() async throws {
-        var report = report()
-        report.generatedAt = Date()
+        let model = demoModel()
+        let account = try XCTUnwrap(model.allAccounts.first { $0.currency == "EUR" })
         var o = ExportOptions()
         o.format = .pdf
-        o.showDailyBalance = false
-        o.showCurrentBalance = false
-        let html = PrintReportBuilder.html(report, options: o.asPrintOptions, paper: .a4)
-        let data = try await HTMLPDFRenderer.shared.pdf(html: html, paper: .a4)
+        o.periodPreset = .all
+        let request = model.exportPDFRequest(accountIDs: [account.id], period: .all, bookingIDs: nil, options: o)
+        let loaded = try await model.loadPrintReport(request)
+        let report = try XCTUnwrap(loaded)
+        XCTAssertEqual(report.accountIds, [account.id])
+        XCTAssertEqual(report.title, account.name)
+        let data = try await HTMLPDFRenderer.shared.pdf(html: report.html, paper: .a4)
         let doc = try XCTUnwrap(PDFDocument(data: data))
         XCTAssertGreaterThanOrEqual(doc.pageCount, 1)
         let page = try XCTUnwrap(doc.page(at: 0))
@@ -401,15 +369,164 @@ final class BookingExportTests: XCTestCase {
         XCTAssertEqual(box.height, 297 * 72 / 25.4, accuracy: 4)
         XCTAssertGreaterThan(box.height, box.width)
         let text = page.string ?? ""
-        XCTAssertTrue(text.contains("Giro") || text.contains("Übersicht") || text.contains("Arbeitgeber"), text)
-        // Upright: title before payee. Upside-down exports reverse that order.
-        if let titleAt = (text.range(of: "Giro") ?? text.range(of: "Übersicht"))?.lowerBound,
-           let rowAt = text.range(of: "Arbeitgeber")?.lowerBound {
-            XCTAssertLessThan(titleAt, rowAt, "PDF appears upside-down: \(text.prefix(400))")
-        }
+        // Upright: the title before the opening balance. Upside-down exports reverse that order.
+        // The core writes the label in the language `AppModel` gave it (the runner's language).
+        let titleAt = try XCTUnwrap(text.range(of: account.name), text).lowerBound
+        let opening = text.range(of: "Anfangssaldo", options: .caseInsensitive)
+            ?? text.range(of: "Opening balance", options: .caseInsensitive)
+        let openingAt = try XCTUnwrap(opening, text).lowerBound
+        XCTAssertLessThan(titleAt, openingAt, "PDF appears upside-down: \(text.prefix(400))")
     }
 
 
+    // MARK: - CSV columns Wertstellung & Bank, sidebar export (#2400)
 
+    /// `showValueDate` / `showBank` persist like the other content toggles, stay off for
+    /// options saved before #2400 and survive the best-effort restore of schema drift.
+    func testExportOptionsValueDateAndBankRoundTripAndLegacyDecode() throws {
+        var o = ExportOptions()
+        XCTAssertFalse(o.showValueDate)
+        XCTAssertFalse(o.showBank)
+        o.showValueDate = true
+        o.showBank = true
+        let suite = testDefaultsSuite("BookingExportTests")
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        o.save(defaults)
+        let loaded = ExportOptions.load(defaults)
+        XCTAssertTrue(loaded.showValueDate)
+        XCTAssertTrue(loaded.showBank)
+
+        // options saved before #2400 decode with both columns off
+        let legacy = try JSONDecoder().decode(ExportOptions.self, from: Data(#"{"format":"csv","showTags":true}"#.utf8))
+        XCTAssertFalse(legacy.showValueDate)
+        XCTAssertFalse(legacy.showBank)
+        XCTAssertTrue(legacy.showTags)
+
+        // schema drift (a value the Codable decode refuses) keeps them through the partial restore
+        defaults.set(Data(#"{"format":5,"showValueDate":true,"showBank":true}"#.utf8), forKey: "export.options")
+        let partial = ExportOptions.load(defaults)
+        XCTAssertTrue(partial.showValueDate)
+        XCTAssertTrue(partial.showBank)
+    }
+
+    /// `csvRequest` hands „Wertstellung“ and „Bank“ to the core's column set (#2400).
+    func testCSVRequestForwardsValueDateAndBank() {
+        let filter = BookingFilter(accountIds: [], categoryId: nil, includeSubcategories: false,
+                                  uncategorizedOnly: false, search: nil, dateFrom: nil, dateTo: nil,
+                                  limit: 0, offset: 0, scope: .all, merchantKey: nil, direction: .all,
+                                  checked: nil, wholeDays: false)
+        var on = ExportOptions()
+        on.showValueDate = true
+        on.showBank = true
+        let columns = BookingExportBuilder.csvRequest(filter: filter, bookingIDs: nil, options: on).columns
+        XCTAssertTrue(columns.valueDate)
+        XCTAssertTrue(columns.bank)
+        let off = BookingExportBuilder.csvRequest(filter: filter, bookingIDs: nil, options: ExportOptions()).columns
+        XCTAssertFalse(off.valueDate)
+        XCTAssertFalse(off.bank)
+    }
+
+    /// The notes checkbox sits outside „Optionen“, so only it no longer expands them;
+    /// the new CSV columns do.
+    func testHasNonDefaultContentIgnoresNotesDetectsCSVColumns() {
+        var notes = ExportOptions()
+        notes.showNote = true
+        XCTAssertFalse(notes.hasNonDefaultContent)
+        var valueDate = ExportOptions()
+        valueDate.showValueDate = true
+        XCTAssertTrue(valueDate.hasNonDefaultContent)
+        var bank = ExportOptions()
+        bank.showBank = true
+        XCTAssertTrue(bank.hasNonDefaultContent)
+        XCTAssertFalse(ExportOptions().hasNonDefaultContent)
+    }
+
+    /// `accountIDs(for:)` resolves every sidebar item the export menu offers (#2400):
+    /// an account, kind and bank groups (also „Ohne Bank“), a user group with its
+    /// subgroups, and „Alle Konten“ including archived accounts.
+    func testAccountIDsResolveEverySidebarItem() async throws {
+        let model = demoModel()
+
+        // „Alle Konten“ covers every account, archived ones too.
+        let victim = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
+        model.setAccountArchived(victim, true)
+        let all = Set(model.allAccounts.map(\.id))
+        XCTAssertGreaterThan(all.count, 1)
+        XCTAssertEqual(Set(model.accountIDs(for: .allAccounts)), all)
+        XCTAssertTrue(model.accountIDs(for: .allAccounts).contains(victim.id), "an archived account is included")
+
+        // a single (here: archived) account
+        XCTAssertEqual(model.accountIDs(for: .account(victim.id)), [victim.id])
+
+        // „Nach Kontoart“: a kind group's accounts
+        let group = try XCTUnwrap(model.groups.first { !$0.accounts.isEmpty })
+        XCTAssertEqual(model.accountIDs(for: .group(group.id)), group.accounts.map(\.id))
+
+        // „Nach Bank“: a bank's accounts, also „Ohne Bank“ (empty key)
+        let bank = try XCTUnwrap(model.bankGroups.first { !$0.accounts.isEmpty })
+        XCTAssertEqual(model.accountIDs(for: .bank(bank.id)), bank.accounts.map(\.id))
+        let created = try await model.vaultOffMain {
+            try $0.createOfflineAccount(name: "Bargeld (2400)", kind: .cash, currency: "EUR", openingCents: 12_345)
+        }
+        let unbankedID = try XCTUnwrap(created)
+        model.reloadAll()
+        let unbanked = try XCTUnwrap(model.allAccounts.first { $0.id == unbankedID })
+        XCTAssertTrue(model.bankGroupKey(for: unbanked).isEmpty)
+        XCTAssertTrue(model.accountIDs(for: .bank("")).contains(unbankedID))
+
+        // „Nach Gruppe“: a user group's accounts including its subgroups'
+        let a = try XCTUnwrap(model.allAccounts.first { !$0.isArchived && $0.id != unbankedID })
+        let b = try XCTUnwrap(model.allAccounts.first { !$0.isArchived && $0.id != a.id && $0.id != unbankedID })
+        let parent = try XCTUnwrap(model.createUserGroup(name: "Export (2400)", moving: a.id))
+        let sub = try XCTUnwrap(model.createUserGroup(name: "Unter (2400)", moving: b.id, parent: parent))
+        XCTAssertEqual(Set(model.accountIDs(for: .userGroup(parent))), [a.id, b.id], "a subgroup's accounts belong to the parent")
+        XCTAssertEqual(Set(model.accountIDs(for: .userGroup(sub))), [b.id])
+
+        // items without accounts resolve to nothing
+        XCTAssertEqual(model.accountIDs(for: .category(1)), [])
+    }
+
+    /// The sidebar's export menu follows `exportAllowed` like the list's: privacy mode
+    /// and a locked vault open nothing, and a regular open clears the explicit scope.
+    func testOpenBookingExportForSidebarItemRespectsPrivacyModeAndLockedVault() throws {
+        let model = demoModel()
+        let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
+        defer { AppDefaults.store.removeObject(forKey: PrivacyMode.enabledKey) }
+
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        XCTAssertFalse(model.exportAllowed)
+        model.openBookingExport(for: .account(account.id))
+        XCTAssertFalse(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        model.openBookingExport(for: .account(account.id))
+        XCTAssertTrue(model.showExportSheet)
+        XCTAssertEqual(model.exportAccountScope, [account.id])
+        XCTAssertNil(model.exportBookingIDs)
+        XCTAssertFalse(model.exportPreferSelection)
+
+        // a regular open (menu, toolbar) clears the explicit scope again
+        model.showExportSheet = false
+        model.openBookingExport()
+        XCTAssertTrue(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+
+        // an item without accounts opens nothing
+        model.showExportSheet = false
+        model.openBookingExport(for: .category(1))
+        XCTAssertFalse(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+
+        // locked vault: like the booking list's export, nothing opens
+        model.releaseVaultState()
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertFalse(model.exportAllowed)
+        model.openBookingExport(for: .allAccounts)
+        XCTAssertFalse(model.showExportSheet)
+        XCTAssertNil(model.exportAccountScope)
+    }
 
 }

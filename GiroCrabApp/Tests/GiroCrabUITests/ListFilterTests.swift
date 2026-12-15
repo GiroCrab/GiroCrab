@@ -33,7 +33,9 @@ final class ListFilterTests: XCTestCase {
     func testAllAccountsListFollowsTheChosenAccounts() throws {
         model.sidebarSelection = .allAccounts
         let all = model.bookings.count
-        let account = try XCTUnwrap(Set(model.bookings.map(\.accountId)).min())
+        // the account with the fewest bookings: the list is paged, so a big account fills a whole page
+        let perAccount = Dictionary(grouping: model.bookings, by: \.accountId).mapValues(\.count)
+        let account = try XCTUnwrap(perAccount.min { ($0.value, $0.key) < ($1.value, $1.key) }?.key)
         model.toggleCategoryAccount(account)
         XCTAssertEqual(model.currentFilter.accountIds, [account])
         XCTAssertFalse(model.bookings.isEmpty)
@@ -83,6 +85,8 @@ final class ListFilterTests: XCTestCase {
 
     func testAmountFilterNarrowsTheListByAbsoluteAmount() throws {
         model.sidebarSelection = .allAccounts
+        // the demo has more bookings than one page of the list
+        model.loadAllBookings()
         let all = model.bookings
         XCTAssertEqual(model.currentFilter.amountMinCents, nil)
 
@@ -104,6 +108,7 @@ final class ListFilterTests: XCTestCase {
 
         model.directionFilter = .all
         model.amountFilter = AmountFilter()
+        model.loadAllBookings() // a filter change starts at the first page again
         XCTAssertEqual(model.bookings.count, all.count)
         XCTAssertTrue(model.currentFilter.listHasFlow)
     }

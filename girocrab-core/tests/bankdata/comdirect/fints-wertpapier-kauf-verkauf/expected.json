@@ -1,0 +1,75 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 5211
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:4O6P3IPW793UDUUA/7",
+          "booking_date": "2022-03-17",
+          "value_date": "2022-03-21",
+          "amount_cents": -240613,
+          "counterparty": "",
+          "purpose": "VANG.FTSE A.W. DLA WPKNR: A2PKXG  ISIN: IE00BK5BQT80",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Investment",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:6D3W8GAY49BU9UAH/7",
+          "booking_date": "2022-08-05",
+          "value_date": "2022-08-09",
+          "amount_cents": -261847,
+          "counterparty": "",
+          "purpose": "XTR.II EUR OV.RATE SW. 1C WPKNR: DBX0AN  ISIN: LU0290358497",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Investment",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:3F9T5DA796AXAEUA/2",
+          "booking_date": "2023-03-16",
+          "value_date": "2023-03-20",
+          "amount_cents": 159411,
+          "counterparty": "",
+          "purpose": "XTR.II EUR OV.RATE SW. 1C WPKNR: DBX0AN  ISIN: LU0290358497",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Investment",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:4V3F5LX653JMJ3LT/9",
+          "booking_date": "2023-03-16",
+          "value_date": "2023-03-20",
+          "amount_cents": 381369,
+          "counterparty": "",
+          "purpose": "VANG.FTSE A.W. DLA WPKNR: A2PKXG  ISIN: IE00BK5BQT80",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Investment",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

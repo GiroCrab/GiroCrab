@@ -190,6 +190,9 @@ struct ExportOptions: Codable, Equatable {
     /// CSV: counterparty IBAN and tag columns.
     var showIban = false
     var showTags = false
+    /// CSV: Wertstellung and Bank columns (#2400).
+    var showValueDate = false
+    var showBank = false
     var firstLineOnly = true
     var direction: PrintDirection = .all
     /// Oldest first (statement convention).
@@ -230,6 +233,8 @@ struct ExportOptions: Codable, Equatable {
         showRunningBalance = try c.decodeIfPresent(Bool.self, forKey: .showRunningBalance) ?? d.showRunningBalance
         showIban = try c.decodeIfPresent(Bool.self, forKey: .showIban) ?? d.showIban
         showTags = try c.decodeIfPresent(Bool.self, forKey: .showTags) ?? d.showTags
+        showValueDate = try c.decodeIfPresent(Bool.self, forKey: .showValueDate) ?? d.showValueDate
+        showBank = try c.decodeIfPresent(Bool.self, forKey: .showBank) ?? d.showBank
         firstLineOnly = try c.decodeIfPresent(Bool.self, forKey: .firstLineOnly) ?? d.firstLineOnly
         direction = try c.decodeIfPresent(PrintDirection.self, forKey: .direction) ?? d.direction
         newestFirst = try c.decodeIfPresent(Bool.self, forKey: .newestFirst) ?? d.newestFirst
@@ -239,7 +244,7 @@ struct ExportOptions: Codable, Equatable {
         case format, scope, periodPreset, customFrom, customTo, selectedAccountIDs, accountOutput
         case accountID, bulkPerAccount // legacy decode only
         case showCategory, showNote, showTotals, groupByAccount, showCurrentBalance
-        case showDailyBalance, showRunningBalance, showIban, showTags, firstLineOnly, direction, newestFirst
+        case showDailyBalance, showRunningBalance, showIban, showTags, showValueDate, showBank, firstLineOnly, direction, newestFirst
     }
 
     func encode(to encoder: Encoder) throws {
@@ -260,6 +265,8 @@ struct ExportOptions: Codable, Equatable {
         try c.encode(showRunningBalance, forKey: .showRunningBalance)
         try c.encode(showIban, forKey: .showIban)
         try c.encode(showTags, forKey: .showTags)
+        try c.encode(showValueDate, forKey: .showValueDate)
+        try c.encode(showBank, forKey: .showBank)
         try c.encode(firstLineOnly, forKey: .firstLineOnly)
         try c.encode(direction, forKey: .direction)
         try c.encode(newestFirst, forKey: .newestFirst)
@@ -302,6 +309,8 @@ struct ExportOptions: Codable, Equatable {
         if let b = json["showRunningBalance"] as? Bool { o.showRunningBalance = b }
         if let b = json["showIban"] as? Bool { o.showIban = b }
         if let b = json["showTags"] as? Bool { o.showTags = b }
+        if let b = json["showValueDate"] as? Bool { o.showValueDate = b }
+        if let b = json["showBank"] as? Bool { o.showBank = b }
         if let b = json["firstLineOnly"] as? Bool { o.firstLineOnly = b }
         if let b = json["newestFirst"] as? Bool { o.newestFirst = b }
         return o
@@ -314,14 +323,16 @@ struct ExportOptions: Codable, Equatable {
     }
 
     /// True when content toggles differ from a fresh default (opens „Weitere Optionen“).
+    /// The notes checkbox sits outside „Optionen“ now, so `showNote` no longer expands it.
     var hasNonDefaultContent: Bool {
         let d = ExportOptions.defaults
         return showCategory != d.showCategory
-            || showNote != d.showNote
             || showDailyBalance != d.showDailyBalance
             || showRunningBalance != d.showRunningBalance
             || showIban != d.showIban
             || showTags != d.showTags
+            || showValueDate != d.showValueDate
+            || showBank != d.showBank
             || groupByAccount != d.groupByAccount
             || firstLineOnly != d.firstLineOnly
             || newestFirst != d.newestFirst
@@ -401,7 +412,8 @@ enum BookingExportBuilder {
         }
         let columns = ExportCsvColumns(category: options.showCategory, note: options.showNote,
                                        dailyBalance: options.showDailyBalance, runningBalance: options.showRunningBalance,
-                                       iban: options.showIban, tags: options.showTags)
+                                       iban: options.showIban, tags: options.showTags,
+                                       valueDate: options.showValueDate, bank: options.showBank)
         return BookingCsvRequest(filter: filter, bookingIds: bookingIDs.map { Array($0) },
                                  direction: direction, columns: columns, currentBalance: options.showCurrentBalance,
                                  firstLineOnly: options.firstLineOnly, newestFirst: options.newestFirst)
@@ -433,20 +445,19 @@ enum BookingExportBuilder {
             createdAt: isoDateTime(created))
     }
 
-    /// Suggested save name, e.g. `Umsaetze-Girokonto-2025-03-01_2025-03-31.pdf`.
+    /// Suggested save name, e.g. `Umsaetze-Girokonto-2025-03-01_2025-03-31.pdf`: the exported
+    /// accounts (`accountNames`), the days of the first and last booking, or the stated range.
     static func defaultFilename(
-        accounts: [PrintAccount],
-        rows: [PrintRow],
+        accountNames: [String],
+        firstDay: String?,
+        lastDay: String?,
         format: BookingExportFormat,
         fallbackTitle: String = "",
         rangeFrom: String? = nil,
         rangeTo: String? = nil
     ) -> String {
-        let ids = Set(rows.map(\.accountId))
-        let used = accounts.filter { ids.contains($0.id) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        let dates = rows.map(\.date).filter { !$0.isEmpty }.sorted()
-        let from = rangeFrom ?? dates.first
-        let to = rangeTo ?? dates.last
+        let from = rangeFrom ?? firstDay.flatMap { $0.isEmpty ? nil : $0 }
+        let to = rangeTo ?? lastDay.flatMap { $0.isEmpty ? nil : $0 }
         let range: String
         if let from, let to {
             range = from == to ? from : "\(from)_\(to)"
@@ -454,43 +465,19 @@ enum BookingExportBuilder {
             range = DateText.iso(Date())
         }
         let accountPart: String
-        switch used.count {
+        switch accountNames.count {
         case 0:
             accountPart = "Umsaetze-\(safeFileComponent(fallbackTitle.isEmpty ? "Export" : fallbackTitle))"
         case 1:
-            accountPart = "Umsaetze-\(safeFileComponent(used[0].name))"
+            accountPart = "Umsaetze-\(safeFileComponent(accountNames[0]))"
         default:
-            accountPart = "Umsaetze-\(used.count)-Konten"
+            accountPart = "Umsaetze-\(accountNames.count)-Konten"
         }
         switch format {
         case .camt053v08: return "\(accountPart)-CAMT053-001-08-\(range).xml"
         case .camt053v02: return "\(accountPart)-CAMT053-001-02-\(range).xml"
         case .pdf, .csv: return "\(accountPart)-\(range).\(format.fileExtension)"
         }
-    }
-
-    /// Title, period range and IBAN notes for a white-label Umsatzliste.
-    static func prepareStatement(_ report: PrintReport) -> PrintReport {
-        var out = report
-        let ids = Set(report.rows.map(\.accountId))
-        let used = report.accounts.filter { ids.contains($0.id) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        let dates = report.rows.map(\.date).filter { !$0.isEmpty }.sorted()
-        if let from = dates.first, let to = dates.last {
-            out.periodLabel = from == to
-                ? PrintReportBuilder.statementDate(from)
-                : "\(PrintReportBuilder.statementDate(from)) – \(PrintReportBuilder.statementDate(to))"
-        }
-        switch used.count {
-        case 0:
-            out.title = String(localized: "Umsätze")
-        case 1:
-            out.title = used[0].name
-            out.filterNotes = out.filterNotes.filter { !$0.contains(used[0].name) }
-        default:
-            out.title = String(localized: "Umsätze")
-        }
-        return out
     }
 
     private static func safeFileComponent(_ s: String) -> String {

@@ -3,12 +3,12 @@
 //! bookings of the selected account and bank sync (FinTS PIN/TAN dialog, PSD2 browser redirect).
 
 mod amount_filter;
-#[cfg(test)]
-mod test_tmp;
 mod analytics;
 mod announcements;
 mod assets_loans;
 mod assets_loans_ui;
+#[cfg(test)]
+mod test_tmp;
 // Only the text builder so far; the „Problem melden“ dialog wires it in #384 part 2.
 #[allow(dead_code)]
 mod bug_report;
@@ -62,7 +62,7 @@ use girocrab_core::{
     BookingFilter, Category, Challenge, ChallengeKind, ConnectorKind, PeriodGranularity, SyncStep,
     TransferStep, Vault,
 };
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use zeroize::Zeroizing;
 
 use daily::{Filter, Row, StatusFilter};
@@ -292,6 +292,8 @@ fn account_rows(vault: &Vault, privacy: bool) -> Result<(Vec<AccountRow>, String
 /// Most bookings the list keeps in memory per account scope; filters run on these without the vault.
 const ROW_LIMIT: u32 = 2000;
 
+type LoadedRows = (Vec<Row>, daily::Balances, analytics::Page);
+
 /// Bookings of a listing target (one account, all, unchecked, uncategorized or one category),
 /// narrowed by the amount filter in the core (#357), so the row limit applies to the filtered set,
 /// plus the running and day balances when the target is one account (#577).
@@ -300,16 +302,20 @@ fn load_rows(
     target: Target,
     limit: u32,
     amount: amount_filter::AmountFilter,
-) -> Result<(Vec<Row>, daily::Balances), String> {
+) -> Result<LoadedRows, String> {
     let single = matches!(target, Target::Account(_));
     let mut filter = BookingFilter {
         limit,
         with_balances: single,
+        whole_days: true,
         ..nav::booking_filter(target)
     };
     amount.apply(&mut filter);
-    let page = vault.list_transactions(filter).map_err(|e| e.to_string())?;
-    let rows: Vec<Row> = page.transactions.iter().map(Row::from).collect();
+    let page = vault
+        .list_transactions(filter.clone())
+        .map_err(|e| e.to_string())?;
+    let mut rows: Vec<Row> = page.transactions.iter().map(Row::from).collect();
+    daily::attach_kpi(vault, &mut rows)?;
     let running = page
         .running_balances
         .iter()
@@ -321,7 +327,54 @@ fn load_rows(
         .map(|d| (d.date.clone(), d.balance_cents))
         .collect();
     let balances = daily::Balances::for_scope(single, &rows, running, days);
-    Ok((rows, balances))
+    let filtered_ids: Vec<_> = rows
+        .iter()
+        .filter(|r| r.shown_cents.is_some())
+        .map(|r| r.id)
+        .collect();
+    let truncated = page.total_count as usize > rows.len();
+    // A page ending exactly at a month boundary still has a complete final month.
+    // Count with the same filter without loading another batch of enriched bookings.
+    let partial_month =
+        if truncated && let Some(month) = rows.last().and_then(|r| r.booking_date.get(..7)) {
+            let n = vault
+                .count_transactions(BookingFilter {
+                    date_from: Some(format!("{month}-01")),
+                    ..filter.clone()
+                })
+                .map_err(|e| e.to_string())?;
+            n as usize > rows.len()
+        } else {
+            false
+        };
+    let mut tags: Vec<_> = vault
+        .list_tags()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|t| girocrab_core::tags::BookingTag {
+            id: t.id,
+            name: t.name,
+            color_hex: t.color_hex,
+        })
+        .collect();
+    tags.sort_by(|a, b| a.name.cmp(&b.name));
+    let summary = analytics::Page {
+        totals: (page.income_cents, -page.expense_cents),
+        truncated,
+        partial_month,
+        tags,
+        filtered: if filtered_ids.is_empty() {
+            Default::default()
+        } else {
+            vault
+                .booking_kpi_shares_for_filter(filtered_ids, filter)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|s| (s.booking_id, (s.income_cents, s.expense_cents)))
+                .collect()
+        },
+    };
+    Ok((rows, balances, summary))
 }
 
 fn load_reveal_rows(
@@ -330,7 +383,7 @@ fn load_reveal_rows(
     limit: u32,
     reveal: Option<i64>,
     amount: amount_filter::AmountFilter,
-) -> Result<((Vec<Row>, daily::Balances), bool), String> {
+) -> Result<(LoadedRows, bool), String> {
     let rows = load_rows(vault, target, limit, amount)?;
     let Some(id) = reveal else {
         return Ok((rows, false));
@@ -354,6 +407,7 @@ struct State {
     filter: Filter,
     selected_booking: Option<i64>,
     reveal_limit: u32,
+    pending_category: Option<category_edit::Pending>,
     /// Bookings ticked for a batch action.
     marked: std::collections::HashSet<i64>,
     /// The marked export writes one fixed filename, so only one job may run.
@@ -375,6 +429,11 @@ struct State {
     logos: std::collections::HashMap<String, slint::Image>,
     /// Keys already requested this session (hit or miss), so a miss is not retried on every redraw.
     logos_requested: std::collections::HashSet<String>,
+    page: analytics::Page,
+    report: Option<Result<analytics::Report, ()>>,
+    report_request: u64,
+    dashboard_request: u64,
+    budget: (Vec<cockpit::Budget>, String),
     /// Running/day balances of a one-account scope (#577); empty otherwise.
     balances: daily::Balances,
 }
@@ -426,9 +485,35 @@ fn logo_of(st: &State, r: &Row, privacy: bool) -> Option<slint::Image> {
     st.logos.get(&logos::key(&r.logo_domains)).cloned()
 }
 
+/// Part amounts are in the currency of the booking. Keep the order supplied by the core.
+fn split_lines(b: &Row, detailed: bool) -> String {
+    b.parts
+        .iter()
+        .map(|p| {
+            let label = if detailed && !p.category_path.is_empty() {
+                &p.category_path
+            } else if !p.category_name.is_empty() {
+                &p.category_name
+            } else {
+                "Ohne Kategorie"
+            };
+            let mut line = format!("{} · {label}", money(p.amount_cents, &b.currency));
+            if detailed && !p.note.is_empty() {
+                line.push_str(" · ");
+                line.push_str(&p.note);
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join(if detailed { "\n" } else { "  /  " })
+}
+
 /// Detail line of the selected row (#224): full purpose, IBAN / mandate, value date.
 fn expand_detail(b: &Row) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if !b.parts.is_empty() {
+        parts.push(split_lines(b, false));
+    }
     let purpose = b.purpose.split_whitespace().collect::<Vec<_>>().join(" ");
     if !purpose.is_empty() {
         parts.push(purpose);
@@ -481,16 +566,32 @@ fn booking_row(st: &State, b: &Row, privacy: bool) -> BookingRow {
         refund: daily::mask(&refund_amount(b), privacy).into(),
         counterparty: daily::mask(&b.counterparty, privacy).into(),
         account: b.account_name.clone().into(),
-        category: if b.category_name.is_empty() {
+        split: !privacy && b.split_count > 0,
+        category: if b.split_count > 0 {
+            if privacy {
+                daily::MASK.into()
+            } else {
+                format!("{} Teile", b.split_count).into()
+            }
+        } else if b.category_name.is_empty() {
             "Ohne Kategorie".into()
         } else {
             b.category_name.clone().into()
         },
         category_color: tint(&b.category_color_hex),
         detail: daily::mask(&detail, privacy).into(),
-        amount: daily::mask(&money(b.amount_cents, &b.currency), privacy).into(),
+        amount: daily::mask(
+            &money(b.shown_cents.unwrap_or(b.amount_cents), &b.currency),
+            privacy,
+        )
+        .into(),
+        full_amount: if !privacy && b.shown_cents.is_some() {
+            format!("von {}", money(b.amount_cents, &b.currency)).into()
+        } else {
+            Default::default()
+        },
         balance: st.balances.row(&st.filter, b.id, privacy, money).into(),
-        negative: b.amount_cents < 0 && !privacy,
+        negative: b.shown_cents.unwrap_or(b.amount_cents) < 0 && !privacy,
         checked: b.checked,
         marked: st.marked.contains(&b.id),
         tags_text: if privacy {
@@ -522,31 +623,88 @@ fn booking_row(st: &State, b: &Row, privacy: bool) -> BookingRow {
     }
 }
 
-/// Builds the day cards and the inspector from the cached rows; never touches the vault.
-/// Distinct tag names of the loaded rows, sorted (the tag filter's choices).
-fn tag_names(rows: &[Row]) -> Vec<String> {
-    let mut v: Vec<String> = rows
-        .iter()
-        .flat_map(|r| r.tags.iter().map(|t| t.name.clone()))
-        .collect();
-    v.sort();
-    v.dedup();
-    v
+/// Only a change of filter or loaded page triggers a read. Logo updates and privacy
+/// changes redraw the cached result. Never leave the previous scope's figures on screen.
+fn refresh_analytics(win: &MainWindow) {
+    let request = with_state(|st| {
+        st.report_request += 1;
+        st.report = None;
+        // A pending reload owns the next report. Do not mix cached totals with new categories.
+        if PENDING_AMOUNT.with(|p| p.get() != amount_filter::PendingAmount::NONE) {
+            return None;
+        }
+        let currency = if matches!(st.rows_target, Target::Account(_)) {
+            st.rows
+                .first()
+                .map(|r| r.currency.clone())
+                .unwrap_or_else(|| "EUR".into())
+        } else {
+            "EUR".into()
+        };
+        let bar = &st.filter;
+        let Some(f) = analytics::query(st.rows_target, st.amount, bar) else {
+            st.report = Some(Ok(analytics::Report {
+                currency,
+                ..Default::default()
+            }));
+            return None;
+        };
+        if bar.with_documents || !bar.search.trim().is_empty() {
+            let shown: Vec<_> = st.shown.iter().map(|&i| &st.rows[i]).collect();
+            let category = match st.rows_target {
+                Target::Category(id) => st.categories.iter().find(|c| c.id == id),
+                _ => None,
+            };
+            st.report = Some(Ok(analytics::Report::visible(
+                &shown, currency, &st.page, category,
+            )));
+            return None;
+        }
+
+        let unchanged = bar.status == StatusFilter::All
+            && !bar.uncategorized_only
+            && bar.from_date.is_empty()
+            && bar.tag.is_none();
+        Some((
+            st.vault.upgrade()?,
+            st.report_request,
+            st.generation,
+            f,
+            currency,
+            unchanged.then_some(st.page.totals),
+        ))
+    });
+    let Some((vault, id, generation, f, currency, page)) = request else {
+        return;
+    };
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let result = analytics::load(&vault, f, currency, page);
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            if !is_current(&vault)
+                || with_state(|st| st.report_request != id || st.generation != generation)
+            {
+                return;
+            }
+            with_state(|st| st.report = Some(result.map_err(|_| ())));
+            render_analytics(&win, privacy_on(&win));
+        });
+    });
 }
 
-/// Fills the inline analytics (category breakdown, tag evaluation) from the filtered rows.
 fn render_analytics(win: &MainWindow, privacy: bool) {
-    let (inc, exp, exp_cats, inc_cats, tags) = with_state(|st| {
-        let shown: Vec<&Row> = st.shown.iter().map(|&i| &st.rows[i]).collect();
-        let (inc, exp, _) = analytics::totals(&shown);
-        (
-            inc,
-            exp,
-            analytics::categories(&shown, true, 6),
-            analytics::categories(&shown, false, 6),
-            analytics::tags(&shown, 8),
-        )
-    });
+    let report = with_state(|st| st.report.clone());
+    let pending = report.is_none();
+    let failed = matches!(report, Some(Err(())));
+    let analytics::Report {
+        income: inc,
+        expenses: exp,
+        spending: exp_cats,
+        earnings: inc_cats,
+        by_tag: tags,
+        currency,
+        local,
+    } = report.and_then(Result::ok).unwrap_or_default();
     let lines = |v: Vec<analytics::Slice>| -> ModelRc<BudgetLine> {
         ModelRc::new(VecModel::from(
             v.into_iter()
@@ -555,12 +713,16 @@ fn render_analytics(win: &MainWindow, privacy: bool) {
                     BudgetLine {
                         name: daily::mask(&s.name, privacy).into(),
                         amount: daily::mask(
-                            &format!(
-                                "{} · {} Buch. · {:.0} %",
-                                money(cents, "EUR"),
-                                s.count,
-                                s.share * 100.0
-                            ),
+                            &if s.count == 0 {
+                                format!("{} · {:.0} %", money(cents, &currency), s.share * 100.0)
+                            } else {
+                                format!(
+                                    "{} · {} Posten · {:.0} %",
+                                    money(cents, &currency),
+                                    s.count,
+                                    s.share * 100.0
+                                )
+                            },
                             privacy,
                         )
                         .into(),
@@ -575,18 +737,20 @@ fn render_analytics(win: &MainWindow, privacy: bool) {
     win.set_analytics_expense_cats(lines(exp_cats));
     win.set_analytics_income_cats(lines(inc_cats));
     win.set_analytics_tags(lines(tags));
-    win.set_analytics_summary(
-        daily::mask(
-            &format!(
-                "Einnahmen {} · Ausgaben {} · Saldo {}",
-                money(inc, "EUR"),
-                money(exp, "EUR"),
-                money(inc - exp, "EUR")
-            ),
-            privacy,
+    let prefix = if local { "Geladene Treffer · " } else { "" };
+    let summary = if failed {
+        "Auswertung nicht verfügbar".into()
+    } else if pending {
+        "Auswertung wird geladen …".into()
+    } else {
+        format!(
+            "{prefix}Einnahmen {} · Ausgaben {} · Saldo {}",
+            money(inc, &currency),
+            money(exp, &currency),
+            money(inc - exp, &currency)
         )
-        .into(),
-    );
+    };
+    win.set_analytics_summary(daily::mask(&summary, privacy).into());
 }
 
 thread_local! {
@@ -622,13 +786,23 @@ fn render_booking_rows(win: &MainWindow) {
             .is_some_and(|r| refunds_ui::can_open(r.amount_cents, r.split_count))
     }));
     let privacy = privacy_on(win);
-    let (count, tags, amount) = with_state(|st| (st.shown.len(), tag_names(&st.rows), st.amount));
+    let (count, tags, amount) = with_state(|st| {
+        (
+            st.shown.len(),
+            st.page
+                .tags
+                .iter()
+                .map(|t| SharedString::from(daily::mask(&t.name, privacy)))
+                .collect::<Vec<_>>(),
+            st.amount,
+        )
+    });
     win.set_booking_count(format!("{count} Buchungen").into());
     win.set_amount_filter_title(amount.title(privacy).into());
     win.set_amount_filter_active(amount.is_active());
     win.set_amount_filter_masked(privacy);
     let mut labels = vec![SharedString::from("Alle Tags")];
-    labels.extend(tags.into_iter().map(SharedString::from));
+    labels.extend(tags);
     if win.get_tag_index() as usize >= labels.len() {
         win.set_tag_index(0);
     }
@@ -638,30 +812,50 @@ fn render_booking_rows(win: &MainWindow) {
         let shown: Vec<&Row> = st.shown.iter().map(|&i| &st.rows[i]).collect();
         let buckets = cockpit::group_by_day(&shown);
         let mut last_month = String::new();
+        // Keep full shares for manual selections. Month headers follow the visible parts.
+        let currency = if matches!(st.rows_target, Target::Account(_)) {
+            shown.first().map_or("EUR", |r| r.currency.as_str())
+        } else {
+            "EUR"
+        };
+        let mut months = std::collections::HashMap::<&str, (i64, i64)>::new();
+        for r in shown.iter().filter(|r| r.currency == currency) {
+            let sums = months
+                .entry(r.booking_date.get(..7).unwrap_or(""))
+                .or_default();
+            let (inc, exp) = st.page.kpi(r);
+            sums.0 += inc;
+            sums.1 += exp;
+        }
         let days: Vec<DayGroup> = buckets
             .into_iter()
             .map(|d| {
                 let ym = d.date.get(..7).unwrap_or("").to_string();
                 let show_month = ym != last_month;
-                let (mut inc, mut exp) = (0i64, 0i64);
-                if show_month {
-                    for r in shown.iter().filter(|r| r.booking_date.starts_with(&ym)) {
-                        if r.amount_cents >= 0 {
-                            inc += r.amount_cents;
-                        } else {
-                            exp += r.amount_cents;
-                        }
-                    }
-                    last_month = ym;
-                }
-                let cur = d.currency.clone();
+                let (inc, exp) = months.get(ym.as_str()).copied().unwrap_or_default();
+                last_month = ym;
+                let partial = st.page.truncated
+                    && st.page.partial_month
+                    && st
+                        .rows
+                        .last()
+                        .is_some_and(|r| r.booking_date.starts_with(&last_month));
+                let cur = if partial { "" } else { currency };
                 (d, show_month, inc, exp, cur)
             })
             .map(|(d, show_month, inc, exp, cur)| DayGroup {
                 show_month,
                 month: cockpit::month_title(&d.date).into(),
-                month_income: daily::mask(&money(inc, &cur), privacy).into(),
-                month_expense: daily::mask(&money(exp, &cur), privacy).into(),
+                month_income: if cur.is_empty() {
+                    Default::default()
+                } else {
+                    daily::mask(&money(inc, cur), privacy).into()
+                },
+                month_expense: if cur.is_empty() {
+                    Default::default()
+                } else {
+                    daily::mask(&money(exp, cur), privacy).into()
+                },
                 title: cockpit::day_title(&d.date).into(),
                 sum: daily::mask(
                     &cockpit::day_sum_text(d.sum_cents, &money, &d.currency),
@@ -684,7 +878,18 @@ fn render_booking_rows(win: &MainWindow) {
             .map(|r| {
                 let logo = logo_of(st, r, privacy);
                 let row = booking_row(st, r, privacy);
-                (daily::inspect(r, privacy, money), row, logo, r.recurring)
+                let parts = if privacy {
+                    String::new()
+                } else {
+                    split_lines(r, true)
+                };
+                (
+                    daily::inspect(r, privacy, money),
+                    row,
+                    logo,
+                    r.recurring,
+                    parts,
+                )
             });
         let idx = insp
             .as_ref()
@@ -718,7 +923,7 @@ fn render_booking_rows(win: &MainWindow) {
     win.set_selection_balance(texts.balance.into());
     win.set_selection_extra(texts.extra.into());
     match inspector {
-        Some((i, row, logo, recurring)) => {
+        Some((i, row, logo, recurring, parts)) => {
             // The note box keeps unsaved typing while the same booking stays selected.
             if win.get_selected_booking() != i.id as i32 {
                 win.set_note_text(i.note.clone().into());
@@ -739,6 +944,7 @@ fn render_booking_rows(win: &MainWindow) {
                 value_date: german_date(&i.value_date).into(),
                 account: i.account.into(),
                 amount: i.amount.into(),
+                parts: parts.into(),
                 note: i.note.into(),
                 read_only: i.read_only,
                 monogram: row.monogram,
@@ -755,11 +961,17 @@ fn render_booking_rows(win: &MainWindow) {
             win.set_has_inspector(true);
             tags_ui::refresh_inspector_tags(win);
         }
-        None => {
-            win.set_selected_booking(-1);
-            win.set_has_inspector(false);
-        }
+        None => clear_inspector(win),
     }
+}
+
+/// Hiding the inspector alone keeps the last booking's amounts and part notes in Slint.
+fn clear_inspector(win: &MainWindow) {
+    win.set_has_inspector(false);
+    win.set_inspector(InspectorData::default());
+    win.set_selected_booking(-1);
+    win.set_note_text(Default::default());
+    win.set_inspector_tags(Default::default());
 }
 
 /// Starts loading the logos of the loaded rows that are not known yet (off the UI thread).
@@ -799,38 +1011,45 @@ fn refresh_dashboard(win: &MainWindow, vault: Arc<Vault>) {
     };
     let (year, month) = cockpit::current_year_month();
     let period = win.get_cashflow_period();
-    let account_flow = with_state(|st| match st.target {
-        Target::Account(id) => Some((
-            id,
-            cockpit::cashflow_from_rows(&st.rows, period, (year, month), 6),
-        )),
-        _ => None,
+    let (target, amount, request) = with_state(|st| {
+        st.dashboard_request += 1;
+        (st.target, st.amount, st.dashboard_request)
     });
     let weak = win.as_weak();
     std::thread::spawn(move || {
-        // One account: sum its loaded bookings; everything else: the core's all-account figures.
-        // The overview is an overall money figure (#337): effective total set only. With
-        // refunds netted (#714) the account's figures come from the core too: the loaded rows
-        // carry the stored amounts.
-        let flow = match account_flow {
-            Some((id, f)) => {
-                if vault.net_refunds_in_stats().unwrap_or(false) {
-                    vault
-                        .cashflow_by_period(gran, 6, Some(vec![id]), false)
-                        .unwrap_or(f)
-                } else {
-                    f
-                }
-            }
-            None => vault
-                .cashflow_by_period(gran, 6, None, true)
-                .unwrap_or_default(),
+        let account = if let Target::Account(id) = target {
+            Some(vec![id])
+        } else {
+            None
         };
+        let overall = account.is_none();
+        let flow = vault
+            .cashflow_by_period(gran, 6, account, overall)
+            .unwrap_or_default();
         let status = vault
             .list_category_budget_progress(year, month)
             .unwrap_or_default();
+        let mut lines = cockpit::budgets(&status);
+        let has_budgets = !lines.is_empty();
+        let mut currency = "EUR".to_string();
+        if !has_budgets {
+            lines =
+                analytics::top_spending(&vault, target, amount, year, month).unwrap_or_default();
+            if let Target::Account(id) = target
+                && let Some(account) = vault
+                    .list_accounts()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|a| a.id == id)
+            {
+                currency = account.currency;
+            }
+        }
         let _ = weak.upgrade_in_event_loop(move |win| {
-            if !is_current(&vault) {
+            if !is_current(&vault)
+                || win.get_cashflow_period() != period
+                || with_state(|st| st.dashboard_request != request || st.target != target)
+            {
                 return;
             }
             let privacy = privacy_on(&win);
@@ -846,47 +1065,61 @@ fn refresh_dashboard(win: &MainWindow, vault: Arc<Vault>) {
             let ticks = ticks.into_iter().map(SharedString::from).collect();
             // Echte Werte merken, damit der Privatmodus-Schalter sofort umstellen kann.
             cashflow_view::set(&win, bars, ticks, privacy);
-            let mut lines = cockpit::budgets(&status);
-            let has_budgets = !lines.is_empty();
-            if !has_budgets {
-                lines = with_state(|st| cockpit::top_spending(&st.rows, year, month, 4));
-            }
             win.set_budget_title(if has_budgets {
                 "Monatsbudgets".into()
             } else {
                 "Größte Ausgaben".into()
             });
-            win.set_budget_lines(ModelRc::new(VecModel::from(
-                lines
-                    .into_iter()
-                    .map(|l| {
-                        let spent = daily::mask(&money(l.spent_cents, "EUR"), privacy);
-                        BudgetLine {
-                            name: daily::mask(&l.name, false).into(),
-                            amount: match l.limit_cents {
-                                Some(limit) if !privacy => format!(
-                                    "{} / {}",
-                                    money(l.spent_cents, "EUR"),
-                                    money(limit, "EUR")
-                                )
-                                .into(),
-                                _ => spent.into(),
-                            },
-                            progress: l.progress,
-                            over: l.limit_cents.is_some() && l.progress > 1.0,
-                            color: match l.limit_cents {
-                                Some(_) => tint(cockpit::budget_color_hex(l.progress)),
-                                None => tint(&l.color_hex),
-                            },
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            )));
+            with_state(|st| st.budget = (lines, currency));
+            render_budget(&win, privacy);
         });
     });
 }
 
-/// Re-applies the filter bar to the cached rows (no vault access) and redraws.
+/// Switching privacy must mask the card on the same frame as the chart.
+fn render_budget(win: &MainWindow, privacy: bool) {
+    let (lines, currency) = with_state(|st| st.budget.clone());
+    win.set_budget_lines(ModelRc::new(VecModel::from(
+        lines
+            .into_iter()
+            .map(|l| {
+                let spent = daily::mask(&money(l.spent_cents, &currency), privacy);
+                BudgetLine {
+                    name: daily::mask(&l.name, privacy).into(),
+                    amount: match l.limit_cents {
+                        Some(limit) if !privacy => format!(
+                            "{} / {}",
+                            money(l.spent_cents, &currency),
+                            money(limit, "EUR")
+                        )
+                        .into(),
+                        _ => spent.into(),
+                    },
+                    progress: if privacy { 0.0 } else { l.progress },
+                    over: !privacy && l.limit_cents.is_some() && l.progress > 1.0,
+                    color: match l.limit_cents {
+                        _ if privacy => Default::default(),
+                        Some(_) => tint(cockpit::budget_color_hex(l.progress)),
+                        None => tint(&l.color_hex),
+                    },
+                }
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+fn clear_dashboard(win: &MainWindow) {
+    win.set_tag_labels(Default::default());
+    win.set_tag_index(0);
+    win.set_analytics_expense_cats(Default::default());
+    win.set_analytics_income_cats(Default::default());
+    win.set_analytics_tags(Default::default());
+    win.set_analytics_summary(Default::default());
+    win.set_budget_lines(Default::default());
+    cashflow_view::set(win, vec![], vec![], true);
+}
+
+/// Re-apply local predicates now and request the matching aggregates off the UI thread.
 fn apply_filter(win: &MainWindow) {
     with_state(|st| {
         st.filter = Filter {
@@ -895,22 +1128,22 @@ fn apply_filter(win: &MainWindow) {
             status: StatusFilter::from_index(win.get_status_index()),
             from_date: daily::range_from(win.get_range_index()),
             with_documents: win.get_documents_only(),
-            tag: {
-                let i = win.get_tag_index();
-                if i > 0 {
-                    tag_names(&st.rows)
-                        .get(i as usize - 1)
-                        .cloned()
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                }
-            },
+            tag: win
+                .get_tag_index()
+                .checked_sub(1)
+                .and_then(|i| st.page.tags.get(i as usize))
+                .map(|t| t.id),
         };
-        st.shown = daily::visible(&st.rows, &st.filter);
+        st.shown = if st.filter.uncategorized_only && matches!(st.rows_target, Target::Category(_))
+        {
+            Vec::new()
+        } else {
+            daily::visible(&st.rows, &st.filter)
+        };
         st.selected_booking = daily::keep_selection(&st.rows, &st.shown, st.selected_booking)
             .or_else(|| st.shown.first().map(|&i| st.rows[i].id));
     });
+    refresh_analytics(win);
     render_bookings(win);
 }
 
@@ -968,7 +1201,6 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
         return;
     }
     views_ui::refresh_sidebar(win, &vault);
-    refresh_dashboard(win, vault.clone());
     let target = with_state(|st| st.target);
     let limit = with_state(|st| st.reveal_limit.max(ROW_LIMIT));
     let reveal = with_state(|st| {
@@ -997,7 +1229,7 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
             // previous one stays; either way later reloads use the committed filter again.
             PENDING_AMOUNT.with(|p| p.set(amount_filter::PendingAmount::NONE));
             match (rows, cats) {
-                (Ok(((rows, balances), missing)), result) => {
+                (Ok(((rows, balances, page), missing)), result) => {
                     if missing && with_state(|st| st.selected_booking == reveal) {
                         refunds_ui::cancel_reveal();
                         with_state(|st| {
@@ -1026,17 +1258,23 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
                         color: tint(&c.color_hex),
                     }));
                     win.set_category_tiles(ModelRc::new(VecModel::from(tiles)));
-                    // The tag list derives from the rows: keep the selected tag by name, not by index.
+                    // Keep the tag by stable id across pagination, renames and reordering.
                     let tag_index = with_state(|st| {
-                        let tag = st.filter.tag.clone();
+                        let tag = st.filter.tag;
+                        st.page = page;
                         commit_load(st, rows, balances, cats, target, amount);
-                        amount_filter::tag_index(&tag_names(&st.rows), &tag)
+                        amount_filter::tag_index(&st.page.tags, tag)
                     });
                     win.set_tag_index(tag_index);
+                    refresh_dashboard(&win, vault.clone());
                     apply_filter(&win);
                     request_logos(&win, vault.clone());
                 }
-                (Err(e), _) => win.set_sync_status(e.into()),
+                (Err(e), _) => {
+                    win.set_sync_status(e.into());
+                    with_state(|st| st.report = Some(Err(())));
+                    render_analytics(&win, privacy_on(&win));
+                }
             }
         });
     });
@@ -1798,6 +2036,8 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
         return;
     }
     if with_state(|st| !std::ptr::eq(st.vault.as_ptr(), Arc::as_ptr(vault))) {
+        category_edit::cancel(win);
+        win.set_category_busy(false);
         // a direct switch (demo ↔ own vault) keeps the privacy toggle; only the first unlock (no
         // live vault before) starts with it off, so that paint shows real balances (CodeRabbit #1855)
         let switching = with_state(|st| st.vault.upgrade().is_some());
@@ -1807,11 +2047,15 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
             st.selected_booking = None;
             // nothing of the previous vault stands in for a failed read or stays actionable
             st.categories.clear();
+            st.report = None;
+            st.page = Default::default();
+            st.budget = Default::default();
             st.marked.clear();
             st.rows.clear();
             st.shown.clear();
             st.balances = daily::Balances::default();
         });
+        clear_dashboard(win);
         REFUND_SHOWN.with(|k| k.set(None));
         if !switching {
             win.set_privacy(false);
@@ -1850,10 +2094,11 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
                 let (target, amount) = with_state(|st| (st.target, st.amount));
                 let revealing = with_state(|st| st.reveal_limit > 0);
                 if !revealing
-                    && let Ok(((rows, balances), missing)) =
+                    && let Ok(((rows, balances, page), missing)) =
                         load_reveal_rows(vault, target, ROW_LIMIT, None, amount)
                 {
                     with_state(|st| {
+                        st.page = page;
                         st.rows = rows;
                         st.rows_target = target;
                         st.balances = balances;
@@ -1872,6 +2117,8 @@ fn show(win: &MainWindow, vault: &Arc<Vault>, selected: Option<i64>) {
                 views_ui::apply_view(win, vault);
             } else {
                 with_state(|st| {
+                    st.report = None;
+                    st.report_request += 1;
                     st.rows.clear();
                     st.shown.clear();
                     st.balances = daily::Balances::default();
@@ -2431,6 +2678,7 @@ for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnl
 }
 
 mod cashflow_view;
+mod category_edit;
 
 fn main() -> Result<(), slint::PlatformError> {
     if let Ok(code) = std::env::var("GIROCRAB_LANGUAGE") {
@@ -2438,7 +2686,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Protokoll neben dem Tresor: ein Fensterstart zeigt kein stderr, und ein hängender Dialog
     // hinterlässt sonst keine Spur (siehe `diag`).
-    diag::init(vault_path().with_file_name("girocrab.log"));
+    diag::init(vault_path().with_file_name("girocrab.log")).install_panic_hook();
     diag::info(
         "app",
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
@@ -2748,21 +2996,37 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let weak = win.as_weak();
+        let (weak, handle) = (win.as_weak(), vault.clone());
         win.on_print_request(move || {
             let Some(win) = weak.upgrade() else { return };
-            if !win.get_unlocked() {
-                return; // gesperrt: nichts drucken
+            let vault = handle.lock().unwrap().clone();
+            if let Some(msg) = print_ui::refusal(privacy_on(&win), win.get_unlocked()) {
+                win.set_sync_status(msg.into());
+                return;
             }
-            let (rows, account, from_date) = with_state(|st| {
+            let Some(vault) = vault else {
+                win.set_sync_status(print_ui::LOCKED.into());
+                return;
+            };
+            let snap = with_state(|st| {
                 let shown: Vec<&Row> = st.shown.iter().map(|&i| &st.rows[i]).collect();
-                (
-                    print_ui::rows_of(&shown),
-                    print_ui::account_label(&shown),
-                    st.filter.from_date.clone(),
-                )
+                // The filter the list loaded with (target + amount filter in the core, see
+                // `load_rows`); the ids carry the client-side filters on top.
+                let mut filter = nav::booking_filter(st.rows_target);
+                st.amount.apply(&mut filter);
+                print_ui::ListSnapshot {
+                    filter,
+                    booking_ids: shown.iter().map(|r| r.id).collect(),
+                    title: print_ui::account_label(&shown),
+                    from_date: st.filter.from_date.clone(),
+                }
             });
-            print_ui::start(win.as_weak(), rows, account, from_date, privacy_on(&win));
+            if snap.booking_ids.is_empty() {
+                win.set_sync_status(print_ui::NOTHING.into());
+                return;
+            }
+            win.set_sync_status("Druckansicht wird erstellt …".into());
+            print_ui::start(win.as_weak(), vault, snap);
         });
     }
     {
@@ -2830,6 +3094,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // The named result of the last database import leaves the dialog for good, also
             // while the vault is locked: switching privacy off again must not bring names back.
             if privacy_on(&win) {
+                category_edit::cancel(&win);
                 win.global::<SettingsImportState>()
                     .set_db_info_named(slint::SharedString::new());
             }
@@ -2844,6 +3109,7 @@ fn main() -> Result<(), slint::PlatformError> {
             mandates_ui::render_batch(&win);
             // Diagramm synchron umstellen, nicht erst beim nächsten Laden des Dashboards.
             cashflow_view::render(&win, privacy_on(&win));
+            render_budget(&win, privacy_on(&win));
             apply_transfer_rule(&win, win.get_tr_account_index());
             offline_ui::sync_mask(&win);
         });
@@ -2970,6 +3236,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, vault) = (win.as_weak(), vault.clone());
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
+            category_edit::cancel(&win);
+            win.set_category_busy(false);
             SESSION.store(0, Ordering::SeqCst);
             win.set_busy(false);
             refunds_ui::reset(&win);
@@ -2988,6 +3256,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_amount_filter_open(false);
             win.set_amount_filter_error("".into());
             win.set_unlocked(false);
+            clear_dashboard(&win);
             win.set_days(ModelRc::new(VecModel::from(Vec::<DayGroup>::new())));
             // #949: the armed order comparison (amount, IBAN) must not outlive the vault either
             tan_comparison_ui::disarm_all();
@@ -3001,7 +3270,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_selection_balance("".into());
             win.set_selection_extra("".into());
             win.set_accounts(ModelRc::new(VecModel::from(Vec::<AccountRow>::new())));
-            win.set_has_inspector(false);
+            clear_inspector(&win);
             views_ui::on_lock(&win);
             offline_ui::reset(&win);
             win.set_first_run(false);
@@ -3010,7 +3279,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         // Inspector edits: one-row updates, applied to the cache so the list needs no reload.
         let (weak, vault) = (win.as_weak(), vault.clone());
-        let category_slot = vault.clone();
+        category_edit::wire(&win);
         let edit = move |f: EditFn| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
@@ -3028,36 +3297,6 @@ fn main() -> Result<(), slint::PlatformError> {
             apply_filter(&win);
         };
         let edit = Arc::new(edit);
-        {
-            let edit = edit.clone();
-            let (weak, slot) = (win.as_weak(), category_slot);
-            win.on_set_category(move |index| {
-                edit(Box::new(move |v, id_| {
-                    let cat = with_state(|st| {
-                        (index > 0)
-                            .then(|| st.categories.get(index as usize - 1).cloned())
-                            .flatten()
-                    });
-                    v.set_transaction_category(id_, cat.as_ref().map(|c| c.id))
-                        .map_err(|e| e.to_string())?;
-                    with_state(|st| {
-                        if let Some(r) = st.rows.iter_mut().find(|r| r.id == id_) {
-                            r.category_id = cat.as_ref().map(|c| c.id);
-                            r.category_name =
-                                cat.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-                            r.category_color_hex = cat
-                                .as_ref()
-                                .map(|c| c.color_hex.clone())
-                                .unwrap_or_default();
-                        }
-                    });
-                    Ok(())
-                }));
-                if let (Some(win), Some(v)) = (weak.upgrade(), slot.lock().unwrap().clone()) {
-                    reload(&win, v);
-                }
-            });
-        }
         {
             let edit = edit.clone();
             win.on_set_checked(move |checked| {
@@ -3451,36 +3690,6 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
         });
     }
     {
-        let run = run.clone();
-        win.on_batch_category(move |index| {
-            let ids: Vec<i64> = with_state(|st| st.marked.iter().copied().collect());
-            let cat = with_state(|st| {
-                (index > 0)
-                    .then(|| st.categories.get(index as usize - 1).cloned())
-                    .flatten()
-            });
-            let cat2 = cat.clone();
-            run(
-                ids,
-                Box::new(move |v, ids| {
-                    for id in ids {
-                        v.set_transaction_category(*id, cat.as_ref().map(|c| c.id))
-                            .map_err(|e| e.to_string())?;
-                    }
-                    Ok(())
-                }),
-                Box::new(move |r| {
-                    r.category_id = cat2.as_ref().map(|c| c.id);
-                    r.category_name = cat2.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-                    r.category_color_hex = cat2
-                        .as_ref()
-                        .map(|c| c.color_hex.clone())
-                        .unwrap_or_default();
-                }),
-            );
-        });
-    }
-    {
         let (weak, vault) = (win.as_weak(), vault.clone());
         win.on_batch_tag(move |index, add| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
@@ -3490,18 +3699,10 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                 win.set_sync_status("Bitte zuerst einen Tag wählen.".into());
                 return;
             }
-            let name = win
-                .get_tag_labels()
-                .row_data(index as usize)
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let tag = with_state(|st| {
-                st.rows
-                    .iter()
-                    .flat_map(|r| r.tags.iter())
-                    .find(|t| t.name == name)
-                    .cloned()
-            });
+            if privacy_on(&win) {
+                return;
+            }
+            let tag = with_state(|st| st.page.tags.get(index as usize - 1).cloned());
             let (Some(tag), ids) = (
                 tag,
                 with_state(|st| st.marked.iter().copied().collect::<Vec<i64>>()),
@@ -3609,7 +3810,7 @@ mod depot_export_ui;
 /// "Umsätze exportieren" card: format 0 = PDF, 1 = CSV, 2 = CAMT.053; range 0 = month, 1 = year, 2 = all.
 fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
     let weak = win.as_weak();
-    win.on_export_statements(move |format, range, iban, tags| {
+    win.on_export_statements(move |format, range, iban, tags, value_date, bank| {
         let Some(win) = weak.upgrade() else { return };
         if privacy_on(&win) {
             win.set_sync_status("Export im Privatmodus nicht möglich".into());
@@ -3650,6 +3851,8 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
                         category: true,
                         iban,
                         tags,
+                        value_date,
+                        bank,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -3905,6 +4108,42 @@ mod tests {
     }
 
     #[test]
+    fn split_rows_show_filtered_share_and_keep_full_amount_private() {
+        let db = TempDb::new("split-rows");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        vault.seed_demo_data().unwrap();
+        let load = |target| {
+            load_rows(&vault, target, ROW_LIMIT, Default::default())
+                .unwrap()
+                .0
+        };
+        let rows = load(Target::AllAccounts);
+        let full = rows
+            .iter()
+            .find(|r| r.parts.len() == 2 && r.amount_cents == -8240)
+            .unwrap();
+        let state = State::default();
+        let row = booking_row(&state, full, false);
+        assert!(row.split);
+        assert_eq!(row.category, "2 Teile");
+        assert_eq!(row.amount, "-82,40 €");
+        assert!(row.full_amount.is_empty());
+        assert!(row.expand_detail.contains("-58,90 € · Supermarkt"));
+        assert!(split_lines(full, true).contains("Drogerieartikel"));
+        let filtered = load(Target::Category(full.parts[0].category_id.unwrap()));
+        let b = filtered.iter().find(|r| r.id == full.id).unwrap();
+        let row = booking_row(&state, b, false);
+        assert_eq!(row.amount, "-58,90 €");
+        assert_eq!(row.full_amount, "von -82,40 €");
+        assert_eq!(cockpit::group_by_day(&[b])[0].sum_cents, -5890);
+        assert_eq!(daily::inspect(b, false, money).amount, "-82,40 €");
+        let hidden = booking_row(&state, b, true);
+        assert!(!hidden.split && hidden.expand_detail.is_empty() && hidden.full_amount.is_empty());
+        assert_eq!(hidden.amount, daily::MASK);
+        assert_eq!(hidden.category, daily::MASK);
+    }
+
+    #[test]
     fn demo_vault_has_accounts_and_bookings() {
         let db = TempDb::new("demo");
         let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
@@ -3920,7 +4159,8 @@ mod tests {
                 .is_empty()
         );
         // All accounts (scope 0) holds at least as many rows as one account.
-        let (all, all_balances) = load_rows(&vault, Target::AllAccounts, ROW_LIMIT, none).unwrap();
+        let (all, all_balances, _) =
+            load_rows(&vault, Target::AllAccounts, ROW_LIMIT, none).unwrap();
         assert!(all.len() >= load_rows(&vault, first, ROW_LIMIT, none).unwrap().0.len());
         // Several accounts never get a balance column (#569).
         assert_eq!(all_balances, daily::Balances::default());
@@ -3936,12 +4176,11 @@ mod tests {
 
     #[test]
     fn commit_load_takes_filter_and_drops_marks_of_hidden_rows() {
-        let path =
-            crate::test_tmp::path("commit.sqlite");
+        let path = crate::test_tmp::path("commit.sqlite");
         let vault = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
         vault.seed_demo_data().unwrap();
         let none = amount_filter::AmountFilter::default();
-        let (rows, balances) = load_rows(&vault, Target::AllAccounts, ROW_LIMIT, none).unwrap();
+        let (rows, balances, _) = load_rows(&vault, Target::AllAccounts, ROW_LIMIT, none).unwrap();
         let kept = rows[0].id;
         let mut st = State::default();
         st.marked.extend([kept, i64::MIN]);

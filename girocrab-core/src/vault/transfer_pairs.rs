@@ -1,15 +1,21 @@
-//! Own transfers between a bank account and a payment-service account without
-//! IBAN (PayPal top-up / withdrawal, #302 part 2). Without an IBAN the counter
-//! booking cannot be matched by account number, so a pair is recognised by
-//! opposite amount, a date window and PayPal wording.
+//! Own transfers between two accounts whose counter booking cannot be matched by IBAN: a
+//! pair is recognised by opposite amount, a date window and the wording of one leg.
+//! - bank ↔ payment service without IBAN (PayPal top-up / withdrawal, #302 part 2)
+//! - the settlement of a credit card bill, debited from another account (#3112): card
+//!   accounts mostly have no IBAN, and every bank words the settlement differently.
 
 use std::collections::{HashMap, HashSet};
 
 use super::Vault;
 use crate::error::CoreError;
+use crate::merchants::TransferReason;
 
 /// Days between the two legs (bank vs. payment service).
 const WINDOW_DAYS: i64 = 3;
+
+/// Days between the credit on the card and the debit that pays it: 1 to 4 at comdirect,
+/// 4 only over a weekend or holiday (#3112); a week leaves room for Easter and Christmas.
+const CARD_WINDOW_DAYS: i64 = 7;
 
 /// Wording of the payment-service leg that names a funding / payout.
 const PAYOUT_WORDS: [&str; 10] = [
@@ -48,70 +54,125 @@ fn pairs_sql() -> String {
            AND NOT (ba.kind = 'payment_service' AND ba.iban = '' AND b.id < p.id) \
            AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
                 AND m.id != p.id AND m.deleted_ms IS NULL AND {m})",
-        b = opposite_near_p("b"),
-        m = opposite_near_p("m"),
+        b = opposite_near_p("b", WINDOW_DAYS),
+        m = opposite_near_p("m", WINDOW_DAYS),
     )
 }
 
-/// Booking `t` has the opposite amount of `p` within `WINDOW_DAYS`. The BETWEEN
+/// Candidate card settlements: every uncategorised credit on a credit card account with
+/// each debit of the same amount in the window on an account that can pay it (no other
+/// card, no loan, no depot). Unlike `pairs_sql`, a purchase of the same amount on the card
+/// does not rule the pair out: a card settles the sum of a billing cycle, and with a single
+/// purchase in the cycle both amounts match (#3112).
+fn card_pairs_sql() -> String {
+    format!(
+        "SELECT p.id, b.id, p.amount_cents, p.counterparty || ' ' || p.purpose || ' ' || p.booking_text \
+         FROM accounts pa CROSS JOIN transactions p ON p.account_id = pa.id \
+         JOIN transactions b ON {b} \
+         JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL \
+              AND ba.kind NOT IN ('credit_card', 'loan', 'brokerage') \
+         WHERE pa.kind = 'credit_card' AND pa.deleted_ms IS NULL \
+           AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
+           AND p.category_id IS NULL AND b.category_id IS NULL \
+           AND p.amount_cents > 0",
+        b = opposite_near_p("b", CARD_WINDOW_DAYS),
+    )
+}
+
+/// Booking `t` has the opposite amount of `p` within `window` days. The BETWEEN
 /// bounds, a day wider than the window, let `tx_amount_date` find the
 /// candidates; the julianday test still decides.
-fn opposite_near_p(t: &'static str) -> String {
-    let (w, wide) = (WINDOW_DAYS, WINDOW_DAYS + 1);
+fn opposite_near_p(t: &'static str, window: i64) -> String {
+    let wide = window + 1;
     format!(
         "{t}.amount_cents = -p.amount_cents \
          AND {t}.booking_date BETWEEN date(p.booking_date, '-{wide} days') AND date(p.booking_date, '+{wide} days') \
-         AND abs(julianday({t}.booking_date) - julianday(p.booking_date)) <= {w}"
+         AND abs(julianday({t}.booking_date) - julianday(p.booking_date)) <= {window}"
+    )
+}
+
+/// Both legs of every candidate `(leg, counter leg, wording fits)` whose wording fits and
+/// whose legs have no other candidate: a leg with two possible counterparts is left alone,
+/// whatever the wording of the other candidate.
+fn unique_pairs(rows: &[(i64, i64, bool)]) -> HashSet<i64> {
+    let mut by_p: HashMap<i64, usize> = HashMap::new();
+    let mut by_b: HashMap<i64, usize> = HashMap::new();
+    for (p, b, _) in rows {
+        *by_p.entry(*p).or_default() += 1;
+        *by_b.entry(*b).or_default() += 1;
+    }
+    rows.iter()
+        .filter(|(p, b, fits)| *fits && by_p[p] == 1 && by_b[b] == 1)
+        .flat_map(|(p, b, _)| [*p, *b])
+        .collect()
+}
+
+/// Whether a live account matches `filter` (SQL on `accounts`).
+fn any_account(db: &rusqlite::Connection, filter: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM accounts WHERE {filter} AND deleted_ms IS NULL)"),
+        [],
+        |r| r.get(0),
     )
 }
 
 impl Vault {
+    /// Both legs of every detected pair transfer with its reason: bank ↔ payment service
+    /// (#302) and card settlement (#3112). A booking in both kinds reads as card settlement.
+    pub(super) fn pair_transfers(
+        db: &rusqlite::Connection,
+    ) -> Result<HashMap<i64, TransferReason>, CoreError> {
+        let services = Self::payment_service_transfer_ids(db)?.into_iter();
+        let cards = Self::card_settlement_ids(db)?.into_iter();
+        // the later entry wins: a booking in both reads as card settlement
+        let pairs = services
+            .map(|id| (id, TransferReason::PaymentServicePair))
+            .chain(cards.map(|id| (id, TransferReason::CardSettlement)));
+        Ok(pairs.collect())
+    }
+
     /// Ids of both legs of every unambiguous, uncategorised bank ↔ payment-service
     /// transfer. Safeguards against plain purchases: a payment-service leg that
     /// has a second booking of the opposite amount in the window (the merchant
     /// debit next to the bank funding) is a funding leg, not a transfer; and a
     /// leg with more than one possible counterpart is left alone.
-    pub(super) fn payment_service_transfer_ids(
-        db: &rusqlite::Connection,
-    ) -> Result<HashSet<i64>, CoreError> {
-        let has_pp: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE kind = 'payment_service' \
-             AND iban = '' AND deleted_ms IS NULL)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !has_pp {
+    fn payment_service_transfer_ids(db: &rusqlite::Connection) -> Result<HashSet<i64>, CoreError> {
+        if !any_account(db, "kind = 'payment_service' AND iban = ''")? {
             return Ok(HashSet::new());
         }
-        // (payment-service booking, bank booking, texts)
         let mut st = db.prepare(&pairs_sql())?;
-        let rows: Vec<(i64, i64, String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        let rows: Vec<(i64, i64, bool)> = st
+            .query_map([], |r| {
+                let (bank_text, pp_text): (String, String) = (r.get(2)?, r.get(3)?);
+                Ok((r.get(0)?, r.get(1)?, has_indicator(&bank_text, &pp_text)))
+            })?
             .collect::<Result<_, _>>()?;
-        let mut by_p: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut by_b: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut ok = Vec::new();
-        for (p, b, bt, pt) in &rows {
-            by_p.entry(*p).or_default().push(*b);
-            by_b.entry(*b).or_default().push(*p);
-            if has_indicator(bt, pt) {
-                ok.push((*p, *b));
-            }
+        Ok(unique_pairs(&rows))
+    }
+
+    /// Ids of both legs of every unambiguous, uncategorised card settlement: the credit on
+    /// the card carries settlement wording (`is_card_settlement`, as for the open card
+    /// balance), the debit on the paying account may read anything. The wording is what
+    /// tells the settlement from a refund on the card.
+    fn card_settlement_ids(db: &rusqlite::Connection) -> Result<HashSet<i64>, CoreError> {
+        if !any_account(db, "kind = 'credit_card'")? {
+            return Ok(HashSet::new());
         }
-        let mut ids = HashSet::new();
-        for (p, b) in ok {
-            if by_p[&p].len() == 1 && by_b[&b].len() == 1 {
-                ids.insert(p);
-                ids.insert(b);
-            }
-        }
-        Ok(ids)
+        let mut st = db.prepare(&card_pairs_sql())?;
+        let rows: Vec<(i64, i64, bool)> = st
+            .query_map([], |r| {
+                let (amount, text): (i64, String) = (r.get(2)?, r.get(3)?);
+                let settles = crate::connectors::is_card_settlement(amount, &text);
+                Ok((r.get(0)?, r.get(1)?, settles))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(unique_pairs(&rows))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::merchants::FlowKind;
+    use crate::merchants::{FlowKind, TransferReason};
     use crate::models::*;
     use crate::test_support::TempDir;
     use crate::vault::Vault;
@@ -131,6 +192,11 @@ mod tests {
             .matches("USING INDEX tx_amount_date (amount_cents=?")
             .count();
         assert_eq!(by_amount, 2, "{plan}");
+        let plan = crate::test_support::query_plan(&db, &super::card_pairs_sql(), []);
+        let by_amount = plan
+            .matches("USING INDEX tx_amount_date (amount_cents=?")
+            .count();
+        assert_eq!(by_amount, 1, "{plan}");
     }
 
     struct Fx {
@@ -138,6 +204,8 @@ mod tests {
         v: Arc<Vault>,
         giro: i64,
         pp: i64,
+        card: i64,
+        card2: i64,
     }
 
     fn fx() -> Fx {
@@ -157,6 +225,8 @@ mod tests {
         for (ext, name, iban, kind) in [
             ("A1", "Giro", GIRO_IBAN, "checking"),
             ("A2", "PayPal", "", "payment_service"),
+            ("A3", "Visa", "", "credit_card"),
+            ("A4", "Visa 2", "", "credit_card"),
         ] {
             db.execute(
                 "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, iban) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -171,6 +241,8 @@ mod tests {
             v,
             giro: ids[0],
             pp: ids[1],
+            card: ids[2],
+            card2: ids[3],
         }
     }
 
@@ -193,6 +265,14 @@ mod tests {
             .find(|b| b.id == id)
             .unwrap()
             .flow
+    }
+
+    fn reason(f: &Fx, id: i64) -> Option<TransferReason> {
+        let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+        page.transactions
+            .into_iter()
+            .find(|b| b.id == id)?
+            .transfer_reason
     }
 
     fn open_ids(f: &Fx) -> Vec<i64> {
@@ -322,5 +402,50 @@ mod tests {
         drop(db);
         assert_ne!(flow(&f, bank), FlowKind::Transfer);
         assert_ne!(flow(&f, pp), FlowKind::Transfer);
+    }
+
+    /// A card bill paid six days later from the current account (#3112). Neither text
+    /// names a settlement the classifier knows; the card's credit only reads "Ausgleich".
+    /// The only purchase of the cycle has the same amount and does not rule the pair out.
+    #[test]
+    fn card_settlement_pair_is_a_transfer() {
+        let f = fx();
+        let buy = add(&f, f.card, "c1", "2026-03-28", -45_90, "Shop", "Kauf");
+        let card = add(&f, f.card, "c2", "2026-03-31", 45_90, "", "AUSGLEICH");
+        let giro = add(&f, f.giro, "g1", "2026-04-06", -45_90, "Bank", "Karte 03");
+        for id in [card, giro] {
+            assert_eq!(reason(&f, id), Some(TransferReason::CardSettlement));
+            assert!(!open_ids(&f).contains(&id));
+        }
+        assert_eq!(flow(&f, buy), FlowKind::Consumption);
+    }
+
+    /// A refund on the card is no settlement, though a debit of its amount is near.
+    #[test]
+    fn card_refund_is_not_a_settlement() {
+        let f = fx();
+        let refund = add(&f, f.card, "c1", "2026-03-10", 19_99, "Shop", "Retoure");
+        let giro = add(&f, f.giro, "g1", "2026-03-12", -19_99, "Verein", "Beitrag");
+        for id in [refund, giro] {
+            assert_ne!(flow(&f, id), FlowKind::Transfer);
+        }
+    }
+
+    /// A purchase of the same amount on another card does not pay this card's bill, so the
+    /// debit still settles it; two debits that could pay it leave the pair alone.
+    #[test]
+    fn card_settlement_needs_one_paying_debit() {
+        let f = fx();
+        let card = add(&f, f.card, "c1", "2026-05-29", 120_00, "", "LASTSCHRIFT");
+        let other = add(&f, f.card2, "d1", "2026-05-30", -120_00, "Hotel", "Zimmer");
+        let giro = add(&f, f.giro, "g1", "2026-06-01", -120_00, "Bank", "Karte 05");
+        for id in [card, giro] {
+            assert_eq!(reason(&f, id), Some(TransferReason::CardSettlement));
+        }
+        assert_eq!(flow(&f, other), FlowKind::Consumption);
+        let twin = add(&f, f.giro, "g2", "2026-06-03", -120_00, "Haus", "Miete");
+        for id in [card, giro, twin] {
+            assert_ne!(flow(&f, id), FlowKind::Transfer);
+        }
     }
 }

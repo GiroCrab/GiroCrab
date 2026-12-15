@@ -67,6 +67,7 @@ ColumnLayout {
             password = "demo-passwort"
             apply(AppModel.demoDbPreview)
             step = "accounts"
+            if (AppModel.demoSheet === "moneymoney-db:done") runImport() // the summary
         }
     }
     /// The password is dropped from the view state when the sheet closes.
@@ -79,7 +80,13 @@ ColumnLayout {
 
     // MARK: - Header texts
 
-    readonly property bool allChecksOk: result !== null && result.account_checks.every(c => c.ok)
+    // no account check failed and no booking came over otherwise
+    readonly property bool allChecksOk: summaryChecksOK(result)
+
+    function summaryChecksOK(result) {
+        return result !== null && result.account_checks.every(c => c.ok)
+            && (result.booking_issues || []).length === 0
+    }
     readonly property string stepTitle: {
         switch (step) {
         case "source": return qsTr("Vorhandene Daten importieren")
@@ -105,10 +112,15 @@ ColumnLayout {
             const line = qsTr("%1 Buchungen aus %2 Konten übernommen.").arg(Fmt.count(result.bookings_new)).arg(result.accounts_created + result.accounts_merged)
             const checks = result.account_checks
             const problems = checks.filter(c => !c.ok).length
-            if (!checks.length) return line
-            if (problems > 0) return line + " " + qsTr("%1 von %2 Konten weichen von den importierten Daten ab.").arg(problems).arg(checks.length)
-            return line + " " + (checks.length === 1 ? qsTr("Das Konto stimmt mit den importierten Daten überein.")
-                                                       : qsTr("Alle %1 Konten stimmen mit den importierten Daten überein.").arg(checks.length))
+            const issues = result.booking_issues ? result.booking_issues.length : 0
+            const parts = [line]
+            if (problems > 0) parts.push(qsTr("%1 von %2 Konten weichen von den importierten Daten ab.").arg(problems).arg(checks.length))
+            else if (checks.length) parts.push(checks.length === 1 ? qsTr("Das Konto stimmt mit den importierten Daten überein.")
+                                                                   : qsTr("Alle %1 Konten stimmen mit den importierten Daten überein.").arg(checks.length))
+            // the accounts can agree while single bookings came over otherwise
+            if (issues > 0) parts.push(issues === 1 ? qsTr("Eine Buchung fehlt oder weicht von den importierten Daten ab.")
+                                                    : qsTr("%1 Buchungen fehlen oder weichen von den importierten Daten ab.").arg(issues))
+            return parts.join(" ")
         }
         }
     }
@@ -735,6 +747,8 @@ ColumnLayout {
                 readonly property var problems: r ? r.account_checks.filter(c => !c.ok) : []
                 readonly property var orderedChecks: r ? problems.concat(r.account_checks.filter(c => c.ok)) : []
                 readonly property int documentsSkipped: r ? r.documents_missing + r.documents_mismatched + r.documents_too_large : 0
+                readonly property var issues: r && r.booking_issues ? r.booking_issues : []
+                readonly property var issueGroups: v.groupIssues(issues)
 
                 // Enable Banking connections the import set up: the bank consent is next.
                 FormSection {
@@ -762,6 +776,29 @@ ColumnLayout {
                 }
                 // what still needs the user comes first
                 CheckSection { view: v; visible: doneCol.problems.length > 0; checks: doneCol.orderedChecks; problems: doneCol.problems.length }
+
+                // Bookings that did not come over as in the imported data, each with its
+                // reason; grouped by account when there are several.
+                FormSection {
+                    visible: doneCol.issues.length > 0
+                    title: qsTr("Abweichend übernommen")
+                    footers: [qsTr("Diese Buchungen fehlen in GiroCrab oder weichen dort von den importierten Daten ab. Prüfen Sie sie in der Buchungsliste.")]
+                    Repeater {
+                        model: doneCol.issueGroups
+                        ColumnLayout {
+                            id: issueGroup
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text { visible: doneCol.issueGroups.length > 1; text: issueGroup.modelData.title; color: Theme.secondary
+                                   font.pixelSize: Theme.caption; font.weight: Font.DemiBold; Sensitive {} }
+                            Repeater {
+                                model: issueGroup.modelData.issues
+                                IssueRow {}
+                            }
+                        }
+                    }
+                }
 
                 FormSection {
                     visible: doneCol.r !== null
@@ -846,6 +883,65 @@ ColumnLayout {
         onBack: v.back()
         onNext: v.next()
         Button { visible: v.step === "enableBanking"; text: qsTr("Später einrichten"); onClicked: v.runImport() }
+    }
+
+    function groupIssues(issues) {
+        const byKey = new Map()
+        for (const issue of issues) {
+            if (!byKey.has(issue.mm_account_key))
+                byKey.set(issue.mm_account_key, { title: issue.account, issues: [] })
+            byKey.get(issue.mm_account_key).issues.push(issue)
+        }
+        const groups = Array.from(byKey.values())
+        const counts = new Map()
+        for (const group of groups)
+            counts.set(group.title, (counts.get(group.title) || 0) + 1)
+        const occurrences = new Map()
+        for (const group of groups) {
+            const name = group.title
+            if (counts.get(name) > 1) {
+                const index = (occurrences.get(name) || 0) + 1
+                occurrences.set(name, index)
+                group.title = name + " (" + index + ")"
+            }
+        }
+        return groups
+    }
+
+    /// One booking of `booking_issues`: name, date and reason, amount.
+    component IssueRow: RowLayout {
+        required property var modelData
+        Layout.fillWidth: true
+        spacing: 10
+        SFIcon { symbol: "exclamationmark.triangle.fill"; size: 14; color: Theme.warning; Layout.alignment: Qt.AlignTop }
+        ColumnLayout {
+            spacing: 1
+            Layout.fillWidth: true
+            Text { text: modelData.name !== "" ? modelData.name : qsTr("Ohne Namen"); color: Theme.text; font.pixelSize: Theme.body
+                   elide: Text.ElideRight; Layout.fillWidth: true; Sensitive { when: modelData.name !== "" } }
+            Text { text: (modelData.booking_date !== "" ? Fmt.medium(modelData.booking_date) : qsTr("Ohne Datum")) + " · " + v.issueReason(modelData.kind)
+                   color: Theme.secondary; font.pixelSize: Theme.caption; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+        }
+        Text { text: modelData.amount_cents !== null && modelData.amount_cents !== undefined ? Fmt.money(modelData.amount_cents, modelData.currency)
+                     : qsTr("Ohne Betrag")
+               color: Theme.text; font.pixelSize: Theme.body; font.features: { "tnum": 1 }; Layout.alignment: Qt.AlignTop
+               Sensitive { amounts: true; when: modelData.amount_cents !== null && modelData.amount_cents !== undefined } }
+    }
+
+    function issueReason(kind) {
+        switch (kind) {
+        case "MissingDateOrAmount": return qsTr("Ohne Datum oder Betrag, nicht übernommen")
+        case "SplitSumDiffers": return qsTr("Teile ergeben nicht den Betrag")
+        case "SplitCurrencyDiffers": return qsTr("Ein Teil in anderer Währung, einzeln übernommen")
+        case "SplitWithoutBooking": return qsTr("Splitbuchung nicht gebucht, Teile einzeln übernommen")
+        case "OldPartsAmbiguous": return qsTr("Frühere Teilbuchungen nicht eindeutig, bleiben einzeln")
+        case "OldPartsChanged": return qsTr("Frühere Teilbuchung gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case "OldPartsLinked": return qsTr("Frühere Teilbuchung mit Beleg oder Darlehen, Teile bleiben einzeln")
+        case "BookingChanged": return qsTr("Buchung der Bank gelöscht oder aufgeteilt, Teile bleiben einzeln")
+        case "OldPartsTaken": return qsTr("Frühere Teilbuchung gehört zu einer anderen Buchung, Teile bleiben einzeln")
+        case "OldPartsIncomplete": return qsTr("Frühere Teilbuchungen nur zum Teil da, bitte prüfen")
+        }
+        return ""
     }
 
     /// countRow: zero rows are left out.

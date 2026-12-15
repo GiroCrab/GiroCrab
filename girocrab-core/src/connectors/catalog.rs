@@ -451,6 +451,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("Im IBKR Client Portal unter Performance & Reports → Flex Queries eine Activity Flex Query (XML) mit Kontoinformationen, Offenen Positionen, Cash-Transaktionen und Trades anlegen und unter Flex Web Service Configuration ein Token erzeugen. Nur Lesezugriff.").into(),
         },
+        ConnectorKind::Trading212 => BankDescriptor {
+            kind,
+            name: "Trading 212".into(),
+            protocol: tr("REST-API (API-Schlüssel und Secret)").into(),
+            bank_code: String::new(),
+            sf_symbol: "chart.line.uptrend.xyaxis".into(),
+            login_label: tr("API-Schlüssel").into(),
+            secret_label: tr("API-Secret").into(),
+            required_settings: vec![],
+            note: tr("In der Trading 212 App unter Einstellungen → API einen API-Schlüssel samt Secret erzeugen und hier eintragen. GiroCrab liest Verrechnungskonto, Depot, Trades, Dividenden sowie Ein- und Auszahlungen. Unterstützt werden Live-Konten (Invest und Stocks ISA), keine CFDs. Nur Lesezugriff.").into(),
+        },
         ConnectorKind::Bunq => BankDescriptor {
             kind,
             name: "bunq".into(),
@@ -470,13 +481,15 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
 /// How GiroCrab talks to an institution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
-    /// `FinTS 3.0`
+    /// `FinTS 3.0` (official German banking standard)
     Fints,
-    /// `REST-API` (official bank/provider API)
+    /// `REST-API` / official bank or provider API (REST, GraphQL, Flex, local/public RPC)
     RestApi,
-    /// `Enable Banking (PSD2)`
+    /// `Enable Banking (PSD2)` (official EU PSD2/XS2A via the user's own Enable Banking app)
     EnableBanking,
-    /// `Web-Portal` (embedded browser login, internal portal API)
+    /// Unofficial direct client in Rust calling internal web/mobile APIs or HTML pages (direct data retrieval; initial auth or fallback may still use a browser, e.g. Scalable Capital, FNZ)
+    DirectPortal,
+    /// Unofficial embedded browser login (WebView session capture; off by default in "Sync all", opt-in for eligible browser-login connections — excludes Advanzia and manual post-box downloads like norisbank Postfach)
     WebPortal,
     /// `Datei-Import` (export file chosen by the user, no login)
     FileImport,
@@ -495,7 +508,7 @@ pub enum Capability {
     SecurityTransactions,
     /// SEPA credit transfers (incl. SEPA Instant where the bank offers it).
     Transfers,
-    /// Standing orders (not implemented by any connector yet).
+    /// Standing orders (read via HKCDB; create/change/delete via FinTS where the bank offers it).
     StandingOrders,
     /// PDF statements / post box documents.
     Documents,
@@ -565,6 +578,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Balances,
             Capability::Securities,
             Capability::Transfers,
+            Capability::StandingOrders,
             Capability::Documents,
         ],
         status: Status::Verified,
@@ -594,8 +608,27 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Balances,
             Capability::Securities,
             Capability::Transfers,
+            Capability::StandingOrders,
             Capability::Documents,
         ],
+        status: Status::Verified,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "norisbank",
+        kind: None,
+        interface: Interface::Fints,
+        official: Some(true),
+        capabilities: &[Capability::Transactions, Capability::Balances],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "norisbank (Postfach, inoffiziell)",
+        kind: None,
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Documents],
         status: Status::Verified,
         issues: &[],
     },
@@ -637,7 +670,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Consorsbank (Online-Archiv, inoffiziell)",
         kind: None,
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[Capability::Documents],
         status: Status::Verified,
@@ -705,9 +738,23 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Trading 212",
+        kind: Some(ConnectorKind::Trading212),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+            Capability::SecurityTransactions,
+        ],
+        status: Status::TestingWanted,
+        issues: &[1784],
+    },
+    MatrixEntry {
         name: "Scalable Capital",
         kind: Some(ConnectorKind::ScalableCapital),
-        interface: Interface::RestApi,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -791,6 +838,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "American Express (Web-Portal)",
+        kind: None,
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Documents,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Amazon Visa",
         kind: Some(ConnectorKind::AmazonVisa),
         interface: Interface::EnableBanking,
@@ -800,9 +860,22 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Amazon Visa (Web-Portal)",
+        kind: None,
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Documents,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "easybank (ehem. Barclays)",
         kind: Some(ConnectorKind::Easybank),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -815,7 +888,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Alte Leipziger (Bausparen)",
         kind: Some(ConnectorKind::AlteLeipziger),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -841,7 +914,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Volkswagen Bank",
         kind: Some(ConnectorKind::VolkswagenBank),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -863,7 +936,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Monefit SmartSaver",
         kind: Some(ConnectorKind::Monefit),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::TestingWanted,
@@ -872,7 +945,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Ayvens Bank",
         kind: Some(ConnectorKind::AyvensBank),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::TestingWanted,
@@ -881,7 +954,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "BW-Bank Kreditkarte (Kartenservice online)",
         kind: Some(ConnectorKind::BwBankCard),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::TestingWanted,
@@ -890,7 +963,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Go & Grow",
         kind: Some(ConnectorKind::GoAndGrow),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::Verified,
@@ -899,7 +972,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Uberspace",
         kind: Some(ConnectorKind::Uberspace),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::Verified,
@@ -908,7 +981,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Trade Republic",
         kind: Some(ConnectorKind::TradeRepublic),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -945,7 +1018,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Finpension",
         kind: Some(ConnectorKind::Finpension),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -958,7 +1031,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "BHW Bausparkasse",
         kind: Some(ConnectorKind::Bhw),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -980,7 +1053,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Opel Direktbank",
         kind: Some(ConnectorKind::OpelDirektbank),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -993,7 +1066,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Ford Money",
         kind: Some(ConnectorKind::FordMoney),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -1006,7 +1079,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "FFB (FIL Fondsbank)",
         kind: Some(ConnectorKind::Ffb),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -1092,7 +1165,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "FNZ Bank",
         kind: Some(ConnectorKind::Fnz),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Balances,
@@ -1116,7 +1189,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
     MatrixEntry {
         name: "Hanseatic Bank",
         kind: Some(ConnectorKind::HanseaticBank),
-        interface: Interface::WebPortal,
+        interface: Interface::DirectPortal,
         official: Some(false),
         capabilities: &[
             Capability::Transactions,
@@ -1199,6 +1272,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
         ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
+        ConnectorKind::Trading212 => Box::new(trading212::Trading212Connector::new()),
         ConnectorKind::EnableBanking => {
             let (country, aspsp) = ConnectorKind::enable_banking_target(key).unwrap_or(("DE", ""));
             Box::new(enable_banking::EnableBankingConnector::for_aspsp(
@@ -1336,7 +1410,8 @@ mod matrix_tests {
                 "Fnz",
                 "Ibkr",
                 "ScalableCapital",
-                "TradeRepublic"
+                "TradeRepublic",
+                "Trading212"
             ]
         );
         for e in BANK_MATRIX
@@ -1367,9 +1442,36 @@ mod matrix_tests {
             .iter()
             .find(|e| e.name == "Consorsbank (Online-Archiv, inoffiziell)")
             .expect("Consorsbank Online-Archiv row");
-        assert_eq!(archive.interface, Interface::WebPortal);
+        assert_eq!(archive.interface, Interface::DirectPortal);
         assert_eq!(archive.official, Some(false));
         assert_eq!(archive.capabilities, &[Capability::Documents]);
+    }
+
+    #[test]
+    fn official_flag_matches_interface_category() {
+        for e in BANK_MATRIX {
+            match e.interface {
+                Interface::Fints | Interface::RestApi | Interface::EnableBanking => {
+                    assert_eq!(
+                        e.official,
+                        Some(true),
+                        "{}: {:?} must be official",
+                        e.name,
+                        e.interface
+                    );
+                }
+                Interface::DirectPortal | Interface::WebPortal => {
+                    assert_eq!(
+                        e.official,
+                        Some(false),
+                        "{}: {:?} must be unofficial",
+                        e.name,
+                        e.interface
+                    );
+                }
+                Interface::FileImport => {}
+            }
+        }
     }
 
     /// Enable Banking syncs (`fetch_card`, accounts) deliver no documents. The document gates in

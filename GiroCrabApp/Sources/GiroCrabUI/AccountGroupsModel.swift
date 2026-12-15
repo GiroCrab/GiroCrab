@@ -126,9 +126,11 @@ extension AppModel {
         isSidebarAccountSearching || !collapsedUserGroups.contains(g.uuid)
     }
 
-    /// Bank key for sidebar grouping: `bankName`, else the connection name.
+    /// Bank key for sidebar grouping (#3082): the account's own bank label (#1467; hidden = "Ohne Bank"),
+    /// else `bankName`, else the connection name.
     func bankGroupKey(for account: Account) -> String {
-        let name = account.bankName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = account.sidebarBankName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if account.bankLabel != nil { return name }
         if !name.isEmpty { return name }
         if let cid = account.connectionId,
            let conn = connections.first(where: { $0.id == cid }) {
@@ -432,6 +434,29 @@ extension AppModel {
         return ids
     }
 
+    /// Accounts behind the group's balance history chart (#2781): like
+    /// `userGroupBalanceAccountIDs`, returning both active and history-eligible
+    /// accounts so mixed-currency single-account groups keep their currency.
+    func userGroupHistoryAccounts(_ uuid: String) -> (active: [Account], eligible: [Account]) {
+        var skipBelow: UInt32?
+        var active: [Account] = []
+        var eligible: [Account] = []
+        let ownSum = userGroups.first(where: { $0.uuid == uuid })?.inTotal == false
+        for (n, g) in userGroupSubtree(uuid).enumerated() {
+            if let d = skipBelow {
+                if g.depth > d { continue }
+                skipBelow = nil
+            }
+            if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
+            let members = ownSum
+                ? g.accounts.filter(\.includeInTotal)
+                : g.accounts.filter(\.inHistory)
+            eligible += members
+            active += members.filter { !$0.isArchived }
+        }
+        return (active, eligible)
+    }
+
     /// Groups `g` can be moved into: all but itself and its own subgroups.
     func parentCandidates(for g: UserGroup) -> [UserGroup] {
         let own = Set(userGroupSubtree(g.uuid).map(\.uuid))
@@ -448,15 +473,18 @@ extension AppModel {
         return true
     }
 
-    /// Makes `g` a subgroup of `parent` (`nil` = top level).
-    func setUserGroupParent(_ g: UserGroup, parent: String?) {
-        guard let vault, !g.isUngrouped else { return }
+    /// Makes `g` a subgroup of `parent` (`nil` = top level). Returns whether it moved.
+    @discardableResult
+    func setUserGroupParent(_ g: UserGroup, parent: String?) -> Bool {
+        guard let vault, !g.isUngrouped else { return false }
         do {
             try vault.setUserGroupParent(uuid: g.uuid, parentUuid: parent)
             if let parent { collapsedUserGroups.remove(parent) }
             afterGroupChange()
+            return true
         } catch {
             errorMessage = describe(error)
+            return false
         }
     }
 
@@ -464,17 +492,20 @@ extension AppModel {
         account.userGroupUuid.flatMap { u in userGroups.first { $0.uuid == u } }
     }
 
-    /// Another group with this name (case-insensitive), if any.
-    func userGroup(named name: String, except uuid: String) -> UserGroup? {
+    /// A sibling of `g` with this name (case-insensitive), if any. Groups in
+    /// other parents may share it (#2627).
+    func userGroup(named name: String, siblingOf g: UserGroup) -> UserGroup? {
         let key = name.trimmingCharacters(in: .whitespaces).lowercased()
-        return namedUserGroups.first { $0.uuid != uuid && $0.name.lowercased() == key }
+        return namedUserGroups.first { $0.uuid != g.uuid && $0.parentUuid == g.parentUuid && $0.name.lowercased() == key }
     }
 
-    /// Renames a group. If another group already has that name, nothing is
+    /// Renames a group. If a sibling already has that name, nothing is
     /// changed and the merge question is returned instead.
     func renameUserGroup(_ g: UserGroup, to name: String) -> GroupDialog? {
-        if let other = userGroup(named: name, except: g.uuid) { return .merge(from: g, into: other) }
-        updateUserGroup(g, name: name)
+        // the dialog keeps the group as it was opened; a sync may have moved it since
+        let current = userGroups.first { $0.uuid == g.uuid } ?? g
+        if let other = userGroup(named: name, siblingOf: current) { return .merge(from: current, into: other) }
+        updateUserGroup(current, name: name)
         return nil
     }
 
@@ -509,11 +540,9 @@ extension AppModel {
     func createUserGroup(name: String, symbol: String = "folder", moving accountID: Int64? = nil, parent: String? = nil) -> String? {
         guard let vault else { return nil }
         do {
-            let uuid = try vault.createUserGroup(name: name, sfSymbol: symbol)
-            if let parent {
-                try vault.setUserGroupParent(uuid: uuid, parentUuid: parent)
-                collapsedUserGroups.remove(parent)
-            }
+            // created right in its parent: only its siblings must not use the name (#2627)
+            let uuid = try vault.createUserGroupIn(name: name, sfSymbol: symbol, parentUuid: parent)
+            if let parent { collapsedUserGroups.remove(parent) }
             if let accountID { try vault.moveAccountToGroup(accountId: accountID, groupUuid: uuid, index: nil) }
             accountView = .byGroup
             collapsedUserGroups.remove(uuid)
@@ -724,7 +753,8 @@ extension AppModel {
               !userGroupSubtree(uuid).contains(where: { $0.uuid == target.uuid })
         else { return false }
         let parent: String? = target.isUngrouped ? nil : (before ? target.parentUuid : target.uuid)
-        if moving.parentUuid != parent { setUserGroupParent(moving, parent: parent) }
+        // a refused move (a sibling there has the name, #2627) changes nothing, not even the order
+        if moving.parentUuid != parent, !setUserGroupParent(moving, parent: parent) { return false }
         if target.isUngrouped || before {
             var order = namedUserGroups.map(\.uuid).filter { $0 != uuid }
             let at = target.isUngrouped ? order.count : (order.firstIndex(of: target.uuid) ?? order.count)

@@ -115,4 +115,16 @@ final class ReadableColorTests: XCTestCase {
             }
         }
     }
+
+    /// The highlighted bar dims the others with the colour under the chart: a white veil showed
+    /// as a box on a light band.
+    func testChartVeilTakesTheBandColour() {
+        for (hex, tone) in [("#C0C7CF", HeaderBandTone.light), ("#5B4A6B", .dark)] {
+            let surface = HeaderBand.chartSurface(tone: tone, hex: hex, style: .tinted)
+            XCTAssertEqual(surface, HeaderBand.color(hex: hex, style: .tinted), hex)
+            XCTAssertNotEqual(surface, Theme.card, hex)
+        }
+        // off the band a picked band colour must not matter
+        XCTAssertEqual(HeaderBand.chartSurface(tone: nil, hex: "#C0C7CF", style: .tinted), Theme.card)
+    }
 }

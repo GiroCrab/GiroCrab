@@ -5,7 +5,8 @@ Für Entwicklung, Bündelung und lokale Tests siehe [local-api-entwicklung.md](l
 GiroCrab kann ausgewählte Konten, Buchungen, Kategorien und Summen für Programme auf demselben Mac
 lesbar machen, etwa für eigene Auswertungen oder einen KI-Assistenten. Die Schnittstelle ist
 standardmäßig aus und lesend: keine Zahlungen, keine Zugangsdaten. Ändern lassen sich nur Kategorien
-und Tags von Buchungen, und das nur, wenn es eigens erlaubt ist (siehe „Änderungen“).
+und Tags von Buchungen, und anlegen lassen sich nur Regeln für geteilte Konten, beides nur, wenn es
+eigens erlaubt ist (siehe „Änderungen“).
 
 ## Einschalten
 
@@ -18,7 +19,8 @@ Einstellungen › Analyse:
    IBANs/Kontonummern und Notizen mitgehen. IBANs/Kontonummern und Notizen sind standardmäßig aus;
    dann werden IBANs und Ziffernfolgen ab sechs Stellen auch in Texten und Kontonamen unkenntlich
    gemacht.
-4. Optional unter „Änderungen“: „Kategorien und Tags ändern erlauben“ (standardmäßig aus).
+4. Optional unter „Änderungen“: „Kategorien und Tags ändern erlauben“ und „Regeln anlegen erlauben“
+   (beide standardmäßig aus).
 5. „Zugangsschlüssel erzeugen“ und den Schlüssel im Programm eintragen. Er wird nur einmal angezeigt;
    gespeichert wird nur sein Hash. „Zugriff widerrufen“, ein neuer Schlüssel oder das Ausschalten des Zugriffs sperren den alten sofort; zum erneuten Einschalten braucht es einen neuen Schlüssel.
 
@@ -62,7 +64,7 @@ Schlüsselprüfung beantwortet.
 
 | Methode | Parameter | Ergebnis |
 |---|---|---|
-| `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, letzter Abruf |
+| `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, `allows_rule_edits`, letzter Abruf |
 | `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf |
 | `categories` | – | Kategorienbaum (`id`, `parent_id`, `name`, `path`, `depth`, `role`, `effective_role`) |
 | `tags` | – | Tags (`id`, `name`, `booking_count`: nur Buchungen geteilter Konten) |
@@ -70,6 +72,8 @@ Schlüsselprüfung beantwortet.
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
+| `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
+| `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
 für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
@@ -81,8 +85,9 @@ kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
 
 Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `perk`, `transfer` oder
 `loan`. Eine aufgeteilte Buchung hat keine eigene Art, sie nennt `split` und listet in `parts` jeden Teil
-mit `amount_cents`, `category_id`, `category_path` und seiner eigenen `flow`, so wie `summary` und die App
-ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung. `parts` enthält immer alle Teile, auch wenn
+mit `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow` und seinen `tags`, so wie
+`summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
+Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
 ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
 
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
@@ -90,7 +95,9 @@ Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-ro
 `null`, wenn sie die Rolle der Kategorie darüber übernimmt; `effective_role` ist die Rolle, die gilt (ohne
 Rolle bis zur obersten Ebene `consumption`). Die Werte sind nicht dieselben wie `flow` einer Buchung
 (Buchungen einer `neutral`-Kategorie haben zum Beispiel `transfer`), und `flow` richtet sich auch nach
-Händler, Kontoart und Buchungstext.
+Händler, Kontoart und Buchungstext. Eine Erstattung in einer `consumption`-Kategorie hat `flow`
+`consumption` mit positivem Betrag, Geld aus einer `income`- oder `salary`-Kategorie `income` mit negativem
+Betrag.
 
 ## Änderungen
 
@@ -106,9 +113,45 @@ geteilt) meldet `not_found`. Alle Änderungen einer Anfrage laufen in einer Tran
   `split` (die Kategorie gehört zu den Teilen). Sonst `changed` oder `unchanged`.
 - `set_tags`: Tags nach Namen, ohne Unterschied von Groß- und Kleinschreibung. Ein Tag aus `add`, den es
   noch nicht gibt, wird angelegt (`created_tags`); unbekannte Namen in `remove` werden übergangen. Derselbe
-  Tag in `add` und `remove` ist ein Fehler (`invalid_params`).
+  Tag in `add` und `remove` ist ein Fehler (`invalid_params`). Aufgeteilte Buchungen melden `split` (die
+  Tags gehören zu den Teilen). Sonst `changed` oder `unchanged`.
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
+
+## Regeln (#3101)
+
+`rules` braucht keinen Schalter. Jede Regel nennt `id`, `name`, `category_id` (`null`: die Regel vergibt
+nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `counterparty`, `purpose`,
+`booking_text`, `counterparty_iban`), `match_kind` (`keyword` = Wörter getrennt durch `|`, `regex`,
+`expression` = Suchausdruck), `pattern`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`,
+`account_ids`, `priority` (kleiner = früher), `enabled`, `match_count` und `tags` (Namen).
+
+- Aufgeführt wird eine Regel, die ein geteiltes Konto erreicht: ohne Kontobeschränkung (`account_ids`
+  leer = alle Konten, auch nicht geteilte) oder mit mindestens einem geteilten Konto. `account_ids` nennt
+  nur die geteilten, `match_count` zählt nur Buchungen geteilter Konten. Ist kein Konto geteilt, ist
+  die Liste leer.
+- Ein Muster kann einen Namen oder eine IBAN enthalten: `pattern` ist `null`, wenn das Feld der Regel
+  nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
+  Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
+  und wird nur mit Empfänger und Verwendungszweck geteilt, sonst `null`.
+
+`create_rule` nur mit „Regeln anlegen erlauben“, sonst `read_only`:
+
+- `account_ids` ist Pflicht und nennt nur geteilte Konten (sonst `not_shared`): Eine Regel ohne
+  Kontobeschränkung würde auch Buchungen nicht geteilter Konten kategorisieren.
+- Die Regel darf nur geteilte Felder durchsuchen, nach denselben Regeln wie oben, und IBANs/Kontonummern
+  müssen geteilt sein (sonst `not_shared`): Eine Regel durchsucht die vollständigen Texte, in denen die
+  Schnittstelle lange Ziffernfolgen sonst unkenntlich macht; über ihre Treffer ließen sie sich ablesen.
+- `field` ist standardmäßig `any`, `match_kind` `keyword`. `name` höchstens 200, `pattern` höchstens 1000
+  Zeichen. Ein ungültiges Muster, eine unbekannte Kategorie, ein unbekannter Tag (`tags` nennt
+  vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und
+  ohne Tags ergibt `invalid_params`.
+- Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers;
+  sie gilt auch für künftig abgerufene Buchungen.
+- `apply`: `none` (Standard) oder `uncategorized`: Die Regel ordnet dann sofort die passenden Buchungen
+  ohne Kategorie zu und vergibt ihre Tags, wie „Regeln jetzt anwenden“; gesetzte Kategorien bleiben.
+  `changed_transactions` nennt, wie viele Buchungen sich geändert haben.
+- Ändern und Löschen von Regeln geht nur in der App.
 
 ## MCP-Adapter (`girocrab-mcp`)
 
@@ -153,9 +196,13 @@ Socket-Pfad lässt sich mit `--socket` oder `GIROCRAB_API_SOCKET` ändern.
 | `list_tags` | `tags` | Ergebnis als `items` in `structuredContent` |
 | `set_category` | `set_category` | nur mit erlaubten Änderungen |
 | `set_tags` | `set_tags` | nur mit erlaubten Änderungen |
+| `list_rules` | `rules` | Ergebnis als `items` in `structuredContent` |
+| `create_rule` | `create_rule` | nur mit erlaubtem Anlegen von Regeln |
 
-Alle Tools außer `set_category` und `set_tags` sind als nur lesend markiert (`readOnlyHint`); die beiden
-tragen `destructiveHint: true` (eine Kategorie kann ersetzt werden) und `idempotentHint: true`. Beschreibungen und Eingabeschemas liefert
+Alle Tools außer `set_category`, `set_tags` und `create_rule` sind als nur lesend markiert
+(`readOnlyHint`); `set_category` und `set_tags` tragen `destructiveHint: true` (eine Kategorie kann
+ersetzt werden) und `idempotentHint: true`, `create_rule` `destructiveHint: false` und
+`idempotentHint: false` (jeder Aufruf legt eine weitere Regel an). Beschreibungen und Eingabeschemas liefert
 `tools/list`. Ist GiroCrab gesperrt, ausgeschaltet oder nicht gestartet, sind alle Verbindungen belegt
 (`busy`) oder passt bzw. fehlt der Schlüssel, liefert der Tool-Aufruf einen lesbaren Fehler (`isError`),
 den der Assistent weitergeben kann. Unterstützte MCP-Versionen: 2025-06-18, 2025-03-26, 2024-11-05.

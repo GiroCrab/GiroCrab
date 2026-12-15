@@ -451,6 +451,21 @@ struct IconColorPopover: View {
     }
 }
 
+/// Context-menu entry of a sidebar row: exports the bookings of the account, group,
+/// bank or „Alle Konten“ it stands for (#2400). Disabled in privacy mode or when the
+/// item holds no accounts.
+struct ExportBookingsMenuItem: View {
+    @Environment(AppModel.self) private var model
+    let item: SidebarItem
+
+    var body: some View {
+        Button("Umsätze exportieren …", systemImage: "square.and.arrow.up") {
+            model.openBookingExport(for: item)
+        }
+        .disabled(!model.exportAllowed || model.accountIDs(for: item).isEmpty)
+    }
+}
+
 /// Context menu of a user group header.
 struct UserGroupMenu: View {
     @Environment(AppModel.self) private var model
@@ -468,6 +483,7 @@ struct UserGroupMenu: View {
             Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") {
                 model.markAllChecked(accountIDs: model.userGroupAccountIDs(group.uuid))
             }
+            ExportBookingsMenuItem(item: .userGroup(group.uuid))
             Menu("Verschieben nach", systemImage: "arrow.turn.down.right") {
                 Toggle(isOn: Binding(
                     get: { group.parentUuid == nil },
@@ -498,6 +514,7 @@ struct UserGroupMenu: View {
             Button("Gruppe löschen …", systemImage: "trash", role: .destructive) { model.groupDialog = .delete(group) }
         } else {
             fetchButton
+            ExportBookingsMenuItem(item: .userGroup(group.uuid))
         }
     }
 

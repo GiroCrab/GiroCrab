@@ -784,18 +784,21 @@ final class WealthSummaryTests: XCTestCase {
         let data65 = WealthSnapshotViewData(snapshot: snap65, liveAccounts: model.allAccounts)
         let heldIsins65 = Set(data65.classified.values.flatMap { $0 }.map(\.holding.isin))
         XCTAssertTrue(heldIsins65.contains("IE00BKM4GZ66"), "since-sold ETF must appear in historical snapshot")
-        // (a Sachwerte account with gold the vault has no price for is partial, the depots are not)
-        XCTAssertTrue(snap65.partiallyItemizedDepotIds.allSatisfy(tangible.contains), "itemized demo depots must match their totals")
+        // (partial: a Sachwerte account with gold the vault has no price for, and the Einzeltitel-Depot,
+        // whose total covers the Xetra-Gold it never itemizes; the other depots match their totals)
+        let einzeltitel = try XCTUnwrap(model.allAccounts.first { $0.name == "Einzeltitel-Depot" }).id
+        XCTAssertTrue(snap65.partiallyItemizedDepotIds.contains(einzeltitel))
+        XCTAssertTrue(snap65.partiallyItemizedDepotIds.allSatisfy { $0 == einzeltitel || tangible.contains($0) },
+                      "itemized demo depots must match their totals")
 
-        // 180 days ago: Einzeltitel-Depot (started 120 days ago) must be flagged missing
-        let d180 = DateText.iso(Calendar.current.date(byAdding: .day, value: -180, to: Date())!)
+        // 1550 days ago: Einzeltitel-Depot (first buy about 1470 days ago, the Welt-Depot already runs) must be flagged missing
+        let d180 = DateText.iso(Calendar.current.date(byAdding: .day, value: -1550, to: Date())!)
         let raw180 = try await model.vaultOffMain { try $0.wealthSnapshotOn(date: d180, accountIds: []) }
         let snap180 = try XCTUnwrap(raw180)
         XCTAssertTrue(snap180.partiallyItemizedDepotIds.allSatisfy(tangible.contains), "itemized demo depots must match their totals")
         let data180 = WealthSnapshotViewData(snapshot: snap180, liveAccounts: model.allAccounts)
         let missingDepots180 = data180.visibleMissingAccounts(owner: .all, scope: .securities, tangibleIds: tangible)
-        let einzeltitel = try XCTUnwrap(model.allAccounts.first { $0.name == "Einzeltitel-Depot" }).id
-        XCTAssertTrue(missingDepots180.contains { $0.id == einzeltitel }, "depot without observations 180d ago must be flagged missing")
+        XCTAssertTrue(missingDepots180.contains { $0.id == einzeltitel }, "depot without observations 1550d ago must be flagged missing")
         let summary180 = WealthSummary(accounts: data180.accounts, tangibleIds: tangible)
         XCTAssertFalse(summary180.depots.contains { $0.id == einzeltitel }, "a missing depot must not enter the totals")
         XCTAssertTrue(summary180.depots.allSatisfy { d in !missingDepots180.contains(where: { $0.id == d.id }) })
@@ -971,5 +974,96 @@ final class WealthSummaryTests: XCTestCase {
         let mixed = DepotPosition.footerTotals([pos(3, "Bild", value: 50_000, hidden: false), pos(1, "Gold", value: 0, hidden: true)])
         XCTAssertEqual(mixed.valueCents, 50_000)
         XCTAssertEqual(try XCTUnwrap(mixed.share), 1.0, accuracy: 1e-9)
+    }
+
+    func testArchivedAccountsLeaveCurrentSummaryButStayInHistorySelectionUnlessExcluded() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let cash = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal && $0.currency == "EUR" })
+        let depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage && !model.isTangible($0.id) && $0.inTotal && $0.currency == "EUR" })
+
+        model.setAccountArchived(cash, true)
+        model.setAccountArchived(depot, true)
+
+        let tangibleIds = Set(model.allAccounts.map(\.id).filter { model.isTangible($0) })
+        let summary = WealthSummary(accounts: model.allAccounts, tangibleIds: tangibleIds)
+        XCTAssertFalse(summary.cash.contains { $0.id == cash.id }, "archived cash leaves current wealth summary")
+        XCTAssertFalse(summary.depots.contains { $0.id == depot.id }, "archived depot leaves current wealth summary")
+
+        let cashHistory = WealthSummary.historyAccounts(in: model.allAccounts, bucket: .cash, tangibleIds: tangibleIds)
+        let depotHistory = WealthSummary.historyAccounts(in: model.allAccounts, bucket: .securities, tangibleIds: tangibleIds)
+        XCTAssertTrue(cashHistory.contains { $0.id == cash.id }, "archived cash stays in historical chart accounts")
+        XCTAssertTrue(depotHistory.contains { $0.id == depot.id }, "archived depot stays in historical chart accounts")
+
+        // Toggling includeInTotal = false removes the archived accounts from history too.
+        let archivedCash = try XCTUnwrap(model.allAccounts.first { $0.id == cash.id })
+        let archivedDepot = try XCTUnwrap(model.allAccounts.first { $0.id == depot.id })
+        model.setAccountIncludeInTotal(archivedCash, false)
+        model.setAccountIncludeInTotal(archivedDepot, false)
+        let cashHistoryAfter = WealthSummary.historyAccounts(in: model.allAccounts, bucket: .cash, tangibleIds: tangibleIds)
+        let depotHistoryAfter = WealthSummary.historyAccounts(in: model.allAccounts, bucket: .securities, tangibleIds: tangibleIds)
+        XCTAssertFalse(cashHistoryAfter.contains { $0.id == cash.id })
+        XCTAssertFalse(depotHistoryAfter.contains { $0.id == depot.id })
+    }
+
+    func testMixedCurrencyGroupKeepsSingleNonEurAccountWhenArchivedEurAccountExists() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let base = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal })
+        var activeUSD = base
+        activeUSD.id = 901; activeUSD.currency = "USD"; activeUSD.archivedUnix = nil; activeUSD.inTotal = true; activeUSD.inHistory = true
+        var activeEUR = base
+        activeEUR.id = 902; activeEUR.currency = "EUR"; activeEUR.archivedUnix = nil; activeEUR.inTotal = true; activeEUR.inHistory = true
+        var archivedEUR = base
+        archivedEUR.id = 903; archivedEUR.currency = "EUR"; archivedEUR.archivedUnix = 1_700_000_000; archivedEUR.inTotal = false; archivedEUR.inHistory = true
+
+        // 1 active USD + 1 archived EUR: stays [activeUSD] so core does not drop USD by switching to multi-account EUR mode.
+        XCTAssertEqual(
+            AppModel.historySelectionIDs(active: [activeUSD], historyEligible: [activeUSD, archivedEUR]),
+            [activeUSD.id]
+        )
+        // Active EUR + archived EUR: combines both.
+        XCTAssertEqual(
+            AppModel.historySelectionIDs(active: [activeEUR], historyEligible: [activeEUR, archivedEUR]),
+            [activeEUR.id, archivedEUR.id]
+        )
+        // All-archived single non-EUR group still plots its single account,
+        // while the EUR overview (`allowForeignFallback: false`) returns empty so USD is never labelled as EUR.
+        var archivedUSD = activeUSD
+        archivedUSD.archivedUnix = 1_700_000_000; archivedUSD.inTotal = false
+        XCTAssertEqual(
+            AppModel.historySelectionIDs(active: [], historyEligible: [archivedUSD]),
+            [archivedUSD.id]
+        )
+        XCTAssertEqual(
+            AppModel.historySelectionIDs(active: [], historyEligible: [archivedUSD], allowForeignFallback: false),
+            []
+        )
+    }
+
+    /// #2781: the EUR overview plots EUR accounts only. One dollar account alone would be drawn in
+    /// dollars under the EUR label, and with two of them the archived EUR account must not get lost.
+    func testEurOverviewHistoryNeverTakesAnotherCurrency() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let base = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal })
+        func account(_ id: Int64, _ currency: String, archived: Bool = false) -> Account {
+            var a = base
+            a.id = id; a.currency = currency; a.archivedUnix = archived ? 1_700_000_000 : nil; a.inTotal = !archived; a.inHistory = true
+            return a
+        }
+        let usd = account(901, "USD"), usd2 = account(904, "USD"), eur = account(902, "EUR")
+        let archivedEUR = account(903, "EUR", archived: true)
+        func overview(_ active: [Account], _ eligible: [Account]) -> [Int64] {
+            AppModel.historySelectionIDs(active: active, historyEligible: eligible, allowForeignFallback: false)
+        }
+        XCTAssertEqual(overview([usd], [usd, archivedEUR]), [archivedEUR.id])
+        XCTAssertEqual(overview([usd, usd2], [usd, usd2, archivedEUR]), [archivedEUR.id])
+        XCTAssertEqual(overview([usd], [usd]), [])
+        XCTAssertEqual(overview([usd, eur], [usd, eur, archivedEUR]), [eur.id, archivedEUR.id])
+        // a group keeps its one dollar account (the chart is then labelled in dollars, `historyCurrency`)
+        XCTAssertEqual(AppModel.historySelectionIDs(active: [usd], historyEligible: [usd, archivedEUR]), [usd.id])
+        // but not two accounts in other currencies: the core would drop both and with them the archived EUR history
+        let gbp = account(905, "GBP")
+        XCTAssertEqual(AppModel.historySelectionIDs(active: [usd, gbp], historyEligible: [usd, gbp, archivedEUR]), [archivedEUR.id])
+        XCTAssertEqual(AppModel.historySelectionIDs(active: [usd, gbp], historyEligible: [usd, gbp]), [])
+        XCTAssertEqual(AppModel.historySelectionIDs(active: [usd, eur], historyEligible: [usd, eur]), [eur.id])
     }
 }

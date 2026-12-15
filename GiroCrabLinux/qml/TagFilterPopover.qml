@@ -16,7 +16,8 @@ Popup {
     // (the height settles once the content is laid out at the popover's width)
     onImplicitHeightChanged: if (visible) place()
     // ReportDialogs.swift › capturablePopover (#384): drawn into the bug report picture
-    Component.onDestruction: ReportDialogs.untrack(pop)
+    // destroyed without `closed` (Tags hidden in „Kopfleiste anpassen“): don't reopen it unasked later
+    Component.onDestruction: { TagFilter.shown = false; ReportDialogs.untrack(pop) }
     onOpened: { place(); ReportDialogs.track(pop) }
     function place() {
         if (!parent) return

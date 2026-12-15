@@ -60,7 +60,7 @@ rounded:
   control: "8pt"
   card: "12pt"
 spacing:
-  section-inset: "12pt"
+  section-inset: "16pt"
   section-padding: "8pt"
   section-spacing: "4pt"
   card-gap: "4pt"
@@ -124,6 +124,14 @@ Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Se
 Kopfbereich gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
 Hex-Werte in `Theme.surfaces`, übernommen aus der Golden-Gate-Workbench (#1866): im Hellmodus für beide
 Stile dieselben ruhigen hellen Flächen, im Dunkelmodus Graphit bzw. Schieferblau. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
+Auf macOS teilen Seitenleiste, Standard-Kopfbereich und Inspektor die Grundfläche der Buchungszeilen.
+Die Seitenleiste einschließlich Fußleiste ist deckend; die Symbolleiste verwendet dieselbe Fläche.
+Beide Seitenleistendichten nutzen eine flache Liste ohne eingerückte, gerundete Listenfläche;
+dadurch entsteht kein andersfarbiger Rahmen um den Kontenbaum.
+Die zusätzliche native Glas-Randkontur der Seitenleiste wird auch im aktiven Fenster unterdrückt;
+der eigentliche Fensterrahmen und die Bedienung der Seitenleiste bleiben erhalten.
+Eine ausdrücklich gewählte Kopfbandfarbe bleibt erhalten. Kopfbereich, Cashflow, Monatsbudgets und
+Inspektor nutzen denselben seitlichen Innenabstand von 16 pt, ohne zusätzliche äußere Einrückung (#932).
 Text in drei Stufen: `text` → `secondary` (Beschriftungen) → `tertiary` (Metadaten, Symbole).
 Die Stufen müssen unterscheidbar bleiben.
 

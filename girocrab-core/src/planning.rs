@@ -10,7 +10,10 @@ use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::models::*;
 use crate::vault::Vault;
+use crate::vault::bookings::{SumsScope, sums_over_totals};
 
+pub(crate) mod entry_sql;
+pub(crate) mod parts;
 mod split_ids;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
@@ -109,25 +112,23 @@ pub(crate) fn stored_effective_sql(extra: &str, condition: &str) -> String {
 }
 
 /// `scope`: the `refund_offset` scope literal when refunds are netted, `None` for plain amounts.
+/// `condition` may name the entry (`entry_sql::PART`, a part's tags, #2773).
 fn effective_rows(extra: &str, condition: &str, scope: Option<&str>) -> String {
-    let (whole, part) = match scope {
-        Some(scope) => (
-            format!(" - refund_offset(t.id, '', {scope})"),
-            format!(" - refund_offset(t.id, s.uuid, {scope})"),
-        ),
-        None => (String::new(), String::new()),
-    };
+    use entry_sql::{for_part, for_whole, is_split, part_amount, whole_amount};
+    let (whole, part) = (whole_amount(scope), part_amount("s", scope));
+    let (whole_condition, part_condition) = (for_whole(condition), for_part(condition, "s"));
     format!(
         "(
-    SELECT t.category_id AS category_id, t.amount_cents{whole} AS amount_cents, t.booking_date AS booking_date{extra}
+    SELECT t.category_id AS category_id, {whole} AS amount_cents, t.booking_date AS booking_date{extra}
       FROM transactions t
-     WHERE t.deleted_ms IS NULL{condition}
-       AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+     WHERE t.deleted_ms IS NULL{whole_condition}
+       AND NOT {}
     UNION ALL
-    SELECT s.category_id, s.amount_cents{part}, t.booking_date{extra}
+    SELECT s.category_id, {part}, t.booking_date{extra}
       FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id
-     WHERE t.deleted_ms IS NULL{condition}
-)"
+     WHERE t.deleted_ms IS NULL{part_condition}
+)",
+        is_split("t")
     )
 }
 
@@ -354,10 +355,11 @@ impl Vault {
             .ok_or_else(|| CoreError::invalid(tr("Ungültiger Cashflow-Zeitraum.")))?;
         let ids = account_ids.unwrap_or_default();
         let db = self.db()?;
-        let allowed = if respect_in_total {
-            Some(crate::user_groups::total_account_ids(&db)?)
+        // the whole total set, not narrowed by the selection: `filter_sql` scopes the refunds
+        let scope = if respect_in_total {
+            sums_over_totals(&db, ids.len())?
         } else {
-            None
+            SumsScope::every_booking(ids.len())
         };
         let filter = BookingFilter {
             account_ids: ids.clone(),
@@ -368,15 +370,12 @@ impl Vault {
         };
         let mut results = Vec::new();
         self.visit_bookings(&db, &filter, |parts, booking| {
-            if !allowed
-                .as_ref()
-                .is_none_or(|set| set.contains(&booking.account_id))
-                || !counts_in_sums(ids.len(), &booking.currency)
-            {
+            if !scope.counts(booking.account_id, &booking.currency) {
                 return;
             }
             let mut contribution = 0i64;
-            for &(flow, amount) in parts {
+            for e in parts {
+                let (flow, amount) = (e.flow, e.share);
                 match (income, kpi_side(flow, amount)) {
                     (true, KpiSide::Income) => {
                         contribution = contribution.saturating_add(amount);
@@ -581,10 +580,10 @@ pub(crate) fn cashflow_for(
     // one guard for both reads, so a merge committing in between can never
     // combine old eligibility with new booking amounts
     let db = v.db()?;
-    let allowed: Option<std::collections::HashSet<i64>> = if respect_in_total {
-        Some(crate::user_groups::total_account_ids(&db)?)
+    let scope = if respect_in_total {
+        sums_over_totals(&db, account_ids.len())?
     } else {
-        None
+        SumsScope::every_booking(account_ids.len())
     };
     // the same totals set scopes the netted refunds (#714): a refund on an account left out of
     // the totals does not reduce a purchase in them
@@ -596,14 +595,9 @@ pub(crate) fn cashflow_for(
     };
     let mut acc: HashMap<String, (i64, i64)> = HashMap::new();
     v.visit_bookings(&db, &filter, |parts, b| {
-        // other currencies are never added to the sums, unless one account is
-        // selected (#1049); in a totals context only the effective total set
-        // contributes (#337) — a directly requested account is a proof view
-        if !allowed
-            .as_ref()
-            .is_none_or(|set| set.contains(&b.account_id))
-            || !counts_in_sums(account_ids.len(), &b.currency)
-        {
+        // whether the booking enters the sums is the scope's (#1049, #337): other
+        // currencies and, in a totals context, accounts outside the effective total set
+        if !scope.counts(b.account_id, &b.currency) {
             return;
         }
         // the KPI shares: the amount, without linked refunds when they are left out;
@@ -624,11 +618,11 @@ pub(crate) fn cashflow_for(
         };
         let Some(key) = key else { return };
         let e = acc.entry(key).or_default();
-        for &(flow, amt) in parts {
-            match kpi_side(flow, amt) {
-                KpiSide::Income => e.0 = e.0.saturating_add(amt),
+        for entry in parts {
+            match kpi_side(entry.flow, entry.share) {
+                KpiSide::Income => e.0 = e.0.saturating_add(entry.share),
                 // net: refunds reduce the expenses of their period
-                KpiSide::Expense => e.1 = e.1.saturating_sub(amt),
+                KpiSide::Expense => e.1 = e.1.saturating_sub(entry.share),
                 KpiSide::Neutral => {}
             }
         }
@@ -673,23 +667,28 @@ fn read_transaction_splits(
     db: &rusqlite::Connection,
     transaction_id: i64,
 ) -> Result<Vec<TransactionSplit>, CoreError> {
-    let mut stmt = db.prepare(
-        "SELECT s.id, s.transaction_id, s.category_id, s.amount_cents, s.note, s.uuid FROM transaction_splits s
-         JOIN transactions t ON t.id = s.transaction_id AND t.deleted_ms IS NULL
-         WHERE s.transaction_id = ?1 ORDER BY s.position, s.id",
+    // parts of a deleted booking are not an edit's starting point
+    let live: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)",
+        [transaction_id],
+        |r| r.get(0),
     )?;
-    Ok(stmt
-        .query_map([transaction_id], |r| {
-            Ok(TransactionSplit {
-                id: r.get(0)?,
-                uuid: r.get(5)?,
-                transaction_id: r.get(1)?,
-                category_id: r.get(2)?,
-                amount_cents: r.get(3)?,
-                note: r.get(4)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?)
+    if !live {
+        return Ok(Vec::new());
+    }
+    Ok(parts::load(db, "main", parts::Of::Ids(&[transaction_id]))?
+        .remove(&transaction_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| TransactionSplit {
+            id: p.id,
+            uuid: p.uuid,
+            transaction_id,
+            category_id: p.category_id,
+            amount_cents: p.amount_cents,
+            note: p.note,
+        })
+        .collect())
 }
 
 #[derive(Debug, PartialEq, Eq, uniffi::Enum)]
@@ -823,6 +822,9 @@ pub(crate) fn store_splits(
     for category in lines.iter().filter_map(|l| l.category_id) {
         ensure_live_category(conn, category)?;
     }
+    // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
+    // changes no tag's sum (#2773)
+    let common_tags = crate::tags::common_tags(conn, id)?;
     let existing = conn
         .prepare_cached("SELECT uuid FROM transaction_splits WHERE transaction_id=?1")?
         .query_map([id], |r| r.get::<_, String>(0))?
@@ -891,7 +893,8 @@ pub(crate) fn store_splits(
         }
     }
     let mut loans_changed = false;
-    for uuid in existing.difference(&kept) {
+    let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
+    for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
             loans_changed = true;
@@ -905,6 +908,11 @@ pub(crate) fn store_splits(
         "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, note, uuid, position) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(uuid) DO UPDATE SET category_id=excluded.category_id, amount_cents=excluded.amount_cents, note=excluded.note, position=excluded.position",
     )?;
+    let added: Vec<String> = uuids
+        .iter()
+        .filter(|u| !existing.contains(*u))
+        .cloned()
+        .collect();
     for (position, (line, uuid)) in lines.iter().zip(uuids).enumerate() {
         if old_loan_amounts
             .get(&uuid)
@@ -925,6 +933,23 @@ pub(crate) fn store_splits(
         "UPDATE transactions SET splits_ms = MAX(splits_ms + 1, ?2) WHERE id = ?1",
     )?
     .execute(params![id, crate::dates::now_ms()])?;
+    // links added or dropped by the edit
+    let mut tags_changed = 0;
+    for uuid in &added {
+        tags_changed += crate::tags::tag_part(conn, id, uuid, &common_tags)?;
+    }
+    // removed parts drop their tags; without parts the booking keeps them all
+    if !lines.is_empty() {
+        for uuid in &dropped {
+            tags_changed += conn.execute(
+                "DELETE FROM transaction_tags WHERE transaction_id = ?1 AND part_uuid = ?2",
+                params![id, uuid],
+            )?;
+        }
+    }
+    if crate::tags::normalize_part_tags(conn, Some(id))? || tags_changed > 0 {
+        crate::tags::stamp_tags(conn, id)?;
+    }
     if loans_changed {
         crate::loans::refresh_all(conn)?;
     }
@@ -963,6 +988,9 @@ pub(crate) fn derive_split_uuids(conn: &rusqlite::Connection, id: i64) -> Result
                                 WHERE l.transaction_id = ?1 AND l.part_uuid = ?3)",
             params![id, stable, uuid],
         )?;
+        if conn.changes() > 0 {
+            crate::tags::rename_part(conn, id, &uuid, &stable)?;
+        }
     }
     Ok(())
 }

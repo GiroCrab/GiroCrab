@@ -1091,6 +1091,9 @@ struct SplitSheet: View {
         booking.parts.contains { $0.loanAccountId != nil }
     }
 
+    /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
+    private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
+
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
 
@@ -1192,7 +1195,7 @@ struct SplitSheet: View {
                 Label("Teil hinzufügen", systemImage: "plus")
             }
             .buttonStyle(.borderless)
-            .disabled(!loaded)
+            .disabled(!loaded || gone)
             if let ignoredShare {
                 Text("Die Buchung ist schon aufgeteilt, deshalb wurde „\(ignoredShare)“ nicht eingetragen.")
                     .appFont(.callout).foregroundStyle(BandText.secondary)
@@ -1215,7 +1218,11 @@ struct SplitSheet: View {
                     .appFont(.callout).foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let error { Text(error).appFont(.callout).foregroundStyle(Theme.negative) }
+            if gone {
+                Text("Die Buchung ist nicht mehr vorhanden.").appFont(.callout).foregroundStyle(Theme.negative)
+            } else if let error {
+                Text(error).appFont(.callout).foregroundStyle(Theme.negative)
+            }
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
@@ -1226,25 +1233,27 @@ struct SplitSheet: View {
                             if error == nil { dismiss() }
                         }
                     }
+                    .disabled(gone)
                 }
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 let toSave = draft.amountsToSave
                 Button("Speichern") {
-                    guard loaded, let toSave else { return }
+                    guard loaded, !gone, let toSave else { return }
                     let inputs = zip(parts, toSave).map { part, cents in
                         TransactionSplitInput(uuid: part.uuid, categoryId: part.categoryID, amountCents: cents, note: part.note)
                     }
                     error = model.saveSplits(inputs, for: booking)
                     if error == nil { dismiss() }
                 }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil)
+                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || gone)
             }
         }
         .padding(22)
         .macFrame(width: 600)
         .alert("Aufteilung entfernen?", isPresented: $confirmRemoveSplit) {
             Button("Aufteilung aufheben", role: .destructive) {
+                guard !gone else { return }
                 error = model.saveSplits([], for: booking)
                 if error == nil { dismiss() }
             }
