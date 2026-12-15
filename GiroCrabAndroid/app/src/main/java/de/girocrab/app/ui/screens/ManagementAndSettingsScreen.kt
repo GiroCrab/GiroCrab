@@ -893,7 +893,7 @@ fun SettingsScreen(
         var settingsTab by rememberSaveable { mutableStateOf(0) }
         TabRow(selectedTabIndex = settingsTab) {
             listOf("Allgemein", "Banken", "Verwalten", "Tresor").forEachIndexed { i, title ->
-                Tab(selected = settingsTab == i, onClick = { settingsTab = i }, text = { Text(title) })
+                Tab(selected = settingsTab == i, onClick = { settingsTab = i }, text = { Text(title, maxLines = 1) })
             }
         }
         when (settingsTab) {
