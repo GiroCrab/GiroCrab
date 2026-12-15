@@ -229,7 +229,7 @@
   "Passwort der Schlüsseldatei": "Key file password",
   "Passwort der Schlüsseldatei (leer = unverändert)": "Key file password (empty = unchanged)",
   "Passwort und Schlüsseldatei geprüft": "Password and key file checked",
-  "Positionen oder Wertpapieraktivitäten (Strg+1, Strg+2)": "Positions or securities activities (Ctrl+1, Ctrl+2)",
+  "Positionen, Wertpapieraktivitäten oder Ausschüttungen (Strg+1, Strg+2, Strg+3)": "Positions, securities activities or distributions (Ctrl+1, Ctrl+2, Ctrl+3)",
   "Privater Schlüssel (*.pem *.key *.txt)": "Private key (*.pem *.key *.txt)",
   "Privatmodus beenden (Strg+Umschalt+H)": "Exit Privacy Mode (Ctrl+Shift+H)",
   "Privatmodus: Beträge ausblenden (Strg+Umschalt+H)": "Privacy Mode: Hide amounts (Ctrl+Shift+H)",
@@ -356,5 +356,6 @@
   "Zeigt noch Stand am %1 …": "Still showing figures as of %1 …",
   "Zurück zu heute": "Back to today",
   "Zurück zum heutigen Stand (Esc)": "Back to today's figures (Esc)",
-  "Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.": "The TAN device shows the data that reached the bank. If it differs, do not approve."
+  "Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.": "The TAN device shows the data that reached the bank. If it differs, do not approve.",
+  "Ø: netto geteilt durch die begonnenen Monate des Zeitraums.": "Ø: net divided by the months begun in the period."
 }

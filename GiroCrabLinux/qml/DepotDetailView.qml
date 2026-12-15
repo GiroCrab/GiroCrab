@@ -99,6 +99,7 @@ AssetAccountFrame {
         valueCents: dv.value.cents
         valueLabel: dv.value.source === "positionSum" ? qsTr("Summe der Positionen") : qsTr("Depotwert")
         periodForDepot: true
+        plain: DepotState.depotTab === "distributions"
         valueHelp: qsTr("Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.")
         valueNote: dv.value.differenceCents !== null
                    ? qsTr("Positionen: %1 (%2 Differenz)").arg(Fmt.money(dv.value.positionSumCents, dv.currency)).arg(DepotMetrics.signedMoney(dv.value.differenceCents, dv.currency)) : ""
@@ -157,7 +158,7 @@ AssetAccountFrame {
 
     // MARK: four figures
     DepotMetricGrid {
-        visible: dv.loaded
+        visible: dv.loaded && DepotState.depotTab !== "distributions"
         Layout.fillWidth: true
         wide: dv.wide
         tiles: dv.loaded ? DepotMetrics.securitiesTiles(dv.assets, dv.transactions, dv.currency, DepotState.depotPeriodTitle, dv.periodRange[0], dv.periodRange[1]) : []
@@ -261,6 +262,16 @@ AssetAccountFrame {
         onDismissed: dv.historyRequest = null
     }
     PurchasePriceSheet { id: purchaseSheet; onSaved: dv.reload() }
+
+    // distributions (#3070): the same view as under Vermögen, for this depot only
+    DistributionsView {
+        visible: DepotState.depotTab === "distributions"
+        active: visible
+        Layout.fillWidth: true
+        depots: dv.account ? [{ id: dv.account.id, name: dv.account.name }] : []
+        transactions: dv.loaded ? dv.transactions : []
+        wide: dv.wide
+    }
 
     // activities
     DepotActivitiesView {

@@ -2257,6 +2257,8 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
+    distribution_summary(account_ids, from, to)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)
@@ -3228,6 +3230,44 @@ mod tests {
         ))
         .unwrap();
         assert!(r.get("err").is_some(), "{r}");
+    }
+
+    /// Ausschüttungen (#3070, DistributionsView.qml): the demo depots' payments come back by
+    /// currency, euro first, and a year is cut to its bounds.
+    #[test]
+    fn distribution_summary_of_the_demo_depots() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let ids: Vec<i64> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect();
+        let all = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "", "to": "" }),
+        );
+        let all = all.as_array().unwrap();
+        assert!(!all.is_empty(), "the demo has distributions");
+        assert_eq!(all[0]["currency"], json!("EUR"));
+        assert!(all[0]["amounts"]["net_cents"].as_i64().unwrap() > 0);
+        let year = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "2025-01-01", "to": "2025-12-31" }),
+        );
+        for c in year.as_array().unwrap() {
+            for m in c["months"].as_array().unwrap() {
+                assert!(m["month"].as_str().unwrap().starts_with("2025-"), "{m}");
+            }
+        }
+        let bad: Value = serde_json::from_str(&call_json(
+            "distribution_summary",
+            &json!({ "account_ids": ids, "from": "2025-13-01", "to": "" }).to_string(),
+        ))
+        .unwrap();
+        assert!(bad.get("err").is_some(), "{bad}");
     }
 
     /// Belege & Postbox (#934): read status, the sidebar's unread count and the export of
