@@ -11,12 +11,13 @@ use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::merchants::{
-    FlowKind, MerchantKind, MerchantResolver, MerchantRules, TransferReason, classify_with_reason,
-    clean_purpose, payment_method,
+    FlowKind, MerchantKind, MerchantResolver, MerchantRules, TextSignals, TransferReason,
+    classify_with_reason, clean_purpose, payment_method, text_signals,
 };
 use crate::models::*;
 use crate::money::parse_cents;
 use crate::planning::entry_sql;
+use crate::salary::SalaryInput;
 
 /// Compact search text that is an IBAN (CCdd…) or a digit-only account number.
 fn is_account_number_query(compact: &str) -> bool {
@@ -523,7 +524,7 @@ impl BookingFinisher {
                 .map(|&(role, _)| role),
         );
         (t.flow, t.transfer_reason, t.is_salary) = self.entry_flow(
-            t,
+            &SalaryInput::from(&*t),
             (t.flow, t.transfer_reason),
             t.amount_cents,
             t.category_id,
@@ -545,13 +546,14 @@ impl BookingFinisher {
             t.merchant.domain_source = "override".into();
             t.merchant_domain = Some(d.clone());
         }
-        if t.flow == FlowKind::Investment
-            && self.merchants.enabled()
-            && !t.merchant.key.starts_with("u:")
-            && ((t.amount_cents < 0 && is_imported_security_purchase_category(&t.category_path))
-                || (t.amount_cents > 0 && is_security_sale_category(&t.category_path)))
-            && let Some(name) = security_display_name(&t.purpose)
-        {
+        if let Some(name) = security_name(
+            t.flow,
+            self.merchants.enabled(),
+            &t.merchant.key,
+            t.amount_cents,
+            &t.category_path,
+            &t.purpose,
+        ) {
             t.merchant.name = name.to_owned();
             t.merchant_name = name.to_owned();
             if !t.merchant.known && t.merchant.domain_source != "override" {
@@ -636,7 +638,7 @@ impl BookingFinisher {
         let classified = text_flow(t, part.amount_cents, role, kind);
         let loan = self.entry_loan(t.id, &part.uuid);
         self.entry_flow(
-            t,
+            &SalaryInput::from(t),
             classified,
             part.amount_cents,
             part.category_id,
@@ -667,14 +669,14 @@ impl BookingFinisher {
         })
     }
 
-    /// The flow of one entry of the booking `t` (the whole booking or one of its parts) from
+    /// The flow of one entry of the booking (the whole booking or one of its parts) from
     /// its amount and category. `classified`: what the booking's text alone says
     /// (`text_flow`); the category may correct it. `facts`: what the caller knows about
     /// the entry in this booking (`EntryFacts`). Returns the flow, its transfer
     /// reason and whether the entry is salary.
     fn entry_flow(
         &self,
-        t: &Booking,
+        salary: &SalaryInput<'_>,
         (mut flow, mut transfer_reason): (FlowKind, Option<TransferReason>),
         amount_cents: i64,
         category_id: Option<i64>,
@@ -694,8 +696,8 @@ impl BookingFinisher {
         // booking is marked as not salary (ADR 0003 rule 3); a part without that category is not
         let into_salary =
             amount_cents > 0 && (category_role == Some(CategoryRole::Salary) || facts.salary_part);
-        let is_salary = crate::salary::is_salary_amount(t, amount_cents, &self.salary_ibans)
-            || (into_salary && t.salary_flag.is_none());
+        let is_salary = salary.is_salary(amount_cents, &self.salary_ibans)
+            || (into_salary && salary.flag.is_none());
         // A salary without a category stays income although its booking text names a transfer
         // (comdirect: "Übertrag / Überweisung"); with a category its role decides below.
         if is_salary && flow == FlowKind::Transfer && category_id.is_none() {
@@ -741,7 +743,7 @@ impl BookingFinisher {
                 && !matches!(flow, FlowKind::Investment | FlowKind::Perk)
                 && {
                     // normalised only here: most entries are categorised
-                    let iban = normalize_iban(&t.counterparty_iban);
+                    let iban = normalize_iban(salary.iban);
                     !iban.is_empty() && self.own_ibans.contains(&iban)
                 });
         let pair = facts.pair.filter(|_| {
@@ -2140,6 +2142,61 @@ impl PageSums {
     }
 }
 
+/// The displayed name can depend on the *current* category and direction (#3090).
+fn security_name<'a>(
+    flow: FlowKind,
+    enabled: bool,
+    key: &str,
+    amount: i64,
+    path: &str,
+    purpose: &'a str,
+) -> Option<&'a str> {
+    if flow == FlowKind::Investment
+        && enabled
+        && !key.starts_with("u:")
+        && ((amount < 0 && is_imported_security_purchase_category(path))
+            || (amount > 0 && is_security_sale_category(path)))
+    {
+        security_display_name(purpose)
+    } else {
+        None
+    }
+}
+
+fn intern(shared: &mut HashSet<Arc<str>>, value: &str) -> Arc<str> {
+    if let Some(s) = shared.get(value) {
+        return s.clone();
+    }
+    let s: Arc<str> = value.into();
+    shared.insert(s.clone());
+    s
+}
+
+struct ClassText {
+    signals: TextSignals,
+    kind: MerchantKind,
+    merchant: Arc<str>,
+    name: Arc<str>,
+}
+
+impl ClassText {
+    fn read(
+        rules: &MerchantRules,
+        counterparty: &str,
+        purpose: &str,
+        booking_text: &str,
+        shared: &mut HashSet<Arc<str>>,
+    ) -> Self {
+        let (info, kind) = rules.for_classification(counterparty, purpose);
+        Self {
+            signals: text_signals(counterparty, purpose, booking_text),
+            kind,
+            merchant: intern(shared, &info.key),
+            name: intern(shared, &info.name.to_lowercase()),
+        }
+    }
+}
+
 type BookingClasses = Arc<HashMap<i64, BookingClass>>;
 
 /// Per-vault work every booking list repeats, valid for one state of the data
@@ -2210,8 +2267,8 @@ impl Vault {
         Ok(finisher)
     }
 
-    /// Flow and merchant key of every live booking. Built once with the full enrichment
-    /// (the cost `list_transactions` used to pay on every call) and reused until a write
+    /// Flow and merchant key of every live booking. Built from just the classification
+    /// columns, without allocating display bookings. Reused until a write
     /// changes the vault: switching account, period, filter or scrolling then reads ids and
     /// amounts only.
     pub(crate) fn booking_classes(
@@ -2225,50 +2282,100 @@ impl Vault {
         let finisher = self.booking_finisher(db)?;
         let f = self.filter_sql(db, &BookingFilter::default())?;
         let sql = format!(
-            "{}SELECT {} {BOOKING_FROM_SQL} WHERE {}",
-            f.cte,
-            booking_columns(&f.share_sql),
-            f.where_sql
+            "SELECT t.id, t.amount_cents, cat.id, a.kind, t.salary_flag, t.counterparty_iban,
+                    t.purpose_code, t.gvc, t.counterparty, t.purpose, t.booking_text
+             {LIST_FROM_SQL} WHERE {LIVE_BOOKINGS_SQL}"
         );
         let mut stmt = db.prepare(&sql)?;
-        let rows = stmt.query_map(
-            params_from_iter(f.args.iter().map(|b| b.as_ref())),
-            booking_from_row,
-        )?;
-        // Thousands of bookings share a few hundred merchants: one key and name each.
-        let mut shared: HashSet<Arc<str>> = HashSet::new();
-        let mut intern = |s: String| -> Arc<str> {
-            shared.get(s.as_str()).cloned().unwrap_or_else(|| {
-                let s: Arc<str> = s.into();
-                shared.insert(s.clone());
-                s
-            })
-        };
+        let mut rows = stmt.query([])?;
         let split = Self::split_parts(db, &f)?;
         let mut classes = HashMap::new();
-        for row in rows {
-            let (_, mut t) = row?;
-            let own = split.get(&t.id).map_or(&[][..], Vec::as_slice);
-            let parts: Box<[_]> = finisher
-                .finish_with_parts(&mut t, own, None, None)
-                .into_iter()
-                .map(|(p, flow)| (p.uuid.as_str().into(), flow, p.amount_cents))
-                .collect();
-            let name = intern(t.merchant.name.to_lowercase());
-            let merchant = intern(t.merchant.key);
+        let mut shared = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let amount: i64 = row.get(1)?;
+            let category: Option<i64> = row.get(2)?;
+            let field = |i| row.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
+            let account = AccountKind::from_str(field(3)?);
+            let salary = SalaryInput {
+                flag: row.get::<_, Option<i64>>(4)?.map(|v| v != 0),
+                iban: field(5)?,
+                purpose_code: field(6)?,
+                gvc: field(7)?,
+                purpose: field(9)?,
+                booking_text: field(10)?,
+            };
+            let counterparty = field(8)?;
+            let text = ClassText::read(
+                &finisher.merchants,
+                counterparty,
+                salary.purpose,
+                salary.booking_text,
+                &mut shared,
+            );
+            let classify = |amount, category: Option<i64>, uuid: &str, salary_part| {
+                let role = category
+                    .and_then(|c| finisher.category_roles.get(&c))
+                    .map(|&(role, _)| role);
+                finisher
+                    .entry_flow(
+                        &salary,
+                        text.signals.decide(amount, text.kind, role, account),
+                        amount,
+                        category,
+                        EntryFacts {
+                            salary_part,
+                            pair: finisher.pair_transfers.get(&id).copied(),
+                            loan: finisher.entry_loan(id, uuid),
+                        },
+                        None,
+                    )
+                    .0
+            };
+            let flow = classify(amount, category, "", finisher.salary_parts.contains(&id));
+            let entries = if let Some(parts) = split.get(&id) {
+                ClassEntries::Parts(
+                    parts
+                        .iter()
+                        .map(|p| {
+                            let flow = classify(p.amount_cents, p.category_id, &p.uuid, false);
+                            (p.uuid.as_str().into(), flow, p.amount_cents)
+                        })
+                        .collect(),
+                )
+            } else if finisher
+                .refunds
+                .summaries
+                .get(&id)
+                .is_some_and(|s| s.split_count > 0)
+            {
+                // A split without a loaded part must never count as a whole (#2345).
+                ClassEntries::Parts(Box::default())
+            } else {
+                ClassEntries::Whole(flow)
+            };
+            let path = category
+                .and_then(|c| finisher.paths.get(&c))
+                .map_or("", |v| v.1.as_str());
+            let name = security_name(
+                flow,
+                finisher.merchants.enabled(),
+                &text.merchant,
+                amount,
+                path,
+                salary.purpose,
+            )
+            .map_or_else(
+                || text.name.clone(),
+                |name| intern(&mut shared, &name.to_lowercase()),
+            );
             classes.insert(
-                t.id,
+                id,
                 BookingClass {
-                    flow: t.flow,
-                    merchant,
+                    flow,
+                    merchant: text.merchant.clone(),
                     name,
-                    // a split booking without a loaded part has no entry and is never kept
-                    // (#2345), never counted as unsplit
-                    entries: if parts.is_empty() && t.split_count == 0 {
-                        ClassEntries::Whole(t.flow)
-                    } else {
-                        ClassEntries::Parts(parts)
-                    },
+                    entries,
                 },
             );
         }
@@ -2302,7 +2409,7 @@ impl Vault {
     }
 
     /// `booking_classes` if no write happened since they were built. For callers
-    /// that only use them to skip work: building them finishes every booking.
+    /// that only use them to skip work: building them scans every booking.
     pub(crate) fn cached_booking_classes(
         &self,
         db: &rusqlite::Connection,
@@ -6178,6 +6285,37 @@ mod list_cache_tests {
         )
         .unwrap();
         assert_eq!(read().category_name, "Umbenannt");
+    }
+
+    #[test]
+    fn narrow_scan_matches_display_for_demo_and_merchant_table() {
+        let (v, _dir) = demo("class-display");
+        let db = v.db().unwrap();
+        // Exercise every bundled merchant, including its type-specific flow.
+        let mut insert = db
+            .prepare(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+             amount_cents, counterparty, purpose)
+             SELECT id, ?1, '2026-01-02', '2026-01-02', -123, ?2, ?3
+             FROM accounts WHERE deleted_ms IS NULL LIMIT 1",
+            )
+            .unwrap();
+        for (i, [_, name, needles, ..]) in
+            crate::data_tables::rows::<9>(include_str!("../../data/merchants.tsv")).enumerate()
+        {
+            insert
+                .execute(params![format!("class-{i}"), name, needles])
+                .unwrap();
+        }
+        let classes = v.booking_classes(&db).unwrap();
+        let displayed = v.bookings_where(&db, "1", []).unwrap();
+        assert_eq!(classes.len(), displayed.len());
+        for b in displayed {
+            let class = &classes[&b.id];
+            assert_eq!(class.flow, b.flow, "booking {}", b.id);
+            assert_eq!(&*class.merchant, b.merchant.key);
+            assert_eq!(&*class.name, b.merchant.name.to_lowercase());
+        }
     }
 
     #[test]

@@ -1314,6 +1314,16 @@ impl MerchantRules {
         MerchantInfo::clone(&self.lookup(counterparty, purpose).info)
     }
 
+    /// Borrow the cached display fields without cloning logos and other UI data.
+    pub(crate) fn for_classification(
+        &self,
+        counterparty: &str,
+        purpose: &str,
+    ) -> (Arc<MerchantInfo>, MerchantKind) {
+        let hit = self.lookup(counterparty, purpose);
+        (hit.info, hit.bundled.kind)
+    }
+
     /// [`resolve`](Self::resolve) and what the bundled table alone says.
     pub(crate) fn resolve_with_bundled(
         &self,
@@ -1815,53 +1825,53 @@ pub(crate) fn classify_with_reason(
     category_role: Option<crate::models::CategoryRole>,
     account_kind: AccountKind,
 ) -> (FlowKind, Option<TransferReason>) {
-    use crate::models::CategoryRole;
+    text_signals(counterparty, purpose, booking_text).decide(
+        amount_cents,
+        merchant_kind,
+        category_role,
+        account_kind,
+    )
+}
+
+/// Facts shared by all parts of a booking, independent of amounts and categories.
+#[derive(Clone, Copy)]
+pub(crate) struct TextSignals {
+    perk: bool,
+    perk_note: bool,
+    investment: bool,
+    loan: bool,
+    transfer: Option<TransferReason>,
+}
+
+pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str) -> TextSignals {
     let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
-    if has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS) {
-        return (FlowKind::Perk, None);
-    }
-    // A perk keyword left here is only the rate note on the payment that earned
-    // the perk (#2561): the starter rule "Saveback|Round up" still files that
-    // payment into an investment category, whose role does not decide (#2583).
+    let perk = has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS);
     let perk_note = contains_any(&t, TR_PERK_WORDS);
-    if (category_role == Some(CategoryRole::Investment) && !perk_note)
-        || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
-        || contains_any(
-            &t,
-            &[
-                "sparplan",
-                // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
-                // Vorabpauschale" (#3088): a cost of the investment, not spending
-                "vorabpauschale",
-                "wertpapierkauf",
-                "kauf order",
-                "wertp.abrechn",
-                "wertp abrechn",
-                "wertpapierabrechnung",
-                "wp-abrechnung",
-                "wp abrechnung",
-                // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
-                "wpknr:",
-            ],
-        )
-    {
-        return (FlowKind::Investment, None);
-    }
-    if category_role == Some(CategoryRole::Loan)
-        || account_kind == AccountKind::Loan
-        || contains_any(&t, &["darlehen", "tilgung", "kreditrate"])
-    {
-        return (FlowKind::Loan, None);
-    }
-    if category_role == Some(CategoryRole::Neutral) {
-        return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
-    }
+    let investment = contains_any(
+        &t,
+        &[
+            "sparplan",
+            // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
+            // Vorabpauschale" (#3088): a cost of the investment, not spending
+            "vorabpauschale",
+            "wertpapierkauf",
+            "kauf order",
+            "wertp.abrechn",
+            "wertp abrechn",
+            "wertpapierabrechnung",
+            "wp-abrechnung",
+            "wp abrechnung",
+            // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
+            "wpknr:",
+        ],
+    );
+    let loan = contains_any(&t, &["darlehen", "tilgung", "kreditrate"]);
     // comdirect (#3086): "Visa-Kartenabrechnung" on the card, "Summe Monatsabrechnung
     // Visa-Karte" (until 2025 "SUMME MONATSABRECHNUNG VISA") on the current account. A bare
     // "kartenabrechnung" / "monatsabrechnung" would also catch fuel cards and utility bills;
     // the fields are joined, so no phrase with a blank before "kartenabrechnung" either
     // (counterparty "Visa", purpose "Kartenabrechnung ...").
-    if contains_any(
+    let transfer = if contains_any(
         &t,
         &[
             "kreditkartenabrechnung",
@@ -1869,9 +1879,8 @@ pub(crate) fn classify_with_reason(
             "monatsabrechnung visa",
         ],
     ) {
-        return (FlowKind::Transfer, Some(TransferReason::CardSettlement));
-    }
-    if contains_any(
+        Some(TransferReason::CardSettlement)
+    } else if contains_any(
         &t,
         &[
             "umbuchung",
@@ -1883,9 +1892,52 @@ pub(crate) fn classify_with_reason(
             "übertrag",
         ],
     ) {
-        return (FlowKind::Transfer, Some(TransferReason::TextHint));
+        Some(TransferReason::TextHint)
+    } else {
+        None
+    };
+    TextSignals {
+        perk,
+        perk_note,
+        investment,
+        loan,
+        transfer,
     }
-    (flow_by_role(category_role, amount_cents), None)
+}
+
+impl TextSignals {
+    pub(crate) fn decide(
+        self,
+        amount_cents: i64,
+        merchant_kind: MerchantKind,
+        category_role: Option<crate::models::CategoryRole>,
+        account_kind: AccountKind,
+    ) -> (FlowKind, Option<TransferReason>) {
+        use crate::models::CategoryRole;
+        if self.perk {
+            return (FlowKind::Perk, None);
+        }
+        // A rate note can trigger the investment starter rule without being a perk (#2583).
+        if (category_role == Some(CategoryRole::Investment) && !self.perk_note)
+            || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
+            || self.investment
+        {
+            return (FlowKind::Investment, None);
+        }
+        if category_role == Some(CategoryRole::Loan)
+            || account_kind == AccountKind::Loan
+            || self.loan
+        {
+            return (FlowKind::Loan, None);
+        }
+        if category_role == Some(CategoryRole::Neutral) {
+            return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
+        }
+        if self.transfer.is_some() {
+            return (FlowKind::Transfer, self.transfer);
+        }
+        (flow_by_role(category_role, amount_cents), None)
+    }
 }
 
 /// Income or consumption for a booking no other signal claimed (ADR 0003, #931): money into
