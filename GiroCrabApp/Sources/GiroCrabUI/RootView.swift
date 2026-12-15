@@ -1161,9 +1161,14 @@ import AppKit
 
 /// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search field:
 /// a `.searchable(placement: .toolbar)` field (`searchFocused` needs macOS 15), else the booking
-/// list's own `ToolbarSearchField` (via `focusRequest`).
+/// list's own `ToolbarSearchField` (via `focusRequest`). When no rendered field takes the request
+/// (the toolbar item sits in the `»` overflow of a narrow window), `fallbackRequest` opens the
+/// list's `ToolbarSearchFallback` instead (#3225).
 enum ToolbarSearch {
     static let focusRequest = Notification.Name("ToolbarSearch.focusRequest")
+    static let fallbackRequest = Notification.Name("ToolbarSearch.fallbackRequest")
+    /// Set by a rendered `ToolbarSearchField` while it handles `focusRequest` (delivered synchronously).
+    @MainActor static var fieldHandled = false
 
     @MainActor
     static func focus() {
@@ -1171,8 +1176,17 @@ enum ToolbarSearch {
         if let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
             window.makeFirstResponder(item.searchField)
         } else {
-            // A view without search does not listen: ⌘F does nothing there.
-            NotificationCenter.default.post(name: focusRequest, object: nil)
+            requestFocus()
+        }
+    }
+
+    /// A view without search does not listen: ⌘F does nothing there.
+    @MainActor
+    static func requestFocus(center: NotificationCenter = .default) {
+        fieldHandled = false
+        center.post(name: focusRequest, object: nil)
+        if !fieldHandled {
+            center.post(name: fallbackRequest, object: nil)
         }
     }
 }
@@ -1224,7 +1238,47 @@ struct ToolbarSearchField: View {
         .padding(.vertical, 4)
         .frame(width: 208 * textScale)
         .modifier(SearchCapsule())
-        .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
+            ToolbarSearch.fieldHandled = true
+            focused = true
+        }
+    }
+}
+
+/// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
+/// shows the same field as an overlay at the top of the list and focuses it.
+struct ToolbarSearchFallback: ViewModifier {
+    @Binding var text: String
+    let showsLiteralSearch: Bool
+    let searchLiterally: () -> Void
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if shown {
+                    HStack(spacing: 8) {
+                        ToolbarSearchField(text: $text, showsLiteralSearch: showsLiteralSearch,
+                                           searchLiterally: searchLiterally)
+                            .background(.regularMaterial, in: Capsule())
+                        Button {
+                            shown = false
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Schließen")
+                    }
+                    .padding(8)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { _ in
+                shown = true
+                // the overlay field exists after this pass: it takes the focus then
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: ToolbarSearch.focusRequest, object: nil)
+                }
+            }
     }
 }
 
