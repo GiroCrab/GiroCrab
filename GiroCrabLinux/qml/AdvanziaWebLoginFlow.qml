@@ -50,6 +50,9 @@ WebLoginFlow {
     /// preparing | signingIn | importing | failed | finished
     property string phase: "preparing"
     property var statementRequest: null
+    /// „Aktualisieren“ of the selected card (#3116, AdvanziaWorkflow.refreshAccountID):
+    /// { connection, account }; imports only into the card saved for this login.
+    property var refreshRequest: null
     property var profile: null              // AdvanziaProfile
     property string error: ""
     /// Hint that does not stop the flow (card not discovered yet).
@@ -108,7 +111,7 @@ WebLoginFlow {
             .sort((a, b) => a.name.localeCompare(b.name))
     }
     readonly property bool hasLegacy: !!profile && profile.legacy_account_id !== null && profile.legacy_account_id !== undefined
-    readonly property bool needsAccountChoice: !statementRequest && !!profile && !profile.has_account && target < 0
+    readonly property bool needsAccountChoice: !statementRequest && !refreshRequest && !!profile && !profile.has_account && target < 0
 
     Component.onCompleted: loadProfile()
     /// AdvanziaWorkflow.run: the login's profile first (random per-login namespace, no bank access).
@@ -116,6 +119,11 @@ WebLoginFlow {
         const id = connection.id
         AppModel.corePromise("advanzia_profile", { connection_id: id }).then(p => {
             if (!connection || connection.id !== id) return
+            // a card refresh needs the card saved for this login, and the login's only account to be it
+            if (refreshRequest && (!p.has_account || !p.bank_account_id || p.portal === "tagesgeld"
+                                   || !AppModel.refreshableAdvanziaCard(refreshRequest.account, id))) {
+                fail(errorMessage("ACCOUNT")); return
+            }
             profile = p
             if (candidates.length === 0 && !hasLegacy) target = 0
             phase = "signingIn"
@@ -378,6 +386,8 @@ return 'unknown';`
         const gen = generation
         const id = connection.id
         const bank = accountID
+        // AdvanziaWorkflow.importCapture: Advanzia must report the saved card
+        if (refreshRequest && (!profile.bank_account_id || profile.bank_account_id !== bank)) { fail(errorMessage("ACCOUNT")); return }
         browser.runAsync(collect, { account: bank }, browser.mainWorld).then(fields => {
             if (gen !== generation) return
             if (!fields || typeof fields !== "object") { fail(errorMessage("SCHEMA")); return }
