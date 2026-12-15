@@ -151,7 +151,7 @@ AssetAccountFrame {
                        font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary }
             }
             Button { text: qsTr("Weiter abrufen"); enabled: AppModel.syncingConnectionID === null
-                     onClicked: AppModel.requestSync(historyBanner.connection) }
+                     onClicked: AppModel.requestFullSync(historyBanner.connection) }
         }
     }
 

@@ -297,6 +297,9 @@ struct BookingStreamView: View {
                                    searchLiterally: model.searchLiterally)
             }
         }
+        // ⌘F with the field in the toolbar overflow of a narrow window (#3225)
+        .modifier(ToolbarSearchFallback(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
+                                        searchLiterally: model.searchLiterally))
         #else
         .searchable(text: $model.searchText, placement: .toolbar, prompt: "Händler, Zweck, IBAN …")
         #endif
@@ -739,7 +742,7 @@ struct DayCardRow: View {
             }
         }
         .modifier(DayCardSegment())
-        .onChange(of: model.selectedBookingID) { _, id in
+        .onChange(of: model.singleSelectedBookingID) { _, id in
             if id != booking.id { compactDetailsCollapsed = false }
         }
         // the row is reused for another booking (positional identity, `StreamItem`)
@@ -747,7 +750,7 @@ struct DayCardRow: View {
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
-        if density != .spacious, model.selectedBookingID == booking.id, !toggle, !extend {
+        if density != .spacious, model.singleSelectedBookingID == booking.id, !toggle, !extend {
             if togglesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
@@ -982,7 +985,7 @@ struct BookingRow: View {
     }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: model.selectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed)
     }
 
     private var categoryInSummary: Bool {

@@ -3,8 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // OfflineAccountsUI.swift › offlineAccountSheets(_:) (#679, #81): "Neues Offline-Konto …",
-// "Tilgung übernehmen" (#1981), "Saldo korrigieren …" and the question of "Buchung löschen …",
-// driven by OfflineAccounts.
+// "Tilgung übernehmen" (#1981) and "Saldo korrigieren …", driven by OfflineAccounts. Deleting
+// bookings: BookingDeletion.qml.
 // The booking editor (ManualBookingSheet.qml) is loaded by Main.qml.
 Item {
     // OfflineAccountSheet: name, kind, starting balance (a loan: original amount and remaining debt) and note
@@ -203,18 +203,5 @@ Item {
                 Button { text: qsTr("Korrigieren"); highlighted: true; enabled: correction.targetCents !== null; onClicked: correction.apply() }
             }
         }
-    }
-
-    // .alert("Buchung löschen?")
-    ConfirmDialog {
-        visible: OfflineAccounts.deleting !== null
-        heading: qsTr("Buchung löschen?")
-        message: qsTr("Die Buchung wird aus dem Konto entfernt und der Saldo neu berechnet. Das lässt sich nicht widerrufen.")
-        actionTitle: qsTr("Löschen")
-        // kept here: the dialog closes (and clears `deleting`) before `confirmed` arrives
-        property var booking: null
-        onAboutToShow: booking = OfflineAccounts.deleting
-        onConfirmed: { const b = booking; booking = null; if (b) OfflineAccounts.deleteManualBooking(b) }
-        onClosed: OfflineAccounts.deleting = null
     }
 }

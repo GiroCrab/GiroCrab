@@ -72,6 +72,7 @@ pub fn handles(method: &str) -> bool {
             | "pending_equateplus_documents"
             | "import_equateplus_document"
             | "advanzia_profile"
+            | "advanzia_has_saved_card"
             | "import_advanzia_capture"
             | "advanzia_statements_enabled"
             | "pending_advanzia_statements"
@@ -298,6 +299,8 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         // The release method (`set_advanzia_auth_method`) only steers the Mac's login
         // automation, which Linux leaves out: the user confirms in the browser window.
         "advanzia_profile" => ok(vault()?.advanzia_profile(id()?).map_err(err)?),
+        // „Aktualisieren“ of the selected card (#3116): read only, creates no profile
+        "advanzia_has_saved_card" => ok(vault()?.advanzia_has_saved_card(id()?).map_err(err)?),
         "import_advanzia_capture" => ok(vault()?
             .import_advanzia_capture(
                 id()?,
@@ -651,6 +654,11 @@ mod tests {
         let call_ok =
             |m: &str, a: Value| call(m, &a, advanzia_vault).unwrap_or_else(|e| panic!("{m}: {e}"));
         let conn = json!({ "connection_id": id });
+        // „Aktualisieren“ (#3116): no saved card before the first import
+        assert_eq!(
+            call_ok("advanzia_has_saved_card", conn.clone()),
+            json!(false)
+        );
         let profile = call_ok("advanzia_profile", conn.clone());
         assert_eq!(profile["auth_method"], json!("sms"));
         assert_eq!(profile["has_account"], json!(false));
@@ -670,9 +678,11 @@ mod tests {
         let s = call_ok("import_advanzia_capture", args(&profile_id));
         assert_eq!(s["transactions_imported"], json!(1));
         assert_eq!(
-            call_ok("advanzia_profile", conn)["bank_account_id"],
+            call_ok("advanzia_profile", conn.clone())["bank_account_id"],
             json!(bank)
         );
+        // the imported card is saved for this login: „Aktualisieren“ may fetch it
+        assert_eq!(call_ok("advanzia_has_saved_card", conn), json!(true));
         // a stale profile id: the core's own text reaches the flow
         let e = call("import_advanzia_capture", &args("other"), advanzia_vault).unwrap_err();
         let e: Value = serde_json::from_str(e.strip_prefix('\u{1}').unwrap()).unwrap();

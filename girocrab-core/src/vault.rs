@@ -1035,13 +1035,15 @@ mod index_tests {
         // booking list: in index order, no sorting afterwards
         let p = query_plan(
             &db,
-            "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
-             LEFT JOIN categories cat ON cat.id = t.category_id
-             WHERE 1=1 ORDER BY t.booking_date DESC, t.id DESC",
+            "SELECT t.id, t.booking_date, t.account_id, t.amount_cents, t.currency
+             FROM transactions t JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN categories cat ON cat.id = t.category_id AND cat.deleted_ms IS NULL
+             WHERE t.deleted_ms IS NULL AND a.deleted_ms IS NULL
+             ORDER BY t.booking_date DESC, t.id DESC",
             [],
         );
         assert!(
-            p.contains("tx_date_id") && !p.contains("TEMP B-TREE"),
+            p.contains("COVERING INDEX tx_date_id") && !p.contains("TEMP B-TREE"),
             "{p}"
         );
         // sidebar counters: from the index, without reading the bookings
