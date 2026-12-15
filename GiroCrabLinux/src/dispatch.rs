@@ -1178,7 +1178,7 @@ fn call(method: &str, a: &Value) -> R {
         }
         "preview_moneymoney_database" => {
             // the checksum search reports the PDFs it has read to `moneymoney_import_progress` (#3166)
-            *MM_PROGRESS.lock().unwrap() = None;
+            let relay = ImportProgressRelay::start();
             let p = vault()?
                 .preview_moneymoney_database_with_progress(
                     arg(a, "path")?,
@@ -1186,7 +1186,7 @@ fn call(method: &str, a: &Value) -> R {
                     arg(a, "statements_dir")?,
                     Vec::new(),
                     true,
-                    Some(Arc::new(ImportProgressRelay)),
+                    Some(Arc::new(relay)),
                 )
                 .map_err(|e| core_error_json(&e))?;
             ok(p)
@@ -1470,14 +1470,33 @@ static MM_PROGRESS: Mutex<
 /// "Import abbrechen": the next progress callback tells the core to stop.
 static MM_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct ImportProgressRelay;
+/// The request whose relay may write `MM_PROGRESS`: a preview or import started later takes the
+/// slot over, so one still running (a closed preview waiting on its scan) cannot show its counters
+/// in the next one (#3166).
+static MM_PROGRESS_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct ImportProgressRelay(u64);
+
+impl ImportProgressRelay {
+    /// Claims the progress slot for a new request and clears it.
+    fn start() -> Self {
+        let mut slot = MM_PROGRESS.lock().unwrap();
+        let id = MM_PROGRESS_REQUEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        *slot = None;
+        ImportProgressRelay(id)
+    }
+}
 
 impl girocrab_core::importers::moneymoney_db::MoneyMoneyImportObserver for ImportProgressRelay {
     fn progress(
         &self,
         progress: girocrab_core::importers::moneymoney_db::MoneyMoneyDbImportProgress,
     ) -> bool {
-        *MM_PROGRESS.lock().unwrap() = Some(progress);
+        let mut slot = MM_PROGRESS.lock().unwrap();
+        if MM_PROGRESS_REQUEST.load(std::sync::atomic::Ordering::SeqCst) == self.0 {
+            *slot = Some(progress);
+        }
+        drop(slot);
         !MM_CANCEL.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -1486,13 +1505,13 @@ impl girocrab_core::importers::moneymoney_db::MoneyMoneyImportObserver for Impor
 fn import_moneymoney_database(a: &Value) -> R {
     let v = vault()?;
     MM_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-    *MM_PROGRESS.lock().unwrap() = None;
+    let relay = ImportProgressRelay::start();
     let r = v
         .import_moneymoney_database_with_progress(
             arg(a, "path")?,
             arg(a, "password")?,
             arg(a, "options")?,
-            Arc::new(ImportProgressRelay),
+            Arc::new(relay),
         )
         .map_err(|e| core_error_json(&e))?;
     ok(r)
@@ -4471,6 +4490,30 @@ mod tests {
             call_ok("moneymoney_import_progress", json!({})),
             Value::Null
         );
+        // a preview still scanning after a newer one started does not write into the newer one's
+        // progress; only the newer relay does
+        use girocrab_core::importers::moneymoney_db::{
+            MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
+        };
+        let earlier = ImportProgressRelay::start();
+        let later = ImportProgressRelay::start();
+        let read = |done| MoneyMoneyDbImportProgress {
+            documents_done: done,
+            documents_total: 9,
+            ..Default::default()
+        };
+        earlier.progress(read(7));
+        assert_eq!(
+            call_ok("moneymoney_import_progress", json!({})),
+            Value::Null
+        );
+        later.progress(read(2));
+        earlier.progress(read(8));
+        assert_eq!(
+            call_ok("moneymoney_import_progress", json!({}))["documents_done"],
+            json!(2)
+        );
+        *MM_PROGRESS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }
 
