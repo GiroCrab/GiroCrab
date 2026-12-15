@@ -5890,7 +5890,11 @@ QtObject {
     }
     /// Value of a (secret) setting, "" when unset.
     function revealSetting(key) { try { return core("get_setting", { key: key }) || "" } catch (e) { return "" } }
-    function clearSession(id) { run(() => core("clear_connection_session", { connection_id: id })); toast = qsTr("Sitzung gelöscht") }
+    function clearSession(id) {
+        run(() => core("clear_connection_session", { connection_id: id }))
+        toast = qsTr("Sitzung gelöscht")
+        refreshSelectedAccountEligibility()   // Trade Republic without a session: no „Aktualisieren“ (#3116)
+    }
     /// PSD2Consent.swift › reconnect: new consent at the bank.
     function reconnect(connection) {
         if (!run(() => { core("clear_connection_session", { connection_id: connection.id }); return true })) return
