@@ -2355,8 +2355,9 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
-    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
-    booking_kpi_shares(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and, with split
+    // bookings narrowed by the list's filter, print totals
+    booking_kpi_shares(ids) booking_kpi_shares_for_filter(ids, filter)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -5735,6 +5736,12 @@ mod tests {
             "filter_notes": ["Nur Ausgaben"], "generated_date": "2026-12-13",
             "generated_time": "21:45",
             "logo_url": "qrc:/qt/qml/GiroCrab/assets/app-icon.png" });
+        // the sheet's totals: KPI shares narrowed by the same filter (#1662, #3098)
+        let shares = call(
+            "booking_kpi_shares_for_filter",
+            json!({ "ids": ids, "filter": filter }),
+        );
+        assert_eq!(shares.as_array().unwrap().len(), 2);
         let report = call("print_booking_report", json!({ "request": request }));
         assert_eq!(report["booking_count"], 2);
         assert_eq!(report["title"], "Alle Konten");
