@@ -63,7 +63,7 @@ struct TangibleAccountDetailView: View {
                 }
             }
         )
-        .task(id: "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(model.assetClassificationVersion)-\(model.vaultRevision)-\(reloadToken)") {
+        .task(id: "\(account.id)-\(account.balanceCents)-\(account.balanceDate)-\(account.archivedUnix ?? 0)-\(model.assetClassificationVersion)-\(model.vaultRevision)-\(reloadToken)") {
             await loadClassification()
         }
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }

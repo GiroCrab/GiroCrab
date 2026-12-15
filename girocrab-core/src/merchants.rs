@@ -567,6 +567,21 @@ pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
         .map(|e| e.domain)
 }
 
+/// Domain of the bank a bank name stands for ("Deutsche Kreditbank Berlin", "Revolut"), for the
+/// logo of an account (`institutions.rs`). Only rows of kind `Bank`: a shop or payment service
+/// never names an account's bank. `None` when no bank row matches, or rows of different banks do
+/// ("Postbank Ndl der Deutsche Bank"): the order of the table must not pick the logo.
+pub(crate) fn bank_domain_by_name(name: &str) -> Option<&'static str> {
+    let text = normalise(name);
+    let mut domains = entries()
+        .iter()
+        .filter(|e| e.kind == K::Bank && !e.domain.is_empty())
+        .filter(|e| e.needles.iter().any(|n| needle_in(&text, n)))
+        .map(|e| e.domain);
+    let first = domains.next()?;
+    domains.all(|d| d == first).then_some(first)
+}
+
 const LEGAL_SUFFIXES: &[&str] = &[
     "gmbh", "ag", "se", "kg", "ohg", "e.v", "ev", "ug", "ltd", "inc", "s.a", "sa", "s.a.r.l",
     "sarl", "kgaa", "mbh", "gbr", "llc", "plc", "b.v", "bv", "eg", "co.kg", "gmbh&co", "corp",
@@ -1815,6 +1830,9 @@ pub(crate) fn classify_with_reason(
             &t,
             &[
                 "sparplan",
+                // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
+                // Vorabpauschale" (#3088): a cost of the investment, not spending
+                "vorabpauschale",
                 "wertpapierkauf",
                 "kauf order",
                 "wertp.abrechn",
@@ -1822,6 +1840,8 @@ pub(crate) fn classify_with_reason(
                 "wertpapierabrechnung",
                 "wp-abrechnung",
                 "wp abrechnung",
+                // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
+                "wpknr:",
             ],
         )
     {
@@ -1836,7 +1856,19 @@ pub(crate) fn classify_with_reason(
     if category_role == Some(CategoryRole::Neutral) {
         return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
     }
-    if contains_any(&t, &["kreditkartenabrechnung"]) {
+    // comdirect (#3086): "Visa-Kartenabrechnung" on the card, "Summe Monatsabrechnung
+    // Visa-Karte" (until 2025 "SUMME MONATSABRECHNUNG VISA") on the current account. A bare
+    // "kartenabrechnung" / "monatsabrechnung" would also catch fuel cards and utility bills;
+    // the fields are joined, so no phrase with a blank before "kartenabrechnung" either
+    // (counterparty "Visa", purpose "Kartenabrechnung ...").
+    if contains_any(
+        &t,
+        &[
+            "kreditkartenabrechnung",
+            "visa-kartenabrechnung",
+            "monatsabrechnung visa",
+        ],
+    ) {
         return (FlowKind::Transfer, Some(TransferReason::CardSettlement));
     }
     if contains_any(
@@ -1853,10 +1885,23 @@ pub(crate) fn classify_with_reason(
     ) {
         return (FlowKind::Transfer, Some(TransferReason::TextHint));
     }
-    if amount_cents > 0 {
-        (FlowKind::Income, None)
-    } else {
-        (FlowKind::Consumption, None)
+    (flow_by_role(category_role, amount_cents), None)
+}
+
+/// Income or consumption for a booking no other signal claimed (ADR 0003, #931): money into
+/// a `Consumption` category is a refund (consumption with a positive amount), money out of an
+/// `Income` or `Salary` category is income with a negative amount. Without a category, or
+/// with any other role, the direction of the money decides.
+pub(crate) fn flow_by_role(
+    category_role: Option<crate::models::CategoryRole>,
+    amount_cents: i64,
+) -> FlowKind {
+    use crate::models::CategoryRole;
+    match category_role {
+        Some(CategoryRole::Income | CategoryRole::Salary) => FlowKind::Income,
+        Some(CategoryRole::Consumption) => FlowKind::Consumption,
+        _ if amount_cents > 0 => FlowKind::Income,
+        _ => FlowKind::Consumption,
     }
 }
 

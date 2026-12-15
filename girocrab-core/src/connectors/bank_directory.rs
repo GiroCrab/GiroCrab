@@ -251,6 +251,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "depot broker",
         ),
         (ConnectorKind::PayPal, "PayPal", "paypal", ""),
+        (
+            ConnectorKind::Trading212,
+            "Trading 212",
+            "trading 212, trading212",
+            "broker depot aktien etf invest isa",
+        ),
         // the Austrian easybank is another bank: bank code, BIC or IBAN decide (#2256)
         (
             ConnectorKind::Easybank,

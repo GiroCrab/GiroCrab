@@ -26,12 +26,13 @@ pub(crate) fn key(db: &Connection, id: i64) -> CoreResult<String> {
     ))
 }
 fn load(db: &Connection, id: i64) -> CoreResult<Vec<ConnectionAccountChoice>> {
+    load_key(db, &key(db, id)?)
+}
+fn load_key(db: &Connection, key: &str) -> CoreResult<Vec<ConnectionAccountChoice>> {
     let raw: Option<String> = db
-        .query_row(
-            "SELECT value FROM settings WHERE key=?1",
-            [key(db, id)?],
-            |r| r.get(0),
-        )
+        .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+            r.get(0)
+        })
         .optional()?;
     raw.map(|s| {
         serde_json::from_str(&s).map_err(|_| CoreError::invalid("Invalid account selection"))
@@ -39,8 +40,38 @@ fn load(db: &Connection, id: i64) -> CoreResult<Vec<ConnectionAccountChoice>> {
     .unwrap_or_else(|| Ok(vec![]))
 }
 fn save(db: &Connection, id: i64, rows: &[ConnectionAccountChoice]) -> CoreResult<()> {
+    save_key(db, &key(db, id)?, rows)
+}
+fn save_key(db: &Connection, key: &str, rows: &[ConnectionAccountChoice]) -> CoreResult<()> {
     let raw = serde_json::to_string(rows).map_err(|e| CoreError::invalid(e.to_string()))?;
-    db.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key(db,id)?,raw])?;
+    db.execute("INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,raw])?;
+    Ok(())
+}
+/// Connection keys can change owners in a single merge. Read the choices
+/// before reusing any old key so they follow the original local access.
+pub(crate) fn move_keys<'a>(
+    db: &Connection,
+    moves: impl Iterator<Item = (&'a str, &'a str)>,
+) -> CoreResult<()> {
+    let mut pending = Vec::new();
+    for (from, to) in moves {
+        let from = format!("account_selection:{from}");
+        let choices = load_key(db, &from)?;
+        db.execute("DELETE FROM settings WHERE key=?1", [&from])?;
+        if !choices.is_empty() {
+            pending.push((format!("account_selection:{to}"), choices));
+        }
+    }
+    for (to, mut choices) in pending {
+        let existing = load_key(db, &to)?;
+        let moved_refs: HashSet<_> = choices.iter().map(|c| c.account_ref.clone()).collect();
+        choices.extend(
+            existing
+                .into_iter()
+                .filter(|c| !moved_refs.contains(&c.account_ref)),
+        );
+        save_key(db, &to, &choices)?;
+    }
     Ok(())
 }
 pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -> CoreResult<()> {
@@ -48,7 +79,16 @@ pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -
         return Ok(());
     }
     let mut choices = load(db, id)?;
-    for (old, new) in refs {
+    for (old, new) in refs.iter().filter(|(old, new)| old != new) {
+        let old_key = reopen_key(db, id, old)?;
+        db.execute(
+            "INSERT INTO settings (key, value)
+             SELECT ?1, value FROM settings WHERE key = ?2
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+             WHERE CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER)",
+            params![reopen_key(db, id, new)?, old_key],
+        )?;
+        db.execute("DELETE FROM settings WHERE key = ?1", [old_key])?;
         if let Some(mut choice) = choices
             .iter()
             .find(|choice| &choice.account_ref == old)
@@ -60,6 +100,58 @@ pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -
         }
     }
     save(db, id, &choices)
+}
+
+fn reopen_key(db: &Connection, id: i64, reference: &str) -> CoreResult<String> {
+    Ok(format!("{}:reopen:{reference}", key(db, id)?))
+}
+
+fn reopen_stamp(db: &Connection, id: i64, reference: &str) -> CoreResult<Option<i64>> {
+    Ok(Vault::setting_inner(db, &reopen_key(db, id, reference)?)?
+        .and_then(|value| value.parse().ok()))
+}
+
+pub(super) fn reopen_requested(db: &Connection, id: i64, reference: &str) -> CoreResult<bool> {
+    let deleted = db
+        .query_row(
+            "SELECT deleted_ms FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+            params![id, reference],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(match deleted {
+        Some(stamp) => reopen_stamp(db, id, reference)? == Some(stamp),
+        None => false,
+    })
+}
+
+pub(crate) fn account_deleted(db: &Connection, id: i64, account: i64) -> CoreResult<()> {
+    let mut rows = load(db, id)?;
+    let choice = db.query_row(
+        "SELECT external_ref, name, account_number, owner FROM accounts WHERE id = ?1",
+        [account],
+        |r| {
+            Ok(ConnectionAccountChoice {
+                account_ref: r.get(0)?,
+                name: r.get(1)?,
+                number: r.get(2)?,
+                owner: r.get(3)?,
+                enabled: false,
+                pending: false,
+                existing_connection: String::new(),
+            })
+        },
+    )?;
+    if let Some(row) = rows
+        .iter_mut()
+        .find(|row| row.account_ref == choice.account_ref)
+    {
+        *row = choice;
+    } else {
+        rows.push(choice);
+    }
+    save(db, id, &rows)
 }
 
 fn normalized(value: &str) -> String {
@@ -96,6 +188,40 @@ pub(super) fn prepare(
         }
     }
     choices.retain(|c| !stale.contains(&c.account_ref));
+    let complete =
+        (data.accounts_complete && !data.accounts.is_empty()) || data.account_inventory.is_some();
+    let mut visible_deleted = HashSet::new();
+    let mut stmt = db.prepare(
+        "SELECT a.external_ref, a.deleted_ms, a.deleted_ms > c.created_ms
+           FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+          WHERE a.connection_id = ?1 AND a.deleted_ms IS NOT NULL
+            AND a.external_ref NOT LIKE 'retired-account:%'",
+    )?;
+    for row in stmt.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    })? {
+        let (reference, stamp, same_login) = row?;
+        let offered = data.account_inventory.as_ref().map_or_else(
+            || data.accounts.iter().any(|a| a.external_ref == reference),
+            |inventory| inventory.contains(&reference),
+        );
+        if complete && !offered {
+            choices.retain(|c| c.account_ref != reference);
+            db.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [reopen_key(db, id, &reference)?],
+            )?;
+        } else if same_login {
+            if let Some(c) = choices.iter_mut().find(|c| c.account_ref == reference) {
+                c.enabled = reopen_stamp(db, id, &reference)? == Some(stamp);
+            }
+            visible_deleted.insert(reference);
+        }
+    }
     let bank_code: String = db.query_row(
         "SELECT bank_code FROM bank_connections WHERE id=?1",
         [id],
@@ -172,7 +298,7 @@ pub(super) fn prepare(
             name: a.name.clone(),
             number: a.account_number.clone(),
             owner: a.owner.clone(),
-            enabled: !pending,
+            enabled: !pending && !visible_deleted.contains(&a.external_ref),
             pending,
             existing_connection: existing,
         });
@@ -205,7 +331,7 @@ pub(super) fn skipped_refs(db: &Connection, connection_id: i64) -> CoreResult<Ve
     )?;
     for r in st.query_map([connection_id], |r| r.get::<_, String>(0))? {
         let r = r?;
-        if !refs.contains(&r) {
+        if !refs.contains(&r) && !reopen_requested(db, connection_id, &r)? {
             refs.push(r);
         }
     }
@@ -218,6 +344,7 @@ pub(super) fn deferred(data: &FetchResult, pending: &HashSet<String>) -> FetchRe
     let mut copy = data.clone();
     copy.retain_accounts(|r| pending.contains(r));
     copy.accounts_complete = false;
+    copy.account_inventory = None;
     copy.state = None;
     copy.revoked_refs.clear();
     copy.renamed_refs.clear();
@@ -258,8 +385,16 @@ impl Vault {
         let archived: HashSet<String> = archived
             .query_map([connection_id], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
+        let mut stmt = db.prepare(
+            "SELECT external_ref, deleted_ms FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NOT NULL",
+        )?;
+        let deleted: std::collections::HashMap<String, i64> = stmt
+            .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         for c in &mut rows {
-            if archived.contains(&c.account_ref) {
+            if let Some(stamp) = deleted.get(&c.account_ref) {
+                c.enabled = reopen_stamp(&db, connection_id, &c.account_ref)? == Some(*stamp);
+            } else if archived.contains(&c.account_ref) {
                 c.enabled = false;
             }
         }
@@ -277,16 +412,38 @@ impl Vault {
         {
             return Err(CoreError::invalid("Unknown account selection"));
         }
-        for c in &mut rows {
-            c.enabled = enabled_refs.contains(&c.account_ref);
-            c.pending = false;
-        }
         // Switching an account off archives it (dimmed, not fetched, not in the total, rules skip
         // it; the sidebar can hide archived accounts); switching it on reactivates it. All data
         // stays. Accounts that are not stored yet (held back for a choice) have no row to archive.
         let changes: Vec<(i64, bool)> = {
             let db = self.db()?;
-            save(&db, connection_id, &rows)?;
+            let tx = db.unchecked_transaction()?;
+            for c in &mut rows {
+                let enabled = enabled_refs.contains(&c.account_ref);
+                if c.enabled != enabled {
+                    let deleted = tx.query_row(
+                        "SELECT deleted_ms FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+                        params![connection_id, c.account_ref],
+                        |r| r.get::<_, Option<i64>>(0),
+                    ).optional()?.flatten();
+                    if let Some(stamp) = deleted {
+                        let key = reopen_key(&tx, connection_id, &c.account_ref)?;
+                        if enabled {
+                            tx.execute(
+                                "INSERT INTO settings(key, value) VALUES (?1, ?2)
+                                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                                params![key, stamp.to_string()],
+                            )?;
+                        } else {
+                            tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+                        }
+                    }
+                }
+                c.enabled = enabled;
+                c.pending = false;
+            }
+            save(&tx, connection_id, &rows)?;
+            tx.commit()?;
             let mut q = db.prepare(
                 "SELECT id, external_ref, archived_unix IS NOT NULL FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL",
             )?;
@@ -336,9 +493,9 @@ impl Vault {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         db.execute(
-            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix)
-             VALUES (?1, ?2, 'demo-partner', ?3, ?4, strftime('%s','now') - 600)",
-            params![kind, format!("{first_name} (Partner)"), code, symbol],
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key, sync_origins)
+             VALUES (?1, ?2, 'demo-partner', ?3, ?4, strftime('%s','now') - 600, ?5, json_array(lower(hex(randomblob(16)))))",
+            params![kind, format!("{first_name} (Partner)"), code, symbol, crate::sync_merge::key_of_connection(&kind, "demo-partner", &code)],
         )?;
         let id = db.last_insert_rowid();
         let row = |r: &str, name: &str, number: &str, owner: &str, pending: bool| {

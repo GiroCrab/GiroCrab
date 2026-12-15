@@ -1,4 +1,7 @@
 {
+  "Archiviert": "Archived",
+  "Archivierte Konten einbeziehen": "Include archived accounts",
+  "Notizen einschließen": "Include notes",
   "Auswertungen": "Statistics",
   "Keine Erstattungen": "No refunds",
   "Erstattungen mit der Ursprungsbuchung verrechnen": "Net refunds against their original booking",
@@ -136,6 +139,7 @@
   "Eigenes Konto anlegen": "Create Own Account",
   "Ein Tag bleibt und übernimmt die Buchungen der anderen. Um einen anderen zu behalten, klicken Sie ihn an.": "One tag stays and takes over the bookings of the others. To keep a different one, click it.",
   "Eine Sicherung läuft gerade. Bitte warten Sie, bis sie fertig ist.": "A backup is in progress. Please wait until it has finished.",
+  "Ein Druck oder PDF-Export läuft gerade. Bitte warten Sie, bis er fertig ist.": "A print or PDF export is in progress. Please wait until it has finished.",
   "Einrichtung läuft …": "Setting up…",
   "Einstellungen konnten nicht geladen werden.": "Could not load settings.",
   "Einstellungen konnten nicht geladen werden: %1": "Could not load settings: %1",
@@ -230,7 +234,7 @@
   "Privatmodus beenden (Strg+Umschalt+H)": "Exit Privacy Mode (Ctrl+Shift+H)",
   "Privatmodus: Beträge ausblenden (Strg+Umschalt+H)": "Privacy Mode: Hide amounts (Ctrl+Shift+H)",
   "Privatmodus: Beträge und persönliche Angaben ausblenden (Strg+Umschalt+H)": "Privacy Mode: Hide amounts and personal details (Ctrl+Shift+H)",
-  "Programme auf diesem Rechner, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern, keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist.": "Programs on this computer that you set up can read selected accounts, transactions, categories and totals. They cannot change anything, cannot initiate payments and never see login credentials. Access exists only while GiroCrab is running and the vault is unlocked.",
+  "Programme auf diesem Rechner, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist.": "Programs on this computer that you set up can read selected accounts, transactions, categories and totals. They cannot change anything (except setting categories and tags and creating rules, if you allow it below), cannot initiate payments and never see login credentials. Access exists only while GiroCrab is running and the vault is unlocked.",
   "Prüfen Sie die Schreibweise oder versuchen Sie eine neue Suche.": "Check the spelling or try a new search.",
   "Prüfwerte auf der Commerzbank-Website öffnen": "Open the Fingerprints on the Commerzbank Website",
   "Prüfwerte stimmen überein": "Fingerprints match",
@@ -333,6 +337,8 @@
   "Buchungen werden geladen …": "Loading transactions…",
   "noch ca. %1 von %2 Trades": "about %1 of %2 trades left",
   "Verlängerung": "Renewal",
+  "Die Position konnte nicht gelesen werden.": "The position could not be read.",
+  "Reihenfolge mit „Nach oben“ und „Nach unten“ ändern, die Ebene über „Übergeordnete Kategorie“.": "Change the order with “Move Up” and “Move Down”, the level under “Parent Category”.",
   "12 Monate bis %1, aus den Wertpapierumsätzen der Depots.": "12 months up to %1, from the depots' securities transactions.",
   "Die Ansicht zeigt bis dahin den heutigen Stand.": "Until then, the view shows today's figures.",
   "Für %1 Depots liegen am %2 nur Gesamtwerte ohne Einzelpositionen vor:": "For %1 depots, only total values without individual positions are available on %2:",
@@ -349,5 +355,6 @@
   "Stand am %1 wird geladen …": "Loading figures as of %1 …",
   "Zeigt noch Stand am %1 …": "Still showing figures as of %1 …",
   "Zurück zu heute": "Back to today",
-  "Zurück zum heutigen Stand (Esc)": "Back to today's figures (Esc)"
+  "Zurück zum heutigen Stand (Esc)": "Back to today's figures (Esc)",
+  "Das TAN-Gerät zeigt die Daten, die bei der Bank angekommen sind. Weichen sie ab, geben Sie nicht frei.": "The TAN device shows the data that reached the bank. If it differs, do not approve."
 }

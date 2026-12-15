@@ -40,6 +40,8 @@ struct PlanGrid: View {
     let dashboard: InvestmentDashboard
     /// The currency of the amounts (the depot's for a depot's plans; the booking based grid is in euro).
     var currency = "EUR"
+    /// "Ausführungen der letzten n Monate" (off when the host names the months itself).
+    var showsCaption = true
     @Environment(\.reportRedaction) private var redaction
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -53,7 +55,7 @@ struct PlanGrid: View {
             HStack {
                 Text("Monatliche Sparpläne").appFont(.subheadline, weight: .semibold).lineLimit(1)
                 Spacer()
-                if !compact {
+                if !compact, showsCaption {
                     Text("Ausführungen der letzten \(dashboard.months.count) Monate").appFont(.caption).foregroundStyle(Theme.secondary)
                 }
             }

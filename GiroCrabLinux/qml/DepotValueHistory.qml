@@ -3,7 +3,8 @@ import QtQuick
 
 // DepotValueHistory.swift (#578, #761): the value history of securities depots for the chart
 // (`depot_value_history`). Pure: the period filter, the segments and the coverage note live
-// here, without a view. A point is { date: "YYYY-MM-DD", value_cents, covered_depots, total_depots }.
+// here, without a view. A point is { date: "YYYY-MM-DD", value_cents, covered_depots, total_depots,
+// coverage_changed }.
 QtObject {
     /// How far back the view asks the core; the period then cuts what it shows.
     readonly property int lookbackDays: 3650
@@ -28,14 +29,45 @@ QtObject {
         return segment.length > 0 && segment[0].covered_depots < segment[0].total_depots
     }
 
-    /// segments(_:): splits the points wherever the number of covered depots changes.
+    /// Two points share a coverage regime when both are fully covered (even if an archived depot
+    /// left `total_depots`, #2781) or have the exact same partial coverage.
+    function sameCoverage(a, b) {
+        const aFull = a.total_depots > 0 && a.covered_depots === a.total_depots
+        const bFull = b.total_depots > 0 && b.covered_depots === b.total_depots
+        if (aFull && bFull) return true
+        return a.covered_depots === b.covered_depots && a.total_depots === b.total_depots
+    }
+
+    /// isBreak(_:_:): the line breaks between two consecutive points: the coverage changes (also at
+    /// the same count, when other depots stand behind the sum: coverage_changed), or days are
+    /// missing after a partial sum. A sum over depots has a point per day and leaves out only
+    /// the days on which no depot had a value (#2781); a series that is sparse by nature (a
+    /// position's history) is always fully covered and stays one line.
+    function isBreak(prev, next) {
+        if (next.coverage_changed || !sameCoverage(prev, next)) return true
+        if (prev.covered_depots >= prev.total_depots) return false
+        const day = iso => { const p = iso.split("-"); return Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) / 86400000 }
+        return day(next.date) - day(prev.date) > 1
+    }
+
+    /// valued(_:): the points that have a value. A day on which no depot was covered (an unpriced
+    /// crypto holding) is unknown, not 0: it is neither drawn nor read out. A covered 0 stays.
+    function valued(points) {
+        return points.filter(p => p.covered_depots > 0)
+    }
+
+    /// segments(_:): splits the points wherever the line breaks (isBreak). Takes every point of the
+    /// period: thinning comes after it (drawnSegments), it would hide the missing days. A day
+    /// without a value (valued) is in no stretch, it only ends the one before it.
     function segments(points) {
         const result = []
+        let prev = null
         for (const p of points) {
-            const last = result.length ? result[result.length - 1] : null
-            const tail = last ? last[last.length - 1] : null
-            if (tail && tail.covered_depots === p.covered_depots && tail.total_depots === p.total_depots) last.push(p)
-            else result.push([p])
+            if (p.covered_depots > 0) {
+                if (result.length && prev && !isBreak(prev, p)) result[result.length - 1].push(p)
+                else result.push([p])
+            }
+            prev = p
         }
         return result
     }
@@ -54,7 +86,6 @@ QtObject {
     /// and a dashed partial stretch keeps its length next to a full one.
     function drawn(points, maxPoints) {
         const max = maxPoints === undefined ? 900 : maxPoints
-        const sameCoverage = (a, b) => a.covered_depots === b.covered_depots && a.total_depots === b.total_depots
         const runEnd = i => i === points.length - 1 || !sameCoverage(points[i], points[i + 1])
         const collapsed = []
         points.forEach((p, i) => {
@@ -69,6 +100,12 @@ QtObject {
         return collapsed.filter((p, i) => i % step === 0 || boundary(i))
     }
 
+    /// drawnSegments(_:maxPoints:): the stretches the chart draws: split first, then each one
+    /// thinned on its own (drawn), so every stretch keeps its first and last day.
+    function drawnSegments(points, maxPoints) {
+        return segments(points).map(segment => drawn(segment, maxPoints))
+    }
+
     /// The one note under every depot value chart (depot view and Vermögen).
     readonly property string footnote: qsTr("Wertänderung, keine Rendite: Käufe, Verkäufe und Übertragungen verändern den Wert.")
 
@@ -78,13 +115,34 @@ QtObject {
         return null
     }
 
+    /// hoveredPoint(on:in:): null past the last point, inside an omitted gap (#2781) or on a day
+    /// without a value (valued).
+    function hoveredOn(day, points) {
+        if (!points.length || day > points[points.length - 1].date) return null
+        let idx = -1
+        for (let i = points.length - 1; i >= 0; i--) if (points[i].date <= day) { idx = i; break }
+        if (idx < 0) return null
+        const prev = points[idx]
+        if (!(prev.covered_depots > 0)) return null
+        if (prev.date < day && idx + 1 < points.length && isBreak(prev, points[idx + 1])) return null
+        return prev
+    }
+
     /// change(of:since:): the change since the first point of the period, only between days with
-    /// the same coverage (when another depot joined, the difference is that depot's value, not a
-    /// gain). { cents, percent (null when the start value is not positive) } or null.
+    /// the same coverage (when another depot joined or left, the difference includes that depot's
+    /// value, not a gain). { cents, percent (null when the start value is not positive) } or null.
     function change(point, first) {
         if (point.covered_depots !== first.covered_depots || point.total_depots !== first.total_depots) return null
         const cents = point.value_cents - first.value_cents
         return { cents: cents, percent: first.value_cents > 0 ? cents / first.value_cents * 100 : null }
+    }
+
+    /// change(of:in:): the change of `point` since the first of `points`, like `change`, and only
+    /// within the first unbroken stretch: across days without a value (isBreak) it is no gain.
+    function changeIn(point, points) {
+        for (let i = 1; i < points.length && points[i - 1].date < point.date; i++)
+            if (isBreak(points[i - 1], points[i])) return null
+        return points.length ? change(point, points[0]) : null
     }
 
     /// startNote(_:from:): "Werte ab 19.07.2026" when the first value is clearly later than the

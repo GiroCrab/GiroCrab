@@ -22,8 +22,6 @@ QtObject {
     property bool showNewAccount: false
     /// "Saldo korrigieren …": { accountId } or null.
     property var correctionRequest: null
-    /// Waiting for the answer of "Buchung löschen …".
-    property var deleting: null
 
     function isOffline(accountId) { return ids.indexOf(accountId) >= 0 }
 
@@ -79,13 +77,6 @@ QtObject {
         const id = AppModel.core("save_manual_booking", { account_id: accountId, booking_id: bookingId, setup: setup })
         reloadAfterManualChange()
         return id
-    }
-
-    function deleteManualBooking(b) {
-        if (AppModel.run(() => { AppModel.core("delete_manual_booking", { booking_id: b.id }); return true }) === undefined) return
-        if (AppModel.selectedBookingID === b.id) AppModel.selectedBookingID = null
-        AppModel.toast = qsTr("Buchung gelöscht")
-        reloadAfterManualChange()
     }
 
     /// AppModel.runInOwnVault (#487): the action runs in the own vault, not the demo. Coming from

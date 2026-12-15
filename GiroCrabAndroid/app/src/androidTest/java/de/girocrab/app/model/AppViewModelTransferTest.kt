@@ -1,5 +1,6 @@
 package de.girocrab.app.model
 
+import android.os.Looper
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.SyncRun
@@ -36,6 +37,57 @@ import uniffi.girocrab_core.Rule as CoreRule
  * must never look like a success (SEPA Instant declined, outcome unknown).
  */
 class AppViewModelTransferTest {
+
+    /** Der Brücken-Schritt läuft fern vom Main-Thread: der Verifier holt CRLs über HTTP (#3075). */
+    @Test
+    fun transferBridgeStepsRunOffTheMainThread() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC1234", recordError = null)),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft(), pin = "1234")
+        await(vm)
+
+        assertEquals("der Fake hat den Schritt gefahren", 1, vault.stepLoopers.size)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+        assertEquals("die Überweisung endete sauber", "Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
+    }
+
+    /** Ein blockierender Brücken-Schritt hält nur den IO-Thread: Zustand lebt weiter, Freigabe endet sauber. */
+    @Test
+    fun aGatedTransferStepBlocksTheRunNotTheApp() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC1234", recordError = null)),
+            ),
+        )
+        vault.stepGate = CountDownLatch(1)
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startTransfer(draft(), pin = "1234")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vault.stepLoopers.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals("der Schritt wurde erreicht, obwohl er blockiert", 1, vault.stepLoopers.size)
+        assertTrue("der Lauf ist offen, solange die Brücke blockiert", vm.state.value.transferBusy)
+        assertTrue(
+            "die Brücke lief auf dem Main-Thread: ${vault.stepLoopers.single()}",
+            vault.stepLoopers.single() != Looper.getMainLooper(),
+        )
+
+        vault.stepGate?.countDown()
+        await(vm)
+
+        assertEquals("nach der Freigabe endet der Lauf sauber", "Überweisung freigegeben und vorgemerkt", vm.state.value.transferDone)
+        assertFalse(vm.state.value.transferBusy)
+    }
 
     @Test
     fun aTransferRunsThroughTheBankAndReloadsTheBooking() {
@@ -398,6 +450,12 @@ class AppViewModelTransferTest {
         var polls = 0
         var confirms = 0
         var cancelCalls = 0
+
+        /** The Looper every fake bridge step ran on — the dispatcher rule is part of the contract (#3075). */
+        var stepLoopers = mutableListOf<Looper?>()
+
+        /** When set, the next bridge step blocks until it is released (completion-while-blocked). */
+        var stepGate: CountDownLatch? = null
         var closes = 0
         private var index = 0
 
@@ -416,7 +474,6 @@ class AppViewModelTransferTest {
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
-
         override fun snapshot(): VaultSnapshot {
             reloads++
             return VaultSnapshot()
@@ -432,10 +489,21 @@ class AppViewModelTransferTest {
             throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
         // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
         override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
+        // Einstellungen haben ihren eigenen Test (`AppViewModelWriteTest`); hier ist der Katalog
+        // leer, damit das Lesen beim Öffnen des Tresors keinen Fehler setzt.
+        override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
+        override fun getSetting(key: String): String? = null
+        override fun setSetting(key: String, value: String) = Unit
+        override fun fintsProductIdMode(): String = ""
+        override fun setFintsProductIdMode(mode: String) = Unit
+        override fun fintsProductIdSource(): String = ""
 
         private inner class Run : TransferRun {
-            private fun next(): TransferStep =
-                steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
+            private fun next(): TransferStep {
+                stepLoopers.add(Looper.myLooper())
+                stepGate?.await()
+                return steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
+            }
 
             override fun awaitsOrderApproval(): Boolean = false
             override suspend fun start(): TransferStep = next()
@@ -469,13 +537,6 @@ class AppViewModelTransferTest {
         override val accountNames: List<String> get() = listOf("Girokonto")
         override fun writeBackup(destPath: String, password: String) = unused("writeBackup")
 
-        override fun setSetting(key: String, value: String) {
-            throw UnsupportedOperationException("setSetting not wired in this test")
-        }
-
-        override fun setFintsProductIdMode(mode: String) {
-            throw UnsupportedOperationException("setFintsProductIdMode not wired in this test")
-        }
         override fun restoreBackup(backupPath: String, password: String) = unused("restoreBackup")
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long =
             unused("createOfflineAccount")

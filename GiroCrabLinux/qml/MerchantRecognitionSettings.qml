@@ -234,6 +234,23 @@ Item {
                         onActivated: MerchantLogos.setProvider(currentValue)
                     }
                 }
+                // SettingsView.swift › „Logos in der Depotansicht“ (#2231): vault setting `logos.positions`,
+                // on by default, only with a provider
+                SettingsFormRow {
+                    label: qsTr("Logos in der Depotansicht")
+                    Switch { enabled: MerchantLogos.onlineLogos
+                             checked: MerchantLogos.positionLogosSetting
+                             onToggled: AppModel.saveSetting("logos.positions", checked ? "1" : "0")
+                             Accessible.name: qsTr("Logos in der Depotansicht") }
+                }
+                // SettingsView.swift › „Bank-Logos in der Seitenleiste“ (#2614): vault setting `logos.accounts`
+                SettingsFormRow {
+                    label: qsTr("Bank-Logos in der Seitenleiste")
+                    Switch { enabled: MerchantLogos.onlineLogos
+                             checked: MerchantLogos.accountLogosSetting
+                             onToggled: AppModel.saveSetting("logos.accounts", checked ? "1" : "0")
+                             Accessible.name: qsTr("Bank-Logos in der Seitenleiste") }
+                }
                 Button {
                     text: qsTr("Logo-Cache leeren")
                     onClicked: MerchantLogos.clearLogoCache()

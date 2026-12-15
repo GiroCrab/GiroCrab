@@ -4,6 +4,14 @@
 //! month). Interest is [`interest`] (actual/365), added at each step like in
 //! `compute_status`. The last payment is the remainder; after `MAX_MONTHS`
 //! payments the plan stops without a payoff date. Years sum the months.
+//!
+//! An extra repayment counts with the first payment due on or after its day,
+//! after that payment: its interest is not split by the day (a deliberate
+//! simplification). It is capped at the balance; once the balance is 0 the
+//! plan ends and later extra repayments are ignored. So an extra repayment
+//! between the last due day on or before `fixed_until` and `fixed_until` is
+//! missing in `balance_at_fixed_end_cents`; it shows up in the first row with
+//! `after_fixed = true` (decided so: it counts with the next payment).
 
 use super::*;
 use crate::dates::{clamped_ymd, iso};
@@ -23,6 +31,16 @@ pub struct LoanScheduleInput {
     pub original_cents: Option<i64>,
     /// End of the fixed interest rate (`YYYY-MM-DD`); the plan goes on after it.
     pub fixed_until: Option<String>,
+    /// Extra repayments, in any order; each must fall after the start.
+    pub extra_payments: Vec<LoanExtraPayment>,
+}
+
+/// An extra repayment on a day (`YYYY-MM-DD`), in the loan's currency.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LoanExtraPayment {
+    pub date: String,
+    pub amount_cents: i64,
 }
 
 /// One month (`2027-03`) or one year (`2027`) of the plan.
@@ -32,7 +50,10 @@ pub struct LoanSchedulePeriod {
     pub period: String,
     pub payment_cents: i64,
     pub interest_cents: i64,
+    /// Repaid of the balance: payment − interest + extra repayments.
     pub principal_cents: i64,
+    /// Extra repayments counted in this period (not part of `payment_cents`).
+    pub extra_cents: i64,
     pub balance_cents: i64,
     /// Due after the end of the fixed rate (a year: its last month is).
     pub after_fixed: bool,
@@ -51,6 +72,7 @@ pub struct LoanSchedule {
     pub payment_cents: i64,
     pub fixed_until: Option<String>,
     /// Balance after the last step on or before `fixed_until` (the start balance without one).
+    /// An extra repayment after that step but on or before `fixed_until` is not in it.
     pub balance_at_fixed_end_cents: Option<i64>,
 }
 
@@ -90,6 +112,24 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         }
         None => None,
     };
+    let mut extras = Vec::with_capacity(input.extra_payments.len());
+    for e in &input.extra_payments {
+        let d = strict_date(&e.date)
+            .map_err(|_| CoreError::invalid(tr("Ungültiges Datum einer Sondertilgung.")))?;
+        if d <= start {
+            return Err(CoreError::invalid(tr(
+                "Eine Sondertilgung muss nach dem Start liegen.",
+            )));
+        }
+        if e.amount_cents <= 0 {
+            return Err(CoreError::invalid(tr(
+                "Eine Sondertilgung muss größer als 0 sein.",
+            )));
+        }
+        extras.push((d, e.amount_cents));
+    }
+    extras.sort();
+    let mut extras = extras.into_iter().peekable();
     let mut plan = LoanSchedule {
         start_date: input.start_date.clone(),
         start_balance_cents: input.balance_cents,
@@ -129,13 +169,19 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         balance = balance.saturating_add(int);
         let paid = payment.min(balance);
         balance -= paid;
+        let mut extra = 0i64;
+        while let Some((_, a)) = extras.next_if(|(d, _)| *d <= due) {
+            extra = extra.saturating_add(a.min(balance - extra));
+        }
+        balance -= extra;
         last = due;
         plan.total_interest_cents = plan.total_interest_cents.saturating_add(int);
         plan.months.push(LoanSchedulePeriod {
             period: iso(due)[..7].to_string(),
             payment_cents: paid,
             interest_cents: int,
-            principal_cents: paid - int,
+            principal_cents: paid - int + extra,
+            extra_cents: extra,
             balance_cents: balance,
             after_fixed: fixed.is_some_and(|f| due > f),
         });
@@ -154,6 +200,7 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
                 y.payment_cents = y.payment_cents.saturating_add(m.payment_cents);
                 y.interest_cents = y.interest_cents.saturating_add(m.interest_cents);
                 y.principal_cents = y.principal_cents.saturating_add(m.principal_cents);
+                y.extra_cents = y.extra_cents.saturating_add(m.extra_cents);
                 y.balance_cents = m.balance_cents;
                 y.after_fixed = m.after_fixed;
             }

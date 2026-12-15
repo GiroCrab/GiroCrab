@@ -159,6 +159,8 @@ struct RecurringCard: View {
 struct CustomDatesSheet: View {
     @Environment(\.dismiss) private var dismiss
     let initialDates: [String]
+    /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
+    var gone = false
     let onSave: ([String]) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -187,13 +189,16 @@ struct CustomDatesSheet: View {
                 }
             }
             .appFont(.caption)
+            if gone {
+                Text("Die Buchung ist nicht mehr vorhanden.").appFont(.callout).foregroundStyle(Theme.negative)
+            }
             HStack {
                 Spacer()
                 Button("Abbrechen") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Speichern") { save(parsed) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(parsed.valid.isEmpty || !parsed.invalid.isEmpty)
+                    .disabled(parsed.valid.isEmpty || !parsed.invalid.isEmpty || gone)
             }
         }
         .padding(20)
@@ -205,7 +210,7 @@ struct CustomDatesSheet: View {
     }
 
     private func save(_ parsed: (valid: [String], invalid: [String])) {
-        guard !parsed.valid.isEmpty, parsed.invalid.isEmpty else { return }
+        guard !parsed.valid.isEmpty, parsed.invalid.isEmpty, !gone else { return }
         onSave(parsed.valid)
         dismiss()
     }

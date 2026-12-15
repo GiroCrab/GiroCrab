@@ -155,10 +155,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// A stored row with another end-to-end id than the fetched booking is another
 /// booking (#2404): a camt document gives content ids to bookings whose bank
 /// reference it already used, and MT940 rows carry no end-to-end id.
-/// Users cannot delete bank bookings, and the other deleted MT940 rows
-/// (pending, pre-booked or no-movement entries an older version stored) have
-/// no matching camt booking, so excluding them suppresses nothing that a fetch
-/// would bring back.
+/// An MT940 row the user deleted comes back anyway, as the new camt row (#2502),
+/// and the other deleted MT940 rows (pending, pre-booked or no-movement entries
+/// an older version stored) have no matching camt booking, so excluding them
+/// suppresses nothing that a fetch would bring back.
 /// The other way round is no switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row. A camt row matching a fetched
@@ -1277,6 +1277,21 @@ fn store_dates(t: &mut RemoteTransaction) {
     t.value_date = value.map(crate::dates::iso).unwrap_or_default();
 }
 
+/// The days a fetched booking is looked for among imported rows: its booking date and,
+/// only when that finds nothing, the payment day of a card payment (value date before
+/// the booking date). An import may carry the payment day as its booking date (#2878).
+/// Searching the booking date first leaves every match as it was; a later value date is
+/// no hint for a twin.
+fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
+    std::iter::once(t.booking_date.as_str()).chain(
+        Some(t.value_date.as_str()).filter(|v| !v.is_empty() && *v < t.booking_date.as_str()),
+    )
+}
+
+use crate::importers::moneymoney_import::{
+    TwinOutcome, adopt_import_or_original, merge_synced_twin_or_original,
+};
+
 pub(crate) fn store_fetch(
     vault: &Vault,
     kind: ConnectorKind,
@@ -1296,6 +1311,16 @@ pub(crate) fn store_fetch(
             super::document_matching::warm_open_pdf_cache(&db, connection_id, &rules)?;
         }
         let tx = db.unchecked_transaction()?;
+        let active = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL)",
+            [connection_id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !active {
+            return Err(CoreError::NotFound {
+                what: trf("Bankverbindung {0}", &[&connection_id]),
+            });
+        }
         if kind == ConnectorKind::Advanzia {
             super::advanzia::prepare_import(&tx, connection_id, &mut data)?;
         }
@@ -1480,15 +1505,30 @@ pub(crate) fn store_fetch(
                 }
                 other => other,
             };
+            let mut retired_after = 0;
+            let mut existing = existing;
             if let Some(id) = existing {
-                // Deleted accounts stay deleted (like archived ones, nothing is
-                // stored), unless the connection was added again since.
-                if crate::sync_merge::fetch_keeps_account_deleted(&tx, connection_id, id)? {
+                if crate::sync_merge::fetch_keeps_account_deleted(&tx, connection_id, id)?
+                    && !super::account_selection::reopen_requested(
+                        &tx,
+                        connection_id,
+                        &acc.external_ref,
+                    )?
+                {
                     deleted_refs.insert(acc.external_ref.clone());
                     archived_ids.insert(acc.external_ref.clone(), id);
                     continue;
                 }
-                crate::sync_merge::revive_account_if_deleted(&tx, id)?;
+                if crate::sync_merge::retire_deleted_account(&tx, id)? {
+                    retired_after = tx.query_row(
+                        "SELECT deleted_ms + 1 FROM accounts WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    existing = None;
+                }
+            }
+            if let Some(id) = existing {
                 let archived: bool = tx.query_row(
                     "SELECT archived_unix IS NOT NULL FROM accounts WHERE id = ?1",
                     [id],
@@ -1604,7 +1644,7 @@ pub(crate) fn store_fetch(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::now_ms(), include_in_total],
+                                crate::dates::now_ms().max(retired_after), include_in_total],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;
@@ -1844,6 +1884,8 @@ pub(crate) fn store_fetch(
         // every booking this fetch inserted or adopted from an import (settles planned
         // payments, #1881)
         let mut inserted_ids = HashSet::new();
+        // FinTS holds this fetch stored for the first time (#3056)
+        let mut new_holds: Vec<NewHold> = Vec::new();
         let mut changed_document_ids = HashSet::new();
         let mut imported = 0u32;
         let mut skipped_archived = 0u32;
@@ -1919,7 +1961,16 @@ pub(crate) fn store_fetch(
                             if !super::advanzia::report_open_hold(&tx, stored.id, observed_ms)? {
                                 continue;
                             }
-                        } else if stored.deleted {
+                        } else if stored.deleted
+                            // a bank booking the user deleted comes back (#2502),
+                            // any other deletion stays
+                            && (hold
+                                || !crate::sync_merge::restore_withdrawn_booking(
+                                    &tx,
+                                    stored.id,
+                                    observed_ms,
+                                )?)
+                        {
                             continue;
                         }
                         let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
@@ -1928,19 +1979,28 @@ pub(crate) fn store_fetch(
                             && !t.purpose.is_empty()
                             && t.purpose != t.booking_text
                             && crate::text::is_clean(&t.purpose);
-                        if hold
-                            || (tr_transfer_reference && stored.text_ms != 0)
-                            || !crate::importers::moneymoney_import::merge_synced_twin_or_original(
-                                &tx,
-                                stored.id,
-                                &t.booking_date,
-                                t.amount_cents,
-                                &t.counterparty_iban,
-                                &t.counterparty,
-                                &t.original_counterparty,
-                                &t.purpose,
-                            )?
-                        {
+                        let mut merged = false;
+                        if !(hold || (tr_transfer_reference && stored.text_ms != 0)) {
+                            for date in match_days(t) {
+                                match merge_synced_twin_or_original(
+                                    &tx,
+                                    stored.id,
+                                    date,
+                                    t.amount_cents,
+                                    &t.counterparty_iban,
+                                    &t.counterparty,
+                                    &t.original_counterparty,
+                                    &t.purpose,
+                                )? {
+                                    TwinOutcome::Done => merged = true,
+                                    TwinOutcome::NoCandidate => continue,
+                                    // ambiguous on the booking date: no guess on the value date
+                                    TwinOutcome::Ambiguous => {}
+                                }
+                                break;
+                            }
+                        }
+                        if !merged {
                             refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
@@ -1949,19 +2009,29 @@ pub(crate) fn store_fetch(
                     // New: adopt the row imported from MoneyMoney (keeps category +
                     // note), else insert it.
                     None => {
-                        let adopted = !hold
-                            && crate::importers::moneymoney_import::adopt_import_or_original(
-                                &tx,
-                                *acc_id,
-                                &t.external_id,
-                                &t.booking_date,
-                                t.amount_cents,
-                                &t.counterparty_iban,
-                                &t.counterparty,
-                                &t.original_counterparty,
-                                &t.purpose,
-                                &t.booking_text,
-                            )?;
+                        let mut adopted = false;
+                        if !hold {
+                            for date in match_days(t) {
+                                match adopt_import_or_original(
+                                    &tx,
+                                    *acc_id,
+                                    &t.external_id,
+                                    date,
+                                    t.amount_cents,
+                                    &t.counterparty_iban,
+                                    &t.counterparty,
+                                    &t.original_counterparty,
+                                    &t.purpose,
+                                    &t.booking_text,
+                                )? {
+                                    TwinOutcome::Done => adopted = true,
+                                    TwinOutcome::NoCandidate => continue,
+                                    // ambiguous on the booking date: no guess on the value date
+                                    TwinOutcome::Ambiguous => {}
+                                }
+                                break;
+                            }
+                        }
                         if adopted {
                             rename_taken_over(&tx, *acc_id, t)?;
                         }
@@ -1991,6 +2061,15 @@ pub(crate) fn store_fetch(
                                 new_booking_ids.insert(new_id);
                             }
                             inserted_ids.insert(new_id);
+                            if t.external_id.starts_with(super::fints::camt::HOLD_PREFIX) {
+                                new_holds.push(NewHold {
+                                    account_id: *acc_id,
+                                    cents: t.amount_cents,
+                                    currency: t.currency.clone(),
+                                    iban: t.counterparty_iban.clone(),
+                                    e2e: t.end_to_end_id.clone(),
+                                });
+                            }
                             imported += 1;
                             if t.checked {
                                 tx.prepare_cached(
@@ -2098,6 +2177,8 @@ pub(crate) fn store_fetch(
                       AND r.booking_date >= transactions.booking_date))",
             params![crate::dates::now_ms(), managed_hold_like, fints_hold_like],
         )?;
+        // the bank's FinTS hold for an order replaces its optimistic booking (#3056)
+        settle_by_new_holds(&tx, new_holds)?;
         // Entries the connector recognised as no real movement (stored by an older version).
         for (account_ref, external_id) in &data.withdrawn {
             let Some(acc_id) = account_ids.get(account_ref) else {
@@ -2706,6 +2787,37 @@ impl Vault {
         self.begin_sync_inner(conn_id, secret, demo, None, PostboxMode::Off, only)
     }
 
+    /// Whether this account can be fetched under its current bank reference.
+    pub fn account_has_scoped_sync(&self, account_id: i64, connection_id: i64) -> CoreResult<bool> {
+        let (actual, ext) = self.account_login(account_id)?;
+        Ok(actual == connection_id && !ext.is_empty() && !requires_full_account_sync(&ext))
+    }
+
+    /// Run only the requested account. Never fall back to the full login when
+    /// the account was moved or its bank reference has yet to be taken over.
+    pub fn begin_strict_account_sync(
+        self: Arc<Self>,
+        account_id: i64,
+        connection_id: i64,
+        secret: String,
+        demo: bool,
+    ) -> CoreResult<Arc<SyncSession>> {
+        let (actual, ext) = self.account_login(account_id)?;
+        if actual != connection_id || ext.is_empty() || requires_full_account_sync(&ext) {
+            return Err(CoreError::invalid(tr(
+                "Für dieses Konto ist kein Einzelabruf möglich.",
+            )));
+        }
+        self.begin_sync_inner(
+            connection_id,
+            secret,
+            demo,
+            None,
+            PostboxMode::Off,
+            Some(ext),
+        )
+    }
+
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
     /// comdirect FinTS login (#838). Needs the API's client id and secret.
     /// For a Consorsbank FinTS login it switches the Online-Archiv (#1024),
@@ -3032,6 +3144,19 @@ impl Vault {
             }
             let kind = ConnectorKind::from_str(&kind)
                 .ok_or_else(|| CoreError::invalid(format!("unknown connector {kind}")))?;
+            // a statement the user deleted is fetched again: the remembered ones follow the vault
+            let state = if kind == ConnectorKind::VolkswagenBank && !demo {
+                super::volkswagen_bank::forget_missing(&db, &state)?.unwrap_or(state)
+            } else if !demo
+                && ConnectorKind::fints_blz(&key_str)
+                    .and_then(super::sparkasse_postfach::portal_for_blz)
+                    .is_some()
+            {
+                super::sparkasse_postfach::forget_missing(&db, connection_id, &state)?
+                    .unwrap_or(state)
+            } else {
+                state
+            };
             let mut settings = HashMap::new();
             for (key, ..) in crate::vault::KNOWN_SETTINGS {
                 if let Some(v) = Vault::setting_inner(&db, key)? {
@@ -3987,6 +4112,69 @@ impl Vault {
     }
 }
 
+/// A FinTS hold a fetch stored for the first time.
+struct NewHold {
+    account_id: i64,
+    cents: i64,
+    /// empty when the bank leaves it out: then any currency matches
+    currency: String,
+    iban: String,
+    e2e: String,
+}
+
+/// The optimistic transfer bookings that a FinTS hold of this fetch stands for
+/// (#3056): the bank reports a sent transfer as a hold before it books it. Only a hold
+/// first stored by this fetch counts, and each one replaces at most one booking, so a
+/// hold that stays listed for days cannot take a later order of the same amount.
+/// A hold with an end-to-end id replaces the order with that id (also one of unclear
+/// status: the hold proves the bank has it), or nothing when the id is none of ours;
+/// a hold without one replaces the oldest order with the same amount, currency and
+/// recipient IBAN, never one of unclear status. Holds with an id go first, so one without
+/// cannot take their order. Batches wait for the bank's booking.
+fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreResult<()> {
+    if holds.is_empty() {
+        return Ok(());
+    }
+    let unclear = format!("%{}%", super::transfer_session::UNCLEAR_STATUS);
+    let mut by_iban = tx.prepare_cached(
+        "SELECT id FROM transactions
+          WHERE account_id = ?1 AND deleted_ms IS NULL AND amount_cents = ?2
+            AND counterparty_iban = ?3 AND (?5 = '' OR currency = ?5)
+            AND external_id LIKE 'pending-%' AND external_id NOT LIKE 'pending-hold-%'
+            AND booking_text NOT LIKE 'Sammelüberweisung%' AND booking_text NOT LIKE ?4
+          ORDER BY imported_unix, id LIMIT 1",
+    )?;
+    let mut by_id = tx.prepare_cached(
+        "SELECT id FROM transactions
+          WHERE account_id = ?1 AND deleted_ms IS NULL AND external_id = ?2
+            AND booking_text NOT LIKE 'Sammelüberweisung%'",
+    )?;
+    let (named, unnamed): (Vec<_>, Vec<_>) = holds.into_iter().partition(|h| !h.e2e.is_empty());
+    for h in named.into_iter().chain(unnamed) {
+        let row: Option<i64> = if h.e2e.is_empty() {
+            if h.iban.is_empty() {
+                continue;
+            }
+            by_iban
+                .query_row(
+                    params![h.account_id, h.cents, h.iban, unclear, h.currency],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            by_id
+                .query_row(params![h.account_id, format!("pending-{}", h.e2e)], |r| {
+                    r.get(0)
+                })
+                .optional()?
+        };
+        if let Some(row) = row {
+            crate::sync_merge::soft_delete_booking(tx, row)?;
+        }
+    }
+    Ok(())
+}
+
 impl Vault {
     /// Optimistic booking after a confirmed transfer. It disappears as soon
     /// as the bank's own booking for it arrives in a sync.
@@ -4379,24 +4567,36 @@ pub(crate) fn card_open_balance_until(
     Ok(open_card_balance(&rows))
 }
 
+/// Words of a credit on a card account that pays the card's bill. Only for credits on card
+/// accounts: elsewhere these words mean other things. No bare „Zahlung erhalten“: a
+/// merchant refund can read so and must not end the open billing cycle.
+const CARD_SETTLEMENT_WORDS: [&str; 6] = [
+    "KARTENABRECHNUNG",
+    "LASTSCHRIFT",
+    "AUSGLEICH",
+    // Amex: „Zahlung/Überweisung erhalten Besten Dank“
+    "ZAHLUNG/ÜBERWEISUNG ERHALTEN",
+    "ZAHLUNG/UEBERWEISUNG ERHALTEN",
+    // comdirect until 2025: „SUMME MONATSABRECHNUNG VISA“ (#3112)
+    "MONATSABRECHNUNG VISA",
+];
+
+/// A booking on a credit card account that settles the card's bill: a credit with one of
+/// the `CARD_SETTLEMENT_WORDS` in `text` (counterparty, purpose and booking text). The open
+/// card balance and the settlement pairs (`vault/transfer_pairs.rs`, #3112) share it.
+pub(crate) fn is_card_settlement(amount_cents: i64, text: &str) -> bool {
+    let t = text.to_uppercase();
+    amount_cents > 0 && CARD_SETTLEMENT_WORDS.iter().any(|w| t.contains(w))
+}
+
 /// Open card balance (negative = owed) from `(date, amount_cents, text)` rows
 /// sorted ascending: sum of everything after the latest settlement booking
-/// (a positive KARTENABRECHNUNG / LASTSCHRIFT / AUSGLEICH / ZAHLUNG ERHALTEN
-/// entry, also Amex's „Zahlung/Überweisung erhalten“). Without a settlement,
-/// the sum of all bookings.
+/// (`is_card_settlement`). Without a settlement, the sum of all bookings.
 pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
     if rows.is_empty() {
         return None;
     }
-    let is_settlement = |(_, amt, text): &(String, i64, String)| {
-        let t = text.to_uppercase();
-        *amt > 0
-            && (["KARTENABRECHNUNG", "LASTSCHRIFT", "AUSGLEICH"]
-                .iter()
-                .any(|k| t.contains(k))
-                // „ZAHLUNG ERHALTEN“, „ZAHLUNG/ÜBERWEISUNG ERHALTEN BESTEN DANK“
-                || t.contains("ZAHLUNG/ÜBERWEISUNG ERHALTEN") || t.contains("ZAHLUNG/UEBERWEISUNG ERHALTEN"))
-    };
+    let is_settlement = |(_, amt, text): &(String, i64, String)| is_card_settlement(*amt, text);
     let start = match rows.iter().rposition(is_settlement) {
         Some(i) => i + 1,
         // Billing cycles cross month boundaries and a refund is no settlement:
@@ -4404,6 +4604,10 @@ pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
         None => 0,
     };
     Some(rows[start..].iter().map(|r| r.1).sum())
+}
+
+fn requires_full_account_sync(reference: &str) -> bool {
+    reference.starts_with("moneymoney-db:")
 }
 
 /// The ref a single-account sync filters on (#1417). An account still under
@@ -4417,7 +4621,7 @@ pub(super) fn single_account_ref(
     ext: String,
     skipped: impl FnOnce() -> CoreResult<Vec<String>>,
 ) -> CoreResult<Option<String>> {
-    if !ext.starts_with("moneymoney-db:") {
+    if !requires_full_account_sync(&ext) {
         return Ok(Some(ext));
     }
     let unmarked = ext.strip_prefix(crate::vault::connections::SWITCH_MARK);

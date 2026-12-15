@@ -1,7 +1,9 @@
 //! The website domain of the institution behind a bank connection or account (bank, broker, payment
 //! service, building society), for its logo. Matched by a stable identifier, never by the name the
-//! user sees: the connector, the institution code of the BIC, and for local savings and cooperative
-//! banks their name in the Bundesbank directory. Unknown or ambiguous institutes give `None`.
+//! user sees: the connector, the institution code of the BIC, else the bank's name in the Bundesbank
+//! directory (a local institute's group, a bank of the merchant dictionary). Without a German IBAN
+//! the bank name the connector or import gave stands in for the directory's. Unknown or ambiguous
+//! institutes give `None`.
 //!
 //! Only this domain is ever sent to a logo provider; the logo itself is fetched and cached by
 //! `Vault::fetch_logo` (`insights.rs`), under the user's single logo setting.
@@ -49,6 +51,8 @@ const BY_BIC_INSTITUTION: &[(&str, &str)] = &[
     ("HYVE", "hypovereinsbank.de"),
     ("PBNK", "postbank.de"),
     ("NTSB", "n26.com"),
+    // the merchant dictionary knows "Open Bank" only as the issuer behind Zinia
+    ("OPEN", "openbank.de"),
 ];
 
 /// Payment services reached through another login (a card login carries PayPal and Amazon too) are
@@ -62,8 +66,8 @@ pub fn institution_domain_for_connection(connector: ConnectorKind) -> Option<Str
     connector_domain(connector).map(str::to_string)
 }
 
-/// The domain for an account: its connector, else the BIC code of its IBAN, else the group a local
-/// institute belongs to. `None` when the institute is unclear.
+/// The domain for an account: its connector, else the BIC code of its IBAN, else the bank's name
+/// (see `bank_domain_by_name`). `None` when the institute is unclear.
 pub fn institution_domain(
     connector: Option<ConnectorKind>,
     kind: AccountKind,
@@ -83,7 +87,11 @@ pub fn institution_domain(
     if let Some(domain) = payment_service_domain(kind, &bank_name) {
         return Some(domain);
     }
-    let bic = fints_directory::bic_for_iban(iban.clone())?;
+    let Some(bic) = fints_directory::bic_for_iban(iban.clone()) else {
+        // No German IBAN (Revolut's are Lithuanian, a card has none): the bank's name as its
+        // connector or the import gave it, never the user's own label (`bank_label`).
+        return bank_domain_by_name(&bank_name);
+    };
     if let Some(code) = bic.get(..4)
         && let Some((_, domain)) = BY_BIC_INSTITUTION
             .iter()
@@ -91,7 +99,16 @@ pub fn institution_domain(
     {
         return Some((*domain).to_string());
     }
-    fints_directory::bank_name_for_iban(iban).and_then(|name| group_brand_domain(&name))
+    fints_directory::bank_name_for_iban(iban).and_then(|name| bank_domain_by_name(&name))
+}
+
+/// A local institute's group, else a bank of the merchant dictionary that the name stands for
+/// (DKB behind "Deutsche Kreditbank Berlin", whose BIC code belongs to the BayernLB). The group
+/// comes first: "Frankfurter Sparkasse" is a Sparkasse, although the dictionary also knows it as
+/// the bank behind 1822direkt.
+fn bank_domain_by_name(name: &str) -> Option<String> {
+    group_brand_domain(name)
+        .or_else(|| crate::merchants::bank_domain_by_name(name).map(str::to_string))
 }
 
 fn payment_service_domain(kind: AccountKind, bank_name: &str) -> Option<String> {
@@ -176,7 +193,7 @@ mod tests {
         assert_eq!(domain(c, k, "", "PayPal").as_deref(), Some("paypal.com"));
         assert_eq!(domain(c, k, "", " Amazon ").as_deref(), Some("amazon.de"));
         assert_eq!(domain(c, k, "", "Sonstiges"), None);
-        // the name alone decides nothing for a bank account
+        // a payment service's name decides nothing for a bank account
         assert_eq!(
             domain(
                 Some(ConnectorKind::FinTsGeneric),
@@ -239,6 +256,52 @@ mod tests {
             domain(None, AccountKind::Checking, "DE93520900000000012345", "").as_deref(),
             Some("vr.de")
         );
+    }
+
+    #[test]
+    fn a_bank_without_a_bic_code_of_its_own_is_found_by_its_name() {
+        use AccountKind::*;
+        let fints = Some(ConnectorKind::FinTsGeneric);
+        let psd2 = Some(ConnectorKind::EnableBanking);
+        // DKB shares the BIC code BYLA with the BayernLB: the directory's name decides, not the
+        // account's
+        let dkb = "DE76120300000000012345";
+        assert_eq!(domain(fints, Checking, dkb, "").as_deref(), Some("dkb.de"));
+        assert_eq!(
+            domain(fints, Checking, dkb, "Revolut").as_deref(),
+            Some("dkb.de")
+        );
+        // Revolut's German branch, and a Lithuanian IBAN that no directory knows: the bank name
+        // the connector gave
+        assert_eq!(
+            domain(None, Checking, "DE03100101780000012345", "").as_deref(),
+            Some("revolut.com")
+        );
+        let lt = "LT05325000000000012345";
+        assert_eq!(
+            domain(psd2, Checking, lt, "Revolut").as_deref(),
+            Some("revolut.com")
+        );
+        // a savings bank's card has no IBAN; the dictionary also knows Frankfurter Sparkasse as
+        // the bank behind 1822direkt, its group comes first
+        assert_eq!(
+            domain(fints, CreditCard, "", "Frankfurter Sparkasse").as_deref(),
+            Some("sparkasse.de")
+        );
+        // Open Bank by its own BIC code, not as the issuer behind Zinia
+        assert_eq!(
+            domain(fints, Checking, "DE44500342000000012345", "").as_deref(),
+            Some("openbank.de")
+        );
+        // a name of two banks: the table's order does not decide
+        assert_eq!(
+            domain(None, CreditCard, "", "Postbank Ndl der Deutsche Bank"),
+            None
+        );
+        // an unknown bank, no name or a shop: no guess
+        assert_eq!(domain(psd2, Checking, lt, "Musterbank"), None);
+        assert_eq!(domain(psd2, Checking, lt, ""), None);
+        assert_eq!(domain(None, Checking, "", "Amazon"), None);
     }
 
     #[test]

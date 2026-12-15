@@ -99,7 +99,7 @@ struct BookingStreamView: View {
                         // One lazy element per header and per booking (not per day):
                         // rows are nearly equally high, so the scroll bar stays steady.
                         if isNewBookings {
-                            NewBookingsCards().macStreamInset()
+                            NewBookingsCards()
                         } else {
                             let hasRunningBalanceColumn = !model.listBalances.bookings.isEmpty
                             ForEach(model.streamItems.filter { item in
@@ -111,7 +111,13 @@ struct BookingStreamView: View {
                                 switch item {
                                 case .header(let day, let n):
                                     // Mac: one continuous table, the grey day band separates the days
-                                    DayHeader(day: day, balance: model.listBalances.days[day.date]).padding(.top, n == 0 ? ViewLayout.cardGap : Self.dayGap)
+                                    DayHeader(day: day, balance: model.listBalances.days[day.date])
+                                        #if os(macOS)
+                                        // The analyses meet the table at its separator, without a second gap (#932).
+                                        .padding(.top, Self.dayGap)
+                                        #else
+                                        .padding(.top, n == 0 ? ViewLayout.cardGap : Self.dayGap)
+                                        #endif
                                         .trackScrollDay(day.date)
                                 case .row(let b, let isLast, let n):
                                     DayCardRow(booking: b, isLast: isLast, balance: model.listBalances.bookings[b.id],
@@ -166,6 +172,10 @@ struct BookingStreamView: View {
                 .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
+                #if os(macOS)
+                // Keep both rounded scroller ends clear of the fixed header/footer (#932).
+                .contentMargins(.vertical, 4, for: .scrollIndicators)
+                #endif
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
                         SelectionSummaryBar()
@@ -176,7 +186,11 @@ struct BookingStreamView: View {
                     }
                 }
             }
+            #if os(macOS)
+            .background(Theme.row)
+            #else
             .background(Theme.systemBackground)
+            #endif
             // Drop a receipt anywhere on the stream: matched by amount/date/merchant.
             .dropDestination(for: URL.self) { urls, _ in
                 model.dropAnywhere(urls)
@@ -300,10 +314,11 @@ struct BookingStreamView: View {
 
     @ViewBuilder
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
+                VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                     if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                        DemoBanner().modifier(OffBandCard())
+                        DemoBanner().modifier(OffBandCard()).macStreamInset()
                     }
                     #if os(iOS)
                     // writes through `selectScope` like the macOS toolbar picker: a chosen category ends
@@ -313,7 +328,11 @@ struct BookingStreamView: View {
                     .pickerStyle(.segmented)
                     #endif
                     if !emptyVault {
+                        #if os(macOS)
+                        StreamHeaderCard(part: .figures)
+                        #else
                         StreamHeaderCard()
+                        #endif
                     }
                 }
                 #if os(iOS)
@@ -321,19 +340,27 @@ struct BookingStreamView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 6)
                 #else
-                .padding(.horizontal, 16)
+                // StreamHeaderCard already carries the section inset. Adding it here
+                // again shifted the title, chart and filters relative to the analyses (#932).
                 .padding(.top, 10)
                 .padding(.bottom, ViewLayout.sectionSpacing)
                 #endif
                 .frame(maxWidth: .infinity)
                 #if os(macOS)
-                // Header band: chart, figures and filters sit apart from the list (`HeaderBand`).
+                // Header band: chart and figures (`HeaderBand`); the filter row below keeps the page's tone.
                 .headerBand()
                 #endif
                 // Full-width line between the pinned header and the scroll content.
                 #if os(macOS)
                 .overlay(alignment: .bottom) { Divider() }
                 #endif
+                #if os(macOS)
+                if !emptyVault {
+                    StreamHeaderCard(part: .filters)
+                        .overlay(alignment: .bottom) { Divider() }
+                }
+                #endif
+                }
                 .padding(.trailing, scrollerInset)
     }
 
@@ -408,9 +435,7 @@ private struct StreamAnalysisCards: View {
                     BudgetProgressCard().transition(Motion.slide(.top))
                 }
             }
-            .padding(.bottom, 8)
-            // continues the header band above it: one flat block from edge to edge, then the list
-            .headerBand(topBleed: 2 * ViewLayout.cardGap)
+            // below the filter row, on the page like it: one flat block from edge to edge, then the list
             .overlay(alignment: .bottom) { Divider() }
             #endif
         }
@@ -427,11 +452,11 @@ extension ViewLayout {
     #endif
 }
 
-private extension View {
+extension View {
     /// Mac: the cards in the edge-to-edge stream keep the 16 pt inset of the header above.
     func macStreamInset() -> some View {
         #if os(macOS)
-        padding(.horizontal, 16)
+        padding(.horizontal, ViewLayout.streamRowInset)
         #else
         self
         #endif
@@ -628,6 +653,21 @@ private extension View {
     func trackScrollDay(_ day: String) -> some View { modifier(StreamDayTracker(day: day)) }
 }
 
+#if os(macOS)
+final class BookingVisibilityObserver {
+    let update: (Booking.ID, Bool) -> Void
+
+    init(update: @escaping (Booking.ID, Bool) -> Void) {
+        self.update = update
+    }
+}
+
+extension EnvironmentValues {
+    /// Optional viewport observation for the native scroll regression tests.
+    @Entry var bookingVisibilityObserver: BookingVisibilityObserver? = nil
+}
+#endif
+
 /// One booking row of a flat day section; the last one ends the day's dividers.
 struct DayCardRow: View {
     @Environment(\.textScale) private var textScale
@@ -643,10 +683,26 @@ struct DayCardRow: View {
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
     @State private var compactDetailsCollapsed = false
+    #if os(macOS)
+    @Environment(\.bookingVisibilityObserver) private var visibilityObserver
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        if let visibilityObserver {
+            row.onScrollVisibilityChange(threshold: 0.1) { visibilityObserver.update(booking.id, $0) }
+                .onDisappear { visibilityObserver.update(booking.id, false) }
+        } else {
+            row
+        }
+        #else
+        row
+        #endif
+    }
+
+    private var row: some View {
         let b = booking
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
                 BookingRow(booking: b, compactDetailsCollapsed: compactDetailsCollapsed, balance: balance,
                            striped: striped, hasDatedDayHeader: hasDatedDayHeader,
                            hasRunningBalanceColumn: hasRunningBalanceColumn) {
@@ -683,7 +739,7 @@ struct DayCardRow: View {
             }
         }
         .modifier(DayCardSegment())
-        .onChange(of: model.selectedBookingID) { _, id in
+        .onChange(of: model.singleSelectedBookingID) { _, id in
             if id != booking.id { compactDetailsCollapsed = false }
         }
         // the row is reused for another booking (positional identity, `StreamItem`)
@@ -691,7 +747,7 @@ struct DayCardRow: View {
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
-        if density != .spacious, model.selectedBookingID == booking.id, !toggle, !extend {
+        if density != .spacious, model.singleSelectedBookingID == booking.id, !toggle, !extend {
             if togglesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
@@ -739,6 +795,18 @@ struct DayCardRow: View {
         exportMenuButton(for: b)
         Divider()
         Button(b.checked ? "Als neu markieren" : "Als geprüft markieren", systemImage: "checkmark.circle") { model.setChecked(!b.checked, for: b) }
+        Divider()
+        deleteMenuButton(for: b)
+    }
+
+    /// #2502: the clicked booking, or the whole selection when the click is in it.
+    @ViewBuilder
+    private func deleteMenuButton(for b: Booking) -> some View {
+        let count = model.bookingsToDelete(clicked: b).count
+        Button(count > 1
+               ? String(localized: "\(count) Buchungen löschen …")
+               : String(localized: "Buchung löschen …"),
+               systemImage: "trash", role: .destructive) { model.askDeleteBookings(clicked: b) }
     }
 
     @ViewBuilder
@@ -914,7 +982,7 @@ struct BookingRow: View {
     }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: model.selectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed)
     }
 
     private var categoryInSummary: Bool {
@@ -1735,9 +1803,8 @@ private struct SelectionScroller: View {
     private func scroll(to id: Booking.ID) {
         let byKeyboard = model.keyboardSelectedBookingID == id
         model.keyboardSelectedBookingID = nil
-        // Every row is an element of the lazy stream, so the proxy finds it
-        // even while it is off-screen; its target is its position (`StreamItem`).
-        // „Neue Umsätze“ shows its cards instead of the stream.
+        // Both streams expose each booking as a lazy row with a typed ID,
+        // so the proxy can find the target before it is on screen.
         guard let slot = model.showsNewBookings ? .newBooking(id) : model.streamSlots.booking[id] else { return }
         // Without animation for the keyboard: while an arrow key is held down each step restarted
         // it, and the list fell behind the selection until the key was released.
@@ -2224,6 +2291,7 @@ struct MainToolbar: ViewModifier {
         #else
         let layout = ToolbarLayoutStore.shared.layout
         content.toolbar {
+            NavigationToolbar()
             // one centred item: two separate ones touch and read as a single segmented control.
             // Without a filter there is no item at all: an empty one still keeps the buttons from the left edge (#2558)
             if layout.showsScope || layout.showsDirection {

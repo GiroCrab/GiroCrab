@@ -74,7 +74,9 @@ AssetAccountFrame {
             const r = AppModel.periodRange()
             let history
             if (tv.item) history = AppModel.selectedAssetHistory.filter(p => (r[0] === null || p.date >= r[0]) && (r[1] === null || p.date <= r[1]))
-            else if (!AppModel.isLoadingSelection) history = AppModel.history
+            // the account's series comes with the selection load: until it has published, the
+            // history still belongs to the selection before (TangibleAccountDetailView.swift › selectionSettled)
+            else if (tv.account && !AppModel.isLoadingSelection && AppModel.historySelection === "account:" + tv.account.id) history = AppModel.history
             else return { kind: "loading" }
             return { kind: "depot", points: DepotValueHistory.assetPoints(history), from: r[0], to: r[1] }
         }

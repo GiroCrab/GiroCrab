@@ -114,6 +114,9 @@ extension AppModel {
 
     var isMultiSelection: Bool { selectedBookingIDs.count > 1 }
 
+    /// A multiple selection keeps its focus row, but has no single row to expand (#3161).
+    var singleSelectedBookingID: Booking.ID? { isMultiSelection ? nil : selectedBookingID }
+
     /// The selected-state flag of one sidebar row; a row reads `isSelected` instead of
     /// `sidebarSelection`, so a click re-runs only the rows whose state changes.
     func sidebarRowSelection(for item: SidebarItem) -> SidebarRowSelection {
@@ -426,7 +429,9 @@ extension AppModel {
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
-                    let history = try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
+                    let history = chart.aggregate
+                        ? try vault.balanceHistoryAggregate(accountIds: chart.ids, days: chart.days)
+                        : try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []
@@ -474,7 +479,7 @@ extension AppModel {
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
-                self.history = Self.trimmedHistory(loaded.history, from: from, to: to)
+                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
@@ -757,15 +762,23 @@ extension AppModel {
 
     // MARK: - Pay cycle (GitHub #37)
 
-    /// Accounts of the sidebar selection; empty = all accounts.
-    var selectionAccountIDs: [Int64] {
-        switch sidebarSelection {
+    /// The accounts a sidebar item stands for (#2400): an account, a kind / bank / user
+    /// group's accounts (a user group including its subgroups), and for „Alle Konten“
+    /// every account, archived ones too. Other items (categories, documents, …) have none.
+    func accountIDs(for item: SidebarItem?) -> [Int64] {
+        switch item {
+        case .allAccounts: return allAccounts.map(\.id)
         case .account(let id): return [id]
         case .group(let gid): return groups.first(where: { $0.id == gid })?.accounts.map(\.id) ?? []
         case .bank(let key): return bankGroup(for: key)?.accounts.map(\.id) ?? []
         case .userGroup(let uuid): return userGroupAccountIDs(uuid)
         default: return []
         }
+    }
+
+    /// Accounts of the sidebar selection; empty = all accounts.
+    var selectionAccountIDs: [Int64] {
+        sidebarSelection == .allAccounts ? [] : accountIDs(for: sidebarSelection)
     }
 
     /// Date range of the selected period; `.sinceSalary` starts at the latest salary.

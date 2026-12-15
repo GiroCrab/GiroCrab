@@ -3,6 +3,7 @@ package de.girocrab.app.security
 import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
+import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
 import java.io.File
@@ -19,11 +20,13 @@ import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
+import uniffi.girocrab_core.FinTsTanFunction as CoreTanFunction
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
@@ -105,6 +108,18 @@ interface OwnVault : AutoCloseable {
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
         throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
+     * `fints_tan_functions`); leer vor dem ersten Abruf. Die Wahl ist die Einstellung
+     * `fints.tan_function.<id>`.
+     */
+    fun fintsTanFunctions(connectionId: Long): List<TanMethod> =
+        throw UnsupportedOperationException("fintsTanFunctions läuft hier nicht über den Kern")
+
+    /** Schlüssel des Zugangs (`connection_key`), z. B. `fints:<blz>`; `…:rah10` = Schlüsseldatei. */
+    fun connectionKey(connectionId: Long): String =
+        throw UnsupportedOperationException("connectionKey läuft hier nicht über den Kern")
 
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
@@ -268,6 +283,25 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+    // ---- Einstellungen (#1430) ----
+    //
+    // Die Einstellungen liegen im Tresor, nicht in der App: sonst überschreibt der nächste
+    // Kern-Schreibzugriff sie, und ein Gerätewechsel verliert sie. Geheimnisse kommen aus der Liste
+    // ohne Wert; nur [getSetting] gibt ihn her.
+
+    /** Alle bekannten Einstellungen mit Beschriftung, Gruppe und Kennzeichen „geheim" (`list_settings`). */
+    fun listSettings(): List<CoreSettingEntry>
+
+    /** Eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
+    fun getSetting(key: String): String?
+
+    /** Schreibt eine Einstellung (`set_setting`); ein leerer Wert löscht sie. */
+    /** Gewählte FinTS-Registrierung: `builtin`, `own` oder leer (`fints_product_id_mode`). */
+    fun fintsProductIdMode(): String
+
+    /** Setzt die FinTS-Registrierung (`set_fints_product_id_mode`); die eigene ID bleibt unberührt. */
+    /** Welche Registrierung gerade gesendet würde — nie die ID selbst (`fints_product_id_source`). */
+    fun fintsProductIdSource(): String
 }
 
 /**
@@ -587,6 +621,20 @@ class NativeVaultOpener {
             callWith("deleteBankConnection", connectionId)
         }
 
+        override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
+            val list = callWith("fintsTanFunctions", connectionId) as? List<*>
+                ?: throw IllegalStateException("fintsTanFunctions did not return a list")
+            return list.map {
+                val f = it as? CoreTanFunction
+                    ?: throw IllegalStateException("fintsTanFunctions returned no FinTsTanFunction")
+                TanMethod(f.code, f.name)
+            }
+        }
+
+        override fun connectionKey(connectionId: Long): String =
+            callWith("connectionKey", connectionId) as? String
+                ?: throw IllegalStateException("connectionKey did not return a string")
+
         /**
          * Der App-Name des Connectors als Kern-Enum. `Import` und `Manual` sind keine Bankzugaenge —
          * ein Zugang laesst sich damit nicht anlegen, und ein stiller Ersatz waere falsch.
@@ -602,6 +650,20 @@ class NativeVaultOpener {
                     "EnableBanking, PayPal)",
             )
         }
+        @Suppress("UNCHECKED_CAST")
+        override fun listSettings(): List<CoreSettingEntry> =
+            callWith("listSettings") as? List<CoreSettingEntry>
+                ?: throw IllegalStateException("listSettings did not return a list")
+
+        override fun getSetting(key: String): String? = callWith("getSetting", key) as? String
+
+        override fun fintsProductIdMode(): String =
+            callWith("fintsProductIdMode") as? String
+                ?: throw IllegalStateException("fintsProductIdMode did not return a string")
+
+        override fun fintsProductIdSource(): String =
+            callWith("fintsProductIdSource") as? String
+                ?: throw IllegalStateException("fintsProductIdSource did not return a string")
 
         override fun createTag(name: String, colorHex: String) {
             callWith("createTag", name, colorHex)

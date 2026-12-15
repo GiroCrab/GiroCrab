@@ -1250,3 +1250,32 @@ fn a_manual_booking_saved_with_parts_keeps_no_category_of_its_own() {
     assert_eq!(own, None);
     assert_eq!(v.list_transaction_splits(id).unwrap().len(), 2);
 }
+
+/// #2502: several bookings go at once; the offline balance drops by exactly them,
+/// unknown and already deleted ids are skipped.
+#[test]
+fn delete_bookings_removes_several_and_keeps_the_balance_right() {
+    let v = vault("delete-bookings");
+    let acc = v
+        .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 100_00)
+        .unwrap();
+    let a = v
+        .save_manual_booking(acc, None, setup("2026-11-01", -10_00, "Bäcker"))
+        .unwrap();
+    let b = v
+        .save_manual_booking(acc, None, setup("2026-11-01", -10_00, "Bäcker"))
+        .unwrap();
+    let c = v
+        .save_manual_booking(acc, None, setup("2026-11-02", -5_00, "Kiosk"))
+        .unwrap();
+    assert_eq!(balance(&v, acc), 75_00);
+
+    assert_eq!(v.delete_bookings(vec![b, c, 999_999]).unwrap(), 2);
+    assert_eq!(balance(&v, acc), 90_00);
+    assert_eq!(live_count(&v, acc), 1);
+    // a second delete of the same rows changes nothing
+    assert_eq!(v.delete_bookings(vec![b, c]).unwrap(), 0);
+    assert_eq!(balance(&v, acc), 90_00);
+    assert_eq!(v.delete_bookings(vec![a]).unwrap(), 1);
+    assert_eq!(balance(&v, acc), 100_00);
+}

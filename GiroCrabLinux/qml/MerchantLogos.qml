@@ -107,7 +107,65 @@ QtObject {
         }
         pump()
     }
+    // MARK: institution logos (SidebarView.swift › InstitutionLogoIcon): a domain the core named
+    /// The logo of `domain` once loaded, else null (the same cache and fetch as merchants).
+    function domainLogo(domain) { return domain ? cachedLogo({ domain_candidates: [domain] }) : null }
+    function requestDomain(domain) { if (domain) request({ domain_candidates: [domain] }) }
+
+    /// AppModel.positionLogos (#2231): positions in the depot view show their logo: a provider
+    /// is set and Einstellungen › Logos › „Logos in der Depotansicht“ is on (the default).
+    readonly property bool positionLogos: onlineLogos && positionLogosSetting
+    /// The switch itself (`logos.positions`, missing = on).
+    readonly property bool positionLogosSetting: AppModel.settings.every(e => e.key !== "logos.positions" || e.value !== "0")
+    /// PositionLogoDomain: asked of the core once per position (the lookup scans the merchant
+    /// table, a depot redraws its rows often); never for an item the user named himself.
+    property var positionDomains: ({})
+    function positionDomain(p) {
+        if (!positionLogos || !p || p.isOwnItem) return null
+        const h = p.holding, k = [h.isin, h.wkn, h.name].join("|")
+        if (k in positionDomains) return positionDomains[k]
+        let d = null
+        try { d = AppModel.core("security_logo_domain", { isin: h.isin || "", wkn: h.wkn || "", name: h.name || "" }) } catch (e) {}
+        positionDomains[k] = d
+        return d
+    }
+    /// PositionLogoIcon.symbol(for:): the tile of a position without a logo, by its class.
+    function positionSymbol(c) {
+        if (!c) return "chart.pie.fill"
+        if (String(c.security_key || "").indexOf("asset:") === 0) return "cube.fill"
+        if (c.instrument === "etf" || c.instrument === "fund") return "chart.line.uptrend.xyaxis"
+        if (c.asset_class === "crypto") return "bitcoinsign.circle"
+        if (c.asset_class === "bond") return "percent"
+        if (c.asset_class === "equity") return "chart.bar.fill"
+        return "chart.pie.fill"
+    }
+
+    /// AppModel.accountLogos (#2614): accounts in the sidebar show their bank's logo: a provider
+    /// is set and Einstellungen › Logos › „Bank-Logos in der Seitenleiste“ is on (the default).
+    readonly property bool accountLogos: onlineLogos && accountLogosSetting
+    /// The switch itself (`logos.accounts`, missing = on).
+    readonly property bool accountLogosSetting: AppModel.settings.every(e => e.key !== "logos.accounts" || e.value !== "0")
+    /// Account.logoDomain, asked of the core once per bank (connector, kind, IBAN, bank name).
+    property var accountDomains: ({})
+    function accountDomain(a) {
+        if (!a) return null
+        const args = { connector: a.connector === undefined ? null : a.connector, kind: a.kind, iban: a.iban || "", bank_name: a.bank_name || "" }
+        const k = [args.connector, args.kind, args.iban, args.bank_name].join("|")
+        if (k in accountDomains) return accountDomains[k]
+        let d = null
+        try { d = AppModel.core("institution_domain", args) } catch (e) {}
+        accountDomains[k] = d
+        return d
+    }
+    /// AppModel.sidebarLogoDomain: the logo an account row shows, null for its symbol. Not under
+    /// „Nach Bank“: there the group header names the bank and every account would repeat it.
+    function sidebarLogoDomain(a, accountView) {
+        return accountLogos && accountView !== "byBank" ? accountDomain(a) : null
+    }
+
     function reset() {
+        // the merchant table (and with it a position's domain) belongs to the vault
+        positionDomains = ({})
         cache = ({}); inflight = ({}); queue = []
         epoch++
         version++

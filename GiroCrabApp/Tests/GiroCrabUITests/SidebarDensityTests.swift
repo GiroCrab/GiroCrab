@@ -1,4 +1,7 @@
 import XCTest
+#if os(macOS)
+import SwiftUI
+#endif
 @testable import GiroCrabUI
 
 /// Account rows of the sidebar: spacious (bank below the name) or compact (one line, #884).
@@ -56,19 +59,48 @@ final class SidebarDensityTests: XCTestCase {
 
 
 #if os(macOS)
+@MainActor
 final class SidebarValueColumnsTests: XCTestCase {
     func testWidthRatherThanTextSizeDeterminesRowArrangement() {
         for scale: CGFloat in [1, 1.15, 1.3] {
-            XCTAssertTrue(SidebarValueColumns(sidebarWidth: 240 * scale, amountWidth: 95 * scale,
+            XCTAssertTrue(SidebarValueColumns(sidebarWidth: 240 * scale, valueWidth: 95 * scale,
                                               textScale: scale).stacked)
-            XCTAssertFalse(SidebarValueColumns(sidebarWidth: 480 * scale, amountWidth: 95 * scale,
+            XCTAssertFalse(SidebarValueColumns(sidebarWidth: 480 * scale, valueWidth: 95 * scale,
                                                textScale: scale).stacked)
         }
     }
 
-    func testWiderAmountsTriggerStackingAtSameWidth() {
-        XCTAssertFalse(SidebarValueColumns(sidebarWidth: 360, amountWidth: 80, textScale: 1).stacked)
-        XCTAssertTrue(SidebarValueColumns(sidebarWidth: 360, amountWidth: 140, textScale: 1).stacked)
+    func testOnlyTheBadgeBesideAnAmountCountsTowardsItsWidth() {
+        let scale = AppTextSize.larger.scale
+        let wide = SidebarValueColumns.accountValueWidth(110, newCount: 0, textScale: scale)
+        let short = SidebarValueColumns.accountValueWidth(76, newCount: 12, textScale: scale)
+        XCTAssertEqual(wide, 110)
+        XCTAssertFalse(SidebarValueColumns(sidebarWidth: 405, valueWidth: max(wide, short), textScale: scale).stacked)
+
+        let withBadge = SidebarValueColumns.accountValueWidth(110, newCount: 12, textScale: scale)
+        XCTAssertTrue(SidebarValueColumns(sidebarWidth: 405, valueWidth: withBadge, textScale: scale).stacked)
+        XCTAssertGreaterThan(SidebarValueColumns.accountValueWidth(110, newCount: 1000, textScale: scale), withBadge)
+    }
+
+    func testWiderValuesTriggerStackingAtSameWidth() {
+        XCTAssertFalse(SidebarValueColumns(sidebarWidth: 360, valueWidth: 140, textScale: 1).stacked)
+        XCTAssertTrue(SidebarValueColumns(sidebarWidth: 360, valueWidth: 160, textScale: 1).stacked)
+    }
+
+    func testDifferentBaselinesDoNotIncreaseTheHeightOfAnInlineRow() {
+        let row = SidebarValueRow(hasAmount: true, hasCount: true) {
+            Color.primary.frame(width: 80, height: 20)
+                .alignmentGuide(.firstTextBaseline) { _ in 0 }
+        } amount: {
+            Color.primary.frame(width: 60, height: 16)
+                .alignmentGuide(.firstTextBaseline) { $0.height }
+        } count: {
+            Color.primary.frame(width: 24, height: 18)
+                .alignmentGuide(.firstTextBaseline) { _ in 0 }
+        }
+        .environment(\.sidebarValueColumns, SidebarValueColumns(sidebarWidth: 405, valueWidth: 88, textScale: 1.3))
+        .frame(width: 310)
+        XCTAssertEqual(NSHostingView(rootView: row).fittingSize.height, 20, accuracy: 0.5)
     }
 }
 #endif

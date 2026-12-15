@@ -20,8 +20,11 @@ LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_req
 
 - **Core** (`girocrab-core/src/local_api.rs`): Freigabeumfang (`ShareScope`), Schlüssel (nur SHA-256 gespeichert),
   die Methoden `info`, `accounts`, `categories`, `transactions`, `summary` und die Maskierung (`shared_text`).
-  In `local_api/edit.rs`: die lesende Methode `tags` (Zähler nur über geteilte Konten) und die einzigen
+  In `local_api/edit.rs`: die lesende Methode `tags` (Zähler nur über geteilte Konten) und die
   schreibenden `set_category`, `set_tags`, abgesichert durch `ShareScope::allow_edits` (sonst `read_only`).
+  In `local_api/rules.rs`: `rules` (nur Regeln, die ein geteiltes Konto erreichen; Muster nur bei geteiltem
+  Feld) und `create_rule`, abgesichert durch `ShareScope::allow_rule_edits` und beschränkt auf geteilte
+  Konten und Felder.
 - **Socket-Server** (`girocrab-core/src/local_api/server.rs`): `LocalApiServer` mit Lock-Datei
   (`girocrab.sock.lock`), Peer-UID-Prüfung, Grenzen (4 Verbindungen, 64 KiB, 10 s je Anfrage, 60 s Leerlauf) und
   Takt. Hält den Tresor nur `Weak`; nach `stop()` geht keine Antwort mehr raus. Hat eine Anfrage Buchungen

@@ -104,7 +104,15 @@ Rectangle {
     property var purchasePriceEdit: null
     /// Only securities with an ISIN or WKN, never a Sachwert (it has its own purchase data).
     function editsPurchasePrice(p) { return table.purchasePriceEdit !== null && !!p && !p.isOwnItem && !!p.identifier }
+    /// DepotPositionsTable.ownPositions(edit:delete:) (#1836): positions the user keeps by hand (crypto
+    /// holdings); { edit: p => …, remove: p => … } or null. The pencil and the context menu offer both.
+    property var ownPositionEdit: null
     function toggle(id) { const e = Object.assign({}, expanded); if (e[id]) delete e[id]; else e[id] = true; expanded = e }
+
+    // column header and totals in the day band, alternating row tints between them (#2477)
+    TableBand { height: headLine.y }
+    TableStripes { rows: positionRows }
+    TableBand { atTop: false; y: footLine.y + 1; height: col.height - y }
 
     ColumnLayout {
         id: col
@@ -162,10 +170,11 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: headLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: rows
         Repeater {
+            id: positionRows
             model: table.positions
             ColumnLayout {
                 id: rowBox
@@ -212,6 +221,7 @@ Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         anchors.leftMargin: 14; anchors.rightMargin: 14
                         spacing: 10
+                        PositionLogo { p: rowBox.p }
                         NameBlock { p: rowBox.p; Layout.fillWidth: true; Layout.preferredWidth: 1 }
                         ColumnLayout { spacing: 1; Layout.preferredWidth: table.qtyW
                             Text { Layout.alignment: Qt.AlignRight; visible: !!rowBox.p.hidesQuantity; text: "–"; font.pixelSize: Theme.callout; color: Theme.tertiary }
@@ -243,6 +253,7 @@ Rectangle {
                             id: narrowRow
                             Layout.fillWidth: true; Layout.minimumHeight: 44
                             spacing: 10
+                            PositionLogo { p: rowBox.p; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
                             ColumnLayout { spacing: 2; Layout.fillWidth: true
                                 Text { text: rowBox.p.displayName; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: rowBox.open ? Text.WordWrap : Text.NoWrap
                                        maximumLineCount: rowBox.open ? 3 : 1; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text
@@ -306,11 +317,9 @@ Rectangle {
                         }
                     }
                 }
-                Rectangle { visible: rowBox.index < table.positions.length - 1; Layout.fillWidth: true; Layout.leftMargin: 14; implicitHeight: 1
-                            color: Theme.withAlpha(Theme.border, 0.7) }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+        Rectangle { id: footLine; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
 
         // MARK: footer – totals under their columns
         ColumnLayout {
@@ -385,6 +394,12 @@ Rectangle {
         AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
                       visible: table.editsPurchasePrice(rowMenu.position); height: visible ? implicitHeight : 0
                       onTriggered: table.purchasePriceEdit(rowMenu.position) }
+        AppMenuItem { text: qsTr("Position bearbeiten …"); icon.name: SF.icon("pencil")
+                      visible: table.ownPositionEdit !== null; height: visible ? implicitHeight : 0
+                      onTriggered: table.ownPositionEdit.edit(rowMenu.position) }
+        AppMenuItem { text: qsTr("Position löschen …"); icon.name: SF.icon("trash")
+                      visible: table.ownPositionEdit !== null; height: visible ? implicitHeight : 0
+                      onTriggered: table.ownPositionEdit.remove(rowMenu.position) }
         // figures leave the app only while privacy mode is off and the vault is open (AppModel.exportAllowed)
         AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.exportAllowed
                       onTriggered: AppModel.copyHoldings(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency, rowMenu.position)) }
@@ -427,6 +442,16 @@ Rectangle {
         Accessible.role: Accessible.ColumnHeader
         Accessible.name: title
         Accessible.description: active ? (table.sort.ascending ? qsTr("aufsteigend sortiert") : qsTr("absteigend sortiert")) : ""
+    }
+    /// PositionLogoIcon (#2231): the logo of the ETF issuer or company, else the symbol of the
+    /// class, so the rows keep their grid while a logo loads. With logos off no tile at all.
+    component PositionLogo: InstitutionLogo {
+        property var p
+        visible: MerchantLogos.positionLogos
+        domain: visible ? (MerchantLogos.positionDomain(p) || "") : ""
+        symbol: MerchantLogos.positionSymbol(p.asset.classification)
+        // like the name next to it: hidden when labels are requested
+        Sensitive { labels: true }
     }
     component NameBlock: ColumnLayout {
         id: nb
@@ -490,15 +515,17 @@ Rectangle {
         property var p
         readonly property bool classifies: !!eb.p.asset.classification.security_key
         readonly property bool prices: table.editsPurchasePrice(eb.p)
+        readonly property bool own: table.ownPositionEdit !== null
+        readonly property bool menu: eb.prices || eb.own
         implicitWidth: 22; implicitHeight: 22
         IconButton {
             anchors.centerIn: parent
-            visible: eb.classifies || eb.prices
+            visible: eb.classifies || eb.menu
             symbol: "pencil"; symbolSize: 12
-            onClicked: eb.prices ? editMenu.popup(this, 0, height) : table.classify(eb.p)
+            onClicked: eb.menu ? editMenu.popup(this, 0, height) : table.classify(eb.p)
             ToolTip.visible: hovered; ToolTip.delay: 600
-            ToolTip.text: eb.prices ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
-            Accessible.name: eb.prices ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+            ToolTip.text: eb.menu ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+            Accessible.name: eb.menu ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
         }
         AppMenu {
             id: editMenu
@@ -506,7 +533,14 @@ Rectangle {
                           visible: eb.classifies; height: visible ? implicitHeight : 0
                           onTriggered: table.classify(eb.p) }
             AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
+                          visible: eb.prices; height: visible ? implicitHeight : 0
                           onTriggered: table.purchasePriceEdit(eb.p) }
+            AppMenuItem { text: qsTr("Position bearbeiten …"); icon.name: SF.icon("pencil")
+                          visible: eb.own; height: visible ? implicitHeight : 0
+                          onTriggered: table.ownPositionEdit.edit(eb.p) }
+            AppMenuItem { text: qsTr("Position löschen …"); icon.name: SF.icon("trash")
+                          visible: eb.own; height: visible ? implicitHeight : 0
+                          onTriggered: table.ownPositionEdit.remove(eb.p) }
         }
     }
     component DetailLine: RowLayout {

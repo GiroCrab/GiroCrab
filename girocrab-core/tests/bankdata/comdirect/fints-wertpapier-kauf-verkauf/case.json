@@ -1,0 +1,59 @@
+{
+  "connector": "fints",
+  "description": "comdirect per FinTS (camt), echtes Muster, anonymisiert. Verrechnungskonto. Kauf und Verkauf von zwei ETFs: keine Gegenpartei, der Zweck besteht nur aus dem abgekürzten Namen, „WPKNR:“ und „ISIN:“ (echte Schreibweise der Bank, #3089). Investition in beide Richtungen.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "3454445191",
+          "balance_cents": 5211,
+          "balance_date": "2023-03-16",
+          "currency": "EUR",
+          "external_ref": "ACC07689575",
+          "iban": "DE66999999993454445191",
+          "kind": "checking",
+          "name": "Verrechnungskonto",
+          "owner": "Lo. Tev Pogefoka"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": -240613,
+          "booking_date": "2022-03-17",
+          "currency": "EUR",
+          "external_id": "camt:4O6P3IPW793UDUUA/7",
+          "purpose": "VANG.FTSE A.W. DLA WPKNR: A2PKXG  ISIN: IE00BK5BQT80",
+          "value_date": "2022-03-21"
+        },
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": -261847,
+          "booking_date": "2022-08-05",
+          "currency": "EUR",
+          "external_id": "camt:6D3W8GAY49BU9UAH/7",
+          "purpose": "XTR.II EUR OV.RATE SW. 1C WPKNR: DBX0AN  ISIN: LU0290358497",
+          "value_date": "2022-08-09"
+        },
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": 159411,
+          "booking_date": "2023-03-16",
+          "currency": "EUR",
+          "external_id": "camt:3F9T5DA796AXAEUA/2",
+          "purpose": "XTR.II EUR OV.RATE SW. 1C WPKNR: DBX0AN  ISIN: LU0290358497",
+          "value_date": "2023-03-20"
+        },
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": 381369,
+          "booking_date": "2023-03-16",
+          "currency": "EUR",
+          "external_id": "camt:4V3F5LX653JMJ3LT/9",
+          "purpose": "VANG.FTSE A.W. DLA WPKNR: A2PKXG  ISIN: IE00BK5BQT80",
+          "value_date": "2023-03-20"
+        }
+      ]
+    }
+  ]
+}

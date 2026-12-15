@@ -51,7 +51,7 @@ function portal(origin = 'https://mein.advanzia.com') {
     document: {querySelectorAll: () => []},
     fetch: async url => {
       calls.push(url);
-      const data = String(url).endsWith('/details') ? {balance: -12.34, accountId: id, currency: 'EUR', privateField: 'do not export'} : {transactions: []};
+      const data = String(url).endsWith('/details') ? {balance: -12.34, accountId: id, currency: 'EUR', creditLimit: 3000, openToBuy: 2650.12, privateField: 'do not export'} : {transactions: []};
       return new Response(JSON.stringify(data), {headers: {'content-type': 'application/json'}});
     }});
   vm.runInContext('window = globalThis', context);
@@ -68,7 +68,7 @@ test('discovery and capture as the Linux flow calls them', async () => {
   assert.deepEqual(Array.from(await runAsync(linux.discover)), [id]);
   assert.equal(await runAsync(linux.openTransactions), false, 'no unique "Umsätze" link on the fake page');
   const fields = await runAsync(linux.collect, {account: id});
-  assert.equal(fields.balance, '-12.34');
+  assert.deepEqual(JSON.parse(fields.balance), {balance: -12.34, creditLimit: 3000, openToBuy: 2650.12});
   assert.equal(fields.bodies.length, 1);
   assert(!JSON.stringify(fields).includes('do not export'));
   assert.deepEqual(calls, [base + '/transactions', base + '/details']);

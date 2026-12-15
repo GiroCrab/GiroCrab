@@ -1,0 +1,84 @@
+{
+  "connector": "fints",
+  "description": "#2549: Zwei echte, gleiche Kreditraten kommen zuerst per camt (zwei Bankreferenzen), beim nächsten Abruf per MT940-Rückfall noch einmal, dazu eine dritte gleiche. Erwartet: drei Buchungen, keine doppelt. Muster aus den Tests zu #2734/#2873, keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 250000,
+          "balance_date": "2026-11-30"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "currency": "EUR",
+          "counterparty": "Deutsche Bank",
+          "purpose": "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "OTHR"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF2",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "currency": "EUR",
+          "counterparty": "Deutsche Bank",
+          "purpose": "EREF+Beleg 7 MREF+M1 SVWZ+Baufinanzierung, Leistungen zum 30.11.2026",
+          "purpose_code": "OTHR"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 130000,
+          "balance_date": "2026-11-30"
+        }
+      ],
+      "mt940_accounts": ["ACC"],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "currency": "EUR",
+          "counterparty": "Deutsche Bank",
+          "purpose": "OTHR Baufinanzierung, Leistungen zum 30.11.2026"
+        },
+        {
+          "account_ref": "ACC",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "currency": "EUR",
+          "counterparty": "Deutsche Bank",
+          "purpose": "OTHR Baufinanzierung, Leistungen zum 30.11.2026"
+        },
+        {
+          "account_ref": "ACC",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -120000,
+          "currency": "EUR",
+          "counterparty": "Deutsche Bank",
+          "purpose": "OTHR Baufinanzierung, Leistungen zum 30.11.2026"
+        }
+      ]
+    }
+  ]
+}

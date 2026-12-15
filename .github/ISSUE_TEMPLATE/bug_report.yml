@@ -1,0 +1,96 @@
+name: Fehlerbericht
+description: Einen Bug oder unerwartetes Verhalten in GiroCrab melden
+title: "[BUG] <kurze Zusammenfassung, eine Zeile>"
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Danke für den Bericht. Bitte **jeden** Abschnitt ausfüllen — ohne Client, Plattform und Version können wir meist nichts nachstellen. Geht es um eine bestimmte Bankverbindung, nenne die Bank (niemals Zugangsdaten).
+
+        > ⚠️ Keine echten Bankdaten, IBANs, Umsätze, Zugangsdaten oder Kontoauszüge anhängen. Erfundene Daten und geschwärzte Screenshots verwenden.
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      description: Welche GiroCrab-App nutzt du?
+      options:
+        - iOS (TestFlight / App Store)
+        - macOS
+        - Windows
+        - Linux (Flatpak / .deb)
+        - Android (Alpha / CI-Build)
+        - Andere / unbekannt
+    validations:
+      required: true
+  - type: input
+    id: client-version
+    attributes:
+      label: GiroCrab-Version / Build
+      description: "Exakte Version (z. B. 0.9.2) bzw. CI-Run-ID / Artefaktname. macOS: GiroCrab › Über; iOS: Einstellungen › Info; Windows: Werkzeuge › Info; Linux: Paketversion."
+    validations:
+      required: true
+  - type: input
+    id: install-source
+    attributes:
+      label: Woher stammt der Build?
+      description: "Release-Seite, TestFlight, CI-Artefakt (Run-URL angeben), selbst gebaut aus Commit <sha> …"
+  - type: input
+    id: os-version
+    attributes:
+      label: Betriebssystem-Version
+      description: "z. B. macOS 15.1, iOS 26.1 (iPhone 15), Windows 11 24H2, Debian 13"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Bereich
+      description: Welcher Teil der App ist betroffen?
+      options:
+        - Bankverbindung (FinTS)
+        - Bankverbindung (PSD2 / Enable Banking)
+        - Abruf / Umsätze synchronisieren
+        - Überweisungen (SEPA)
+        - Regeln / Kategorisierung
+        - Import / Backup / Tresor
+        - Bedienung / UI
+        - Performance
+        - Sonstiges
+    validations:
+      required: true
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / Konnektor
+      description: "Name der Bank oder des Konnektors (falls relevant), z. B. DKB über FinTS"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Was ist passiert?
+      description: Was hast du stattdessen erwartet?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Schritte zum Nachstellen
+      description: Nummerierte Liste, beginnend am Hauptbildschirm der App. Exakte Fehlercodes/Meldungen nennen (z. B. FinTS 9078).
+    validations:
+      required: true
+  - type: dropdown
+    id: reproducibility
+    attributes:
+      label: Wie oft tritt es auf?
+      options:
+        - Immer
+        - Manchmal
+        - Einmal
+        - Unbekannt
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Protokoll / Screenshots
+      description: "Falls vorhanden (aus Hilfe › Problem melden bzw. Einstellungen › Problem melden, oder Entwickler-Logs). Persönliche Daten schwärzen."

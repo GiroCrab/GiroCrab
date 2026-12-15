@@ -1,3 +1,4 @@
+import GiroCrabCore
 import SwiftUI
 import WebKit
 #if os(macOS)
@@ -18,6 +19,8 @@ struct PrintSheet: View {
     @State private var options = PrintOptions.load()
     @State private var report: PrintReport?
     @State private var selected: Set<Int64> = []
+    /// The bookings are on their way (`loadPrintSource` reads them off the main thread).
+    @State private var loading = true
     #if os(macOS)
     /// Paper of the page setup, shown in the dialog and refreshed after „Papierformat …“.
     @State private var paper = HTMLPrinter.currentPaper
@@ -51,9 +54,15 @@ struct PrintSheet: View {
         #if os(macOS)
         .desktopFrame(minWidth: 880, idealWidth: 960, minHeight: 520, idealHeight: 640)
         #endif
-        .onAppear {
-            report = model.printSource()
-            selected = Set(report?.rows.map(\.id) ?? [])
+        .task {
+            #if os(macOS)
+            let markedIDs = model.selectedBookingIDs
+            #else
+            let markedIDs: Set<Int64> = []
+            #endif
+            report = await model.loadPrintSource()
+            selected = report?.initialSelection(markedIDs: markedIDs) ?? []
+            loading = false
         }
         .onChange(of: options) { _, o in o.save() }
     }
@@ -70,6 +79,7 @@ struct PrintSheet: View {
         Form {
             optionSections
             Section {
+                if loading { ProgressView() }
                 selectionHeader
                 ForEach(visibleRows) { row($0) }
             } header: {
@@ -136,7 +146,9 @@ struct PrintSheet: View {
             selectionHeader
                 .padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
-            if visibleRows.isEmpty {
+            if loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if visibleRows.isEmpty {
                 ContentUnavailableView("Keine Buchungen", systemImage: "doc.text",
                                        description: Text("Im gewählten Zeitraum und Filter gibt es nichts zu drucken."))
             } else {
@@ -147,14 +159,24 @@ struct PrintSheet: View {
     }
 
     private var selectionHeader: some View {
-        let totals = PrintReportBuilder.totals(selectedRows)
+        // in the currency of the first selected row only (#569)
+        let currency = selectedRows.first.map(PrintReportBuilder.code) ?? "EUR"
+        let totals = PrintReportBuilder.totals(selectedRows, currency: currency)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(selectedRows.count) von \(visibleRows.count) ausgewählt")
                     .appFont(.headline)
-                Text("Einnahmen \(Money.format(totals.incomeCents)) · Ausgaben \(Money.format(totals.expenseCents))")
+                Text("Einnahmen \(Money.format(totals.incomeCents, currency: currency)) · Ausgaben \(Money.format(totals.expenseCents, currency: currency))")
                     .appFont(.caption).foregroundStyle(.secondary).monospacedDigit()
                     .sensitive(.amounts)
+                // #569: what the selected rows add in the other currencies
+                let extra = PrintReportBuilder.extraCurrencies(selectedRows, primary: currency)
+                    .map { Money.format($0.netCents, currency: $0.currency) }.joined(separator: " · ")
+                if !extra.isEmpty {
+                    Text("Zusätzlich: \(extra)")
+                        .appFont(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .sensitive(.amounts)
+                }
             }
             Spacer()
             Button("Alle auswählen") { selected.formUnion(visibleRows.map(\.id)) }
@@ -176,10 +198,7 @@ struct PrintSheet: View {
                         .appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(Money.format(r.amountCents, currency: r.currency))
-                    .monospacedDigit()
-                    .sensitive(.amounts)
-                    .foregroundStyle(r.amountCents > 0 ? Theme.inflow : .primary)
+                PrintSheetRowAmount(row: r)
             }
         }
         #if os(macOS)
@@ -198,36 +217,64 @@ struct PrintSheet: View {
             #endif
             return
         }
-        guard var r = report else { return }
-        r.rows = selectedRows
-        r.generatedAt = Date()
-        r.logoDataURI = options.logo == .off ? nil : PrintLogoImage.dataURI
-        if options.showDailyBalance, let earliest = r.rows.map(\.date).min() {
-            let ids = Array(Set(r.rows.map(\.accountId))).sorted()
-            r.dailyBalances = model.printDailyBalances(accountIds: ids, from: earliest)
-        }
-        let jobName = "GiroCrab – \(r.title) – \(r.periodLabel)"
         #if os(macOS)
         let paper = HTMLPrinter.currentPaper
-        let html = PrintReportBuilder.html(r, options: options, paper: paper)
+        #else
+        let paper = PrintReportBuilder.Paper.a4
+        #endif
+        guard let request = report?.request(bookingIDs: selectedRows.map(\.id), options: options, paper: paper,
+                                            logoURL: PrintLogoImage.dataURI, generatedAt: Date()) else { return }
+        #if os(macOS)
         // The print panel opens as a sheet on the main window; close ours first.
         dismiss()
-        let model = model
-        DispatchQueue.main.async {
-            // Asked again right before the print panel opens (privacy mode / lock during the load).
-            HTMLPrinter.shared.print(html: html, jobName: jobName, paper: paper,
-                                     allowed: { [weak model] in model?.exportAllowed ?? false })
-        }
-        #else
-        let html = PrintReportBuilder.html(r, options: options)
-        let controller = UIPrintInteractionController.shared
-        let info = UIPrintInfo(dictionary: nil)
-        info.jobName = jobName
-        info.outputType = .general
-        controller.printInfo = info
-        controller.printFormatter = UIMarkupTextPrintFormatter(markupText: html)
-        controller.present(animated: true)
         #endif
+        let model = model
+        Task { @MainActor in
+            // The core reads and enriches every row: off the main thread. nil = vault locked or swapped.
+            let printed: BookingPrintReport?
+            do {
+                printed = try await model.loadPrintReport(request)
+            } catch {
+                model.showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
+                return
+            }
+            guard let printed else { return }
+            let jobName = "GiroCrab – \(printed.title) – \(printed.periodLabel)"
+            #if os(macOS)
+            // Asked again right before the print panel opens (privacy mode / lock during the load).
+            HTMLPrinter.shared.print(html: printed.html, jobName: jobName, paper: paper,
+                                     allowed: { [weak model] in model?.exportAllowed ?? false })
+            #else
+            guard model.exportAllowed else { return }
+            let controller = UIPrintInteractionController.shared
+            let info = UIPrintInfo(dictionary: nil)
+            info.jobName = jobName
+            info.outputType = .general
+            controller.printInfo = info
+            controller.printFormatter = UIMarkupTextPrintFormatter(markupText: printed.html)
+            controller.present(animated: true)
+            #endif
+        }
+    }
+}
+
+/// Amount column of one `PrintSheet` selection row (both the displayed share and,
+/// when filtered, the full `"von <whole>"` amount are marked `.sensitive(.amounts)`).
+struct PrintSheetRowAmount: View {
+    let row: PrintRow
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(Money.format(row.displayAmountCents, currency: row.currency))
+                .monospacedDigit()
+                .sensitive(.amounts)
+                .foregroundStyle(row.displayAmountCents > 0 ? Theme.inflow : .primary)
+            if row.shownCents != nil {
+                Text("von \(Money.format(row.amountCents, currency: row.currency))")
+                    .appFont(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    .sensitive(.amounts)
+            }
+        }
     }
 }
 

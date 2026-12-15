@@ -15,8 +15,9 @@ SidebarRow {
     readonly property var account: modelData.account
     readonly property bool archived: account.archived_unix !== null
     readonly property bool compact: SidebarModel.compact
-    /// SidebarView.swift › accountRow(syncing:): its bank login is being fetched
-    readonly property bool syncing: AppModel.syncingConnectionID !== null && AppModel.syncingConnectionID === account.connection_id
+    /// SidebarView.swift › accountRow(syncing:): its bank login is being fetched, not only another
+    /// of its accounts (#1572)
+    readonly property bool syncing: AppModel.isSyncing(account)
     /// right click: SidebarView opens accountMenu(_:)
     signal contextMenuRequested()
     readonly property var repaid: account.kind === "Loan" && account.initial_balance_cents > 0
@@ -79,10 +80,22 @@ SidebarRow {
         RowLayout {
             spacing: row.signetGap
             Layout.fillWidth: true
-            // tinted like the account's marker in the booking list
-            AccountSignet {
+            // tinted like the account's marker in the booking list; the bank's logo instead when
+            // „Bank-Logos in der Seitenleiste“ is on and the bank is known (#2614)
+            Item {
                 id: signet
-                account: row.account; size: row.signetSize; tintColor: AppModel.accountColor(row.account.id); onSelection: row.selected
+                implicitWidth: accountSignet.width; implicitHeight: accountSignet.height
+                AccountSignet {
+                    id: accountSignet
+                    visible: !bankLogo.loaded
+                    account: row.account; size: row.signetSize; tintColor: AppModel.accountColor(row.account.id); onSelection: row.selected
+                }
+                InstitutionLogo {
+                    id: bankLogo
+                    visible: loaded
+                    domain: MerchantLogos.sidebarLogoDomain(row.account, AppModel.accountView) || ""
+                    size: row.signetSize
+                }
             }
             RowLayout {
                 spacing: 4

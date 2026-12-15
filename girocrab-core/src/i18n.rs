@@ -108,6 +108,12 @@ pub fn trf_in(lang: Lang, de: &'static str, args: &[&dyn Display]) -> String {
     fill(tr_in(lang, de), args)
 }
 
+/// [`trf`] for a count: `one` when `n` is 1, else `other` (German and English both
+/// pick their forms this way); `{0}` is the count.
+pub fn trn(n: i64, one: &'static str, other: &'static str) -> String {
+    trf(if n == 1 { one } else { other }, &[&n])
+}
+
 fn fill(template: &str, args: &[&dyn Display]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -480,6 +486,58 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitte bei Schwäbisch Hall im Browserfenster anmelden und die Daten abrufen." => {
             "Please sign in to Schwäbisch Hall in the browser window and fetch your data."
         }
+        "Anmeldename und PIN werden benötigt." => "Login name and PIN are required.",
+        "Zu viele Weiterleitungen der Bank." => "Too many redirects from the bank.",
+        "Login-Formular der Bank nicht gefunden" => "Bank login form not found",
+        "PIN-Schritt des Logins nicht gefunden" => "PIN step of the login not found",
+        "Legitimations-Formular nicht gefunden" => "Credentials form not found",
+        "Die pushTAN-Freigabe ist abgelaufen." => "The pushTAN confirmation has expired.",
+        "Die pushTAN-Freigabe wurde abgelehnt oder abgebrochen ({0})." => {
+            "The pushTAN confirmation was rejected or cancelled ({0})."
+        }
+        "PIN wurde nicht akzeptiert." => "The PIN was not accepted.",
+        "Unbekannter Anmeldeschritt der Bank ({0})." => "Unknown bank login step ({0}).",
+        "Anmeldung konnte nicht abgeschlossen werden." => "Sign-in could not be completed.",
+        "Sitzung abgelaufen – bitte den Zugang erneut abrufen." => {
+            "Session expired – please fetch the connection again."
+        }
+        "Posteingang nicht erreichbar (Schritt {0})." => "Inbox not reachable (step {0}).",
+        "Nicht alle Postfach-Dokumente konnten heruntergeladen werden – bitte erneut abrufen." => {
+            "Not all mailbox documents could be downloaded – please fetch again."
+        }
+        "Postfach-Dokumente konnten nicht geladen werden: {0}" => {
+            "Mailbox documents could not be loaded: {0}"
+        }
+        "Posteingang-Formular nicht gefunden" => "Inbox form not found",
+        "Herunterladen-Schalter nicht gefunden" => "Download button not found",
+        "Workflow-Formular nicht gefunden" => "Workflow form not found",
+        "Speichern-Formular nicht gefunden" => "Save form not found",
+        "Freigabe erforderlich" => "Confirmation required",
+        "Bitte bestätigen Sie die Anmeldung in der pushTAN-App der Sparkasse." => {
+            "Please confirm the login in the pushTAN app of the Sparkasse."
+        }
+        "Kein Sparkassen-Portal-Host" => "Not a Sparkasse portal host",
+        "Das Online-Banking der Sparkasse ist vorübergehend nicht erreichbar (HTTP {0})." => {
+            "Sparkasse online banking is temporarily unavailable (HTTP {0})."
+        }
+        "Bank verwies auf ungültige Adresse." => "Bank redirected to an invalid address.",
+        "Bank verwies auf fremden Host." => "Bank redirected to a foreign host.",
+        "Erwarteter Formular-Schalter ({0}) nicht gefunden." => {
+            "Expected form button ({0}) not found."
+        }
+        "Bank lieferte kein Dokument ({0} Bytes, Typ {1})" => {
+            "Bank returned no document ({0} bytes, type {1})"
+        }
+        "Die Freigabe für das Sparkassen-Postfach wurde übersprungen." => {
+            "Confirmation for the Sparkasse mailbox was skipped."
+        }
+        "Für das Sparkassen-Postfach ist eine pushTAN-Freigabe erforderlich – bitte Kontoauszüge manuell abrufen." => {
+            "A pushTAN confirmation is required for the Sparkasse mailbox – please fetch statements manually."
+        }
+        "Unerwartete Antwort der Sparkasse (HTTP {0})." => {
+            "Unexpected response from Sparkasse (HTTP {0})."
+        }
+        "Ungültiges Dokumentenarchiv der Sparkasse." => "Invalid document archive from Sparkasse.",
         "Sharinbox: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Sharinbox: Incomplete or invalid portal response. No data was imported."
         }
@@ -896,6 +954,9 @@ fn english(de: &str) -> Option<&'static str> {
             "These two bookings can't be merged (any more)."
         }
         "Dieses Konto hat keine Bankverbindung." => "This account has no bank connection.",
+        "Für dieses Konto ist kein Einzelabruf möglich." => {
+            "This account cannot be fetched individually."
+        }
         "Dieses Konto ist archiviert oder vom Abruf ausgenommen." => {
             "This account is archived or excluded from syncing."
         }
@@ -1839,6 +1900,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Uberspace: Unvollständige oder ungültige Dashboard-Antwort. Es wurden keine Daten übernommen." => {
             "Uberspace: Incomplete or invalid dashboard response. No data was imported."
         }
+        "Uberspace: Kein Kontostand für Asteroid „{0}“ gefunden; er wurde übersprungen, sein bisheriger Stand bleibt." => {
+            "Uberspace: No balance found for Asteroid \"{0}\"; it was skipped and its previous state is kept."
+        }
         "Uberspace: Anmeldung fehlgeschlagen. Bitte E-Mail-Adresse und Passwort prüfen." => {
             "Uberspace: Login failed. Please check email address and password."
         }
@@ -2140,6 +2204,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Import abgebrochen – es wurde nichts übernommen." => {
             "Import cancelled – nothing was imported."
         }
+        "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel." => {
+            "This account was already imported. Select the existing account as the destination."
+        }
         "Ein Konto der Datenbank in {0} kann nicht in ein Konto in {1} übernommen werden – es wurde nichts übernommen." => {
             "An account in {0} from the database cannot be imported into an account in {1} – nothing was imported."
         }
@@ -2192,6 +2259,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Der Tilgungssatz muss zwischen 0 und 30 % liegen." => {
             "The repayment rate must be between 0 and 30 %."
+        }
+        "Ungültiges Datum einer Sondertilgung." => "Invalid date of an extra repayment.",
+        "Eine Sondertilgung muss nach dem Start liegen." => {
+            "An extra repayment must fall after the start."
+        }
+        "Eine Sondertilgung muss größer als 0 sein." => {
+            "An extra repayment must be greater than 0."
         }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
@@ -2319,6 +2393,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben." => {
             "This booking is split; its parts have their own categories. Remove the split to give it a category."
         }
+        "Die Buchung ist aufgeteilt; ihre Teile haben eigene Tags. Ändern Sie die Tags an den Teilen." => {
+            "This booking is split; its parts have their own tags. Change the tags on the parts."
+        }
         "Aufgeteilte Buchungen lassen sich keinem Darlehen zuordnen. Entfernen Sie zuerst die Aufteilung." => {
             "A split booking can't be assigned to a loan. Remove the split first."
         }
@@ -2378,6 +2455,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Nicht eindeutige Kategorien: {0}. In der Datei unterscheiden sie sich nur in der Groß- und Kleinschreibung und kämen in dieselbe Kategorie. Benennen Sie sie in dem Programm, aus dem die Datei stammt, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert." => {
             "Ambiguous categories: {0}. In the file they differ only in capitalization and would end up in the same category. Give them distinct names in the program the file comes from, or don't import the categories. Nothing was imported."
+        }
+        "Die Datei enthält Buchungen mehrerer Konten: {0}. Wählen Sie als Ziel ein Konto mit einem dieser Namen oder benennen Sie die Datei nach einem davon (z. B. „{1}.txt“)." => {
+            "The file holds bookings of several accounts: {0}. Choose a target account with one of these names, or name the file after one of them (e.g. “{1}.txt”)."
+        }
+        "Die Datei enthält für das Konto „{0}“ keine Buchungen." => {
+            "The file holds no bookings for the account “{0}”."
         }
         "Der Suchausdruck ist unvollständig." => "The search expression is incomplete.",
         "Unerwartete schließende Klammer." => "Unexpected closing parenthesis.",
@@ -2585,6 +2668,43 @@ fn english(de: &str) -> Option<&'static str> {
         // ------------------------------------------------------------ bunq
         "bunq Public API (eigener API-Schlüssel)" => "bunq public API (your own API key)",
         "API-Schlüssel" => "API key",
+        "API-Secret" => "API secret",
+        "REST-API (API-Schlüssel und Secret)" => "REST API (API key and secret)",
+        "In der Trading 212 App unter Einstellungen → API einen API-Schlüssel samt Secret erzeugen und hier eintragen. GiroCrab liest Verrechnungskonto, Depot, Trades, Dividenden sowie Ein- und Auszahlungen. Unterstützt werden Live-Konten (Invest und Stocks ISA), keine CFDs. Nur Lesezugriff." => {
+            "Create an API key and secret in the Trading 212 app under Settings → API and enter them here. GiroCrab reads the cash account, portfolio, trades, dividends and deposits/withdrawals. Live accounts (Invest and Stocks ISA) are supported, not CFDs. Read-only."
+        }
+        "Bitte API-Schlüssel und API-Secret eingeben." => {
+            "Please enter the API key and API secret."
+        }
+        "Trading 212: API-Schlüssel oder Secret ist ungültig." => {
+            "Trading 212: the API key or secret is invalid."
+        }
+        "Trading 212: Abruflimit erreicht. Bitte in einer Minute erneut synchronisieren." => {
+            "Trading 212: rate limit reached. Please sync again in a minute."
+        }
+        "Trading 212: Antwort ohne Kontonummer." => {
+            "Trading 212: response without an account number."
+        }
+        "Trading 212: unerwartete Seitenadresse." => "Trading 212: unexpected page address.",
+        "Trading 212: Positionenantwort ist keine Liste." => {
+            "Trading 212: the positions response is not a list."
+        }
+        "Trading 212: Die Bestellungen konnten nicht vollständig geladen werden ({0})." => {
+            "Trading 212: the orders could not be loaded completely ({0})."
+        }
+        "Trading 212: Die Dividenden konnten nicht vollständig geladen werden ({0})." => {
+            "Trading 212: the dividends could not be loaded completely ({0})."
+        }
+        "Trading 212: Die Transaktionen konnten nicht vollständig geladen werden ({0})." => {
+            "Trading 212: the transactions could not be loaded completely ({0})."
+        }
+        "Wertpapierkauf" => "Buy",
+        "Wertpapierverkauf" => "Sell",
+        "Dividende" => "Dividend",
+        "Übertrag" => "Transfer",
+        "Zinsen auf freies Guthaben" => "Interest on free cash",
+        "Zinsen aus Wertpapierleihe" => "Securities lending interest",
+        "Umbuchung" => "Transfer",
         "API-Schlüssel in der bunq-App unter Profil → Einstellungen → Entwickler → API-Schlüssel erstellen und „Alle IP-Adressen erlauben“ aktivieren. Keine PSD2-Registrierung nötig." => {
             "Create an API key in the bunq app under Profile → Settings → Developers → API keys and enable “Allow all IP addresses”. No PSD2 registration needed."
         }
@@ -2711,7 +2831,34 @@ fn english(de: &str) -> Option<&'static str> {
         "Neutral" => "Neutral",
         "Wie übergeordnete Kategorie (aktuell: {0})" => "Same as parent category (currently: {0})",
         "Standard ({0})" => "Default ({0})",
-        "{0} (noch ohne Wirkung)" => "{0} (no effect yet)",
+        // Print and PDF report (#3066), as in Localizable.xcstrings.
+        "Einnahmen und Ausgaben" => "Income and Expenses",
+        "Nur Einnahmen" => "Income Only",
+        "Nur Ausgaben" => "Expenses Only",
+        "{0} Buchung" => "{0} transaction",
+        "{0} Buchungen" => "{0} transactions",
+        "{0} Umsätze" => "{0} transactions",
+        "Erstellt am {0}" => "Created on {0}",
+        "Erstellt am {0} um {1} Uhr" => "Created on {0} at {1}",
+        "Anfangssaldo" => "Opening balance",
+        "Endsaldo" => "Closing balance",
+        "Seite {0} von {1}" => "Page {0} of {1}",
+        "Keine Buchungen ausgewählt." => "No bookings selected.",
+        "Summe Konto" => "Account Total",
+        "Summe" => "Total",
+        "Kontostand am {0}" => "Balance on {0}",
+        "Datum" => "Date",
+        "Konto" => "Account",
+        "Empfänger / Verwendungszweck" => "Payee / Reference",
+        "Kategorie" => "Category",
+        "Betrag" => "Amount",
+        "Tagessaldo (alle Konten)" => "Daily Balance (All Accounts)",
+        "Tagessaldo" => "Daily Balance",
+        "von {0}" => "of {0}",
+        "Ohne Kategorie" => "Uncategorised",
+        "Zusätzlich: {0}" => "Also: {0}",
+        "Einnahmen" => "Income",
+        "Ausgaben" => "Expenses",
         _ => return None,
     })
 }
@@ -2769,6 +2916,16 @@ mod tests {
         );
         // Unknown or out-of-range placeholders and stray braces are kept.
         assert_eq!(fill("a {1} {x} {", &[&1]), "a {1} {x} {");
+    }
+
+    #[test]
+    fn plurals_pick_one_or_other() {
+        let n = |lang, n| with_language(lang, || trn(n, "{0} Buchung", "{0} Buchungen"));
+        assert_eq!(n(Lang::De, 1), "1 Buchung");
+        assert_eq!(n(Lang::De, 0), "0 Buchungen");
+        assert_eq!(n(Lang::De, 2), "2 Buchungen");
+        assert_eq!(n(Lang::En, 1), "1 transaction");
+        assert_eq!(n(Lang::En, 25), "25 transactions");
     }
 
     #[test]
@@ -2875,6 +3032,10 @@ mod tests {
     #[test]
     fn every_source_string_has_an_english_translation() {
         let re = regex::Regex::new(r#"\btrf?\(\s*"((?:[^"\\]|\\.)*)""#).unwrap();
+        // `trn(n, "one", "other")`: both forms.
+        let plural =
+            regex::Regex::new(r#"\btrn\([^,"]+,\s*"((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)*)""#)
+                .unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![root.clone()];
         let mut missing = Vec::new();
@@ -2890,8 +3051,13 @@ mod tests {
                 continue;
             }
             let src = std::fs::read_to_string(&p).unwrap();
-            for c in re.captures_iter(&src) {
-                let de = c[1]
+            let literals = re.captures_iter(&src).map(|c| c[1].to_string()).chain(
+                plural
+                    .captures_iter(&src)
+                    .flat_map(|c| [c[1].to_string(), c[2].to_string()]),
+            );
+            for literal in literals {
+                let de = literal
                     .replace("\\\"", "\"")
                     .replace("\\n", "\n")
                     .replace("\\\\", "\\");

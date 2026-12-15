@@ -28,6 +28,7 @@ final class NewBookingsTests: XCTestCase {
         b.accountId = account
         b.amountCents = cents
         b.isPending = pending
+        b.checked = false  // the demo seed checks some bookings; sections list only unchecked ones
         return b
     }
 
@@ -166,10 +167,11 @@ final class NewBookingsTests: XCTestCase {
         XCTAssertEqual(model.visibleBookings.map(\.id), cardOrder)
     }
 
-    func testPrintoutDoesNotNameAPeriod() throws {
+    func testPrintoutDoesNotNameAPeriod() async throws {
         model.period = Period.menu()[2][0]
         model.sidebarSelection = .newBookings
-        let report = try XCTUnwrap(model.printSource())
+        let source = await model.loadPrintSource()
+        let report = try XCTUnwrap(source)
         XCTAssertEqual(report.periodLabel, Period.all.title)
         XCTAssertFalse(model.showsAccountMarkers)
     }

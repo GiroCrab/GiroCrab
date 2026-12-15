@@ -33,12 +33,23 @@ gleich anfühlen:
    Sparplan-Käufen der Aktivitäten erkannt (Text „Sparplan“ oder der englische Ereigniscode `savings_plan`), im Raster
    von „Sparpläne & Perks“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
-   „Monatlich investiert“ ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu 50 € sind 100 €);
-   ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Es ist die Rate des letzten
-   Monats, kein Durchschnitt; „Investiert im Zeitraum“ daneben summiert die Ausführungen der gezeigten Monate. Läuft ein
-   Plan mehrmals im Monat, nennt die Zeile die Tage („am 16., 26.“, ab vier Ausführungen „4× im Monat“). Das Raster zeigt immer eine Seite von
-   Monaten (6, auf dem iPhone 4); die Pfeile darüber blättern zurück (`end_offset_months`). Eine frühere Seite wird zu
-   ihrem letzten Monat gerechnet: nur was bis dahin lief, zählt für Rate und „aktiv“. Eine Position mit Wertverlauf hat einen
+   Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
+   Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
+   Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
+   Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
+   Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
+   gestapelt je Plan. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
+   höchstens 120 Monate). Ein vergangener Zeitraum wird zu seinem letzten Monat gerechnet: nur was bis dahin lief, zählt
+   für Rate und „aktiv“. Die monatliche Sparrate ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu
+   50 € sind 100 €); ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Läuft ein
+   Plan mehrmals im Monat, nennt die Zeile die Tage („am 16., 26.“, ab vier Ausführungen „4× im Monat“). Das Raster
+   zeigt so viele Monate des Zeitraums, wie neben der Karte „Anteil an der Sparrate“ (`DepotPlanShareCard`: Balken und
+   Liste mit Rate und Anteil je aktivem Plan, gleiche Farben wie im Kopf) passen (12, 9 oder 6; schmal steht die Karte
+   darunter, auf dem iPhone 4 Monate), zuerst die neuesten. Hat der Zeitraum mehr Monate, blättern Pfeile darin
+   (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
+   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Perks“
+   (kontoübergreifend aus den Buchungen der Geldkonten, mit Perks) zeigt der Reiter nur dieses Depot, aus seinen
+   Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
    Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
    Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Klassifizierung bearbeiten“ und „Einstandskurs
@@ -127,12 +138,39 @@ Regeln:
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.
 
+- **Sortierung der Aktivitäten**: Spaltenköpfe (schmal: Menü „Sortierung“) für Datum, Wertpapier, Art, Bruttobetrag,
+  Gebühren und Steuern; Standard Datum absteigend. Beträge verschiedener Währungen werden nie verglichen: die Währungen
+  bleiben zusammen (Euro zuerst), Zeilen ohne Betrag stehen am Ende. Der CSV-Export folgt der Reihenfolge.
+
 ## Positionstabelle
 
 Spalten (breit): Position | Menge / Einheit | Kurs | Marktwert ▾ | Anteil | GuV € / % und ✎ (Klassifizierung ändern),
 darunter eine Summenzeile. Überschriften sortieren; die Sortierung gilt je Ansicht.
 Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Darstellung › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
 Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. In `Vermögen › Wertpapiere` steht unter jeder Position, in welchem Depot sie liegt (`depotLabel`); die Depotliste darüber springt per Klick (Chevron) ins Depot.
+
+**ISIN kopieren:** neben der Kennung jeder Zeile, im Kontextmenü (auch bei den Aktivitäten) und in der aufgeklappten
+Zeile (`IsinCopy.swift`). Wie jedes Kopieren von Beständen gesperrt, solange der Privatmodus an ist.
+
+**ISIN-Suche:** Positionen mit gültiger ISIN haben einen Lupen-Knopf (iPhone: in der aufgeklappten Zeile) und den
+Kontextmenü-Eintrag „ISIN bei DuckDuckGo suchen“ (`IsinSearch.swift`). Erst der Klick öffnet den Browser; die
+Suchmaschine erhält dabei die ISIN, sonst nichts aus dem Tresor. Die App selbst ruft nichts ab. Im Privatmodus
+gesperrt.
+
+**Je Position:** Unter dem Kurs steht der Einstandskurs („EK“), unter dem Marktwert die Veränderung zum Vortag in
+Prozent (Betrag im Tooltip und in den Details); nach ihr lässt sich sortieren. Fehlt der Wert, steht nichts da. Über
+Depots zusammengefasste Zeilen zeigen beides nur, wenn es für alle Teile vorliegt (Einstandskurs: überall gleich). Im
+Depot führt „Aktivitäten anzeigen“ (Kontextmenü) zur Aktivitätenliste, gefiltert auf die ISIN.
+
+**Vermögen › Wertpapiere** (`WealthSecuritiesTable.swift`): Die Tabelle aller Depots hat Suche, CSV-Export
+(wie angezeigt; im Privatmodus gesperrt) und die verkauften Positionen mit Depotnamen. Den Wertverlauf gibt es, wo genau
+ein Depot die Position hält; bei mehreren führt das Kontextmenü „Depot … öffnen“ dorthin. Bei gewähltem Stichtag entfällt die Liste der
+verkauften Positionen (sie gilt für heute).
+
+Die Positionstabelle braucht 860 pt (mal Schriftgröße); darunter, etwa auf dem iPad im Hochformat, zeigt sie
+Listenzeilen.
+
+Sortierbare Spaltenköpfe tragen ein blasses ⇅, die aktive Spalte den Pfeil ihrer Richtung.
 
 ## Mobile Ansicht (iPhone, kompakte Breite)
 

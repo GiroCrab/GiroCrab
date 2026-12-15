@@ -1,0 +1,48 @@
+name: Feature-Wunsch
+description: Eine Idee oder Verbesserung für GiroCrab vorschlagen
+title: "[Feature] <kurze Zusammenfassung>"
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ Keine echten Bankdaten, Screenshots mit echten Umsätzen oder Zugangsdaten anhängen.
+
+        Tipp: zuerst nach bestehenden Issues suchen — die Idee könnte schon erfasst sein.
+  - type: dropdown
+    id: client
+    attributes:
+      label: Betroffene Client(s)
+      options:
+        - iOS
+        - macOS
+        - Windows
+        - Linux
+        - Android
+        - Alle Plattformen / Kern
+        - Nicht sicher
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Anwendungsfall
+      description: Was versuchst du zu tun, und was fehlt oder ist umständlich?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Vorgeschlagene Lösung
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativen / Workarounds, die du heute nutzt
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Mitarbeit
+      options:
+        - label: Ich möchte das (mit-)umsetzen (siehe CONTRIBUTING.md)

@@ -1,0 +1,211 @@
+import Charts
+import SwiftUI
+import GiroCrabCore
+
+/// The months the "Sparpläne" tab of a depot covers and its figures. The tab follows the app's period (the
+/// chart chips): no paging of its own. Layout: `docs/DEPOT_UND_VERMOEGEN_UI.md`.
+extension DepotPlans {
+    /// The months for `depotSavingsPlans`: from the period's first to its last month (open start: the month
+    /// of the first activity, open or future end: this month), at most `maxMonths`, and how many months
+    /// before this month the window ends.
+    static func window(from: String?, to: String?, earliest: String?, now: Date = Date(),
+                       maxMonths: Int = 120) -> (months: Int, endOffset: Int) {
+        let cal = Calendar(identifier: .gregorian)
+        let current = cal.component(.year, from: now) * 12 + cal.component(.month, from: now) - 1
+        func index(_ s: String?) -> Int? {
+            guard let s, s.count >= 7, let y = Int(s.prefix(4)), let m = Int(s.dropFirst(5).prefix(2)) else { return nil }
+            return y * 12 + m - 1
+        }
+        let end = min(index(to) ?? current, current)
+        let start = min(max(index(from) ?? index(earliest) ?? end, end - maxMonths + 1), end)
+        return (end - start + 1, current - end)
+    }
+
+    /// Identifies a period (`depotPeriodRange`) for comparing.
+    static func key(_ period: (String?, String?)) -> String { (period.0 ?? "") + "…" + (period.1 ?? "") }
+
+    /// The x range of the chart: from the first month's start to the end of the last, so months without a run keep their place.
+    static func monthDomain(_ months: [String]) -> ClosedRange<Date>? {
+        let cal = Calendar(identifier: .gregorian)
+        guard let first = months.first.flatMap({ DateText.date($0 + "-01") }),
+              let last = months.last.flatMap({ DateText.date($0 + "-01") }),
+              let end = cal.date(byAdding: .month, value: 1, to: last), first < end else { return nil }
+        return first...end
+    }
+
+    /// One page of the plans grid: `size` months ending `back` months before the period's last month
+    /// (clamped to the period, returned as `back`), and whether there are earlier or later months to page to.
+    static func page(_ months: [String], size: Int, back: Int) -> (shown: [String], back: Int, earlier: Bool, later: Bool) {
+        let size = max(min(size, months.count), 0)
+        let back = min(max(back, 0), months.count - size)
+        let end = months.count - back
+        return (Array(months[(end - size)..<end]), back, end - size > 0, back > 0)
+    }
+}
+
+/// What the plans of the shown months add up to: one value each, for the header line.
+struct DepotPlanFigures: Equatable {
+    var investedCents: Int64 = 0
+    var months = 0
+    /// Calendar months with at least one run of any plan.
+    var executedMonths = 0
+    /// Skipped runs: months a plan did not run between its first and its last run in the window (each plan
+    /// counts on its own; not before a plan started).
+    var pausedMonths = 0
+    var activePlans = 0
+    var monthlyCents: Int64 = 0
+
+    /// Paid in ÷ months of the period (months without a run count too).
+    /// Rounded half away from zero to the cent (7.250,00 € in 12 months: 604,17 €).
+    var averageCents: Int64 {
+        guard months > 0 else { return 0 }
+        let m = Int64(months)
+        let (q, r) = investedCents.quotientAndRemainder(dividingBy: m)
+        return 2 * abs(r) >= m ? q + investedCents.signum() : q
+    }
+
+    init(_ d: InvestmentDashboard) {
+        months = d.months.count
+        activePlans = d.plans.filter(\.active).count
+        monthlyCents = d.totalMonthlyCents
+        var ran = Set<String>()
+        for plan in d.plans {
+            let amounts = plan.executions.map(\.amountCents)
+            investedCents += amounts.reduce(0, +)
+            ran.formUnion(plan.executions.filter { $0.amountCents > 0 }.map(\.month))
+            if let first = amounts.firstIndex(where: { $0 > 0 }), let last = amounts.lastIndex(where: { $0 > 0 }) {
+                pausedMonths += amounts[first...last].filter { $0 <= 0 }.count
+            }
+        }
+        executedMonths = ran.count
+    }
+}
+
+/// The plans' colour: by their place in the depot's list, the same in the chart and the share card.
+private func planColor(_ index: Int) -> Color { WealthPalette.color(index) }
+
+/// Header of the "Sparpläne" tab, below the depot's name and value: what was paid in over the period,
+/// the period chips and the paid-in amount of each month, stacked by plan.
+struct DepotPlansChart: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
+    let dashboard: InvestmentDashboard?
+    let currency: String
+
+    private struct Bar: Identifiable {
+        let id: String
+        let month: Date
+        let plan: Int
+        let euros: Double
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    summary
+                    Spacer(minLength: 8)
+                    ChartPeriodChips(forDepot: true)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ChartPeriodChips(forDepot: true)
+                    summary
+                }
+            }
+            if let dashboard, !dashboard.plans.isEmpty { chart(dashboard) }
+        }
+    }
+
+    @ViewBuilder
+    private var summary: some View {
+        if let dashboard {
+            let f = DepotPlanFigures(dashboard)
+            VStack(alignment: .leading, spacing: 3) {
+                let invested = Text("\(Money.format(f.investedCents, currency: currency)) eingezahlt").sensitive(.amounts)
+                    .appFont(.title3, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.invest).fixedSize()
+                let period = Text(model.depotPeriodTitle).appFont(.callout).foregroundStyle(BandText.secondary)
+                // narrow (iPhone): the period below the amount instead of breaking the amount
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) { invested; period }
+                    VStack(alignment: .leading, spacing: 2) { invested; period }
+                }
+                Text(detail(f)).sensitive(.amounts)
+                    .appFont(.caption, monospacedDigit: true).foregroundStyle(BandText.secondary)
+            }
+        }
+    }
+
+    /// "1.250,00 € monatlich · Ø 604,16 € je Monat im Zeitraum · 12 Monate mit Ausführung · 1× ausgesetzt · 2 aktive Pläne"
+    private func detail(_ f: DepotPlanFigures) -> String {
+        var executed = f.months == 1
+            ? String(localized: "\(f.executedMonths) von 1 Monat mit Ausführung")
+            : String(localized: "\(f.executedMonths) von \(f.months) Monaten mit Ausführung")
+        if f.pausedMonths > 0 { executed += " · " + String(localized: "\(f.pausedMonths)× ausgesetzt") }
+        return [String(localized: "\(Money.format(f.monthlyCents, currency: currency)) monatlich"),
+                String(localized: "Ø \(Money.format(f.averageCents, currency: currency)) je Monat im Zeitraum"),
+                executed,
+                String(localized: "\(f.activePlans) aktive Pläne")].joined(separator: " · ")
+    }
+
+    private func chart(_ d: InvestmentDashboard) -> some View {
+        let bars = d.plans.enumerated().flatMap { i, plan in
+            plan.executions.filter { $0.amountCents > 0 }.compactMap { e in
+                DateText.date(e.month + "-01").map { Bar(id: "\(i)-\(e.month)", month: $0, plan: i, euros: Double(e.amountCents) / 100) }
+            }
+        }
+        let domain = DepotPlans.monthDomain(d.months)
+        return Chart(bars) { b in
+            BarMark(x: .value("Monat", b.month, unit: .month), y: .value("Betrag", b.euros))
+                .foregroundStyle(planColor(b.plan))
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing) { v in
+                AxisGridLine().foregroundStyle(Theme.border)
+                AxisValueLabel {
+                    if let e = v.as(Double.self) {
+                        Text(e, format: .number.precision(.fractionLength(0))).appFont(.caption2).fixedSize().sensitive(.amounts)
+                    }
+                }
+            }
+        }
+        .chartXScale(domain: domain ?? Date()...Date().addingTimeInterval(31 * 86_400))
+        .frame(height: 140)
+        .sensitive(.amounts)
+        .accessibilityLabel(Text("Eingezahlt je Monat"))
+    }
+}
+
+/// Beside the plans grid: how the monthly rate splits over the active plans (a bar and a list).
+struct DepotPlanShareCard: View {
+    let dashboard: InvestmentDashboard
+    let currency: String
+
+    var body: some View {
+        let active = dashboard.plans.enumerated().filter { $0.element.active && $0.element.monthlyCents > 0 }
+        let total = max(active.reduce(Int64(0)) { $0 + $1.element.monthlyCents }, 1)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Anteil an der Sparrate").appFont(.subheadline, weight: .semibold)
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    ForEach(active, id: \.offset) { i, plan in
+                        planColor(i).frame(width: max(geo.size.width * CGFloat(plan.monthlyCents) / CGFloat(total) - 2, 2))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            }
+            .frame(height: 18)
+            .sensitive(.amounts)
+            ForEach(active, id: \.offset) { i, plan in
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2).fill(planColor(i)).frame(width: 10, height: 10)
+                    Text(plan.merchant.name).appFont(.callout).lineLimit(1).sensitive(.labels)
+                    Spacer(minLength: 8)
+                    Text("\(Money.format(plan.monthlyCents, currency: currency)) · \(DepotFormat.percent(Double(plan.monthlyCents) * 100 / Double(total), digits: 0))")
+                        .appFont(.callout, monospacedDigit: true).fixedSize().sensitive(.amounts)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+}
