@@ -51,6 +51,7 @@ const BY_BIC_INSTITUTION: &[(&str, &str)] = &[
     ("HYVE", "hypovereinsbank.de"),
     ("PBNK", "postbank.de"),
     ("NTSB", "n26.com"),
+    ("CSDB", "consorsbank.de"),
     // the merchant dictionary knows "Open Bank" only as the issuer behind Zinia
     ("OPEN", "openbank.de"),
 ];
@@ -218,6 +219,15 @@ mod tests {
             None
         );
         assert_eq!(domain(None, AccountKind::Cash, "", ""), None);
+    }
+
+    #[test]
+    fn consorsbank_settlement_account_maps_by_bic() {
+        let fints = Some(ConnectorKind::FinTsGeneric);
+        assert_eq!(
+            domain(fints, AccountKind::Checking, "DE11760300800000000001", "").as_deref(),
+            Some("consorsbank.de")
+        );
     }
 
     #[test]
