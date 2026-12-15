@@ -29,14 +29,32 @@ RowLayout {
         const chip = chips(now).find(c => c.id === shown)
         return chip ? chip.id : ""
     }
-    readonly property string current: selected(AppModel.period, forDepot)
+    /// The calendar year YTD stands for; refreshed while shown, so a view left open over New Year
+    /// does not keep offering last year (a binding on `new Date()` is never re-evaluated).
+    property int year: new Date().getFullYear()
+    readonly property date yearStart: new Date(year, 0, 1)
+    readonly property string current: selected(AppModel.period, forDepot, yearStart)
+    function refreshYear() {
+        const now = new Date().getFullYear()
+        if (now !== year)
+            year = now
+    }
+    Timer {
+        interval: 60000; repeat: true; running: pc.visible
+        onTriggered: pc.refreshYear()
+    }
 
     Segmented {
-        options: pc.chips()
+        options: pc.chips(pc.yearStart)
         current: pc.current
         fontSize: Theme.caption
         Accessible.name: qsTr("Zeitraum")
-        onActivated: id => AppModel.choosePeriod(id)
+        onActivated: id => {
+            // The YTD chip always means the year it is clicked in.
+            const ytd = id === "year:" + pc.year
+            pc.refreshYear()
+            AppModel.choosePeriod(ytd ? "year:" + pc.year : id)
+        }
     }
     PeriodMenuButton {
         forDepot: pc.forDepot

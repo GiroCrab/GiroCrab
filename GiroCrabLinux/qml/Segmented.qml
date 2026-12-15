@@ -33,6 +33,13 @@ Rectangle {
                 color: seg.current === modelData.id ? seg.ink.card : "transparent"
                 border.color: seg.current === modelData.id ? seg.ink.border : "transparent"
                 Text { id: label; anchors.centerIn: parent; text: modelData.title; font.pixelSize: seg.fontSize; color: seg.ink.text }
+                // Tab reaches every segment, Space/Return chooses it (like a native segmented control).
+                activeFocusOnTab: true
+                Keys.onSpacePressed: seg.activated(modelData.id)
+                Keys.onReturnPressed: seg.activated(modelData.id)
+                Keys.onEnterPressed: seg.activated(modelData.id)
+                Rectangle { visible: parent.activeFocus; anchors.fill: parent; radius: 5
+                            color: "transparent"; border.color: Theme.accent; border.width: 2 }
                 MouseArea { id: segArea; anchors.fill: parent; hoverEnabled: !!modelData.help; onClicked: seg.activated(modelData.id) }
                 ToolTip.visible: !!modelData.help && segArea.containsMouse; ToolTip.delay: 600; ToolTip.text: modelData.help || ""
                 Accessible.role: Accessible.PageTab
