@@ -59,12 +59,8 @@ struct BookingStreamView: View {
                     // rows; dividers provide the structure, everything above is one block.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         #if !os(iOS)
-                        // The scroll-to-top target is the very first thing in the scroll
-                        // content and carries the gap above the first card itself. As a
-                        // zero-height view below a top padding, `scrollTo(…, anchor: .top)`
-                        // scrolled that padding away: after a scope or period change the
-                        // cards sat a few points higher than after launch (GitHub #423).
-                        Color.clear.frame(height: Self.topGap).id(Self.topID)
+                        // Keep the anchor at the viewport edge so the first section meets the pinned header.
+                        Color.clear.frame(height: 0).id(Self.topID)
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)
@@ -142,6 +138,7 @@ struct BookingStreamView: View {
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
+                    .background(BookingScrollerInsets().accessibilityHidden(true))
                     .environment(\.compactBookingWidth, bookingViewportWidth - scrollerInset
                                  - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
                     // One value, so the view re-runs only when a scroller comes or goes, not at every
@@ -172,10 +169,6 @@ struct BookingStreamView: View {
                 .accessibilityIdentifier("bookings.list")
                 .frame(minHeight: 0, maxHeight: .infinity)
                 .scrollBounceBehavior(.basedOnSize)
-                #if os(macOS)
-                // Keep both rounded scroller ends clear of the fixed header/footer (#932).
-                .contentMargins(.vertical, 4, for: .scrollIndicators)
-                #endif
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
                         SelectionSummaryBar()
@@ -375,10 +368,6 @@ struct BookingStreamView: View {
 
     private static let topID = "stream-top"
     private static let endID = "stream-end"
-    #if !os(iOS)
-    /// Gap between the fixed header and the first card of the scroll content.
-    static let topGap: CGFloat = ViewLayout.cardGap
-    #endif
 
 
     private func scrollToTop(_ proxy: ScrollViewProxy) {
@@ -387,6 +376,40 @@ struct BookingStreamView: View {
     }
 }
 
+
+#if os(macOS)
+/// Insets the native track in both scroller styles. SwiftUI's indicator margins
+/// can leave the track flush against the header with “Scrollleisten anzeigen: Immer”.
+private struct BookingScrollerInsets: NSViewRepresentable {
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {}
+
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleUpdate()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            scheduleUpdate()
+        }
+
+        private func scheduleUpdate() {
+            guard window != nil else { return }
+            // Let SwiftUI finish tiling the scroll view before setting its native insets.
+            DispatchQueue.main.async { [weak self] in
+                guard let scrollView = self?.enclosingScrollView else { return }
+                var insets = scrollView.scrollerInsets
+                guard insets.top != 4 || insets.bottom != 4 else { return }
+                insets.top = 4
+                insets.bottom = 4
+                scrollView.scrollerInsets = insets
+            }
+        }
+    }
+}
+#endif
 
 /// Investment dashboard or the cashflow and budget cards above the booking stream. A view of
 /// its own: its `@AppStorage` settings never compare equal, so in `BookingStreamView` they made

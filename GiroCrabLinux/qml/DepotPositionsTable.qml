@@ -61,7 +61,8 @@ Rectangle {
     readonly property real valueW: 104 * Theme.textScale
     readonly property real shareW: 64 * Theme.textScale
     readonly property real gainW: 124 * Theme.textScale
-    readonly property real editW: (historyAvailable ? 44 : 22) * Theme.textScale
+    /// pencil, chart (with a value history) and the ISIN search (where a row has an ISIN)
+    readonly property real editW: (22 + (historyAvailable ? 22 : 0) + (positions.some(p => DepotMetrics.isinSearchUrl(p.holding.isin) !== "") ? 22 : 0)) * Theme.textScale
     readonly property bool anyCalculatedGain: positions.some(p => p.gain && !p.gain.reported)
 
     implicitHeight: col.implicitHeight
@@ -313,7 +314,8 @@ Rectangle {
                             DetailLine { title: qsTr("Anteil"); value: table.shareText(rowBox.p) }
                             DetailLine { visible: !!rowBox.p.gain; title: qsTr("GuV"); value: table.gainText(rowBox.p)
                                          tint: rowBox.p.gain ? DepotMetrics.tint(rowBox.p.gain.cents) : Theme.text }
-                            DetailLine { visible: rowBox.p.identifier !== ""; title: qsTr("ISIN / WKN"); value: rowBox.p.identifier }
+                            // IdentifierDetailLine: the ISIN, else the WKN
+                            DetailLine { visible: rowBox.p.identifier !== ""; title: rowBox.p.holding.isin !== "" ? qsTr("ISIN") : qsTr("WKN"); value: rowBox.p.identifier }
                         }
                     }
                 }
@@ -400,6 +402,13 @@ Rectangle {
         AppMenuItem { text: qsTr("Position löschen …"); icon.name: SF.icon("trash")
                       visible: table.ownPositionEdit !== null; height: visible ? implicitHeight : 0
                       onTriggered: table.ownPositionEdit.remove(rowMenu.position) }
+        // IsinCopyMenuItem, IsinSearchButton (#3096)
+        AppMenuItem { text: qsTr("ISIN kopieren"); icon.name: SF.icon("number"); enabled: AppModel.exportAllowed
+                      visible: !!rowMenu.position && rowMenu.position.holding.isin !== ""; height: visible ? implicitHeight : 0
+                      onTriggered: AppModel.copyHoldings(rowMenu.position.holding.isin) }
+        AppMenuItem { text: qsTr("ISIN bei DuckDuckGo suchen"); icon.name: SF.icon("magnifyingglass"); enabled: AppModel.exportAllowed
+                      visible: !!rowMenu.position && DepotMetrics.isinSearchUrl(rowMenu.position.holding.isin) !== ""; height: visible ? implicitHeight : 0
+                      onTriggered: DepotMetrics.searchIsin(rowMenu.position.holding.isin) }
         // figures leave the app only while privacy mode is off and the vault is open (AppModel.exportAllowed)
         AppMenuItem { text: qsTr("Position kopieren"); icon.name: SF.icon("doc.on.doc"); enabled: AppModel.exportAllowed
                       onTriggered: AppModel.copyHoldings(DepotMetrics.clipboardLine(rowMenu.position.holding, table.currency, rowMenu.position)) }
@@ -463,7 +472,9 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: 3
-            Text { visible: nb.p.identifier !== ""; text: nb.p.identifier + " ·"; font.pixelSize: Theme.callout; color: Theme.secondary; Sensitive {} }
+            Text { visible: nb.p.identifier !== ""; text: nb.p.identifier; font.pixelSize: Theme.callout; color: Theme.secondary; Sensitive {} }
+            IsinCopyButton { visible: nb.p.holding.isin !== ""; isin: nb.p.holding.isin }
+            Text { visible: nb.p.identifier !== ""; text: "·"; font.pixelSize: Theme.callout; color: Theme.secondary }
             Text { text: AssetClassification.compactTitle(nb.p.asset.classification); font.pixelSize: Theme.callout; color: Theme.secondary
                    Layout.fillWidth: !depotText.visible; elide: Text.ElideRight
                    Sensitive { labels: true }
@@ -495,6 +506,15 @@ Rectangle {
         id: rb
         property var p
         spacing: 0
+        IconButton {
+            visible: DepotMetrics.isinSearchUrl(rb.p.holding.isin) !== ""
+            enabled: AppModel.exportAllowed
+            symbol: "magnifyingglass"; symbolSize: 12
+            implicitWidth: 22; implicitHeight: 22
+            onClicked: DepotMetrics.searchIsin(rb.p.holding.isin)
+            ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("ISIN bei DuckDuckGo suchen")
+            Accessible.name: qsTr("ISIN bei DuckDuckGo suchen")
+        }
         Item {
             visible: table.hasHistory(rb.p)
             implicitWidth: 22; implicitHeight: 22

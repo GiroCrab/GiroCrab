@@ -180,6 +180,9 @@ ColumnLayout {
                     readonly property bool open: !!av.expanded[t.id]
                     Layout.fillWidth: true
                     spacing: 0
+                    // .contextMenu { IsinCopyMenuItem(isin: t.isin) } (#3096)
+                    TapHandler { acceptedButtons: Qt.RightButton; enabled: row.t.isin !== ""
+                                 onTapped: { isinMenu.isin = row.t.isin; isinMenu.popup() } }
                     // wide: the columns
                     RowLayout {
                         visible: av.wide
@@ -248,12 +251,19 @@ ColumnLayout {
                         Line { visible: !av.isCostLine(row.t); title: qsTr("Bruttobetrag"); value: av.valueText(row.t) }
                         Line { visible: av.feeText(row.t) !== "–"; title: qsTr("Gebühren"); value: av.feeText(row.t) }
                         Line { visible: av.taxText(row.t) !== "–"; title: qsTr("Steuern"); value: av.taxText(row.t) }
-                        Line { visible: av.idText(row.t) !== ""; title: qsTr("ISIN / WKN"); value: av.idText(row.t); personal: true }
+                        Line { visible: av.idText(row.t) !== ""; title: row.t.isin !== "" ? qsTr("ISIN") : qsTr("WKN"); value: av.idText(row.t); personal: true }
                         Line { visible: av.showsBankText(row.t); title: qsTr("Bankhinweis"); value: row.t.booking_text; personal: true }
                     }
                 }
             }
         }
+    }
+
+    AppMenu {
+        id: isinMenu
+        property string isin: ""
+        AppMenuItem { text: qsTr("ISIN kopieren"); icon.name: SF.icon("number"); enabled: AppModel.exportAllowed
+                      onTriggered: AppModel.copyHoldings(isinMenu.isin) }
     }
 
     component Head: Text {
