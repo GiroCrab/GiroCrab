@@ -150,6 +150,8 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Build native library and Kotlin bindings
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         run: ./GiroCrabAndroid/scripts/build-rust-android.sh
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
@@ -163,6 +165,13 @@ jobs:
           count=$(unzip -l "$apk" | grep -c 'lib/.*/libgirocrab_core.so' || true)
           echo "native libraries in APK: $count"
           test "$count" -eq 3
+      - name: Verify FinTS product registration in APK
+        if: github.repository == 'GiroCrab/GiroCrab'
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.GIROCRAB_FINTS_PRODUCT_ID }}
+        run: |
+          apk=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
+          scripts/fints-registrierung.sh check-apk "$apk"
       # The release APK is NOT attached here: this runner's debug key changes with every build, so
       # updates would fail (#3159). `scripts/notarize.sh --android` attaches the APK signed with the
       # stable local key (GiroCrabAndroid/scripts/signing.sh).
