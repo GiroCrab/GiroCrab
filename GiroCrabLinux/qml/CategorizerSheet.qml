@@ -60,6 +60,22 @@ Sheet {
         return keys.length === 1 ? ids[keys[0]] : undefined
     }
 
+    /// "Neue Kategorie „…“ anlegen" (#3053): the name a new category would get from the search
+    /// text; "" when it is empty or a category already has that name or path (ignoring case).
+    function newCategoryName(text, categories) {
+        const name = text.trim()
+        if (name === "") return ""
+        const n = name.toLowerCase()
+        return categories.some(c => c.edit_name.toLowerCase() === n || c.path.toLowerCase() === n) ? "" : name
+    }
+    readonly property string newName: newCategoryName(query.text, AppModel.categories)
+    /// The new category's sheet for the bookings this dialog categorizes, over this one: the
+    /// selection stays, and this dialog closes once the category exists.
+    function create(name) {
+        if (multi && !AppModel.selectionComplete) return
+        AppModel.newCategoryRequest = { parent: null, bookings: targets, name: name, choosesParent: true, onCreate: () => sheet.close() }
+    }
+
     function pick(id) {
         // only the whole selection: a range still being read would leave bookings out (the
         // sheet stays open until it is read)
@@ -92,7 +108,11 @@ Sheet {
             id: query
             Layout.fillWidth: true
             placeholderText: qsTr("Kategorie suchen …")
-            onAccepted: { const g = sheet.groups; if (g.length && g[0].items.length) sheet.pick(g[0].items[0].id) }
+            onAccepted: {
+                const g = sheet.groups
+                if (g.length && g[0].items.length) sheet.pick(g[0].items[0].id)
+                else if (sheet.newName !== "") sheet.create(sheet.newName)
+            }
         }
         ScrollView {
             ScrollBar.vertical: ScrollViewBar {}
@@ -136,6 +156,21 @@ Sheet {
                             }
                         }
                     }
+                }
+                AbstractButton {
+                    visible: sheet.newName !== ""
+                    width: Math.min(parent.width, implicitWidth)
+                    implicitWidth: newRow.implicitWidth; implicitHeight: newRow.implicitHeight + 4
+                    onClicked: sheet.create(sheet.newName)
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    contentItem: RowLayout {
+                        id: newRow
+                        spacing: 6
+                        SFIcon { symbol: "plus.circle"; size: 14; color: Theme.accent }
+                        Text { text: qsTr("Neue Kategorie „%1“ anlegen …").arg(sheet.newName); font.pixelSize: Theme.body; color: Theme.accent
+                               elide: Text.ElideRight; Layout.fillWidth: true; Sensitive { labels: true } }
+                    }
+                    background: null
                 }
             }
         }
