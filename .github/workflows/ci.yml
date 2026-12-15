@@ -247,6 +247,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
       - name: Test the header layout of the Linux booking list (#2876)
         run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
+      - name: Test the period chips above the Linux value charts (#2908)
+        run: node --test GiroCrabLinux/scripts/test-chart-period-chips.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)

@@ -423,7 +423,8 @@ QtObject {
         const a = p.split(":")
         switch (a[0]) {
         case "all": return qsTr("Gesamter Zeitraum")
-        case "days": return qsTr("%1 Tage").arg(a[1])
+        // the chart chips' "3J" (ChartPeriodChips): whole years by name
+        case "days": return Number(a[1]) >= 730 && Number(a[1]) % 365 === 0 ? qsTr("%1 Jahre").arg(Number(a[1]) / 365) : qsTr("%1 Tage").arg(a[1])
         case "months12": return qsTr("12 Monate")
         case "sinceSalary": return qsTr("Seit letztem Gehalt")
         case "month": return new Date(Number(a[1]), Number(a[2]) - 1, 1).toLocaleDateString(Fmt.locale, "MMMM yyyy")
