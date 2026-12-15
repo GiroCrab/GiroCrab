@@ -10,7 +10,8 @@ extension AppModel {
     /// What the band says for the shown selection; nil while there is no figure to show.
     var bookingBandFigure: BandFigure? {
         if shownSelection == .newBookings {
-            return BandFigure(value: "\(newCount)", caption: String(localized: "neue Umsätze"), extra: newBookingsFlowText)
+            guard selectionSettled, let page else { return nil }
+            return BandFigure(value: "\(page.totalCount)", caption: String(localized: "neue Umsätze"), extra: newBookingsFlowText)
         }
         if shownSelection == .uncategorized {
             return BandFigure(value: "\(uncategorizedCount)", caption: String(localized: "ohne Kategorie"))
@@ -34,9 +35,17 @@ extension AppModel {
         guard !chosen.isEmpty else { return nil }
         let cents: Int64
         switch shownSelection {
-        case .category:
-            guard let page else { return nil }
-            cents = page.incomeCents + page.expenseCents
+        case .category(let id):
+            // The category sums count splits and neutral bookings. They are independent of
+            // text search and always include the subcategories.
+            guard selectionSettled,
+                  coreSearchText.isEmpty, merchantFocus == nil, includeSubcategories, scope == .all,
+                  let category = categories.first(where: { $0.id == id }) else { return nil }
+            let filter = categorySumFilter
+            let (from, to) = sumsRange(filter)
+            let query = CategorySumQuery(from: from, to: to, filter: filter)
+            guard categoriesRequest?.perCategory[id] == query else { return nil }
+            cents = category.totalCents
         case .group, .bank, .userGroup, .allAccounts:
             cents = allAccounts.filter { chosen.contains($0.id) && $0.currency == balanceCurrency }
                 .reduce(0) { $0 + $1.balanceCents }
@@ -48,7 +57,8 @@ extension AppModel {
     /// „Eingänge … · Ausgänge …“ of the new bookings (euro only, #569); nil until all of them are loaded.
     private var newBookingsFlowText: String? {
         guard !hasMoreBookings else { return nil }
-        let amounts = visibleBookings.filter { $0.currency == "EUR" }.map(\.amountCents)
+        let lingeringID = lingeringRowOutsideFilterID
+        let amounts = bookings.filter { $0.currency == "EUR" && $0.id != lingeringID }.map(\.amountCents)
         guard !amounts.isEmpty else { return nil }
         let income = amounts.filter { $0 > 0 }.reduce(0, +)
         let expense = amounts.filter { $0 < 0 }.reduce(0, +)

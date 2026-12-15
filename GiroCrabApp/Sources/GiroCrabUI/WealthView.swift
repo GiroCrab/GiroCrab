@@ -528,9 +528,11 @@ struct WealthView: View {
         }
     }
 
-    /// A filter whose class no longer exists (last position reassigned) shows everything.
+    /// The chart filters only while visible and its selected class still exists.
     private func activeFilter(_ d: Derived) -> String {
-        d.classRows.contains { $0.group(by: grouping).key == classFilter } ? classFilter : "all"
+        guard showsDiagrams, scope != .tangibles,
+              d.classRows.contains(where: { $0.group(by: grouping).key == classFilter }) else { return "all" }
+        return classFilter
     }
 
     var body: some View {
@@ -1244,7 +1246,8 @@ struct WealthView: View {
         let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && s.liabilitiesCents < 0
         let offerPeriod = scope == .securities && !showsDistributions
         let offerOwners = displayMode.showsBreakdown && !d.ownerOptions.isEmpty
-        if offerOwners || offerDebtSwitch || offerPropertySwitch || offerPeriod {
+        let offerGrouping = displayMode.showsBreakdown && scope == .tangibles
+        if offerOwners || offerDebtSwitch || offerPropertySwitch || offerPeriod || offerGrouping {
             #if os(iOS)
             VStack(alignment: .leading, spacing: 0) {
                 if offerOwners {
@@ -1256,12 +1259,15 @@ struct WealthView: View {
                     .scrollIndicators(.hidden)
                     .accessibilityLabel("Inhaber")
                 }
-                if offerDebtSwitch || offerPropertySwitch || offerPeriod {
+                if offerDebtSwitch || offerPropertySwitch || offerPeriod || offerGrouping {
                     ScrollView(.horizontal) {
                         HStack(spacing: 4) {
                             if offerDebtSwitch { liabilitiesToggle }
                             if offerPropertySwitch { propertyToggle }
                             if offerPeriod { PeriodMenuButton(forDepot: true) }
+                            if offerGrouping {
+                                groupingPicker(compact: true).mobileTouchTarget().accessibilityIdentifier("wealth.grouping")
+                            }
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, ViewLayout.sectionInset)
@@ -1282,6 +1288,7 @@ struct WealthView: View {
                 }
                 if !offerOwners { Spacer(minLength: 0) }
                 if offerPeriod { PeriodMenuButton(forDepot: true) }
+                if offerGrouping { groupingPicker(compact: true) }
                 if offerDebtSwitch || offerPropertySwitch {
                     VStack(alignment: .leading, spacing: 4) {
                         if offerDebtSwitch { liabilitiesToggle }
@@ -1439,16 +1446,7 @@ struct WealthView: View {
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
             expandedKey: "wealth.\(scope)CompositionExpanded", displayKey: "wealth.\(scope)CompositionDisplay",
             note: classMode || scope == .all ? nil : LocalizedStringKey(title), emptyText: "Keine Daten",
-            grouping: { compact in
-                // always names the active grouping; one more case in `WealthGrouping` is one more entry
-                Picker("Gruppierung", selection: Binding(get: { grouping }, set: {
-                    if scope == .cash { cashGrouping = $0 } else { storedGrouping = $0 }
-                })) {
-                    ForEach(WealthGrouping.available(in: scope)) { Text($0.title(in: scope)).tag($0) }
-                }
-                .labelsHidden().controlSize(.small).fixedSize()
-                .modifier(GroupingStyle(compact: compact))
-            },
+            grouping: { groupingPicker(compact: $0) },
             footer: {
                 if classMode && allParts.contains(where: { $0.id == Self.unclassifiedKey }) {
                     Toggle("Nicht klassifizierte im Diagramm ausblenden", isOn: $hideUnclassifiedInChart)
@@ -1462,6 +1460,16 @@ struct WealthView: View {
                     }
                 }
             })
+    }
+
+    private func groupingPicker(compact: Bool) -> some View {
+        Picker("Gruppierung", selection: Binding(get: { grouping }, set: {
+            if scope == .cash { cashGrouping = $0 } else { storedGrouping = $0 }
+        })) {
+            ForEach(WealthGrouping.available(in: scope)) { Text($0.title(in: scope)).tag($0) }
+        }
+        .labelsHidden().controlSize(.small).fixedSize()
+        .modifier(GroupingStyle(compact: compact))
     }
 
     // MARK: lists

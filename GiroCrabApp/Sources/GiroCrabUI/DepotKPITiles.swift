@@ -91,7 +91,8 @@ enum DepotKPIs {
         guard let gain = DepotMetrics.unrealized(assets) else { return nil }
         let amount = Money.signed(gain.amountCents, currency: currency)
         let line = String(localized: "\(amount) unrealisiert")
-        return gain.percent.map { "\(line) (\(DepotFormat.percent($0, signed: true)))" } ?? line
+        let withPercent = gain.percent.map { "\(line) (\(DepotFormat.percent($0, signed: true)))" } ?? line
+        return DepotFormat.coverage(gain).map { "\(withPercent) · \($0)" } ?? withPercent
     }
 
     static func securities(assets: [ClassifiedAsset], transactions: [SecurityTransaction], currency: String,

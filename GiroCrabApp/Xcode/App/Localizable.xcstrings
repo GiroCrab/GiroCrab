@@ -35419,13 +35419,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Slate gives the header a blue tint, while Graphite makes it gray. Header Style controls how strongly that color stands out."
+            "value" : "Schiefer färbt das Kopfband bläulich, Graphit grau. Der Kopfband-Stil bestimmt, wie deutlich sich diese Farbe abhebt."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Slate gives the header band a blue tint, and Graphite makes it gray."
+            "value" : "Slate gives the header band a blue tint, while Graphite makes it gray. Header Style controls how strongly that color stands out."
           }
         }
       }

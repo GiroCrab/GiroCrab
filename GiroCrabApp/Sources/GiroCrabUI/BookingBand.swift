@@ -17,7 +17,11 @@ extension StreamHeaderCard {
                     .foregroundStyle(account?.kind == .loan ? BandText.loan : BandText.text)
                     .help(amountHelp)
                     .contextMenu {
-                        Button("\(figure.caption) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(figure.value) }
+                        if model.exportAllowed, redaction.allowsWholeBookingCopy {
+                            Button("\(figure.caption) kopieren", systemImage: "doc.on.doc") {
+                                if model.exportAllowed, redaction.allowsWholeBookingCopy { copyToPasteboard(figure.value) }
+                            }
+                        }
                     }
             }
         } caption: {
@@ -120,7 +124,7 @@ extension StreamHeaderCard {
     /// The header chart with its type switch; the toolbar's „Diagramm“ hides both.
     @ViewBuilder
     var diagram: some View {
-        if !diagramHidden, model.hasDiagram, model.showsInvestmentDashboard, showStatistics, let dashboard = model.dashboard {
+        if !diagramHidden, model.hasDiagram, model.showsInvestmentDashboard, let dashboard = model.dashboard {
             InvestmentFlowChart(dashboard: dashboard)
                 .padding(.horizontal, ViewLayout.sectionInset)
         } else if analysisShowsChart {
@@ -136,7 +140,7 @@ extension StreamHeaderCard {
     }
 
     private var analysisShowsChart: Bool {
-        !diagramHidden && model.hasDiagram && showStatistics && model.scope != .investments
+        !diagramHidden && model.hasDiagram && model.scope != .investments
     }
 
     /// Figure row at the start of the content: order evidence or the money figures.

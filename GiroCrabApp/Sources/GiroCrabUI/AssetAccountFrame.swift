@@ -120,6 +120,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
 /// A holdings view's band, chart and filters. The cash views use `StreamHeaderCard`.
 struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions: View>: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
     @State private var showDocuments = false
 
@@ -172,16 +173,23 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     private var currency: String { account.currency.isEmpty ? "EUR" : account.currency }
 
     private var showsChart: Bool { !plain && !diagramHidden && model.hasDiagram }
+    private var allowsCopy: Bool { model.exportAllowed && redaction.allowsWholeBookingCopy }
 
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 9) {
             ViewBand {
-                Text(title).sensitive().contextMenu { AccountCopyMenu(account: account) }
+                Text(title).sensitive().contextMenu {
+                    if allowsCopy { AccountCopyMenu(account: account) }
+                }
             } value: {
                 Text(Money.format(valueCents, currency: currency)).sensitive(.amounts)
                     .contextMenu {
-                        Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(valueCents)) }
+                        if allowsCopy {
+                            Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") {
+                                model.copyHoldings(Money.clipboard(valueCents))
+                            }
+                        }
                     }
             } caption: {
                 Text(valueLabel).help(valueHelp ?? "")
@@ -206,13 +214,14 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     private var footer: some View {
         let controls = HStack(spacing: 12) {
             // with the chart shown, the period chips above it choose the period (`AssetValueChart`)
-            // The period changes the depot's figures too.
-            if !showsChart && periodForDepot { PeriodMenuButton(forDepot: true) }
+            if !showsChart { PeriodMenuButton(forDepot: periodForDepot) }
             #if os(iOS)
-            Menu { AccountCopyMenu(account: account) } label: {
-                Image(systemName: "doc.on.doc").mobileTouchTarget()
+            if allowsCopy {
+                Menu { AccountCopyMenu(account: account) } label: {
+                    Image(systemName: "doc.on.doc").mobileTouchTarget()
+                }
+                .accessibilityLabel("In Zwischenablage kopieren")
             }
-            .accessibilityLabel("In Zwischenablage kopieren")
             #endif
             Button { showDocuments = true } label: {
                 Label("Dokumente", systemImage: "doc.text").lineLimit(1).fixedSize(horizontal: true, vertical: false)

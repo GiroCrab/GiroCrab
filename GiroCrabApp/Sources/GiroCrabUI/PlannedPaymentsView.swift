@@ -12,12 +12,6 @@ struct PlannedPaymentsView: View {
     @FocusState private var listFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private struct ReloadKey: Equatable {
-        let account: Int64?
-        let horizon: PlannedHorizon
-        let version: Int
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !typeSize.isAccessibilitySize { overview }
@@ -79,16 +73,17 @@ struct PlannedPaymentsView: View {
             ToolbarItem(placement: .primaryAction) { newStandingOrderButton }
         }
         #endif
-        .task(id: ReloadKey(account: model.plannedAccountFilter, horizon: model.plannedHorizon, version: model.plannedVersion)) {
+        .task(id: model.plannedRequest) {
             await model.reloadPlanned()
         }
     }
 
     private var band: some View {
-        PlainViewBand(title: Text("Geplant"),
-                      value: Text(Money.format(model.plannedTotals.outgoingCents)),
-                      caption: Text("Abgehend · \(model.plannedHorizon.title)"),
-                      extra: Text("Eingehend \(Money.format(model.plannedTotals.incomingCents))"))
+        let totals = model.currentPlannedTotals
+        return PlainViewBand(title: Text("Geplant"),
+                             value: totals.map { Text(Money.format($0.outgoingCents)) },
+                             caption: totals.map { _ in Text("Abgehend · \(model.plannedHorizon.title)") },
+                             extra: totals.map { Text("Eingehend \(Money.format($0.incomingCents))") })
     }
 
     private var overview: some View {

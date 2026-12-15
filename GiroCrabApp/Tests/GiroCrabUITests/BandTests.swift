@@ -9,11 +9,35 @@ final class BandTests: XCTestCase {
         AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
     }
 
-    func testNewBookingsStateTheirCount() throws {
+    func testNewBookingsStateTheirFilteredCount() async throws {
         let model = demoModel()
         model.sidebarSelection = .newBookings
-        let figure = try XCTUnwrap(model.bookingBandFigure)
-        XCTAssertEqual(figure.value, "\(model.newCount)")
+        let allCount = model.newCount
+        let first = try XCTUnwrap(model.bookings.first)
+        model.categoryAccountFilter = [first.accountId]
+        let matchingCount = try XCTUnwrap(model.page?.totalCount)
+        XCTAssertGreaterThan(matchingCount, 0)
+        XCTAssertLessThan(Int(matchingCount), allCount)
+        XCTAssertEqual(model.bookingBandFigure?.value, "\(matchingCount)")
+        XCTAssertEqual(model.newCount, allCount)
+
+        model.startSelectionLoad()
+        XCTAssertNil(model.bookingBandFigure, "the previous page is still visible during the reload")
+        await model.selectionLoadTask?.value
+        XCTAssertEqual(model.bookingBandFigure?.value, "\(matchingCount)")
+    }
+
+    func testBandCategoryTotalIncludesNeutralBookingsWithAccountFilter() throws {
+        let model = demoModel()
+        let booking = try XCTUnwrap(model.bookings.first { $0.categoryId != nil && $0.flow == .consumption })
+        let categoryID = try XCTUnwrap(booking.categoryId)
+        model.setCategoryRole(categoryID, .neutral)
+        model.sidebarSelection = .category(categoryID)
+        model.categoryAccountFilter = [booking.accountId]
+        let category = try XCTUnwrap(model.categories.first { $0.id == categoryID })
+        let page = try XCTUnwrap(model.page)
+        XCTAssertNotEqual(category.totalCents, page.incomeCents + page.expenseCents)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(category.totalCents, currency: model.categorySumCurrency))
     }
 
     func testOverviewBandNamesTheSelectedBookingScope() {

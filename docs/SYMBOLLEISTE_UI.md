@@ -18,11 +18,9 @@ Beim Überfahren der Symbole mit der Maus erscheint der Funktionshinweis auch be
 
 **‹ ›** (Ansicht › „Zurück“ ⌘[ und „Vor“ ⌘], auf deutscher Tastatur setzt macOS die passenden Tasten ein) wechseln zwischen besuchten Ansichten: Einträge der Seitenleiste (Konten, Gruppen, Kategorien, „Neue Umsätze“, Geplant, Lastschriften, Abos, Belege, Vermögen), dazu die Reiter eines Depots und von „Vermögen“. Filter, Suche, Zeitraum und Scrollposition werden nicht gemerkt. Ohne Ziel ist der Knopf deaktiviert. Ansichten, die es nicht mehr gibt (gelöschtes Konto, Kategorie oder Gruppe), werden übersprungen. Der Verlauf liegt nur im Speicher (höchstens 100 Schritte) und beginnt nach Sperren oder Tresorwechsel neu.
 
-**Diagramm** (macOS) ist dieselbe Einstellung wie Ansicht › „Diagramm anzeigen“: Es blendet das Diagramm unter dem Kopfband in allen Ansichten ein oder aus und ist ohne Diagramm ausgegraut (`KOPFBAND_UI.md`).
+**Diagramm** blendet das Diagramm unter dem Kopfband samt Diagrammbedienelementen ein oder aus. Kopfband und Filter bleiben sichtbar. In Ansichten ohne Kopfdiagramm ist der Schalter ausgegraut (`KOPFBAND_UI.md`). Auf dem Mac entspricht er Ansicht › „Diagramm anzeigen“.
 
-**Kopfbereich** (iPadOS) zeigt den Kopfbereich ganz oder in der einzeiligen Fassung; ohne Diagramm ist der Schalter ausgegraut.
-
-Auf dem iPad stehen dieselben Knöpfe links in der Leiste der Hauptspalte, wenn diese Spalte mindestens 520 pt breit ist (mal Schriftgröße), etwa im Querformat oder ohne Infospalte; schmaler würden sie „Abrufen“ und „Mehr“ verdrängen. Das iPhone behält das Zurück des Systems.
+Auf iPhone und iPad steht „Diagramm“ in der Leiste der Hauptspalte. Das iPhone behält das Zurück des Systems. Das iPad zeigt ‹ › zusätzlich ab einer Spaltenbreite von 520 pt (mal Schriftgröße), etwa im Querformat oder ohne Infospalte.
 
 ## Darstellung und Prüfung
 

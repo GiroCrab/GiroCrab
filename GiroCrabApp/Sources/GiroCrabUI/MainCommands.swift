@@ -238,7 +238,7 @@ struct ViewCommands: Commands {
                 .disabled(!model.isUnlocked)
             // the charts of every view (#634, #1760), like „Diagramm“ in the toolbar
             Toggle("Diagramm anzeigen", isOn: Binding(get: { !diagramHidden }, set: { diagramHidden = !$0 }))
-                .disabled(!model.isUnlocked)
+                .disabled(!model.hasDiagram)
             Picker("Diagramm", selection: $chartStyle) {
                 ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }
             }

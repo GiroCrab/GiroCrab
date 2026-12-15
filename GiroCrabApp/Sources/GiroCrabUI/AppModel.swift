@@ -780,7 +780,7 @@ public final class AppModel {
     var plannedPayments: [PlannedPayment] = []
     /// `plannedPayments` grouped by month, computed once per reload (not per redraw).
     var plannedMonths: [PlannedMonth] = []
-    var plannedTotals = PlannedTotals(count: 0, outgoingCents: 0, incomingCents: 0)
+    var loadedPlannedTotals: (request: PlannedRequest, totals: PlannedTotals)?
     var plannedAccountFilter: Int64?
     var plannedHorizon: PlannedHorizon = .days90
     var plannedVersion = 0 { didSet { refreshSidebarCounts() } }

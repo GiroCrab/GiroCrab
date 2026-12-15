@@ -33,4 +33,20 @@ final class PlannedReloadTests: XCTestCase {
         model.reloadAllInBackground()
         XCTAssertGreaterThan(model.documentsVersion, before)
     }
+
+    func testBandTotalsBelongToTheCurrentFilters() async throws {
+        let model = demoModel()
+        await model.reloadPlanned()
+        XCTAssertNotNil(model.currentPlannedTotals)
+        model.plannedHorizon = .days30
+        XCTAssertNil(model.currentPlannedTotals)
+        await model.reloadPlanned()
+        XCTAssertNotNil(model.currentPlannedTotals)
+        model.plannedAccountFilter = try XCTUnwrap(model.allAccounts.first?.id)
+        XCTAssertNil(model.currentPlannedTotals)
+        await model.reloadPlanned()
+        XCTAssertNotNil(model.currentPlannedTotals)
+        model.plannedVersion += 1
+        XCTAssertNil(model.currentPlannedTotals)
+    }
 }

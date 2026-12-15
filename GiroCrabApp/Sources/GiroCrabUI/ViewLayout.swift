@@ -17,8 +17,7 @@ enum ViewLayout {
     static let budgetsKey = "showBudgets"
     /// Balance after each booking and at the end of each day in the list (#577).
     static let runningBalanceKey = "showRunningBalance"
-    /// Mac: the diagram under the header band is hidden (toolbar „Diagramm“, one setting for every view).
-    /// iOS: header card reduced to title, balance and the filter row (GitHub #358).
+    /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
     /// Height of the header band (`ViewBand`) at standard text size.
     static let bandHeight: CGFloat = 84
@@ -91,7 +90,7 @@ enum ViewLayout {
         defaults.removeObject(forKey: headerChartCollapsedKey)
     }
 
-    /// The header shows in full until minimised (iOS; on the Mac: the diagram shows until switched off).
+    /// The header diagram is visible until switched off.
     static func compactHeader(_ defaults: UserDefaults = AppDefaults.store) -> Bool {
         defaults.bool(forKey: compactHeaderKey)
     }

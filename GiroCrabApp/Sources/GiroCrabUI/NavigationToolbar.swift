@@ -51,12 +51,6 @@ struct ForwardToolbarButton: View {
 struct DiagramToolbarToggle: View {
     @Environment(AppModel.self) private var model
     @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-
-    private var enabled: Bool {
-        guard model.hasDiagram else { return false }
-        return model.mainColumn != .bookings || model.presentation != .bookings || showStatistics
-    }
 
     private var title: String {
         diagramHidden ? String(localized: "Diagramm einblenden") : String(localized: "Diagramm ausblenden")
@@ -67,7 +61,7 @@ struct DiagramToolbarToggle: View {
         Toggle(isOn: Binding(get: { !diagramHidden }, set: setShown)) {
             Label("Diagramm", systemImage: "chart.xyaxis.line")
         }
-        .disabled(!enabled)
+        .disabled(!model.hasDiagram)
         .toolbarHelp(title)
         #else
         Button { setShown(diagramHidden) } label: {
@@ -80,7 +74,7 @@ struct DiagramToolbarToggle: View {
         .accessibilityHint(title)
         .accessibilityAddTraits(diagramHidden ? [] : .isSelected)
         .accessibilityIdentifier("header.diagram")
-        .disabled(!enabled)
+        .disabled(!model.hasDiagram)
         #endif
     }
 

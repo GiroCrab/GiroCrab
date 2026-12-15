@@ -16,6 +16,22 @@ final class NavigationTests: XCTestCase {
     func testWealthDistributionsBand() { assertWealthTitle("Vermögen, Ausschüttungen", in: "vermoegen-ausschuettungen") }
     func testWealthTangiblesBand() { assertWealthTitle("Vermögen, Sachwerte", in: "vermoegen-sachwerte") }
 
+    func testTangiblesGroupingIsAvailableWithoutDiagram() {
+        let app = launchApp(view: "vermoegen-sachwerte")
+        XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["header.diagram"].isEnabled)
+        let grouping = app.buttons["wealth.grouping"].firstMatch
+        XCTAssertTrue(grouping.waitForExistence(timeout: 5))
+        grouping.tap()
+        let byClass = app.buttons["Nach Anlageklasse"].firstMatch
+        XCTAssertTrue(byClass.waitForExistence(timeout: 5))
+        byClass.tap()
+        grouping.tap()
+        let byPosition = app.buttons["Nach Position"].firstMatch
+        XCTAssertTrue(byPosition.waitForExistence(timeout: 5))
+        byPosition.tap()
+    }
+
     func testWealthDiagramSwitchKeepsBandAndFilters() {
         let app = launchApp(view: "vermoegen")
         let switcher = app.buttons["header.diagram"].firstMatch
