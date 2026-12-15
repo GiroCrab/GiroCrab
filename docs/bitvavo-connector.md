@@ -57,7 +57,7 @@ GiroCrab zeigt Menge, Kurs und Gebühr an, soweit sie aus dem Geschäft hervorge
 
 Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. Der Wertverlauf erhält für diese Position weder einen Nullwert noch einen Verkauf. Bei einem Kurs und Positionswert von jeweils null Cent zeigt die Depotansicht nur die Menge. Das kann auch bei sehr kleinen Restbeständen vorkommen.
 
-GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Fehlt schon beim ersten Abruf ein Kurs, zeigen Seitenleiste und Depotkopf einen Strich. Der Verlauf des Gesamtwerts beginnt mit der ersten vollständigen Bewertung. Falls die Staking- oder die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten.
+GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Fehlt schon beim ersten Abruf ein Kurs, zeigen Seitenleiste und Depotkopf einen Strich. Der Verlauf des Gesamtwerts beginnt mit der ersten vollständigen Bewertung. Falls die Staking- oder die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten. Erreicht die öffentliche Kursabfrage ihr Anfragelimit, ruft GiroCrab die EUR-Buchungen weiterhin ab.
 
 ## 🗓️ Ältere Buchungen abrufen
 

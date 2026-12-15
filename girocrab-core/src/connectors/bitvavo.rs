@@ -71,16 +71,24 @@ impl BankConnector for BitvavoConnector {
                 .accounts
                 .push(account(CASH, "Bitvavo EUR", AccountKind::Checking, balance));
         }
-        if ctx.only_account.as_deref() != Some(CASH)
-            && !ctx.skipped_accounts.contains(DEPOT)
-            && let Err(error) = fetch_depot(&self.host, &http, ctx, &balances, &mut result).await
-        {
-            result.accounts.push(depot_account(None));
-            result.balances_unknown.push(DEPOT.into());
-            result.warnings.push(warning(&error, tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten."))?);
-            if matches!(error, CoreError::Bank { ref code, .. } if code == "429") {
-                result.history_incomplete = ctx.only_account.as_deref() != Some(DEPOT);
-                return Ok(result);
+        if ctx.only_account.as_deref() != Some(CASH) && !ctx.skipped_accounts.contains(DEPOT) {
+            let staking = get(&self.host, &http, "/v2/stakingBalance", ctx).await;
+            let private_rate_limited =
+                matches!(&staking, Err(CoreError::Bank { code, .. }) if code == "429");
+            let depot = match staking {
+                Ok(staked) => {
+                    fetch_depot(&self.host, &http, ctx, &balances, staked, &mut result).await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = depot {
+                result.accounts.push(depot_account(None));
+                result.balances_unknown.push(DEPOT.into());
+                result.warnings.push(warning(&error, tr("Bitvavo: Depotbewertung konnte nicht abgerufen werden. Der bisherige Depotstand bleibt erhalten."))?);
+                if private_rate_limited {
+                    result.history_incomplete = ctx.only_account.as_deref() != Some(DEPOT);
+                    return Ok(result);
+                }
             }
         }
         if ctx.only_account.as_deref() != Some(DEPOT) && !ctx.skipped_accounts.contains(CASH) {
@@ -284,9 +292,9 @@ async fn fetch_depot(
     http: &reqwest::Client,
     ctx: &ConnectContext,
     balances: &[Balance],
+    staked: Vec<Staked>,
     out: &mut FetchResult,
 ) -> CoreResult<()> {
-    let staked: Vec<Staked> = get(host, http, "/v2/stakingBalance", ctx).await?;
     let quantities = inventory(balances, staked)?;
     let prices = if quantities.is_empty() {
         Vec::new()

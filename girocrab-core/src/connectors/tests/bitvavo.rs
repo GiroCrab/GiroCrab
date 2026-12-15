@@ -496,12 +496,38 @@ fn retry_only_once_for_a_short_server_window() {
 }
 
 #[tokio::test]
-async fn rate_limit_without_reset_defers_remaining_requests() {
+async fn private_rate_limit_without_reset_defers_remaining_requests() {
     let mut api = http_fixture(&[("balance ", 200, "[]"), ("stakingBalance ", 429, "")]);
     let result = api.fetch(&context()).await.unwrap();
     assert!(result.history_incomplete);
     assert!(result.warnings.iter().any(|w| w.contains("429")));
     assert!(result.holdings_fetched.is_empty());
+}
+
+#[tokio::test]
+async fn public_ticker_rate_limit_keeps_the_depot_and_imports_eur_bookings() {
+    let history = format!(r#"{{"currentPage":1,"totalPages":1,"items":[{TRADE}]}}"#);
+    let balances = r#"[{"symbol":"BTC","available":"1","inOrder":"0"}]"#;
+    let mut api = http_fixture(&[
+        ("balance ", 200, balances),
+        ("stakingBalance ", 200, "[]"),
+        ("ticker/price ", 429, ""),
+        ("account/history?", 200, &history),
+    ]);
+    let result = api
+        .fetch(&ConnectContext {
+            full_fetch: true,
+            ..context()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(result.balances_unknown, [DEPOT]);
+    assert!(result.holdings_fetched.is_empty());
+    assert!(result.warnings.iter().any(|w| w.contains("429")));
+    assert!(!result.history_incomplete);
+    assert_eq!(result.transactions.len(), 1);
+    assert_eq!(result.transactions[0].external_id, "fictional-trade");
 }
 
 #[tokio::test]
