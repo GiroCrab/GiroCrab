@@ -20,13 +20,19 @@ function fn(signature) { return `function ${signature} {${bodyAfter(`function ${
 // the `texts` table as written in the file
 const texts = source.match(/readonly property var texts: (\(\{[\s\S]*?\}\))/)[1];
 const shades = { headerBand: ["#F6F8FA", "#1D2636"], accent: ["#2563EB", "#60A5FA"], loan: ["#64748B", "#94A3B8"], negative: ["#B91C1C", "#F87171"], warning: ["#B45309", "#F59E0B"] };
-const ctx = { Theme: { shade: (name, dark) => shades[name][dark ? 1 : 0] } };
+const store = { headerBandColor: "" };
+const ctx = { store, Theme: { shade: (name, dark) => shades[name][dark ? 1 : 0] } };
 vm.createContext(ctx);
 vm.runInContext(`var texts = ${texts};
-${["normalized(h)", "resolve(flag, stored)", "readable(fg, bg, darkBand, minContrast)", "isDark(h, appDark)", "fill(h, appDark)", "bandTexts(darkBand)", "rgb(h)", "luminance(h)",
+${["normalized(h)", "resolve(flag, stored)", "choose(h)", "readable(fg, bg, darkBand, minContrast)", "isDark(h, appDark)", "fill(h, appDark)", "bandTexts(darkBand)", "rgb(h)", "luminance(h)",
    "contrast(a, b)", "hexString(c)", "hsl(c)", "rgbFromHSL(h, s, l)", "bandFill(h, darkBand, minContrast)"].map(fn).join("\n")}`, ctx);
 
-const presets = ["#52627A", "#3F4651", "#2F6670", "#3E6152", "#5B4A6B", "#DDE1E6"];
+// the picker's colours as written in HeaderBand.presets (Standard "" left out)
+const presets = [...source.matchAll(/hex: "(#[0-9A-F]{6})"/g)].map(m => m[1]);
+
+test("the picker offers the Mac's presets (HeaderBand.swift)", () => {
+    assert.deepEqual(presets, ["#52627A", "#3F4651", "#2F6670", "#3E6152", "#5B4A6B", "#DDE1E6"]);
+});
 
 test("a stored colour is read as #RRGGBB, anything else as the style's band", () => {
     assert.equal(ctx.normalized("#52627a"), "#52627A");
@@ -64,6 +70,17 @@ test("the budget bar's yellow reaches 3:1 and its red 4.5:1 on every band (CodeR
         const negative = ctx.readable(shades.negative[dark ? 1 : 0], fill, dark);
         assert.ok(ctx.contrast(negative, fill) >= 4.5, `negative ${negative} on ${fill}`);
     }
+});
+
+test("the picker stores a preset, a dialog colour as #RRGGBB, and clears the setting for Standard", () => {
+    ctx.choose("#2F6670");
+    assert.equal(store.headerBandColor, "#2F6670");
+    // ColorDialog.selectedColor: components 0…1, written like the presets
+    ctx.choose(ctx.hexString([63 / 255, 70 / 255, 81 / 255]));
+    assert.equal(store.headerBandColor, "#3F4651");
+    ctx.choose("");
+    assert.equal(store.headerBandColor, "");
+    assert.equal(ctx.resolve("", store.headerBandColor), "");
 });
 
 test("the dark presets get light text, Hellgrau dark text, the style's band follows the appearance", () => {

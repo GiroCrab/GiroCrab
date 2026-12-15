@@ -138,6 +138,23 @@ fn ensure_opening(conn: &Connection, account_id: i64) -> CoreResult<()> {
     crate::opening_balance::store(conn, account_id, Some(balance - sum), "")
 }
 
+/// Before bookings of `account_id` are deleted (`Vault::delete_bookings`): an
+/// offline account keeps the balance it shows now as its start, so the refresh
+/// afterwards takes out exactly the deleted bookings. Other accounts keep theirs.
+pub(crate) fn anchor_before_delete(conn: &Connection, account_id: i64) -> CoreResult<()> {
+    let offline: bool = conn.query_row(
+        &format!(
+            "SELECT a.connection_id IS NULL AND {OFFLINE_KIND_SQL} FROM accounts a WHERE a.id = ?1"
+        ),
+        [account_id],
+        |r| r.get(0),
+    )?;
+    if offline {
+        ensure_opening(conn, account_id)?;
+    }
+    Ok(())
+}
+
 fn account_currency(conn: &Connection, account_id: i64) -> CoreResult<String> {
     Ok(conn.query_row(
         "SELECT currency FROM accounts WHERE id = ?1",

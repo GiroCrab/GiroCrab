@@ -367,6 +367,73 @@ fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     })
 }
 
+/// Folders of the Postfach browser (#2379): one per download, in the temp dir, mode 0700.
+const POSTBOX_DIR_PREFIX: &str = "girocrab-postbox-";
+/// Largest download read (the core refuses documents above its own limit).
+const MAX_POSTBOX_FILE: u64 = 32 * 1024 * 1024;
+
+/// PostboxDownloadUI.swift › PortalDownloads: a private folder QtWebEngine writes one
+/// download of the Postfach into; `import_postbox_file` reads and removes it.
+fn postbox_download_dir() -> R {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("{POSTBOX_DIR_PREFIX}{}-{n}", std::process::id()));
+    // a folder left by an earlier run with the same pid is not reused
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| e.to_string())?;
+    ok(dir.display().to_string())
+}
+
+/// The folder itself when `path` is one of `postbox_download_dir`'s folders, else None.
+fn postbox_dir(path: &std::path::Path) -> Option<&std::path::Path> {
+    let name = path.file_name()?.to_str()?;
+    (name.starts_with(POSTBOX_DIR_PREFIX) && path.parent()? == std::env::temp_dir()).then_some(path)
+}
+
+/// One finished download of the Postfach: read from its folder (only there, a regular file),
+/// the folder removed, the PDF handed to the core. `vault_identity` binds it to the vault
+/// the window was opened for and held through the write (`with_pinned_vault`). The folder goes
+/// first, also when no vault is open any more. Returns false for a file stored before.
+fn import_postbox_file(a: &Value) -> R {
+    use std::io::Read;
+    let path: String = arg(a, "path")?;
+    let path = std::path::Path::new(&path);
+    let dir = path
+        .parent()
+        .and_then(postbox_dir)
+        .ok_or_else(|| "not a Postfach download".to_string())?;
+    let read = || -> Result<(String, Vec<u8>), String> {
+        if !std::fs::symlink_metadata(path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("not a file".into());
+        }
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MAX_POSTBOX_FILE + 1).read_to_end(&mut data))
+            .map_err(|e| e.to_string())?;
+        if data.len() as u64 > MAX_POSTBOX_FILE {
+            return Err(crate::i18n::tr("Die Datei ist zu groß."));
+        }
+        Ok((file_name_of(&path.display().to_string()), data))
+    };
+    let file = read();
+    let _ = std::fs::remove_dir_all(dir);
+    let (name, bytes) = file?;
+    let v = vault()?;
+    let identity: String = arg(a, "vault_identity")?;
+    let connection_id: i64 = arg(a, "connection_id")?;
+    with_pinned_vault(&v, &identity, || {
+        ok(v.clone()
+            .import_postbox_download(connection_id, name, bytes)
+            .map_err(|e| e.to_string())?)
+    })
+}
+
 /// Largest Finpension export read (a CSV/JSON of holdings and cash bookings is far smaller).
 const MAX_FINPENSION_FILE: u64 = 32 * 1024 * 1024;
 
@@ -901,6 +968,21 @@ fn call(method: &str, a: &Value) -> R {
         "set_connection_account_choices" => set_connection_account_choices(&vault()?, a),
         // Finpension export (#975), a local file: no login, no network
         "import_finpension_file" => import_finpension_file(&vault()?, a),
+        // norisbank-Postfach im Browserfenster (#2379, WebLoginSheet.qml › PostboxWebLoginFlow)
+        "postbox_web_url" => ok(vault()?
+            .postbox_web_url(arg(a, "connection_id")?)
+            .map_err(|e| e.to_string())?),
+        "postbox_download_dir" => postbox_download_dir(),
+        "discard_postbox_dir" => {
+            // the folder, or a file in it
+            let path: String = arg(a, "path")?;
+            let path = std::path::Path::new(&path);
+            if let Some(dir) = postbox_dir(path).or_else(|| path.parent().and_then(postbox_dir)) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            ok(true)
+        }
+        "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
         // Konten › „Mögliche Doppel …“ (#1497, #2576)
@@ -931,6 +1013,29 @@ fn call(method: &str, a: &Value) -> R {
             let v = vault()?;
             let s = v
                 .begin_sync(arg(a, "connection_id")?, arg(a, "secret")?, arg(a, "demo")?)
+                .map_err(|e| core_error_json(&e))?;
+            ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
+        }
+        // "<Konto> abrufen" (AppModel+Sync.swift › requestSyncAccount, #1124): the same
+        // SyncSession, limited to one account of the login.
+        "begin_account_sync" => {
+            let v = vault()?;
+            let s = v
+                .begin_account_sync(arg(a, "account_id")?, arg(a, "secret")?, arg(a, "demo")?)
+                .map_err(|e| core_error_json(&e))?;
+            ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
+        }
+        // „Aktualisieren“ / „Ausgewähltes Konto abrufen“ (AppModel+Sync.swift ›
+        // requestSelectedAccountSync, #3116): only this account, never the whole login.
+        "begin_strict_account_sync" => {
+            let v = vault()?;
+            let s = v
+                .begin_strict_account_sync(
+                    arg(a, "account_id")?,
+                    arg(a, "connection_id")?,
+                    arg(a, "secret")?,
+                    arg(a, "demo")?,
+                )
                 .map_err(|e| core_error_json(&e))?;
             ok(crate::sessions::register(crate::sessions::Session::Sync(s)))
         }
@@ -1111,7 +1216,8 @@ fn call(method: &str, a: &Value) -> R {
             remove_print_html(&arg::<String>(a, "name")?);
             ok(true)
         }
-        "print_web_assets" => print_web_assets(),
+        // SAFETY: plain query, no arguments.
+        "print_pdf_supported" => ok(unsafe { girocrab_print_pdf_supported() }),
         "psd2_catalog" => ok(girocrab_core::connectors::bank_directory::psd2_catalog()),
         // documents: files are read / written here, bytes never travel through JSON
         "attach_file_to_booking" => {
@@ -1214,6 +1320,17 @@ fn call(method: &str, a: &Value) -> R {
             ok(crate::sessions::RUNTIME
                 .block_on(v.refresh_asset_prices(force))
                 .map_err(|e| e.to_string())?)
+        }
+        // --- Crypto-Kurse (#1836) --- network: called with Core.callAsync. An unknown ticker is an
+        // `InvalidInput` (`{kind, message}`), a network problem any other kind (CryptoPositionSheet.save).
+        "refresh_crypto_prices" => ok(crate::sessions::RUNTIME
+            .block_on(vault()?.refresh_crypto_prices())
+            .map_err(|e| e.to_string())?),
+        "fetch_crypto_price" => {
+            let v = vault()?;
+            ok(crate::sessions::RUNTIME
+                .block_on(v.fetch_crypto_price(arg(a, "symbol")?))
+                .map_err(|e| core_error_json(&e))?)
         }
         // PositionLogoDomain (#2231): ETF issuer or company of a depot position, None = no logo
         "security_logo_domain" => ok(girocrab_core::institutions::security_logo_domain(
@@ -1378,22 +1495,6 @@ fn import_moneymoney_database(a: &Value) -> R {
         )
         .map_err(|e| core_error_json(&e))?;
     ok(r)
-}
-
-mod print_assets {
-    include!(concat!(env!("OUT_DIR"), "/print_web_assets.rs"));
-}
-
-/// Stylesheet and paginator script of the Mac printout (PrintReport.swift, read by
-/// build.rs) plus whether a rendered PDF can go to a printer (Qt's PDF image plugin).
-fn print_web_assets() -> R {
-    // SAFETY: plain query, no arguments.
-    let pdf = unsafe { girocrab_print_pdf_supported() };
-    Ok(serde_json::json!({
-        "css": print_assets::PRINT_CSS,
-        "paginator": print_assets::PRINT_PAGINATOR,
-        "pdf_supported": pdf,
-    }))
 }
 
 /// The report WebPrinter.qml lays out, as a file only the user can read (it holds bookings):
@@ -2174,6 +2275,8 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
+    account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
     switch_comdirect_access(connection_id)
     // full fetch of a login at its next sync (#1043)
@@ -2197,6 +2300,10 @@ vault_methods! {
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
     set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
+    // Crypto-Bestände (CryptoHoldingsUI.swift, #1836): a depot without a bank, positions kept by hand
+    create_crypto_account(name) list_crypto_account_ids() list_crypto_positions(account_id)
+    save_crypto_position(account_id, previous_symbol, symbol, quantity, purchase_price_eur)
+    delete_crypto_position(account_id, symbol)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
@@ -2283,6 +2390,8 @@ vault_methods! {
     list_transaction_splits(transaction_id)
     // --- import / export ---
     export_bookings_csv(filter) count_booking_csv(request) export_booking_csv(request)
+    // print and PDF report (#3066): the HTML WebPrinter.qml lays out, from the core
+    print_booking_report(request)
     // --- transfer ---
     suggest_recipients(query, limit) list_known_recipients(query) set_recipient_hidden(iban, hidden)
     list_transfer_templates() save_transfer_template(template) delete_transfer_template(id)
@@ -2313,6 +2422,8 @@ vault_methods! {
     // --- Offline-Konten und manuelle Buchungen (OfflineAccountsUI.swift, #679, #81) ---
     create_offline_account(name, kind, currency, opening_cents)
     save_manual_booking(account_id, booking_id, setup) delete_manual_booking(booking_id)
+    // Buchungen löschen (BookingDeletion.swift, #2502)
+    delete_bookings(booking_ids)
     mirror_booking_to_offline_account(booking_id, account_id)
     correct_offline_balance(account_id, target_cents)
     // Offline-Darlehen mit manueller Tilgung (#1981)
@@ -2845,6 +2956,121 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A download of the Postfach browser (#2379): a private folder (0700) per file.
+    fn postbox_download(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = call_ok("postbox_download_dir", json!({}));
+        let dir = std::path::PathBuf::from(dir.as_str().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let file = dir.join(name);
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        (dir, file)
+    }
+
+    fn import_postbox(id: &Value, file: &std::path::Path, identity: &Value) -> Value {
+        serde_json::from_str(&call_json(
+            "import_postbox_file",
+            &json!({ "connection_id": id, "path": file.display().to_string(),
+                     "vault_identity": identity })
+            .to_string(),
+        ))
+        .unwrap()
+    }
+
+    /// Postfach downloads (#2379): only files in a Postfach folder are read, the folder goes
+    /// afterwards even when the core refuses the file; paths elsewhere are neither read nor
+    /// removed; a cancelled download's folder is discarded (given the folder or the file).
+    #[test]
+    fn postbox_download_folders() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let other = call_ok(
+            "add_bank_connection",
+            json!({ "connector": "Finpension", "display_name": "Finpension", "login_name": "3a" }),
+        );
+        assert_eq!(
+            call_ok("postbox_web_url", json!({ "connection_id": other })),
+            Value::Null
+        );
+        let identity = call_ok("refund_vault_identity", json!({}));
+        // a login without a Postfach: refused, the folder is still cleaned up
+        let (dir, file) = postbox_download("Kontoauszug_2026-11-30.pdf");
+        let r = import_postbox(&other, &file, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        assert!(!dir.exists(), "the download's folder is removed");
+        // a file outside the Postfach folders is neither read nor removed
+        let elsewhere =
+            std::env::temp_dir().join(format!("girocrab-elsewhere-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let stray = elsewhere.join("x.pdf");
+        std::fs::write(&stray, b"%PDF-1.4\n").unwrap();
+        let r = import_postbox(&other, &stray, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": elsewhere.display().to_string() }),
+        );
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": stray.display().to_string() }),
+        );
+        assert!(stray.exists(), "only Postfach folders are discarded");
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        // a cancelled download: its folder goes, given the folder or the file in it
+        let (dir, _) = postbox_download("a.pdf");
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": dir.display().to_string() }),
+        );
+        assert!(!dir.exists());
+        let (dir, file) = postbox_download("b.pdf");
+        call_ok(
+            "discard_postbox_dir",
+            json!({ "path": file.display().to_string() }),
+        );
+        assert!(!dir.exists());
+        // the vault locked between download and import: refused, the folder still goes
+        let (dir, file) = postbox_download("c.pdf");
+        call_ok("lock", json!({}));
+        let r = import_postbox(&other, &file, &identity);
+        assert!(r["err"].is_string(), "{r}");
+        assert!(!dir.exists(), "no decrypted PDF stays behind");
+    }
+
+    /// A norisbank FinTS login added like the app does has its online banking as Postfach; a
+    /// PDF downloaded there goes into the vault once, the same file again is "schon
+    /// vorhanden", and an import that reaches another vault is refused.
+    #[test]
+    #[ignore = "braucht den Core-Fix aus #3134 (postbox_web_url bei fints:<BLZ>)"]
+    fn postbox_downloads_go_into_the_vault() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok(
+            "add_fints_connection",
+            json!({ "blz": "10077777", "url": "https://fints.norisbank.de/",
+                    "display_name": "norisbank", "login_name": "demo", "tan_medium": "" }),
+        );
+        let web = call_ok("postbox_web_url", json!({ "connection_id": id }));
+        assert!(
+            web.as_str().is_some_and(|u| u.starts_with("https://")),
+            "{web}"
+        );
+        let identity = call_ok("refund_vault_identity", json!({}));
+        let (dir, file) = postbox_download("Kontoauszug_2026-11-30.pdf");
+        assert_eq!(import_postbox(&id, &file, &identity)["ok"], json!(true));
+        assert!(!dir.exists());
+        let (_, file) = postbox_download("Kontoauszug_2026-11-30.pdf");
+        assert_eq!(import_postbox(&id, &file, &identity)["ok"], json!(false));
+        let (dir, file) = postbox_download("Kontoauszug_2026-10-31.pdf");
+        call_ok("open_demo", json!({}));
+        assert!(import_postbox(&id, &file, &identity)["err"].is_string());
+        assert!(!dir.exists());
+    }
+
     /// „TAN-Verfahren“ in ConnectionEditSheet.qml (#2047): a FinTS login without a sync that
     /// brought the bank's methods offers none (the sheet shows only „Automatisch“), an unknown
     /// login is refused, and the choice is the setting `fints.tan_function.<id>`.
@@ -2992,6 +3218,78 @@ mod tests {
             crate::sessions::get(id).is_err(),
             "the session left the registry"
         );
+    }
+
+    /// "<Konto> abrufen" (#1124, AppModel.qml › requestSyncAccount): an account of a login
+    /// starts a sync session of its own; an account without a login is refused.
+    #[test]
+    fn begin_account_sync_of_one_account() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let linked = accounts
+            .iter()
+            .find(|a| !a["connection_id"].is_null())
+            .expect("the demo has accounts of a login");
+        let id = call_ok(
+            "begin_account_sync",
+            json!({ "account_id": linked["id"], "secret": "demo", "demo": true }),
+        );
+        let id = id.as_u64().expect("a session handle");
+        call_ok("session_cancel", json!({ "session": id }));
+        let offline = accounts
+            .iter()
+            .find(|a| a["connection_id"].is_null())
+            .expect("the demo has an account without a login");
+        let r: Value = serde_json::from_str(&call_json(
+            "begin_account_sync",
+            &json!({ "account_id": offline["id"], "secret": "demo", "demo": true }).to_string(),
+        ))
+        .unwrap();
+        assert!(r.get("err").is_some(), "{r}");
+    }
+
+    /// „Aktualisieren“ (#3116, AppModel.qml › requestSelectedAccountSync): an account with a
+    /// bank reference starts a session of its own; another login's id or an account without a
+    /// login is refused, never widened to a whole login.
+    #[test]
+    fn strict_account_sync_stays_with_its_account() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let scoped = |a: &Value| {
+            call_ok(
+                "account_has_scoped_sync",
+                json!({ "account_id": a["id"], "connection_id": a["connection_id"] }),
+            ) == json!(true)
+        };
+        let linked = accounts
+            .iter()
+            .find(|a| !a["connection_id"].is_null() && scoped(a))
+            .expect("the demo has an account that can be fetched on its own");
+        let start = |account: &Value, connection: &Value| -> Value {
+            serde_json::from_str(&call_json(
+                "begin_strict_account_sync",
+                &json!({ "account_id": account["id"], "connection_id": connection,
+                         "secret": "demo", "demo": true })
+                .to_string(),
+            ))
+            .unwrap()
+        };
+        let r = start(linked, &linked["connection_id"]);
+        let id = r["ok"].as_u64().expect("a session handle");
+        call_ok("session_cancel", json!({ "session": id }));
+        let other = linked["connection_id"].as_i64().unwrap() + 1000;
+        let r = start(linked, &json!(other));
+        assert!(r.get("err").is_some(), "{r}");
+        let offline = accounts
+            .iter()
+            .find(|a| a["connection_id"].is_null())
+            .expect("the demo has an account without a login");
+        let r = start(offline, &json!(1));
+        assert!(r.get("err").is_some(), "{r}");
     }
 
     /// Belege & Postbox (#934): read status, the sidebar's unread count and the export of
@@ -4389,6 +4687,44 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// Buchungen löschen (#2502, BookingDeletion.qml): the selection goes in one call, the
+    /// answer is the count; unknown or already deleted ids are skipped.
+    #[test]
+    fn delete_bookings_call() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-delete-bookings-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let ids: Vec<i64> = v
+            .list_transactions(Default::default())
+            .unwrap()
+            .transactions
+            .iter()
+            .take(2)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            call("delete_bookings", json!({ "booking_ids": ids })),
+            json!(2)
+        );
+        let left = call("list_bookings_by_ids", json!({ "ids": ids }));
+        assert_eq!(left.as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            call("delete_bookings", json!({ "booking_ids": ids })),
+            json!(0)
+        );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Offline-Darlehen (#1981, OfflineAccounts.qml): create a loan with original amount and
     /// remaining debt, take over the principal of a payment once – the debt goes down by it.
     #[test]
@@ -5364,6 +5700,67 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// The print and PDF report (#3066) from the request AppModel.qml › printRequest sends:
+    /// the core's HTML for the ticked bookings, with Qt's locale as the format.
+    #[test]
+    fn print_booking_report_call() {
+        let path =
+            std::env::temp_dir().join(format!("girocrab-print-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let filter = json!({ "account_ids": [], "category_id": null,
+            "include_subcategories": true, "uncategorized_only": false, "search": null,
+            "date_from": null, "date_to": null, "limit": 0, "offset": 0, "scope": "All",
+            "merchant_key": null, "direction": "All", "checked": null, "whole_days": true });
+        let bookings =
+            call("list_transactions", json!({ "filter": filter }))["transactions"].clone();
+        let ids: Vec<i64> = bookings.as_array().unwrap()[..2]
+            .iter()
+            .map(|b| b["id"].as_i64().unwrap())
+            .collect();
+        let request = json!({
+            "filter": filter, "booking_ids": ids,
+            "options": { "show_category": true, "show_note": true, "show_totals": true,
+                "group_by_account": false, "show_current_balance": true,
+                "show_daily_balance": true, "first_line_only": false, "direction": "All",
+                "newest_first": true, "logo": "Header", "statement_style": false },
+            "paper": { "width_mm": 210, "height_mm": 297 },
+            "format": { "decimal_separator": ".", "grouping_separator": ",",
+                "symbol_before": true, "symbol_separator": "", "date_pattern": "MM/dd/yyyy",
+                "language": "en" },
+            "title": "Alle Konten", "period_label": "Letzter Monat",
+            "filter_notes": ["Nur Ausgaben"], "generated_date": "2026-12-13",
+            "generated_time": "21:45",
+            "logo_url": "qrc:/qt/qml/GiroCrab/assets/app-icon.png" });
+        let report = call("print_booking_report", json!({ "request": request }));
+        assert_eq!(report["booking_count"], 2);
+        assert_eq!(report["title"], "Alle Konten");
+        let html = report["html"].as_str().unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("<html lang=\"en\""), "{html}");
+        assert!(html.contains("qrc:/qt/qml/GiroCrab/assets/app-icon.png"));
+        assert!(html.contains("Nur Ausgaben"));
+        let direct = v
+            .print_booking_report(serde_json::from_value(request).unwrap())
+            .unwrap();
+        assert_eq!(direct.html, html);
+        // an empty selection prints no booking
+        let none = girocrab_core::export::BookingPrintRequest {
+            booking_ids: Some(vec![]),
+            ..Default::default()
+        };
+        let empty = call("print_booking_report", json!({ "request": none }));
+        assert_eq!(empty["booking_count"], 0);
+        assert_eq!(empty["account_ids"], json!([]));
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Amazon orders (#333, #349, #354): the booking JSON carries what
@@ -6468,6 +6865,47 @@ mod tests {
         assert!(std::os::unix::net::UnixStream::connect(&socket).is_err());
 
         drop(v);
+    }
+
+    /// Crypto holdings (#1836) through the dispatch, without the network: a new holding is a
+    /// crypto account, a position keeps its ticker, quantity and unrounded purchase price, a changed
+    /// ticker replaces the old one, and a deleted position is gone.
+    #[test]
+    fn crypto_positions_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok("create_crypto_account", json!({"name": "Wallet"}));
+        assert!(
+            call_ok("list_crypto_account_ids", json!({}))
+                .as_array()
+                .unwrap()
+                .contains(&id)
+        );
+        call_ok(
+            "save_crypto_position",
+            json!({"account_id": id, "previous_symbol": null, "symbol": "btc",
+                   "quantity": 0.25, "purchase_price_eur": 30000.123}),
+        );
+        let listed = call_ok("list_crypto_positions", json!({"account_id": id}));
+        assert_eq!(listed[0]["symbol"], json!("BTC"));
+        assert_eq!(listed[0]["quantity"], json!(0.25));
+        assert_eq!(listed[0]["purchase_price_eur"], json!(30000.123));
+        call_ok(
+            "save_crypto_position",
+            json!({"account_id": id, "previous_symbol": "BTC", "symbol": "ETH",
+                   "quantity": 2.0, "purchase_price_eur": null}),
+        );
+        let listed = call_ok("list_crypto_positions", json!({"account_id": id}));
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["symbol"], json!("ETH"));
+        call_ok(
+            "delete_crypto_position",
+            json!({"account_id": id, "symbol": "ETH"}),
+        );
+        assert_eq!(
+            call_ok("list_crypto_positions", json!({"account_id": id})),
+            json!([])
+        );
     }
 
     /// Depot logos (#2231): the core's issuer or company domain reaches QML, none is guessed.

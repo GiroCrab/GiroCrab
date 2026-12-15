@@ -435,7 +435,7 @@ Rectangle {
                                      enabled: parent.gate === null
                                      ToolTip.text: parent.gate ? parent.gate.message : ""
                                      ToolTip.visible: pendingHover.hovered && ToolTip.text !== ""
-                                     onClicked: AppModel.requestSync(modelData.connection) }
+                                     onClicked: AppModel.requestFullSync(modelData.connection) }
                         }
                     }
                 } }
@@ -453,6 +453,14 @@ Rectangle {
                                          accessibleName: open ? qsTr("%1 einklappen").arg(captionRow.modelData.title) : qsTr("%1 ausklappen").arg(captionRow.modelData.title) }
                         Text { text: captionRow.modelData.title; font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary
                                elide: Text.ElideRight; Layout.fillWidth: true; Accessible.role: Accessible.Heading }
+                        // SidebarView.swift: „Kategorien bearbeiten …“ in the categories' header (#2596)
+                        IconButton {
+                            visible: captionRow.modelData.key === "categories"
+                            symbol: "slider.horizontal.3"; symbolSize: Theme.caption + 2
+                            implicitWidth: 24; implicitHeight: 18
+                            ToolTip.text: qsTr("Kategorien bearbeiten …"); Accessible.name: qsTr("Kategorien bearbeiten")
+                            onClicked: AppModel.openCategoryManager()
+                        }
                     }
                 } }
                 // SidebarView.swift › categorySumNote (#621): caption, secondary, at most two lines,
@@ -558,6 +566,7 @@ Rectangle {
         id: addMenu
         AppMenuItem { text: qsTr("Neues Konto …"); icon.name: SF.icon("building.columns"); onTriggered: AppModel.showAddBank = true }
         AppMenuItem { text: qsTr("Neues Offline-Konto …"); icon.name: SF.icon("banknote"); onTriggered: OfflineAccounts.openNewAccount() }
+        AppMenuItem { text: qsTr("Neuer Crypto-Bestand …"); icon.name: SF.icon("bitcoinsign"); onTriggered: Crypto.openNewAccount() }
         AppMenuItem { text: qsTr("Neue Kontengruppe …"); icon.name: SF.icon("folder.badge.plus")
                       onTriggered: AppModel.groupDialog = { kind: "create", movingAccount: null, parent: null } }
         AppMenuSeparator {}
@@ -813,7 +822,7 @@ Rectangle {
             text: conn ? qsTr("%1 abrufen").arg(AppModel.menuText(AppModel.masking(accountMenu.a.name))) : ""
             icon.name: SF.icon("arrow.triangle.2.circlepath")
             enabled: conn !== null && AppModel.bankingGate(conn) === null
-            onTriggered: AppModel.requestSync(conn)
+            onTriggered: AppModel.requestSyncAccount(accountMenu.a)
         }
         // AccountCopyMenu (BalanceHeaderView.swift)
         AppMenu {

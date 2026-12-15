@@ -19,8 +19,9 @@ stehen in `scripts/sync_docs.py` (Tests: `python3 -m unittest scripts/test_sync_
   und keine Inline-Styles (CSP), ihre Banknamen verlinken auf die Konnektor-Dokus auf GitHub.
   Neue oder geänderte Banken also in `BANK_MATRIX` pflegen (ein Test
   erzwingt eine Zeile pro `ConnectorKind`, ein weiterer, dass die Blöcke in README und `docs/connectors.md` dem
-  Generator entsprechen). Die Schnittstellen-Gruppen behalten die Katalogreihenfolge; innerhalb jeder Gruppe
-  werden die angezeigten Banknamen alphabetisch sortiert.
+  Generator entsprechen). In der README-Übersicht bleiben die Zugangsarten gruppiert; in
+  `docs/connectors.md` und auf der Website ist die Tabelle bankzentriert (FinTS- und PSD2-Sammelzeilen
+  oben, alle einzelnen Banken alphabetisch nach angezeigtem Namen).
 - Der Hinweis zwischen `<!-- sync:connector-note:start -->` und `<!-- sync:connector-note:end -->` oben in jedem
   `docs/<key>-connector.md` (Liste `CONNECTOR_DOCS` in `sync_docs.py`, alphabetisch): keine Verbindung zum Anbieter,
   Schnittstelle offiziell oder inoffiziell laut Feld `official` in `BANK_MATRIX`, danach eine Zeile mit den Funktionen

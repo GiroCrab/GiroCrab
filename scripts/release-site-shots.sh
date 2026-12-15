@@ -41,11 +41,20 @@ fi
 
 echo "==> Screenshots: $LINES UI lines changed since ${PREV:-?} – re-shooting README + girocrab.de images"
 OUT="$ROOT/build/ui-shots/site"
+if [ "${#IOS[@]}" -gt 0 ]; then
+  ./build-xcframework.sh --check --need-sim \
+    || { echo "error: iOS shots need an up-to-date xcframework with an iOS simulator slice: ./build-xcframework.sh (without --macos-only/--no-sim), or use --no-ios." >&2; exit 2; }
+fi
 (cd GiroCrabApp && swift build -q)
+COMPLETE=1
 python3 -I scripts/ui-shots.py site "${IOS[@]}" --out "$OUT" \
-  || echo "warning: not every screenshot was taken; only the new ones are offered." >&2
+  || { COMPLETE=0; echo "warning: not every screenshot was taken." >&2; }
 open "$OUT/index.html" 2>/dev/null || echo "    Comparison: $OUT/index.html"
-read -r -p "    Take over the new screenshots? [j/N] " ANSWER
+if [ "$COMPLETE" -eq 0 ]; then
+  read -r -p "    Incomplete set (old images stay for the missing ones, README and site may disagree). Take over only the new ones anyway? [j/N] " ANSWER
+else
+  read -r -p "    Take over the new screenshots? [j/N] " ANSWER
+fi
 [[ "$ANSWER" =~ ^[jJyY]$ ]] || { echo "    Kept the old screenshots."; exit 0; }
 
 SITE="${GIROCRAB_SITE_DIR:-$ROOT/../girocrab.de}"

@@ -67,6 +67,13 @@ impl ExportCsvRow {
             if !part.note.is_empty() {
                 row.note = part.note;
             }
+            // a part carries its own tags (#2773)
+            row.tags = part
+                .tags
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             if parts.peek().is_some() {
                 row.balance_cents = None;
                 row.day_balance_cents = None;

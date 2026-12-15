@@ -41,6 +41,8 @@ struct MoneyMoneyCategoryTreeEditor: View {
                 } else {
                     Label("Konflikte: \(conflicts.count)", systemImage: "exclamationmark.triangle.fill")
                         .appFont(.callout).foregroundStyle(Theme.negative)
+                    Button("Vorschlag übernehmen") { tree.applySuggestions() }
+                        .help("Benennt doppelte Kategorien eindeutig um, etwa „Strom (2)“. Die Namen lassen sich danach ändern.")
                 }
             }
             List {

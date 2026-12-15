@@ -445,20 +445,19 @@ enum BookingExportBuilder {
             createdAt: isoDateTime(created))
     }
 
-    /// Suggested save name, e.g. `Umsaetze-Girokonto-2025-03-01_2025-03-31.pdf`.
+    /// Suggested save name, e.g. `Umsaetze-Girokonto-2025-03-01_2025-03-31.pdf`: the exported
+    /// accounts (`accountNames`), the days of the first and last booking, or the stated range.
     static func defaultFilename(
-        accounts: [PrintAccount],
-        rows: [PrintRow],
+        accountNames: [String],
+        firstDay: String?,
+        lastDay: String?,
         format: BookingExportFormat,
         fallbackTitle: String = "",
         rangeFrom: String? = nil,
         rangeTo: String? = nil
     ) -> String {
-        let ids = Set(rows.map(\.accountId))
-        let used = accounts.filter { ids.contains($0.id) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        let dates = rows.map(\.date).filter { !$0.isEmpty }.sorted()
-        let from = rangeFrom ?? dates.first
-        let to = rangeTo ?? dates.last
+        let from = rangeFrom ?? firstDay.flatMap { $0.isEmpty ? nil : $0 }
+        let to = rangeTo ?? lastDay.flatMap { $0.isEmpty ? nil : $0 }
         let range: String
         if let from, let to {
             range = from == to ? from : "\(from)_\(to)"
@@ -466,43 +465,19 @@ enum BookingExportBuilder {
             range = DateText.iso(Date())
         }
         let accountPart: String
-        switch used.count {
+        switch accountNames.count {
         case 0:
             accountPart = "Umsaetze-\(safeFileComponent(fallbackTitle.isEmpty ? "Export" : fallbackTitle))"
         case 1:
-            accountPart = "Umsaetze-\(safeFileComponent(used[0].name))"
+            accountPart = "Umsaetze-\(safeFileComponent(accountNames[0]))"
         default:
-            accountPart = "Umsaetze-\(used.count)-Konten"
+            accountPart = "Umsaetze-\(accountNames.count)-Konten"
         }
         switch format {
         case .camt053v08: return "\(accountPart)-CAMT053-001-08-\(range).xml"
         case .camt053v02: return "\(accountPart)-CAMT053-001-02-\(range).xml"
         case .pdf, .csv: return "\(accountPart)-\(range).\(format.fileExtension)"
         }
-    }
-
-    /// Title, period range and IBAN notes for a white-label Umsatzliste.
-    static func prepareStatement(_ report: PrintReport) -> PrintReport {
-        var out = report
-        let ids = Set(report.rows.map(\.accountId))
-        let used = report.accounts.filter { ids.contains($0.id) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        let dates = report.rows.map(\.date).filter { !$0.isEmpty }.sorted()
-        if let from = dates.first, let to = dates.last {
-            out.periodLabel = from == to
-                ? PrintReportBuilder.statementDate(from)
-                : "\(PrintReportBuilder.statementDate(from)) – \(PrintReportBuilder.statementDate(to))"
-        }
-        switch used.count {
-        case 0:
-            out.title = String(localized: "Umsätze")
-        case 1:
-            out.title = used[0].name
-            out.filterNotes = out.filterNotes.filter { !$0.contains(used[0].name) }
-        default:
-            out.title = String(localized: "Umsätze")
-        }
-        return out
     }
 
     private static func safeFileComponent(_ s: String) -> String {

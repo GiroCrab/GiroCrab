@@ -1830,6 +1830,9 @@ pub(crate) fn classify_with_reason(
             &t,
             &[
                 "sparplan",
+                // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
+                // Vorabpauschale" (#3088): a cost of the investment, not spending
+                "vorabpauschale",
                 "wertpapierkauf",
                 "kauf order",
                 "wertp.abrechn",
@@ -1837,6 +1840,8 @@ pub(crate) fn classify_with_reason(
                 "wertpapierabrechnung",
                 "wp-abrechnung",
                 "wp abrechnung",
+                // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
+                "wpknr:",
             ],
         )
     {

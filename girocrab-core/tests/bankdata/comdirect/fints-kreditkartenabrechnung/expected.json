@@ -1,0 +1,80 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 506513
+        },
+        {
+          "name": "Visa-Karte (Kreditkarte)",
+          "kind": "credit_card",
+          "balance_cents": -144780
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:GZ20229692799047/466317",
+          "booking_date": "2024-11-11",
+          "value_date": "2024-11-11",
+          "amount_cents": -6718,
+          "counterparty": "COMDIRECT VISA-MONATSABRECH NUNG",
+          "purpose": "SUMME MONATSABRECHNUNG VISA 6,0756181 3374901740",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "CardSettlement",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:0W3B91PT4QWI0CRZ/42731",
+          "booking_date": "2025-02-13",
+          "value_date": "2025-02-13",
+          "amount_cents": -127881,
+          "counterparty": "COMDIRECT",
+          "purpose": "Summe Monatsabrechnung Visa-Karte 7 61677ukelzd5759 Tev Pogefoka Piwu-K B: 4289031586047791 End-to-End-Ref.: DO-151842915102354194 CORE / Mandatsref.: UBBRHMMMYG9574XJAYKH9DTKS1DU2XVD Gläubiger-ID: DE65ZZZ00690899535",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "CardSettlement",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Visa-Karte (Kreditkarte)",
+          "external_id": "cadca73d39fcadb10",
+          "booking_date": "2025-01-18",
+          "value_date": "2025-01-18",
+          "amount_cents": -127881,
+          "counterparty": "Foto-Beispiel Musterstadt",
+          "purpose": "",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Visa-Karte (Kreditkarte)",
+          "external_id": "caeac4f1af990a3e1",
+          "booking_date": "2025-02-09",
+          "value_date": "2025-02-09",
+          "amount_cents": 127881,
+          "counterparty": "Visa-Kartenabrechnung",
+          "purpose": "",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Transfer",
+          "transfer_reason": "CardSettlement",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

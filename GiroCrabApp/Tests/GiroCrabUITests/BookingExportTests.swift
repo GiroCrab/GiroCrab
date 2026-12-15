@@ -6,23 +6,6 @@ import GiroCrabCore
 
 @MainActor
 final class BookingExportTests: XCTestCase {
-    private let rows = [
-        PrintRow(id: 1, accountId: 10, accountName: "Giro", date: "2025-03-01", amountCents: 250_000,
-                 counterparty: "Arbeitgeber", purpose: "Gehalt März\nPersonalnummer 42", category: "Einkommen"),
-        PrintRow(id: 2, accountId: 10, accountName: "Giro", date: "2025-03-02", amountCents: -4_599,
-                 counterparty: "Supermarkt <Nord>", purpose: "Einkauf", category: "Lebensmittel", note: "Wocheneinkauf"),
-    ]
-
-    private func report() -> PrintReport {
-        var r = PrintReport(title: "Giro", periodLabel: "März 2025", rows: rows,
-                            accounts: [PrintAccount(id: 10, name: "Giro", iban: "DE02120300000000202051",
-                                                    balanceCents: 1_000_000, balanceDate: "2025-03-31", currency: "EUR",
-                                                    owner: "Max Mustermann")])
-        r.dailyBalances = [0: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000],
-                           10: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000]]
-        return r
-    }
-
     func testCSVRequestUsesCoreForSelectionAndColumns() async throws {
         let model = demoModel()
         let bookings = try await demoBookings(model)
@@ -207,12 +190,6 @@ final class BookingExportTests: XCTestCase {
     // MARK: - CSV / XML edge cases, files
 
 
-    func testEscapeDropsXMLForbiddenControlCharacters() {
-        XCTAssertEqual(PrintReportBuilder.esc("a\u{0}b\u{1F}c\u{FFFE}"), "abc")
-        XCTAssertEqual(PrintReportBuilder.esc("a\tb\nc\r\nd"), "a\tb\nc\r\nd")
-        XCTAssertEqual(PrintReportBuilder.esc("<&>\"'"), "&lt;&amp;&gt;&quot;&#39;")
-    }
-
     func testFreeURLNeverOverwrites() {
         let dir = URL(fileURLWithPath: "/tmp/export")
         var taken: Set<String> = ["Umsaetze.pdf", "Umsaetze-2.pdf"]
@@ -236,59 +213,26 @@ final class BookingExportTests: XCTestCase {
 
     func testDefaultFilenameUsesAccountAndDateRange() {
         let name = BookingExportBuilder.defaultFilename(
-            accounts: report().accounts, rows: rows, format: .pdf)
-        XCTAssertTrue(name.hasPrefix("Umsaetze-Giro-"), name)
-        XCTAssertTrue(name.contains("2025-03-01_2025-03-02"), name)
-        XCTAssertTrue(name.hasSuffix(".pdf"), name)
+            accountNames: ["Giro"], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .pdf)
+        XCTAssertEqual(name, "Umsaetze-Giro-2025-03-01_2025-03-02.pdf")
 
         let camt = BookingExportBuilder.defaultFilename(
-            accounts: report().accounts, rows: rows, format: .camt053v08)
+            accountNames: ["Giro"], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .camt053v08)
         XCTAssertTrue(camt.contains("CAMT053-001-08"), camt)
 
         // A statement's name uses its statement period, not the booking days.
         let stated = BookingExportBuilder.defaultFilename(
-            accounts: report().accounts, rows: rows, format: .camt053v08,
+            accountNames: ["Giro"], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .camt053v08,
             rangeFrom: "2025-02-28", rangeTo: "2025-03-31")
         XCTAssertTrue(stated.contains("CAMT053-001-08-2025-02-28_2025-03-31"), stated)
 
-        let prepared = BookingExportBuilder.prepareStatement(report())
-        XCTAssertEqual(prepared.title, "Giro")
-        XCTAssertEqual(prepared.periodLabel, "01.03.2025 – 02.03.2025")
-    }
-
-    func testStatementStyleUsesGermanDatesIBANAndPeriodBalances() {
-        var o = ExportOptions()
-        o.format = .pdf
-        var prepared = BookingExportBuilder.prepareStatement(report())
-        prepared.dailyBalances = [10: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000],
-                                  0: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000]]
-        let html = PrintReportBuilder.html(prepared, options: o.asPrintOptions, paper: .a4)
-        XCTAssertTrue(o.asPrintOptions.statementStyle)
-        XCTAssertFalse(html.contains("Kontoauszug"), html)
-        XCTAssertTrue(html.contains("Giro"), html)
-        XCTAssertTrue(html.contains("01.03.2025") || html.contains("02.03.2025"), html)
-        XCTAssertTrue(html.contains("DE02 1203 0000 0000 2020 51") || html.contains("DE021203"), html)
-        XCTAssertTrue(html.contains("Max Mustermann"), html)
-        XCTAssertTrue(html.contains("Anfangssaldo"), html)
-        XCTAssertTrue(html.contains("Endsaldo"), html)
-        XCTAssertTrue(html.contains("period-balances"), html)
-        XCTAssertTrue(html.contains("Erstellt am"), html) // in page footer script
-        XCTAssertFalse(html.contains("Einnahmen"), html)
-        XCTAssertFalse(html.contains("Ausgaben"), html)
-        // Opening 01.03 = 10045,99 − 2500,00 = 7545,99
-        XCTAssertTrue(html.contains("7.545,99") || html.contains("7545,99"), html)
-        XCTAssertTrue(html.contains("10.000,00") || html.contains("10000,00"), html)
-    }
-
-    func testOpeningAndClosingBalanceFromDaily() {
-        let open = PrintReportBuilder.openingBalance(
-            rows: rows, endOfDay: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000])
-        XCTAssertEqual(open?.date, "2025-03-01")
-        XCTAssertEqual(open?.cents, 1_004_599 - 250_000)
-        let close = PrintReportBuilder.closingBalance(
-            rows: rows, endOfDay: ["2025-03-01": 1_004_599, "2025-03-02": 1_000_000])
-        XCTAssertEqual(close?.date, "2025-03-02")
-        XCTAssertEqual(close?.cents, 1_000_000)
+        // One day, several accounts, and no account (the title names the file).
+        XCTAssertEqual(BookingExportBuilder.defaultFilename(
+            accountNames: ["Giro", "Karte"], firstDay: "2025-03-01", lastDay: "2025-03-01", format: .pdf),
+                       "Umsaetze-2-Konten-2025-03-01.pdf")
+        XCTAssertEqual(BookingExportBuilder.defaultFilename(
+            accountNames: [], firstDay: "2025-03-01", lastDay: "2025-03-02", format: .csv, fallbackTitle: "Alle Konten"),
+                       "Umsaetze-Alle-Konten-2025-03-01_2025-03-02.csv")
     }
 
 
@@ -403,15 +347,20 @@ final class BookingExportTests: XCTestCase {
         XCTAssertTrue(model.showExportSheet)
     }
 
+    /// The Umsatzliste PDF of one demo account through the core (#3066): A4 portrait, upright,
+    /// titled with the account.
     func testPDFA4PageMediaBox() async throws {
-        var report = report()
-        report.generatedAt = Date()
+        let model = demoModel()
+        let account = try XCTUnwrap(model.allAccounts.first { $0.currency == "EUR" })
         var o = ExportOptions()
         o.format = .pdf
-        o.showDailyBalance = false
-        o.showCurrentBalance = false
-        let html = PrintReportBuilder.html(report, options: o.asPrintOptions, paper: .a4)
-        let data = try await HTMLPDFRenderer.shared.pdf(html: html, paper: .a4)
+        o.periodPreset = .all
+        let request = model.exportPDFRequest(accountIDs: [account.id], period: .all, bookingIDs: nil, options: o)
+        let loaded = try await model.loadPrintReport(request)
+        let report = try XCTUnwrap(loaded)
+        XCTAssertEqual(report.accountIds, [account.id])
+        XCTAssertEqual(report.title, account.name)
+        let data = try await HTMLPDFRenderer.shared.pdf(html: report.html, paper: .a4)
         let doc = try XCTUnwrap(PDFDocument(data: data))
         XCTAssertGreaterThanOrEqual(doc.pageCount, 1)
         let page = try XCTUnwrap(doc.page(at: 0))
@@ -420,13 +369,15 @@ final class BookingExportTests: XCTestCase {
         XCTAssertEqual(box.height, 297 * 72 / 25.4, accuracy: 4)
         XCTAssertGreaterThan(box.height, box.width)
         let text = page.string ?? ""
-        XCTAssertTrue(text.contains("Giro") || text.contains("Übersicht") || text.contains("Arbeitgeber"), text)
-        // Upright: title before payee. Upside-down exports reverse that order.
-        if let titleAt = (text.range(of: "Giro") ?? text.range(of: "Übersicht"))?.lowerBound,
-           let rowAt = text.range(of: "Arbeitgeber")?.lowerBound {
-            XCTAssertLessThan(titleAt, rowAt, "PDF appears upside-down: \(text.prefix(400))")
-        }
+        // Upright: the title before the opening balance. Upside-down exports reverse that order.
+        // The core writes the label in the language `AppModel` gave it (the runner's language).
+        let titleAt = try XCTUnwrap(text.range(of: account.name), text).lowerBound
+        let opening = text.range(of: "Anfangssaldo", options: .caseInsensitive)
+            ?? text.range(of: "Opening balance", options: .caseInsensitive)
+        let openingAt = try XCTUnwrap(opening, text).lowerBound
+        XCTAssertLessThan(titleAt, openingAt, "PDF appears upside-down: \(text.prefix(400))")
     }
+
 
     // MARK: - CSV columns Wertstellung & Bank, sidebar export (#2400)
 

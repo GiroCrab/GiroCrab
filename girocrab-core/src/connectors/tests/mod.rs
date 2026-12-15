@@ -1068,6 +1068,13 @@ fn card_open_balance_since_settlement() {
         ),
     ];
     assert_eq!(open_card_balance(&paid), Some(0));
+    // comdirect until 2025 (#3112)
+    let summed = vec![
+        r("2025-01-10", -2500, "Shop"),
+        r("2025-01-20", 2500, "SUMME MONATSABRECHNUNG VISA"),
+        r("2025-01-22", -700, "Cafe"),
+    ];
+    assert_eq!(open_card_balance(&summed), Some(-700));
     assert_eq!(open_card_balance(&[]), None);
 }
 
@@ -2010,6 +2017,17 @@ fn a_hold_does_not_take_a_later_transfer_of_the_same_amount() {
         HoldCase::hold(2, 100, HOLD_RECIPIENT, ""),
     ]);
     assert!(c.sent().is_empty());
+}
+
+/// The fallback without an end-to-end id compares amounts in the same currency only.
+#[test]
+fn a_hold_in_another_currency_keeps_the_optimistic_booking() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    let mut hold = HoldCase::hold(1, 100, HOLD_RECIPIENT, "");
+    hold.currency = "USD".into();
+    c.fetch(vec![hold]);
+    assert_eq!(c.sent(), vec!["pending-E2E1".to_string()]);
 }
 
 /// Two equal transfers and one hold so far: one of them is still shown.
@@ -3339,6 +3357,13 @@ async fn account_sync_after_switching_takes_the_account_over() {
             .unwrap()
     };
     let old = ext(&v);
+    assert!(v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(!v.account_has_scoped_sync(giro.id, conn.id + 1).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id + 1, "pin".into(), true)
+            .is_err()
+    );
     // as "Abrufweg umstellen" leaves it: the account under the marked ref
     v.db()
         .unwrap()
@@ -3347,6 +3372,12 @@ async fn account_sync_after_switching_takes_the_account_over() {
             params![format!("moneymoney-db:switch:{old}"), giro.id],
         )
         .unwrap();
+    assert!(!v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id, "pin".into(), true)
+            .is_err()
+    );
     let s = v
         .clone()
         .begin_account_sync(giro.id, "pin".into(), true)
@@ -3360,6 +3391,12 @@ async fn account_sync_after_switching_takes_the_account_over() {
     };
     // the whole login was synced: the account is taken over and gets its booking
     assert_eq!(ext(&v), old);
+    assert!(v.account_has_scoped_sync(giro.id, conn.id).unwrap());
+    assert!(
+        v.clone()
+            .begin_strict_account_sync(giro.id, conn.id, "pin".into(), true)
+            .is_ok()
+    );
     assert_eq!(summary.transactions_imported, 1);
     let _ = std::fs::remove_file(path);
 }
@@ -3902,6 +3939,7 @@ fn amazon_accounts_start_outside_the_totals_only_on_creation() {
 
 mod account_selection;
 mod bank_name;
+mod bankdata;
 mod banking_gate;
 mod batch_transfer;
 mod body_limit;
@@ -3916,6 +3954,7 @@ mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
 mod scalable_activities;
+mod scalable_day_change;
 mod standing_order;
 mod statements_auto;
 mod transfer_cancel;

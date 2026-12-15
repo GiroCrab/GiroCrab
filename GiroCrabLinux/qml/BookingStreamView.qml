@@ -320,20 +320,6 @@ Rectangle {
             spacing: 4
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
             StreamHeaderCard { visible: !stream.emptyVault; flat: true; Layout.fillWidth: true }
-            RowLayout {
-                visible: !stream.emptyVault && AppModel.showStatistics && !stream.isOverview && AppModel.scope !== "Investments" && AppModel.allAccounts.length > 0
-                Rectangle {
-                    implicitWidth: an.implicitWidth + 20; implicitHeight: an.implicitHeight + 8; radius: height / 2
-                    color: stream.showAnalytics ? Theme.withAlpha(HeaderBand.accent, 0.18) : Theme.withAlpha(HeaderBand.secondary, 0.12)
-                    RowLayout { id: an; anchors.centerIn: parent; spacing: 4
-                        SFIcon { symbol: "chart.bar.xaxis"; size: 11; color: HeaderBand.text }
-                        Text { text: qsTr("Analysen"); font.pixelSize: Theme.caption; font.weight: Font.Medium; color: HeaderBand.text } }
-                    MouseArea { id: analyticsArea; anchors.fill: parent; hoverEnabled: true; onClicked: AppModel.uiDefaults.showAccountAnalytics = !stream.showAnalytics }
-                    ToolTip.visible: analyticsArea.containsMouse; ToolTip.delay: 600
-                    ToolTip.text: qsTr("Cashflow und Budgets für dieses Konto ein-/ausblenden")
-                }
-                Item { Layout.fillWidth: true }
-            }
         }
 
         ListView {
@@ -1060,10 +1046,6 @@ Rectangle {
                    visible: shown; height: shown ? implicitHeight : 0
                    text: qsTr("Buchung bearbeiten …"); icon.name: SF.icon("square.and.pencil")
                    onTriggered: OfflineAccounts.editManualBooking(stream.menuBooking) }
-        AppMenuItem { readonly property bool shown: OfflineAccounts.isManuallyEditable(stream.menuBooking)
-                   visible: shown; height: shown ? implicitHeight : 0
-                   text: qsTr("Buchung löschen …"); icon.name: SF.icon("trash")
-                   onTriggered: OfflineAccounts.deleting = stream.menuBooking }
         Instantiator {
             model: OfflineAccounts.mirrorTargets(stream.menuBooking).length > 0 ? 1 : 0
             delegate: OfflineMirrorMenu { booking: stream.menuBooking }
@@ -1100,6 +1082,14 @@ Rectangle {
         AppMenuSeparator {}
         AppMenuItem { text: stream.menuBooking && stream.menuBooking.checked ? qsTr("Als neu markieren") : qsTr("Als geprüft markieren"); icon.name: SF.icon("checkmark.circle")
                    onTriggered: AppModel.setChecked(!stream.menuBooking.checked, stream.menuBooking) }
+        AppMenuSeparator {}
+        // deleteMenuButton(for:) (#2502): the clicked booking, or the whole selection when the click is in it
+        AppMenuItem {
+            readonly property int count: stream.menuBooking ? BookingDeletion.idsFor(stream.menuBooking).length : 1
+            text: count > 1 ? qsTr("%1 Buchungen löschen …").arg(count) : qsTr("Buchung löschen …")
+            icon.name: SF.icon("trash")
+            onTriggered: BookingDeletion.ask(stream.menuBooking)
+        }
     }
 
     /// BookingRow.amazonExpanded (`@State` per row on the Mac): booking ids with an

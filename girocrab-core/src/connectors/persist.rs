@@ -155,10 +155,10 @@ const CAMT_ID_PREFIX: &str = "camt:";
 /// A stored row with another end-to-end id than the fetched booking is another
 /// booking (#2404): a camt document gives content ids to bookings whose bank
 /// reference it already used, and MT940 rows carry no end-to-end id.
-/// Users cannot delete bank bookings, and the other deleted MT940 rows
-/// (pending, pre-booked or no-movement entries an older version stored) have
-/// no matching camt booking, so excluding them suppresses nothing that a fetch
-/// would bring back.
+/// An MT940 row the user deleted comes back anyway, as the new camt row (#2502),
+/// and the other deleted MT940 rows (pending, pre-booked or no-movement entries
+/// an older version stored) have no matching camt booking, so excluding them
+/// suppresses nothing that a fetch would bring back.
 /// The other way round is no switch: a stored `camt:<AcctSvcrRef>` is the
 /// only copy of the bank reference (the camt export writes it from there), so a
 /// fetched MT940 booking must not rename that row. A camt row matching a fetched
@@ -1961,7 +1961,16 @@ pub(crate) fn store_fetch(
                             if !super::advanzia::report_open_hold(&tx, stored.id, observed_ms)? {
                                 continue;
                             }
-                        } else if stored.deleted {
+                        } else if stored.deleted
+                            // a bank booking the user deleted comes back (#2502),
+                            // any other deletion stays
+                            && (hold
+                                || !crate::sync_merge::restore_withdrawn_booking(
+                                    &tx,
+                                    stored.id,
+                                    observed_ms,
+                                )?)
+                        {
                             continue;
                         }
                         let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
@@ -2056,6 +2065,7 @@ pub(crate) fn store_fetch(
                                 new_holds.push(NewHold {
                                     account_id: *acc_id,
                                     cents: t.amount_cents,
+                                    currency: t.currency.clone(),
                                     iban: t.counterparty_iban.clone(),
                                     e2e: t.end_to_end_id.clone(),
                                 });
@@ -2775,6 +2785,37 @@ impl Vault {
             super::account_selection::skipped_refs(&*self.db()?, conn_id)
         })?;
         self.begin_sync_inner(conn_id, secret, demo, None, PostboxMode::Off, only)
+    }
+
+    /// Whether this account can be fetched under its current bank reference.
+    pub fn account_has_scoped_sync(&self, account_id: i64, connection_id: i64) -> CoreResult<bool> {
+        let (actual, ext) = self.account_login(account_id)?;
+        Ok(actual == connection_id && !ext.is_empty() && !requires_full_account_sync(&ext))
+    }
+
+    /// Run only the requested account. Never fall back to the full login when
+    /// the account was moved or its bank reference has yet to be taken over.
+    pub fn begin_strict_account_sync(
+        self: Arc<Self>,
+        account_id: i64,
+        connection_id: i64,
+        secret: String,
+        demo: bool,
+    ) -> CoreResult<Arc<SyncSession>> {
+        let (actual, ext) = self.account_login(account_id)?;
+        if actual != connection_id || ext.is_empty() || requires_full_account_sync(&ext) {
+            return Err(CoreError::invalid(tr(
+                "Für dieses Konto ist kein Einzelabruf möglich.",
+            )));
+        }
+        self.begin_sync_inner(
+            connection_id,
+            secret,
+            demo,
+            None,
+            PostboxMode::Off,
+            Some(ext),
+        )
     }
 
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
@@ -4075,6 +4116,8 @@ impl Vault {
 struct NewHold {
     account_id: i64,
     cents: i64,
+    /// empty when the bank leaves it out: then any currency matches
+    currency: String,
     iban: String,
     e2e: String,
 }
@@ -4085,8 +4128,8 @@ struct NewHold {
 /// hold that stays listed for days cannot take a later order of the same amount.
 /// A hold with an end-to-end id replaces the order with that id (also one of unclear
 /// status: the hold proves the bank has it), or nothing when the id is none of ours;
-/// a hold without one replaces the oldest order with the same amount and recipient
-/// IBAN, never one of unclear status. Holds with an id go first, so one without
+/// a hold without one replaces the oldest order with the same amount, currency and
+/// recipient IBAN, never one of unclear status. Holds with an id go first, so one without
 /// cannot take their order. Batches wait for the bank's booking.
 fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreResult<()> {
     if holds.is_empty() {
@@ -4096,7 +4139,7 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
     let mut by_iban = tx.prepare_cached(
         "SELECT id FROM transactions
           WHERE account_id = ?1 AND deleted_ms IS NULL AND amount_cents = ?2
-            AND counterparty_iban = ?3
+            AND counterparty_iban = ?3 AND (?5 = '' OR currency = ?5)
             AND external_id LIKE 'pending-%' AND external_id NOT LIKE 'pending-hold-%'
             AND booking_text NOT LIKE 'Sammelüberweisung%' AND booking_text NOT LIKE ?4
           ORDER BY imported_unix, id LIMIT 1",
@@ -4113,9 +4156,10 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
                 continue;
             }
             by_iban
-                .query_row(params![h.account_id, h.cents, h.iban, unclear], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    params![h.account_id, h.cents, h.iban, unclear, h.currency],
+                    |r| r.get(0),
+                )
                 .optional()?
         } else {
             by_id
@@ -4523,24 +4567,36 @@ pub(crate) fn card_open_balance_until(
     Ok(open_card_balance(&rows))
 }
 
+/// Words of a credit on a card account that pays the card's bill. Only for credits on card
+/// accounts: elsewhere these words mean other things. No bare „Zahlung erhalten“: a
+/// merchant refund can read so and must not end the open billing cycle.
+const CARD_SETTLEMENT_WORDS: [&str; 6] = [
+    "KARTENABRECHNUNG",
+    "LASTSCHRIFT",
+    "AUSGLEICH",
+    // Amex: „Zahlung/Überweisung erhalten Besten Dank“
+    "ZAHLUNG/ÜBERWEISUNG ERHALTEN",
+    "ZAHLUNG/UEBERWEISUNG ERHALTEN",
+    // comdirect until 2025: „SUMME MONATSABRECHNUNG VISA“ (#3112)
+    "MONATSABRECHNUNG VISA",
+];
+
+/// A booking on a credit card account that settles the card's bill: a credit with one of
+/// the `CARD_SETTLEMENT_WORDS` in `text` (counterparty, purpose and booking text). The open
+/// card balance and the settlement pairs (`vault/transfer_pairs.rs`, #3112) share it.
+pub(crate) fn is_card_settlement(amount_cents: i64, text: &str) -> bool {
+    let t = text.to_uppercase();
+    amount_cents > 0 && CARD_SETTLEMENT_WORDS.iter().any(|w| t.contains(w))
+}
+
 /// Open card balance (negative = owed) from `(date, amount_cents, text)` rows
 /// sorted ascending: sum of everything after the latest settlement booking
-/// (a positive KARTENABRECHNUNG / LASTSCHRIFT / AUSGLEICH / ZAHLUNG ERHALTEN
-/// entry, also Amex's „Zahlung/Überweisung erhalten“). Without a settlement,
-/// the sum of all bookings.
+/// (`is_card_settlement`). Without a settlement, the sum of all bookings.
 pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
     if rows.is_empty() {
         return None;
     }
-    let is_settlement = |(_, amt, text): &(String, i64, String)| {
-        let t = text.to_uppercase();
-        *amt > 0
-            && (["KARTENABRECHNUNG", "LASTSCHRIFT", "AUSGLEICH"]
-                .iter()
-                .any(|k| t.contains(k))
-                // „ZAHLUNG ERHALTEN“, „ZAHLUNG/ÜBERWEISUNG ERHALTEN BESTEN DANK“
-                || t.contains("ZAHLUNG/ÜBERWEISUNG ERHALTEN") || t.contains("ZAHLUNG/UEBERWEISUNG ERHALTEN"))
-    };
+    let is_settlement = |(_, amt, text): &(String, i64, String)| is_card_settlement(*amt, text);
     let start = match rows.iter().rposition(is_settlement) {
         Some(i) => i + 1,
         // Billing cycles cross month boundaries and a refund is no settlement:
@@ -4548,6 +4604,10 @@ pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
         None => 0,
     };
     Some(rows[start..].iter().map(|r| r.1).sum())
+}
+
+fn requires_full_account_sync(reference: &str) -> bool {
+    reference.starts_with("moneymoney-db:")
 }
 
 /// The ref a single-account sync filters on (#1417). An account still under
@@ -4561,7 +4621,7 @@ pub(super) fn single_account_ref(
     ext: String,
     skipped: impl FnOnce() -> CoreResult<Vec<String>>,
 ) -> CoreResult<Option<String>> {
-    if !ext.starts_with("moneymoney-db:") {
+    if !requires_full_account_sync(&ext) {
         return Ok(Some(ext));
     }
     let unmarked = ext.strip_prefix(crate::vault::connections::SWITCH_MARK);

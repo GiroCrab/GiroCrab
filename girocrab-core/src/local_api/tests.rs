@@ -939,11 +939,13 @@ fn split_booking_lists_its_parts_with_their_flows() {
             .find(|t| t["id"] == b.id)
             .unwrap()
     };
+    // each part took the booking's tags when it was split (#2773)
+    let tags: Vec<&str> = b.tags.iter().map(|g| g.name.as_str()).collect();
     let expected = json!([
         { "amount_cents": half, "category_id": food,
-          "category_path": paths[&food].1, "flow": "consumption" },
+          "category_path": paths[&food].1, "flow": "consumption", "tags": tags },
         { "amount_cents": b.amount_cents - half, "category_id": lent,
-          "category_path": "Ausgelegt", "flow": "transfer" },
+          "category_path": "Ausgelegt", "flow": "transfer", "tags": tags },
     ]);
     // right after the write the class cache is empty: the parts are classified here
     assert!(v.cached_booking_classes(&v.db().unwrap()).is_none());

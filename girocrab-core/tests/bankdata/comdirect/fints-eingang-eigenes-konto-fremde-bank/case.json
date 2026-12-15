@@ -1,0 +1,64 @@
+{
+  "connector": "fints",
+  "description": "comdirect per FinTS (camt), echtes Muster, anonymisiert. Eingänge auf Giro- und Verrechnungskonto vom eigenen Konto bei einer anderen Bank, das nicht in GiroCrab angelegt ist. Die Gegenpartei ist der Kontoinhaber; comdirect liefert bei Eingängen von außen das Feld für die Gegen-IBAN leer. Erwartet: Einnahme, keine Umbuchung, weil das Geld erst hier sichtbar wird. Das Pseudonym des Inhabers ist an die Gegenpartei angeglichen, damit eine Erkennung nur nach dem Namen auffällt.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "0220649888",
+          "balance_cents": 87378,
+          "balance_date": "2026-05-11",
+          "currency": "EUR",
+          "external_ref": "ACC19499167",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto",
+          "owner": "Lo. Tev Gebibuvif"
+        },
+        {
+          "account_number": "3454445191",
+          "balance_cents": 12305,
+          "balance_date": "2026-05-11",
+          "currency": "EUR",
+          "external_ref": "ACC07689575",
+          "iban": "DE66999999993454445191",
+          "kind": "checking",
+          "name": "Verrechnungskonto",
+          "owner": "Lo. Tev Gebibuvif"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": 39340,
+          "booking_date": "2026-04-10",
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "currency": "EUR",
+          "external_id": "camt:9Q4D86IO6FYT6RW0/5217",
+          "purpose": "Tebegoli End-to-End-Ref.: nicht angegeben",
+          "value_date": "2026-04-10"
+        },
+        {
+          "account_ref": "ACC19499167",
+          "amount_cents": 39340,
+          "booking_date": "2026-05-11",
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "currency": "EUR",
+          "external_id": "camt:2C5F98E73KYY7LW8/7188",
+          "purpose": "Tebegoli End-to-End-Ref.: nicht angegeben",
+          "value_date": "2026-05-11"
+        },
+        {
+          "account_ref": "ACC07689575",
+          "amount_cents": 30262,
+          "booking_date": "2025-08-28",
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "currency": "EUR",
+          "external_id": "camt:4G2A13TZ8UVV847R/9508",
+          "purpose": "Ruratevok End-to-End-Ref.: nicht angegeben",
+          "value_date": "2025-08-28"
+        }
+      ]
+    }
+  ]
+}

@@ -40,6 +40,25 @@ final class MoneyMoneyCategoryTreeTests: XCTestCase {
         XCTAssertTrue(tree.groupChoices.contains(["Freizeit"]), "empty groups of the database stay choices")
     }
 
+    func testSuggestionsRenameTheLaterTwinAndKeepTheFirst() {
+        var tree = twins()
+        tree.applySuggestions()
+        XCTAssertTrue(tree.isResolved)
+        XCTAssertEqual(tree.categoryEdits, [MoneyMoneyDbCategoryEdit(sourceId: 4, path: ["Wohnen", "Strom (2)"])])
+    }
+
+    func testSuggestionsAvoidTakenNamesGroupsAndTheVaultsAmbiguousPaths() {
+        var tree = Tree(categories: [cat(1, "Abos"), cat(2, "Abos › Netflix"), cat(3, "Strom"), cat(4, "Strom"), cat(5, "Strom (2)"), cat(6, "")],
+                        groupPaths: [], ambiguousPaths: ["Abos › Netflix"])
+        tree.applySuggestions()
+        XCTAssertTrue(tree.isResolved)
+        XCTAssertEqual(tree.entry(1)?.name, "Abos (2)", "a category on a group's path moves aside")
+        XCTAssertEqual(tree.entry(2)?.name, "Netflix (2)", "a category on the vault's ambiguous path moves aside")
+        XCTAssertEqual(tree.entry(3)?.name, "Strom")
+        XCTAssertEqual(tree.entry(4)?.name, "Strom (3)", "(2) is taken")
+        XCTAssertEqual(tree.entry(5)?.name, "Strom (2)")
+    }
+
     func testNamesCompareIgnoringCaseAndTrimmed() {
         var tree = twins()
         tree.setName(" strom ", for: 3) // "Miete" → a third "Strom"

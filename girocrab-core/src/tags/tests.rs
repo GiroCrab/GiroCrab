@@ -8,13 +8,13 @@ use crate::vault::Vault;
 
 const KEY: [u8; 32] = [7u8; 32];
 
-fn open(dir: &TempDir, file: &str) -> Arc<Vault> {
+pub(super) fn open(dir: &TempDir, file: &str) -> Arc<Vault> {
     Vault::open(dir.join(file).to_string_lossy().into(), KEY.to_vec()).unwrap()
 }
 
 /// One account `A1` with the bookings `T1`..`Tn` (same on every vault, so a
 /// merge matches them by external id).
-fn seed(v: &Vault, n: i64) -> Vec<i64> {
+pub(super) fn seed(v: &Vault, n: i64) -> Vec<i64> {
     let c = v.db().unwrap();
     c.execute(
         "INSERT OR IGNORE INTO account_groups(name) VALUES ('G')",
@@ -75,7 +75,7 @@ fn names(v: &Vault, ext: &str) -> Vec<String> {
         .collect()
 }
 
-fn listed(v: &Vault, filter: BookingFilter) -> Vec<i64> {
+pub(super) fn listed(v: &Vault, filter: BookingFilter) -> Vec<i64> {
     let mut ids: Vec<i64> = v
         .list_transactions(filter)
         .unwrap()
@@ -87,7 +87,7 @@ fn listed(v: &Vault, filter: BookingFilter) -> Vec<i64> {
     ids
 }
 
-fn merge(into: &Vault, from: &Vault) {
+pub(super) fn merge(into: &Vault, from: &Vault) {
     into.merge_other_vault(from.file_path(), KEY.to_vec())
         .unwrap();
 }
@@ -497,7 +497,7 @@ fn merged_tag_follows_on_the_other_device() {
     }
 }
 
-fn totals(v: &Vault, filter: BookingFilter) -> Vec<(Option<i64>, u32, i64)> {
+pub(super) fn totals(v: &Vault, filter: BookingFilter) -> Vec<(Option<i64>, u32, i64)> {
     v.tag_totals(filter)
         .unwrap()
         .into_iter()
@@ -694,7 +694,12 @@ fn filter_json_without_tag_fields_decodes() {
     assert!(f.tag_ids.is_empty() && !f.untagged_only);
 }
 
-fn rule(name: &str, pattern: &str, category_id: i64, tag_ids: Vec<i64>) -> crate::models::Rule {
+pub(super) fn rule(
+    name: &str,
+    pattern: &str,
+    category_id: i64,
+    tag_ids: Vec<i64>,
+) -> crate::models::Rule {
     crate::models::Rule {
         id: 0,
         name: name.into(),
@@ -978,6 +983,8 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     let eur_tx = book(eur, -10_00);
     let usd_whole = book(usd, -40_00);
     let usd_split = book(usd, -30_00);
+    // tagged before the split: both parts take the tag (#2773)
+    v.set_booking_tags(usd_split, vec![trip]).unwrap();
     v.set_transaction_splits(
         usd_split,
         vec![
@@ -998,14 +1005,13 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     .unwrap();
     v.set_booking_tags(eur_tx, vec![trip]).unwrap();
     v.set_booking_tags(usd_whole, vec![trip, only_usd]).unwrap();
-    v.set_booking_tags(usd_split, vec![trip]).unwrap();
 
     // SQL path (BookingScope::All): booking_count stays complete, sum_cents is EUR only
     assert_eq!(
         totals(&v, BookingFilter::default()),
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
-    // Class-filtered path (`kept_shares`, BookingScope::Everyday): same rule
+    // Class-filtered path (`kept_entries`, BookingScope::Everyday): same rule
     assert_eq!(
         totals(
             &v,

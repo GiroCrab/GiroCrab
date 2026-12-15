@@ -6,7 +6,7 @@ const source = fs.readFileSync('GiroCrabApp/Sources/GiroCrabUI/AdvanziaScripts.s
 const hook = source.match(/static let hook = #"""\n([\s\S]*?)\n    """#/)[1];
 const id = '00000000-0000-4000-8000-000000000001';
 const base = '/api/accounts/' + id;
-function environment({origin='https://mein.advanzia.com',status=200,balance=-12.34,accountId=id,currency='EUR',statementResponse}={}) {
+function environment({origin='https://mein.advanzia.com',status=200,balance=-12.34,accountId=id,currency='EUR',creditLimit=5000,openToBuy=3201.07,statementResponse}={}) {
     const calls = [];
     const context = {location:{origin,href:origin+'/'}, URL,Request,Response,TextDecoder,AbortController,btoa,setTimeout,clearTimeout,
         performance:{getEntriesByType:()=>[{name:'https://mein.advanzia.com'+base+'/transactions'}]},
@@ -15,7 +15,7 @@ function environment({origin='https://mein.advanzia.com',status=200,balance=-12.
             calls.push([url,options]);
             if (url.startsWith(base + '/statements') && statementResponse)
                 return statementResponse(url, options);
-            const data=String(url).endsWith('/details')?{balance,accountId,currency,privateField:'invented-private-value'}:{transactions:[]};
+            const data=String(url).endsWith('/details')?{balance,accountId,currency,creditLimit,openToBuy,privateField:'invented-private-value'}:{transactions:[]};
             return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
         }};
     context.window=context;
@@ -25,7 +25,10 @@ function environment({origin='https://mein.advanzia.com',status=200,balance=-12.
 (async()=>{
     let e=environment();assert.deepEqual(Array.from(e.context.__gcAdvanzia.discover()),[id]);
     const data=await e.context.__gcAdvanzia.collect(id);
-    assert.equal(data.balance,'-12.34');assert.equal(data.bodies.length,1);
+    assert.deepEqual(JSON.parse(data.balance), {balance:-12.34,creditLimit:5000,openToBuy:3201.07});
+    assert.equal(data.bodies.length,1);
+    const zero=await environment({creditLimit:'invalid',openToBuy:0}).context.__gcAdvanzia.collect(id);
+    assert.deepEqual(JSON.parse(zero.balance), {balance:-12.34,openToBuy:0});
     assert(!JSON.stringify(data).includes('invented-private-value'));
     assert.equal(e.calls.length,2);
     for(const [url,options] of e.calls) {
@@ -46,11 +49,11 @@ function environment({origin='https://mein.advanzia.com',status=200,balance=-12.
     for(const suffix of ['/transactions?page=0','/details?refresh=true']) {
         e=environment();e.context.performance.getEntriesByType=()=>[{name:'https://mein.advanzia.com'+base+suffix}];
         assert.deepEqual(Array.from(e.context.__gcAdvanzia.discover()),[id]);
-        assert.equal((await e.context.__gcAdvanzia.collect(id)).balance,'-12.34');
+        assert.equal(JSON.parse((await e.context.__gcAdvanzia.collect(id)).balance).balance,-12.34);
     }
     // A persisted, validated account can be fetched before the portal repeats a request.
     e=environment();e.context.performance.getEntriesByType=()=>[];
-    assert.equal((await e.context.__gcAdvanzia.collect(id)).balance,'-12.34');
+    assert.equal(JSON.parse((await e.context.__gcAdvanzia.collect(id)).balance).balance,-12.34);
     for(const origin of ['https://id.advanzia.com','https://mein.advanzia.com.evil.invalid','http://mein.advanzia.com']) {
         e=environment({origin});assert.equal(e.context.__gcAdvanzia,undefined);assert.equal(e.calls.length,0);
     }

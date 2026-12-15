@@ -1,0 +1,55 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Lastschrift (#3042, Anwendungsfall 1): zwei monatliche SEPA-Lastschriften desselben Gläubigers per camt, mit Mandatsreferenz, Gläubiger-ID und End-to-End-ID. Erwartet: zwei Ausgaben, die SEPA-Referenzen und der GVC bleiben an der Buchung erhalten. Händler behalten, IBANs und Gläubiger-ID sind Test-Werte, keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "iban": "DE89370400440532013000",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 184011,
+          "balance_date": "2026-11-30"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:LS-2026-10",
+          "booking_date": "2026-10-27",
+          "value_date": "2026-10-27",
+          "amount_cents": -4995,
+          "currency": "EUR",
+          "counterparty": "Telekom Deutschland GmbH",
+          "counterparty_iban": "DE09100100101234567890",
+          "purpose": "EREF+RG 1000000001/202610 MREF+KDNR4711 CRED+DE98ZZZ09999999999 SVWZ+Ihre Rechnung Kundenkonto 4711 Oktober 2026",
+          "booking_text": "FOLGELASTSCHRIFT",
+          "purpose_code": "OTHR",
+          "gvc": "105",
+          "end_to_end_id": "RG 1000000001/202610",
+          "mandate_id": "KDNR4711",
+          "creditor_id": "DE98ZZZ09999999999"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:LS-2026-11",
+          "booking_date": "2026-11-27",
+          "value_date": "2026-11-27",
+          "amount_cents": -4995,
+          "currency": "EUR",
+          "counterparty": "Telekom Deutschland GmbH",
+          "counterparty_iban": "DE09100100101234567890",
+          "purpose": "EREF+RG 1000000001/202611 MREF+KDNR4711 CRED+DE98ZZZ09999999999 SVWZ+Ihre Rechnung Kundenkonto 4711 November 2026",
+          "booking_text": "FOLGELASTSCHRIFT",
+          "purpose_code": "OTHR",
+          "gvc": "105",
+          "end_to_end_id": "RG 1000000001/202611",
+          "mandate_id": "KDNR4711",
+          "creditor_id": "DE98ZZZ09999999999"
+        }
+      ]
+    }
+  ]
+}

@@ -80,8 +80,8 @@ extension AppModel {
 
     /// Everything the list shows (account, period, search, scope, status) without the list
     /// limit, off the main thread (the list pass enriches every row); rows and their KPI shares
-    /// come from one vault. `nil` when the vault was locked or swapped meanwhile or on an
-    /// error, which is shown.
+    /// come from one vault. The report keeps the filter, so printing reads the same bookings.
+    /// `nil` when the vault was locked or swapped meanwhile or on an error, which is shown.
     func loadPrintSource() async -> PrintReport? {
         do {
             let filter = currentFilter
@@ -89,12 +89,32 @@ extension AppModel {
                 return nil
             }
             let (rows, kpi) = loaded
-            return exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil,
-                                kpi: kpi)
+            var report = exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil,
+                                      kpi: kpi)
+            report.filter = filter
+            return report
         } catch {
             showError(String(localized: "Drucken nicht möglich"), error.localizedDescription)
             return nil
         }
+    }
+
+    /// The printout or PDF report the core writes for `request`, off the main thread
+    /// (`list_transactions` enriches every row); `nil` when the vault was locked or swapped.
+    func loadPrintReport(_ request: BookingPrintRequest) async throws -> BookingPrintReport? {
+        try await vaultOffMain { try $0.printBookingReport(request: request) }
+    }
+
+    /// The core request for an Umsatzliste PDF (#3066): the export's filter, the marked bookings,
+    /// the statement options on A4 and no logo.
+    func exportPDFRequest(accountIDs: [Int64], period: ExportPeriodPreset, bookingIDs: Set<Int64>?,
+                          options: ExportOptions, generatedAt: Date = Date()) -> BookingPrintRequest {
+        let filter = exportFilter(accountIDs: accountIDs, period: period, options: options)
+        return PrintReportBuilder.request(
+            filter: filter, bookingIDs: bookingIDs.map { Array($0).sorted() }, options: options.asPrintOptions,
+            paper: .a4, format: PrintReportBuilder.format(), title: exportTitle(accountIDs: accountIDs),
+            periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
+            filterNotes: listFilterNotes, logoURL: nil, generatedAt: generatedAt)
     }
 
     /// The list's bookings without the limit, with their KPI shares, from `vault`.
@@ -184,33 +204,33 @@ extension AppModel {
         return loaded
     }
 
-    /// Report for already loaded export bookings (cheap: no vault access).
-    /// `kpi`: the KPI share of each booking (`loadExportPage`); without it the totals are zero.
+    /// Report for already loaded bookings (cheap: no vault access).
+    /// `kpi`: the KPI share of each booking; without it the totals are zero.
     func exportReport(bookings: [Booking], accountIDs: [Int64]?, period: ExportPeriodPreset,
                       bookingIDs: Set<Int64>?, options: ExportOptions?, kpi: [Int64: BookingKpiShare] = [:]) -> PrintReport {
-        let accounts = allAccounts.map {
-            PrintAccount(id: $0.id, name: $0.name, iban: $0.iban, balanceCents: $0.balanceCents,
-                         balanceDate: $0.balanceDate, currency: $0.currency, owner: $0.owner)
+        PrintReport(title: exportTitle(accountIDs: accountIDs),
+                    periodLabel: exportPeriodLabel(period, bookingIDs: bookingIDs, options: options),
+                    rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, filterNotes: listFilterNotes)
+    }
+
+    /// The one exported account's name, else the sidebar selection's title.
+    private func exportTitle(accountIDs: [Int64]?) -> String {
+        if let accountIDs, accountIDs.count == 1, let a = allAccounts.first(where: { $0.id == accountIDs[0] }) {
+            return a.name
         }
-        let periodLabel = exportPeriodLabel(period, bookingIDs: bookingIDs, options: options)
-        let title: String = {
-            if let accountIDs, accountIDs.count == 1,
-               let a = allAccounts.first(where: { $0.id == accountIDs[0] }) {
-                return a.name
-            }
-            return self.title
-        }()
-        var report = PrintReport(title: title, periodLabel: periodLabel,
-                                 rows: bookings.map { PrintRow($0, kpi: kpi[$0.id]) }, accounts: accounts)
-        // The list's own income/expense filter is named in the printout header.
+        return title
+    }
+
+    /// The list's own income/expense filter and the tag filter (#228), named in the report header.
+    private var listFilterNotes: [String] {
+        var notes: [String] = []
         switch directionFilter {
         case .all: break
-        case .income: report.filterNotes = [PrintDirection.income.title]
-        case .expense: report.filterNotes = [PrintDirection.expenses.title]
+        case .income: notes = [PrintDirection.income.title]
+        case .expense: notes = [PrintDirection.expenses.title]
         }
-        // and the tag filter (#228)
-        if let note = tagFilterNote { report.filterNotes.append(note) }
-        return report
+        if let note = tagFilterNote { notes.append(note) }
+        return notes
     }
 
     private func exportPeriodLabel(_ period: ExportPeriodPreset, bookingIDs: Set<Int64>?,
@@ -225,31 +245,5 @@ extension AppModel {
             return String(localized: "Seit Gehalt am \(PrintReportBuilder.statementDate(c.lastDate))")
         }
         return period.title
-    }
-
-    /// End-of-day balances since `from` for each account (key = id) and combined (key 0).
-    func printDailyBalances(accountIds: [Int64], from: String) -> [Int64: [String: Int64]] {
-        guard let vault else { return [:] }
-        return Self.dailyBalances(vault, accountIds: accountIds, from: from)
-    }
-
-    /// `printDailyBalances` off the main thread; `nil` when the vault was locked or swapped.
-    func loadDailyBalances(accountIds: [Int64], from: String) async throws -> [Int64: [String: Int64]]? {
-        try await vaultOffMain { Self.dailyBalances($0, accountIds: accountIds, from: from) }
-    }
-
-    nonisolated private static func dailyBalances(_ vault: Vault, accountIds: [Int64],
-                                                  from: String) -> [Int64: [String: Int64]] {
-        guard !accountIds.isEmpty else { return [:] }
-        let today = Calendar.current.startOfDay(for: Date())
-        let start = DateText.date(from) ?? today
-        let days = UInt32(max(1, (Calendar.current.dateComponents([.day], from: start, to: today).day ?? 0) + 1))
-        func map(_ ids: [Int64]) -> [String: Int64] {
-            let points = (try? vault.balanceHistory(accountIds: ids, days: days)) ?? []
-            return Dictionary(points.map { ($0.date, $0.balanceCents) }, uniquingKeysWith: { _, b in b })
-        }
-        var out: [Int64: [String: Int64]] = [0: map(accountIds)]
-        for id in accountIds { out[id] = map([id]) }
-        return out
     }
 }

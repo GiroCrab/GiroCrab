@@ -36,6 +36,20 @@ QtObject {
         const s = Number(cents / 100).toLocaleCurrencyString(locale, currencySymbol(code))
         return s.replace("-", "−")
     }
+    /// `PrintReportFormat` of the core's print report (#3066): how `money` and `medium` write
+    /// amounts and days in this locale (separators, symbol position, day pattern, language).
+    function reportFormat() {
+        // "1.234,56 €" / "€1,234.56": where the symbol stands and what parts it from the digits
+        const s = Number(1).toLocaleCurrencyString(locale, "¤")
+        const at = s.indexOf("¤")
+        const digits = s.match(/\d(?:.*\d)?/)
+        const before = at >= 0 && digits && at < digits.index
+        const separator = at < 0 || !digits ? "\u00a0"
+                        : before ? s.slice(at + 1, digits.index) : s.slice(digits.index + digits[0].length, at)
+        return { decimal_separator: locale.decimalPoint, grouping_separator: locale.groupSeparator,
+                 symbol_before: !!before, symbol_separator: separator,
+                 date_pattern: pattern("dd.MM.yyyy"), language: locale.name.split("_")[0] || "de" }
+    }
     /// "+1.234,56 €" for inflows.
     function signed(cents) { return cents > 0 ? "+" + money(cents) : money(cents) }
     function plain(cents) { return Number(cents / 100).toLocaleString(locale, "f", 2).replace("-", "−") }

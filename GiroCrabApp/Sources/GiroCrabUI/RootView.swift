@@ -676,6 +676,9 @@ struct MainSplitView: View {
     /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
+    /// The booking column is wide enough for ‹ › in its toolbar (iPad).
+    @State private var navigationFits = false
+
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
@@ -695,7 +698,13 @@ struct MainSplitView: View {
                 sidebar
             } detail: {
                 bookingColumn
+                    .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
                     .toolbar {
+                        // ‹ › and the header switch need a wide column: in a narrower one they would push
+                        // „Abrufen“ and „Mehr“ into an overflow menu. iPhone keeps the system back button.
+                        if UIDevice.current.userInterfaceIdiom == .pad, navigationFits {
+                            NavigationToolbar()
+                        }
                         // Only where the column has room: in a narrower window the
                         // detail is a sheet anyway and the switch would do nothing.
                         if inspectorFits {
@@ -839,6 +848,7 @@ struct MainSplitView: View {
         .manualLoanSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
+        .bookingDeletionAlert(model)
         .cryptoHoldingSheets(model)
         .tangibleAssetSheets(model)
         .modifier(AdvanziaBackgroundModifier())
@@ -930,6 +940,20 @@ struct MainSplitView: View {
             Button("Verstanden", role: .cancel) { model.standingUnknown = nil }
         } message: {
             Text("Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Bitte zuerst im Online-Banking prüfen, ob der Dauerauftrag angelegt, geändert oder gelöscht wurde, bevor Sie es erneut versuchen.\n\nBank: \(model.standingUnknown ?? "")")
+        }
+        .overlay {
+            // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
+            // nothing else would show that the app is working
+            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .shadow(radius: 8, y: 2)
+                .accessibilityElement(children: .combine)
+            }
         }
         .capturableSheet(isPresented: $model.showTransferSheet) {
             TransferSheetView()

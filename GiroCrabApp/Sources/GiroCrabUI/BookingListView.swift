@@ -314,6 +314,7 @@ struct BookingStreamView: View {
 
     @ViewBuilder
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
+                VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
                     if model.demoActive && LaunchOptions.current.screenshotPath == nil {
@@ -327,7 +328,11 @@ struct BookingStreamView: View {
                     .pickerStyle(.segmented)
                     #endif
                     if !emptyVault {
+                        #if os(macOS)
+                        StreamHeaderCard(part: .figures)
+                        #else
                         StreamHeaderCard()
+                        #endif
                     }
                 }
                 #if os(iOS)
@@ -342,13 +347,20 @@ struct BookingStreamView: View {
                 #endif
                 .frame(maxWidth: .infinity)
                 #if os(macOS)
-                // Header band: chart, figures and filters sit apart from the list (`HeaderBand`).
+                // Header band: chart and figures (`HeaderBand`); the filter row below keeps the page's tone.
                 .headerBand()
                 #endif
                 // Full-width line between the pinned header and the scroll content.
                 #if os(macOS)
                 .overlay(alignment: .bottom) { Divider() }
                 #endif
+                #if os(macOS)
+                if !emptyVault {
+                    StreamHeaderCard(part: .filters)
+                        .overlay(alignment: .bottom) { Divider() }
+                }
+                #endif
+                }
                 .padding(.trailing, scrollerInset)
     }
 
@@ -423,8 +435,7 @@ private struct StreamAnalysisCards: View {
                     BudgetProgressCard().transition(Motion.slide(.top))
                 }
             }
-            // continues the header band above it: one flat block from edge to edge, then the list
-            .headerBand(topBleed: 2 * ViewLayout.cardGap)
+            // below the filter row, on the page like it: one flat block from edge to edge, then the list
             .overlay(alignment: .bottom) { Divider() }
             #endif
         }
@@ -728,7 +739,7 @@ struct DayCardRow: View {
             }
         }
         .modifier(DayCardSegment())
-        .onChange(of: model.selectedBookingID) { _, id in
+        .onChange(of: model.singleSelectedBookingID) { _, id in
             if id != booking.id { compactDetailsCollapsed = false }
         }
         // the row is reused for another booking (positional identity, `StreamItem`)
@@ -736,7 +747,7 @@ struct DayCardRow: View {
     }
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
-        if density != .spacious, model.selectedBookingID == booking.id, !toggle, !extend {
+        if density != .spacious, model.singleSelectedBookingID == booking.id, !toggle, !extend {
             if togglesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
@@ -784,6 +795,18 @@ struct DayCardRow: View {
         exportMenuButton(for: b)
         Divider()
         Button(b.checked ? "Als neu markieren" : "Als geprüft markieren", systemImage: "checkmark.circle") { model.setChecked(!b.checked, for: b) }
+        Divider()
+        deleteMenuButton(for: b)
+    }
+
+    /// #2502: the clicked booking, or the whole selection when the click is in it.
+    @ViewBuilder
+    private func deleteMenuButton(for b: Booking) -> some View {
+        let count = model.bookingsToDelete(clicked: b).count
+        Button(count > 1
+               ? String(localized: "\(count) Buchungen löschen …")
+               : String(localized: "Buchung löschen …"),
+               systemImage: "trash", role: .destructive) { model.askDeleteBookings(clicked: b) }
     }
 
     @ViewBuilder
@@ -959,7 +982,7 @@ struct BookingRow: View {
     }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: model.selectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed)
     }
 
     private var categoryInSummary: Bool {
@@ -2268,6 +2291,7 @@ struct MainToolbar: ViewModifier {
         #else
         let layout = ToolbarLayoutStore.shared.layout
         content.toolbar {
+            NavigationToolbar()
             // one centred item: two separate ones touch and read as a single segmented control.
             // Without a filter there is no item at all: an empty one still keeps the buttons from the left edge (#2558)
             if layout.showsScope || layout.showsDirection {

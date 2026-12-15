@@ -34,6 +34,7 @@ pub(crate) mod enable_banking_apps;
 mod holdings;
 mod merge;
 pub(crate) mod paypal_logins;
+mod print;
 mod rah10;
 mod rules;
 mod settings;
@@ -855,6 +856,9 @@ impl Vault {
             ));
             return Err(first_err.unwrap_or(CoreError::WrongKey));
         };
+        // Keep the list index hot between scans. Negative cache_size is in KiB,
+        // allocated on demand, per live vault (also on mobile).
+        conn.pragma_update(Some("main"), "cache_size", -16_384)?;
         Self::repair(&conn);
         // Fetch and import loops cycle through about a dozen cached statements
         // per booking; an LRU smaller than the cycle would evict every one.
@@ -1031,13 +1035,15 @@ mod index_tests {
         // booking list: in index order, no sorting afterwards
         let p = query_plan(
             &db,
-            "SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
-             LEFT JOIN categories cat ON cat.id = t.category_id
-             WHERE 1=1 ORDER BY t.booking_date DESC, t.id DESC",
+            "SELECT t.id, t.booking_date, t.account_id, t.amount_cents, t.currency
+             FROM transactions t JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN categories cat ON cat.id = t.category_id AND cat.deleted_ms IS NULL
+             WHERE t.deleted_ms IS NULL AND a.deleted_ms IS NULL
+             ORDER BY t.booking_date DESC, t.id DESC",
             [],
         );
         assert!(
-            p.contains("tx_date_id") && !p.contains("TEMP B-TREE"),
+            p.contains("COVERING INDEX tx_date_id") && !p.contains("TEMP B-TREE"),
             "{p}"
         );
         // sidebar counters: from the index, without reading the bookings

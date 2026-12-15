@@ -29,6 +29,8 @@ enum ViewLayout {
     static let headerAccountIdentifierKey = "booking.header.showAccountIdentifier"
     static let headerAccountHolderKey = "booking.header.showAccountHolder"
     static let headerAccountNoteKey = "booking.header.showAccountNote"
+    static let headerCardAvailabilityKey = "booking.header.showCardAvailability"
+    static let headerCardAvailabilityPlacementKey = "booking.header.cardAvailabilityPlacement"
     /// Header chart folded to its title row; balance, KPIs and filters stay (#634).
     /// Independent of the statistics switch (GitHub #1760).
     static let headerChartCollapsedKey = "headerChartCollapsed"

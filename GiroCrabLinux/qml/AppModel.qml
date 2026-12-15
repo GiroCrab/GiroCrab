@@ -603,9 +603,9 @@ QtObject {
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
         vaultGeneration++
-        // a report still waiting to be built holds the previous vault's rows: building it now
-        // would add this vault's daily balances; it is dropped with its notice
-        if (printBuildTimer.running) { printBuildTimer.stop(); printBuildTimer.args = null; printJob = null }
+        // a report the core still builds belongs to the previous vault: it is dropped with its
+        // notice (printReport drops its answer)
+        if (printJob && printJob.html === undefined) printJob = null
         // connection ids belong to one vault: the demo must not show the own vault's progress
         historyIncomplete = ({})
         revealTimer.stop()
@@ -2598,7 +2598,8 @@ QtObject {
     /// comdirect: switch the login between FinTS and comdirect's own API (keeps accounts, categories, notes).
     function switchComdirectAccess(id) { run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll() }
     function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
-    function setConnectionPin(id, pin) { run(() => core("set_connection_pin", { connection_id: id, pin: pin })) }
+    /// False when the vault did not take it (`errorMessage` says why).
+    function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }
     /// Enable Banking application of one login (#824): its own, else the default one.
     function connectionEnableBankingApp(id) { try { return core("connection_enable_banking_app", { connection_id: id }) || null } catch (e) { return null } }
     function connectionEnableBankingKey(id) { try { return core("connection_enable_banking_key", { connection_id: id }) || "" } catch (e) { return "" } }
@@ -2606,6 +2607,7 @@ QtObject {
     function setConnectionEnableBankingApp(id, applicationID, pem) {
         const changed = run(() => core("set_connection_enable_banking_app", { connection_id: id, application_id: applicationID, private_key_pem: pem }))
         if (changed) toast = qsTr("Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig.")
+        refreshSelectedAccountEligibility()   // a card's route may have changed (#3116)
     }
 
     // MARK: - Sync (AppModel.swift › requestSync … finishSync)
@@ -2621,10 +2623,22 @@ QtObject {
     property var pendingLogin: null          // BankConnection asking for the PIN
     property var setupRequest: null          // { connection, keys }
     property var advanziaStatementRequest: null
+    /// „Aktualisieren“ of an Advanzia card (#3116): { connection, account } while its portal is open;
+    /// AdvanziaWebLoginFlow imports only when Advanzia reports the card saved for this login.
+    property var advanziaRefreshRequest: null
     onWebLoginConnectionChanged: {
         if (!webLoginConnection || (advanziaStatementRequest && advanziaStatementRequest.connection !== webLoginConnection.id))
             advanziaStatementRequest = null
+        if (!webLoginConnection || (advanziaRefreshRequest && advanziaRefreshRequest.connection !== webLoginConnection.id))
+            advanziaRefreshRequest = null
+        if (!webLoginConnection || (postboxRequest && postboxRequest.connection !== webLoginConnection.id))
+            postboxRequest = null
     }
+    /// „Aus dem Postfach abrufen“ (PostboxDownloadSheet, #2379): { connection, url, identity }
+    /// while the login's online banking is open in WebLoginSheet (PostboxWebLoginFlow).
+    property var postboxRequest: null
+    /// Imports started from the Postfach (each its own loadOffMain channel).
+    property int postboxImports: 0
     property var webLoginConnection: null    // portal login (QtWebEngine)
     /// The running sync was started by the schedule (AutoSync.qml): no login prompts, no error dialogs.
     property var quietSyncConnectionID: null
@@ -2639,8 +2653,16 @@ QtObject {
     /// keeps `polling` set, so „TAN auslassen“ stays off until the poll has settled.
     property int sessionPollsInFlight: 0
 
-    function requestSync(connection) {
+    /// `selectedAccountID` (#3116): „Aktualisieren“ of the selected account, strictly that account.
+    function requestSync(connection, selectedAccountID) {
+        const strictFor = selectedAccountID === undefined ? null : selectedAccountID
+        const generation = vaultGeneration
         withFreshBankingPolicy(() => {
+            // the selection, the vault or a sync may have changed while the policy was checked
+            if (strictFor !== null) {
+                const sel = selectedAccountForSync
+                if (vaultGeneration !== generation || !sel || sel.id !== strictFor || sel.connection_id !== connection.id) return
+            }
             const gate = bankingGate(connection)
             if (gate) {
                 statementsAccountID = null
@@ -2654,6 +2676,20 @@ QtObject {
                 }
                 return
             }
+            if (strictFor !== null) {
+                statementsAccountID = null
+                postboxConnectionID = null
+                syncAccountID = null
+                // a real Advanzia card: its portal login, checked against the saved card
+                if (connection.connector === "Advanzia" && usesPortalLogin(connection)) {
+                    advanziaStatementRequest = null
+                    advanziaRefreshRequest = { connection: connection.id, account: strictFor }
+                    webLoginConnection = connection
+                    return
+                }
+                syncAccountID = strictFor
+                strictAccountSyncConnectionID = connection.id
+            }
             requestSyncChecked(connection)
         })
     }
@@ -2664,11 +2700,13 @@ QtObject {
             toast = qsTr("%1: Bitte den Export in den Einstellungen der Verbindung importieren.").arg(connection.display_name)
             return
         }
-        if (usesPortal(connection)) { webLoginConnection = connection; return }
+        // a strict account sync never opens a login-wide browser login
+        const strict = strictAccountSyncConnectionID === connection.id
+        if (usesPortal(connection)) { if (strict) refuseScopedSync(); else webLoginConnection = connection; return }
         const magicDemo = isMagicDemoLogin(connection.login_name)
         if (!isDemo && !magicDemo && connection.connector === "TradeRepublic") {
             const st = connectionStatus(connection.id)
-            if (!(st && st.has_session)) { webLoginConnection = connection; return }
+            if (!(st && st.has_session)) { if (strict) refuseScopedSync(); else webLoginConnection = connection; return }
         }
         if (!isDemo) {
             const st = connectionStatus(connection.id)
@@ -2682,6 +2720,109 @@ QtObject {
         const needsSecret = !(d && d.secret_label.startsWith("("))
         if (isDemo || !needsSecret) startSync(connection, isDemo ? "demo" : "")
         else pendingLogin = connection
+    }
+    /// AppModel+Sync.swift › requestSyncAccount (#1124): "<Konto> abrufen" fetches only this
+    /// account of its login; login prompts and retries of this sync keep to it. Cleared once the
+    /// sync of its login finished, was cancelled or skipped.
+    property var syncAccountID: null
+    /// The one account the running sync fetches (null: all accounts of the login).
+    property var syncingAccountID: null
+    function supportsAccountSync(connection) {
+        return !usesPortal(connection) && !usesFileImport(connection) && connection.connector !== "Advanzia"
+    }
+    /// `accountID` when it is an account of exactly this login, never in a scheduled sync.
+    function ownAccount(accountID, connection) {
+        if (accountID === null || quietSyncConnectionID === connection.id) return null
+        const a = accountsByID[accountID]
+        return a && a.connection_id === connection.id ? accountID : null
+    }
+    function requestSyncAccount(account) {
+        if (syncingConnectionID !== null || account.archived_unix !== null || account.connection_id === null) return
+        const c = connections.find(x => x.id === account.connection_id)
+        if (!c) return
+        strictAccountSyncConnectionID = null
+        syncAccountID = supportsAccountSync(c) ? account.id : null
+        requestSync(c)
+    }
+    /// AppModel+Sync.swift › strictAccountSyncConnectionID (#3116): the login whose pending
+    /// `syncAccountID` must be fetched on its own, without falling back to the whole login.
+    /// Any other change of `syncAccountID` ends it.
+    property var strictAccountSyncConnectionID: null
+    onSyncAccountIDChanged: strictAccountSyncConnectionID = null
+    /// The selected account when `account_has_scoped_sync` said yes (checked off the GUI
+    /// thread, refreshSelectedAccountEligibility); menu, palette and header only read it.
+    property var eligibleSelectedSyncAccountID: null
+    property int eligibilityGeneration: 0
+    /// selectedAccountForSync: the account „Aktualisieren“ fetches now, or null.
+    readonly property var selectedAccountForSync: {
+        const a = selectedAccount
+        if (!a || !isUnlocked || eligibleSelectedSyncAccountID !== a.id || a.archived_unix !== null || a.access_revoked
+            || syncingConnectionID !== null || syncBatchTotal > 0 || bankingPolicyChecking || pendingLogin !== null
+            || setupRequest !== null || webLoginConnection !== null || activeChallenge !== null || transferBusy) return null
+        const c = connections.find(x => x.id === a.connection_id)
+        return c && !bankingGate(c) ? a : null
+    }
+    /// AppModel+Advanzia.swift › refreshableAdvanziaCard: the login's only account, an active
+    /// credit card.
+    function refreshableAdvanziaCard(accountID, connectionID, accounts) {
+        const connected = (accounts || allAccounts).filter(a => a.connection_id === connectionID)
+        if (connected.length !== 1) return false
+        const card = connected[0]
+        return card.id === accountID && card.kind === "CreditCard" && card.archived_unix === null && !card.access_revoked
+    }
+    /// refreshSelectedAccountEligibility: web-portal logins and the file import of Finpension
+    /// fetch the whole login, Trade Republic needs a session, an Advanzia card needs the card
+    /// saved for its login (`advanzia_has_saved_card`); the rest asks the core whether the
+    /// account's bank reference allows a fetch of its own.
+    function refreshSelectedAccountEligibility() {
+        const gen = ++eligibilityGeneration
+        eligibleSelectedSyncAccountID = null
+        const a = selectedAccount
+        if (!a || !isUnlocked || a.archived_unix !== null || a.access_revoked || a.connection_id === null) return
+        const c = connections.find(x => x.id === a.connection_id)
+        const live = !isDemo && c && !isMagicDemoLogin(c.login_name)
+        if (!c || usesFileImport(c)) return
+        const advanzia = live && c.connector === "Advanzia"
+        if (advanzia ? !refreshableAdvanziaCard(a.id, c.id) : usesPortal(c)) return
+        if (live && c.connector === "TradeRepublic") {
+            const st = connectionStatus(c.id)
+            if (!(st && st.has_session)) return
+        }
+        const vault = vaultGeneration
+        const check = advanzia ? ["advanzia_has_saved_card", { connection_id: c.id }]
+                               : ["account_has_scoped_sync", { account_id: a.id, connection_id: c.id }]
+        coreAsync(check[0], check[1], allowed => {
+            if (gen !== eligibilityGeneration || vault !== vaultGeneration || !selectedAccount || selectedAccount.id !== a.id) return
+            if (allowed) eligibleSelectedSyncAccountID = a.id
+        }, () => {})
+    }
+    onSelectedAccountChanged: Qt.callLater(refreshSelectedAccountEligibility)
+    onVaultGenerationChanged: Qt.callLater(refreshSelectedAccountEligibility)
+    function refuseScopedSync() {
+        syncAccountID = null
+        refreshSelectedAccountEligibility()
+        if (syncBatchTotal <= 1) resetSyncBatch()
+        errorMessage = qsTr("Für dieses Konto ist kein Einzelabruf möglich.")
+    }
+    /// „Aktualisieren“, Konten › „Ausgewähltes Konto abrufen“ (Strg+Umschalt+R) and the palette:
+    /// the selected account only; `expectedAccountID` (palette) must still be the selection.
+    function requestSelectedAccountSync(expectedAccountID) {
+        const a = selectedAccountForSync
+        if (!a || (expectedAccountID !== undefined && a.id !== expectedAccountID)) return
+        const c = connections.find(x => x.id === a.connection_id)
+        if (c) requestSync(c, a.id)
+    }
+    /// "Abrufen" of a login: all its accounts, also after an earlier "<Konto> abrufen" of it
+    /// ended in an error.
+    function requestFullSync(connection) {
+        syncAccountID = null
+        requestSync(connection)
+    }
+    /// SidebarView.swift › accountRow(syncing:) (#1572): its login syncs, and the sync is not
+    /// limited to another of its accounts.
+    function isSyncing(account) {
+        return syncingConnectionID !== null && syncingConnectionID === account.connection_id
+            && (syncingAccountID === null || syncingAccountID === account.id)
     }
     /// „Alle abrufen“: logins with the interval „Nie“ stay out (AppModel+Sync.swift, #1140).
     function requestSyncAll() {
@@ -2701,6 +2842,7 @@ QtObject {
                 return
             }
             syncQueue = allowed.slice(1)
+            syncAccountID = null
             syncBatchTotal = allowed.length
             syncBatchSkipped = blocked.map(c => qsTr("%1 (Sicherheitssperre)").arg(c.display_name))
             requestSyncChecked(allowed[0])
@@ -2721,7 +2863,9 @@ QtObject {
         resetSyncBatch()
     }
     function startSync(connection, secret) {
-        if (usesPortal(connection)) { webLoginConnection = connection; return }
+        const strict = quietSyncConnectionID !== connection.id && strictAccountSyncConnectionID === connection.id
+        if (usesPortal(connection)) { if (strict) refuseScopedSync(); else webLoginConnection = connection; return }
+        if (strict && ownAccount(syncAccountID, connection) === null) { refuseScopedSync(); return }
         // a manual sync never overwrites the running automatic session of another login
         if (quietSyncConnectionID !== null && quietSyncConnectionID !== connection.id) return
         // a manual sync of the same login while its automatic one runs: cancel that one, this one is not quiet
@@ -2744,6 +2888,9 @@ QtObject {
         if (postboxConnectionID !== connection.id || quietSyncConnectionID === connection.id) postboxConnectionID = null
         const postboxNow = postboxConnectionID !== null
         const quiet = quietSyncConnectionID === connection.id
+        // kept when another login syncs first (e.g. a scheduled one)
+        const accountOnly = ownAccount(syncAccountID, connection)
+        syncingAccountID = statementsFor !== null ? statementsFor : accountOnly
         // Kept for the "GiroCrab-Registrierung" retry of a rejected product ID, so the
         // login is not asked again; finishSync takes it and clears it.
         const keepSecret = () => { failedSyncSecret = secret }
@@ -2771,6 +2918,10 @@ QtObject {
                 ? core("fetch_account_statements", { account_id: statementsFor, secret: secret, demo: isDemo })
                 : postboxNow
                 ? core("fetch_comdirect_postbox", { connection_id: connection.id, secret: secret, demo: isDemo })
+                : strict && accountOnly !== null
+                ? core("begin_strict_account_sync", { account_id: accountOnly, connection_id: connection.id, secret: secret, demo: isDemo })
+                : accountOnly !== null
+                ? core("begin_account_sync", { account_id: accountOnly, secret: secret, demo: isDemo })
                 : core("begin_sync", { connection_id: connection.id, secret: secret, demo: isDemo })
         } catch (e) {
             keepSecret()
@@ -2823,6 +2974,8 @@ QtObject {
             activeChallenge = null
             syncingConnectionID = null
             activeSession = null
+            // a scheduled sync of another login leaves a pending "<Konto> abrufen" alone
+            if (syncAccountID !== null && accountsByID[syncAccountID] && accountsByID[syncAccountID].connection_id === connection.id) syncAccountID = null
             if (statementsAccountID !== null) {
                 const n = Math.max(0, accountDocuments(statementsAccountID).length - statementsCountBefore)
                 statementsAccountID = null
@@ -2997,6 +3150,7 @@ QtObject {
         activeSession = null; activeChallenge = null
         statementsAccountID = null
         postboxConnectionID = null
+        syncAccountID = null
         const gen = ++syncGeneration
         // End the bank dialog first (the next login may be the same bank); syncingConnectionID
         // stays set until then. "Alle abbrechen", a lock or a new sync meanwhile own the state.
@@ -3019,6 +3173,7 @@ QtObject {
         quietSyncConnectionID = null   // a cancelled automatic fetch must not make the next sync quiet
         statementsAccountID = null
         postboxConnectionID = null
+        syncAccountID = null
         syncGeneration++
         resetSyncBatch()
         if (s !== null) coreAsync("session_cancel", { session: s }, null, () => {})
@@ -3031,6 +3186,7 @@ QtObject {
         // it would send that login's PIN for another bank's account.
         statementsAccountID = null
         postboxConnectionID = null
+        syncAccountID = null
         if (syncBatchTotal <= 1) { resetSyncBatch(); return }
         if (connection) syncBatchSkipped = syncBatchSkipped.concat([connection.display_name])
         syncNextInQueue()
@@ -3625,6 +3781,22 @@ QtObject {
     property int statementsCountBefore: 0
     property var accountDocumentsFor: null      // AccountDocumentsSheet
     function openAccountDocuments(a) { accountDocumentsFor = a }
+    /// AccountDocumentsSheet › postboxURL (#2379): online banking whose Postfach holds the
+    /// login's documents (norisbank); "" when the bank has none.
+    function postboxWebURL(connectionID) {
+        if (connectionID === null || connectionID === undefined || !isUnlocked) return ""
+        try { return core("postbox_web_url", { connection_id: connectionID }) || "" } catch (e) { return "" }
+    }
+    /// Opens the Postfach in the browser window; downloads go to the vault it was opened for.
+    function openPostbox(connectionID, url) {
+        const c = connections.find(x => x.id === connectionID)
+        if (!c || !url || webLoginConnection !== null) return
+        postboxRequest = { connection: connectionID, url: url, identity: core("refund_vault_identity") }
+        webLoginConnection = c
+    }
+    function closePostbox() { webLoginConnection = null }
+    /// A download that is not taken: its private folder goes.
+    function discardPostboxDownload(path) { try { core("discard_postbox_dir", { path: path }) } catch (e) {} }
     /// The booking row counts its documents: no core call (which would wait for a running
     /// background load at the vault mutex) for the many bookings without one.
     function documents(b) {
@@ -3898,7 +4070,7 @@ QtObject {
     /// Connections whose bank delivers documents but whose retrieval is switched off. Read once on
     /// a change of the connections and of the switch, so views never ask the core while they render.
     property var documentsOffConnectionIDs: []
-    onConnectionsChanged: refreshDocumentsOff()
+    onConnectionsChanged: { refreshDocumentsOff(); Qt.callLater(refreshSelectedAccountEligibility) }
     // an unlock publishes the connections before `vaultState` turns "open"
     onIsUnlockedChanged: refreshDocumentsOff()
     function refreshDocumentsOff() {
@@ -4031,6 +4203,9 @@ QtObject {
     property bool showGroupManager: false
     property bool showCommandPalette: false
     function openGroupManager() { showGroupManager = true }
+    /// CategoryManager.swift (#2596): „Kategorien bearbeiten …“ (sidebar header, Darstellung, palette).
+    property bool showCategoryManager: false
+    function openCategoryManager() { showCategoryManager = true }
 
     function userGroupByUUID(uuid) { return userGroups.find(g => g.uuid === uuid) || null }
     function account(id) { return accountsByID[id] || null }
@@ -4445,6 +4620,7 @@ QtObject {
     }
 
     /// `bookings`: the bookings of the row menu's „Neue Kategorie …“ get the new category.
+    /// False when the category could not be created (`errorMessage` says why, #3053).
     function createCategory(name, parent, symbol, color, bookings) {
         const id = run(() => core("create_category", { name: name, parent_id: parent, sf_symbol: symbol, color_hex: color }))
         reloadCategories()
@@ -4452,26 +4628,30 @@ QtObject {
         // the menu's copy (a row the list dropped meanwhile still knows its parts)
         if (id !== undefined && bookings && bookings.length)
             setCategoryFor(bookings.map(b => bookingByID(b.id) || b), id, false, name)
+        return id !== undefined
     }
     /// Changes one property of a category and keeps the others (the core only
     /// updates a category as a whole).
+    /// true when the core took the change
     function editCategory(id, change) {
         const c0 = categoryByID(id)
-        if (!c0) return
+        if (!c0) return false
         const c = Object.assign({}, c0)
         change(c)
-        if (!run(() => { core("update_category", { id: c.id, name: c.edit_name, parent_id: c.parent_id, sf_symbol: c.sf_symbol, color_hex: c.color_hex }); return true })) return
+        if (!run(() => { core("update_category", { id: c.id, name: c.edit_name, parent_id: c.parent_id, sf_symbol: c.sf_symbol, color_hex: c.color_hex }); return true })) return false
         // categories reload off the GUI thread: patch the local copy at once, so a second quick
         // edit (symbol, then colour) starts from this one and does not write the old value back
         categories = categories.map(x => x.id === c.id ? Object.assign({}, x, { name: c.edit_name !== c0.edit_name ? c.edit_name : x.name, edit_name: c.edit_name, parent_id: c.parent_id, sf_symbol: c.sf_symbol, color_hex: c.color_hex }) : x)
         reloadCategories()
         reloadBookings() // the booking list shows a category's name, symbol and colour
         reloadPlanning() // budget cards show name, symbol, colour and the parent
+        return true
     }
+    /// true when the name was saved
     function renameCategory(id, name) {
         const t = (name || "").trim()
-        if (t === "") return
-        editCategory(id, c => { c.edit_name = t })
+        if (t === "") return false
+        return editCategory(id, c => { c.edit_name = t })
     }
     /// "Verschieben nach ▸": under another category, or to the top level (null).
     function moveCategory(id, parent) {
@@ -4758,95 +4938,98 @@ QtObject {
         }, e => failed(gen !== vaultGeneration ? "" : e))
     }
 
+    /// The dialog's rows (with their KPI share for its live totals) and what the printout's
+    /// header names; `filter` is the query the core reads the report with (`printRequest`).
     function printReportOf(page, filter) {
         const rows = page.transactions.map(b => PrintReport.rowFromBooking(b))
-        const accounts = allAccounts.map(a => ({ id: a.id, name: a.name, iban: a.iban, balance_cents: a.balance_cents,
-                                                 balance_date: a.balance_date, currency: a.currency }))
         // The list's own income/expense filter is named in the printout header.
         const notes = directionFilter === "Income" ? [PrintReport.directionTitle("income")]
                     : directionFilter === "Expense" ? [PrintReport.directionTitle("expenses")] : []
         // and the tag filter (#228), as far as this list applies it
         const tagNote = TagFilter.noteFor(filter)
         if (tagNote !== "") notes.push(tagNote)
-        return { title: title, period_label: periodTitle, rows: rows, accounts: accounts, daily_balances: ({}),
-                 generated_at: new Date(), filter_notes: notes }
+        return { title: title, period_label: periodTitle, rows: rows, filter: filter, filter_notes: notes }
     }
 
-    /// End-of-day balances since `from` for each account (key = id) and combined (key 0).
-    function printDailyBalances(accountIds, from) {
-        if (!accountIds.length) return ({})
-        const today = new Date(); today.setHours(0, 0, 0, 0)
-        const start = Fmt.date(from) || today
-        const days = Math.max(1, Math.round((today - start) / 86400000) + 1)
-        function map(ids) {
-            const out = {}
-            try { for (const p of core("balance_history", { account_ids: ids, days: days })) out[p.date] = p.balance_cents } catch (e) {}
-            return out
+    /// The core's print/PDF request (`BookingPrintRequest`, #3066): the bookings of `filter`
+    /// narrowed to `bookingIds`, laid out on A4 (the print dialog picks the paper only after
+    /// the report is rendered) in the UI's number and date format.
+    /// `options`: PrintSheet's choices (direction/logo as "all"/"header" …).
+    function printRequest(filter, bookingIds, options, title, periodLabel, notes, logoUrl) {
+        const now = new Date()
+        const enums = { all: "All", income: "Income", expenses: "Expenses", off: "Off", header: "Header", watermark: "Watermark" }
+        return {
+            filter: filter, booking_ids: bookingIds,
+            options: { show_category: !!options.show_category, show_note: !!options.show_note,
+                       show_totals: !!options.show_totals, group_by_account: !!options.group_by_account,
+                       show_current_balance: !!options.show_current_balance,
+                       show_daily_balance: !!options.show_daily_balance, first_line_only: !!options.first_line_only,
+                       direction: enums[options.direction] || "All", newest_first: !!options.newest_first,
+                       logo: enums[options.logo] || "Off", statement_style: !!options.statement_style },
+            paper: { width_mm: 210, height_mm: 297 },
+            format: Fmt.reportFormat(),
+            title: title, period_label: periodLabel, filter_notes: notes,
+            generated_date: Fmt.iso(now), generated_time: now.toLocaleTimeString(Qt.locale(), "HH:mm"),
+            logo_url: logoUrl || null
         }
-        const out = { 0: map(accountIds) }
-        for (const id of accountIds) out[id] = map([id])
-        return out
     }
 
-    /// PrintSheet › print(): the report of the selected rows to the print dialog. QtWebEngine
-    /// lays it out like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob`
-    /// into a PDF), then finishPrintJob() hands the PDF to the print dialog.
+    /// PrintSheet › print(): the report of the selected rows to the print dialog. The core
+    /// writes the report (`print_booking_report`, off the GUI thread), QtWebEngine lays it out
+    /// like WebKit on the Mac (Main.qml › WebPrinter.qml renders `printJob` into a PDF), then
+    /// finishPrintJob() hands the PDF to the print dialog.
+    /// One owner at a time: print and PDF export (BookingExport.renderPdf) share this slot and
+    /// WebPrinter.qml; a second job is refused with `printBusyMessage()` while it is set.
     property var printJob: null   // { html, path, job_name } while the report is rendered
+    property int printRequests: 0
+    function printBusyMessage() { return qsTr("Ein Druck oder PDF-Export läuft gerade. Bitte warten Sie, bis er fertig ist.") }
     /// Linux: the notice of the report on its way is drawn first (`printJob` without html),
-    /// then the report is built (seconds for some thousand bookings).
+    /// then the core builds the report (seconds for some thousand bookings).
     function printReport(report, options) {
         // never a report of hidden data (AppModel.exportAllowed), also when switched on meanwhile
         if (!exportAllowed) return
-        printJob = { pages: PrintReport.pageEstimate(report.rows.length) }
-        printBuildTimer.args = [report, options]
-        printBuildTimer.restart()
-    }
-    // the arguments go before the build, so the report is not held a second time;
-    // a failed build takes the notice away instead of leaving the placeholder job behind
-    property Timer printBuildTimer: Timer { property var args; interval: 60
-        onTriggered: {
-            const a = args
-            args = null
-            try {
-                model.buildPrintJob(a[0], a[1])
-            } catch (e) {
-                model.printJob = null
-                model.errorTitle = qsTr("Drucken nicht möglich")
-                model.errorMessage = e.message || String(e)
+        if (printJob) {
+            errorTitle = qsTr("Drucken nicht möglich")
+            errorMessage = printBusyMessage()
+            return
+        }
+        if (!printPdfSupported()) return
+        const token = ++printRequests
+        printJob = { pages: PrintReport.pageEstimate(report.rows.length), token: token }
+        const gen = vaultGeneration
+        const request = printRequest(report.filter, report.rows.map(r => r.id), options, report.title,
+                                     report.period_label, report.filter_notes, "qrc:/qt/qml/GiroCrab/assets/app-icon.png")
+        coreAsync("print_booking_report", { request: request }, r => {
+            // another job or none since then (cancelled, a vault switch): this report goes
+            if (!printJob || printJob.token !== token) return
+            // it arrives after the sheet closed: privacy mode, a lock or a switch since then builds no job
+            if (!exportAllowed || gen !== vaultGeneration) { printJob = null; return }
+            const tmp = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.TempLocation)).replace(/^file:\/\//, ""))
+            printJob = {
+                pages: PrintReport.pageEstimate(r.booking_count),
+                html: r.html,
+                path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
+                job_name: "GiroCrab – " + r.title + " – " + r.period_label,
+                generation: gen
             }
-        } }
-    function buildPrintJob(report, options) {
-        // it runs after the sheet closed: privacy mode or a lock since then builds no report
-        if (!exportAllowed) { printJob = null; return }
-        const r = Object.assign({}, report, { generated_at: new Date() })
-        if (options.show_daily_balance && r.rows.length) {
-            const earliest = r.rows.map(x => x.date).reduce((a, b) => (a < b ? a : b))
-            const ids = Object.keys(r.rows.reduce((m, x) => { m[x.account_id] = true; return m }, {})).map(Number).sort((a, b) => a - b)
-            r.daily_balances = printDailyBalances(ids, earliest)
-        }
-        let assets
-        try {
-            assets = core("print_web_assets")
-        } catch (e) {
+        }, e => {
+            if (!printJob || printJob.token !== token) return
             printJob = null
-            errorTitle = qsTr("Drucken nicht möglich"); errorMessage = e.message
-            return null
-        }
-        if (!assets.pdf_supported) {
-            printJob = null
+            // a failure from a vault that is no longer shown must not raise an error
+            if (gen !== vaultGeneration) return
+            errorTitle = qsTr("Drucken nicht möglich")
+            errorMessage = parseCoreError(e).message
+        })
+    }
+    /// Whether a rendered PDF can go to a printer (Qt's PDF image plugin); says why not otherwise.
+    function printPdfSupported() {
+        let supported = false
+        try { supported = core("print_pdf_supported") } catch (e) {}
+        if (!supported) {
             errorTitle = qsTr("Drucken nicht möglich")
             errorMessage = qsTr("Zum Drucken fehlt das PDF-Modul von Qt (Paket „qt6-image-formats-plugin-pdf“).")
-            return null
         }
-        const tmp = decodeURIComponent(String(StandardPaths.writableLocation(StandardPaths.TempLocation)).replace(/^file:\/\//, ""))
-        printJob = {
-            pages: PrintReport.pageEstimate(r.rows.length),
-            html: PrintReport.html(r, options, "qrc:/qt/qml/GiroCrab/assets/app-icon.png", assets),
-            path: tmp + "/girocrab-druck-" + Date.now() + ".pdf",
-            job_name: "GiroCrab – " + r.title + " – " + r.period_label,
-            generation: vaultGeneration
-        }
-        return "rendering"
+        return supported
     }
     /// WebPrinter.qml is done (or could not be loaded): print dialog, or the reason it failed.
     /// Removes a rendered report that is not printed; a removal that fails is said (the report would
@@ -5522,6 +5705,7 @@ QtObject {
         activeSession = null; activeChallenge = null; payeeCheck = null
         pendingLogin = null; setupRequest = null; webLoginConnection = null
         syncingConnectionID = null; statementsAccountID = null; postboxConnectionID = null
+        syncAccountID = null
         quietSyncConnectionID = null
         failedSyncSecret = ""
         syncGeneration++
@@ -5689,7 +5873,7 @@ QtObject {
     /// Stored choice: "builtin", "own" or "" (not decided yet).
     property string fintsProductIDMode: ""
     property bool offerProductIDChoice: false
-    onSettingsChanged: reloadProductIDState()
+    onSettingsChanged: { reloadProductIDState(); Qt.callLater(refreshSelectedAccountEligibility) }
     /// AppModel+Connections.swift › reloadProductIDState (v0.8.6, #1092): with GiroCrab's
     /// registration on board it is always used (no choice any more); the own ID stays stored.
     function reloadProductIDState() {
@@ -5733,7 +5917,11 @@ QtObject {
     }
     /// Value of a (secret) setting, "" when unset.
     function revealSetting(key) { try { return core("get_setting", { key: key }) || "" } catch (e) { return "" } }
-    function clearSession(id) { run(() => core("clear_connection_session", { connection_id: id })); toast = qsTr("Sitzung gelöscht") }
+    function clearSession(id) {
+        run(() => core("clear_connection_session", { connection_id: id }))
+        toast = qsTr("Sitzung gelöscht")
+        refreshSelectedAccountEligibility()   // Trade Republic without a session: no „Aktualisieren“ (#3116)
+    }
     /// PSD2Consent.swift › reconnect: new consent at the bank.
     function reconnect(connection) {
         if (!run(() => { core("clear_connection_session", { connection_id: connection.id }); return true })) return
@@ -5977,6 +6165,8 @@ QtObject {
             }, undefined, true)
             break
         }
+        // Darstellung › Kopfleiste anpassen … (#2876)
+        case "header-layout": BookingHeaderLayout.showCustomizer = true; screenshotWindow = qsTr("Kopfleiste anpassen"); break
         case "account-selection":
             // choice of accounts another login already delivers (#346)
             accountSelectionConnection = connections.length ? connections[connections.length - 1] : null
@@ -5998,6 +6188,15 @@ QtObject {
             break
         }
         case "category": if (top) newCategoryRequest = { parent: top.id }; break
+        // „Aus dem Postfach abrufen“ (#2379): a norisbank login in the demo vault, its Postfach
+        // in the browser window (the bank's own sign-in page)
+        case "postbox": {
+            if (!demoActive) break
+            const id = core("add_fints_connection", { blz: "10077777", url: "https://fints.norisbank.de/", display_name: "norisbank",
+                                                      login_name: "demo", tan_medium: "" })
+            reloadAll(() => openPostbox(id, postboxWebURL(id)))
+            break
+        }
         // "Umsatz aufteilen" › „50 %“ of the first expense (#1663)
         case "split": {
             const b = bookings.find(x => x.amount_cents < 0)
@@ -6044,6 +6243,7 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
+        case "categories": openCategoryManager(); break
         case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break
         case "rule-edit": reloadRules(); ruleDraft = rules.length ? rules[0] : null; showRuleEditor = true; break
@@ -6054,6 +6254,14 @@ QtObject {
             if (selectedBookingID === null && bookings.length) selectedBookingID = bookings[0].id
             showCategorizer = true
             break
+        case "delete-bookings": {
+            // the question before deleting two bookings (#2502)
+            const ids = {}
+            for (const b of bookings.slice(0, 2)) ids[b.id] = true
+            selectedBookingIDs = ids
+            BookingDeletion.askSelected()
+            break
+        }
         case "error":
             // the sync error alert of a rejected FinTS registration (product-ID alternatives)
             if (!connections.length) break
