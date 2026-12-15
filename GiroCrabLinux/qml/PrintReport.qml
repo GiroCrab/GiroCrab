@@ -6,8 +6,8 @@ import QtQuick
 // (`print_booking_report`, #3066, AppModel.printReport); WebPrinter.qml (QtWebEngine) lays
 // it out like WebKit does on the Mac.
 //
-// row: { id, account_id, account_name, date, amount_cents, currency, counterparty, purpose, category, note,
-//        income_cents, expense_cents }
+// row: { id, account_id, account_name, date, amount_cents, shown_cents, currency, counterparty, purpose, category,
+//        note, income_cents, expense_cents }
 QtObject {
     readonly property var directions: [
         { id: "all", title: qsTr("Einnahmen und Ausgaben") },
@@ -28,7 +28,7 @@ QtObject {
     function rowFromBooking(b) {
         const name = b.merchant && b.merchant.name ? b.merchant.name : b.counterparty
         return { id: b.id, account_id: b.account_id, account_name: b.account_name, date: b.booking_date,
-                 amount_cents: b.amount_cents, currency: b.currency, counterparty: name,
+                 amount_cents: b.amount_cents, shown_cents: b.shown_cents ?? null, currency: b.currency, counterparty: name,
                  purpose: b.clean_purpose !== "" ? b.clean_purpose : b.purpose,
                  category: b.category_path, note: b.note,
                  // CSV only (#831): counterparty IBAN and tag names
@@ -36,9 +36,12 @@ QtObject {
                  income_cents: b.kpi ? b.kpi.income_cents : 0, expense_cents: b.kpi ? b.kpi.expense_cents : 0 }
     }
 
+    /// Amount counted and printed: the filtered share of a split booking (#1662), else the whole amount.
+    function displayCents(r) { return r.shown_cents ?? r.amount_cents }
+
     /// Rows after the direction filter, in print order.
     function rows(list, options) {
-        return list.filter(r => includes(options.direction, r.amount_cents)).sort((a, b) => {
+        return list.filter(r => includes(options.direction, displayCents(r))).sort((a, b) => {
             if (a.date !== b.date) return options.newest_first ? (a.date > b.date ? -1 : 1) : (a.date < b.date ? -1 : 1)
             return options.newest_first ? b.id - a.id : a.id - b.id
         })
@@ -49,12 +52,19 @@ QtObject {
     /// print dialog and while the report is laid out, which takes about a minute at that size.
     function pageEstimate(n) { return Math.max(1, Math.ceil(n / 26)) }
 
+    /// Currency of the totals, as in the printout (#3098): EUR when a row is in EUR, else the
+    /// first code alphabetically; never the first row's, which changes with the sort order.
+    function totalsCurrency(list) {
+        const codes = list.map(r => r.currency || "EUR")
+        return codes.length === 0 || codes.includes("EUR") ? "EUR" : codes.sort()[0]
+    }
+
     /// Income and expenses of `list` in `currency` only (#569); "Summe" stays the movement of the account.
     function totals(list, currency) {
         let income = 0, expense = 0, net = 0
         for (const r of list) {
             if ((r.currency || "EUR") !== (currency || "EUR")) continue
-            income += r.income_cents || 0; expense += r.expense_cents || 0; net += r.amount_cents
+            income += r.income_cents || 0; expense += r.expense_cents || 0; net += displayCents(r)
         }
         return { income: income, expense: expense, net: net }
     }
@@ -70,7 +80,7 @@ QtObject {
         const nets = {}
         for (const r of list) {
             const c = r.currency || "EUR"
-            if (c !== (primary || "EUR")) nets[c] = (nets[c] || 0) + r.amount_cents
+            if (c !== (primary || "EUR")) nets[c] = (nets[c] || 0) + displayCents(r)
         }
         return Object.keys(nets).filter(c => nets[c] !== 0).sort().map(c => ({ currency: c, net: nets[c] }))
     }

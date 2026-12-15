@@ -41,8 +41,8 @@ Sheet {
 
     readonly property var visibleRows: report ? PrintReport.rows(report.rows, { direction: options.direction, newest_first: options.newest_first }) : []
     readonly property var selectedRows: visibleRows.filter(r => !!selected[r.id])
-    // in the currency of the first selected row only (#569)
-    readonly property string selectionCurrency: selectedRows.length ? (selectedRows[0].currency || "EUR") : "EUR"
+    // one currency only (#569), the same as in the printout
+    readonly property string selectionCurrency: PrintReport.totalsCurrency(selectedRows)
     readonly property var selectionTotals: PrintReport.totals(selectedRows, selectionCurrency)
     /// #569: what the selected rows add in the other currencies, one " · "-joined line
     readonly property string selectionExtra: PrintReport.extraCurrencies(selectedRows, selectionCurrency)
@@ -229,11 +229,25 @@ Sheet {
                                 Text { text: Fmt.medium(rowItem.modelData.date) + " · " + AppModel.masking(rowItem.modelData.account_name); elide: Text.ElideRight; Layout.fillWidth: true
                                        color: Theme.secondary; font.pixelSize: Theme.caption }
                             }
-                            Text {
-                                text: Fmt.money(rowItem.modelData.amount_cents, rowItem.modelData.currency)
-                                color: rowItem.modelData.amount_cents > 0 ? Theme.inflow : Theme.text
-                                font.pixelSize: Theme.body; font.features: { "tnum": 1 }
-                                Sensitive { amounts: true }
+                            // PrintSheetRowAmount: the filtered share and what the whole booking is (#1662)
+                            ColumnLayout {
+                                spacing: 1
+                                Text {
+                                    readonly property real cents: PrintReport.displayCents(rowItem.modelData)
+                                    text: Fmt.money(cents, rowItem.modelData.currency)
+                                    color: cents > 0 ? Theme.inflow : Theme.text
+                                    Layout.alignment: Qt.AlignRight
+                                    font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                                    Sensitive { amounts: true }
+                                }
+                                Text {
+                                    visible: rowItem.modelData.shown_cents !== null
+                                    text: qsTr("von %1").arg(Fmt.money(rowItem.modelData.amount_cents, rowItem.modelData.currency))
+                                    color: Theme.secondary
+                                    Layout.alignment: Qt.AlignRight
+                                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }
+                                    Sensitive { amounts: true }
+                                }
                             }
                         }
                         Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: 44; height: 1; color: Theme.border; opacity: 0.6 }

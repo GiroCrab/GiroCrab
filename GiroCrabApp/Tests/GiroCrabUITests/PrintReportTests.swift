@@ -97,6 +97,24 @@ final class PrintReportTests: XCTestCase {
                                                 currency: "EUR").incomeCents, 7)
     }
 
+    /// #3098: the dialog's totals are in the printout's currency, whatever row comes first.
+    func testTotalsCurrencyIsEurWhateverTheOrder() {
+        func row(_ id: Int64, _ date: String, _ currency: String) -> PrintRow {
+            PrintRow(id: id, accountId: 30, accountName: "Karte", date: date, amountCents: -900, currency: currency,
+                     counterparty: "Shop", purpose: "", expenseCents: -900)
+        }
+        let newestInUsd = rows + [row(4, "2025-03-09", "USD")]
+        for newestFirst in [true, false] {
+            var o = PrintOptions()
+            o.newestFirst = newestFirst
+            XCTAssertEqual(PrintReportBuilder.totalsCurrency(PrintReportBuilder.rows(newestInUsd, options: o)), "EUR")
+        }
+        // no EUR: the first code alphabetically; an empty code is EUR
+        XCTAssertEqual(PrintReportBuilder.totalsCurrency([row(4, "2025-03-09", "USD"), row(5, "2025-03-01", "CHF")]), "CHF")
+        XCTAssertEqual(PrintReportBuilder.totalsCurrency([row(4, "2025-03-09", "USD"), row(5, "2025-03-01", "")]), "EUR")
+        XCTAssertEqual(PrintReportBuilder.totalsCurrency([]), "EUR")
+    }
+
     func testOptionsSavedBeforeTheLogoOptionStillLoad() throws {
         let suite = testDefaultsSuite("PrintReportTestsLegacy")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
