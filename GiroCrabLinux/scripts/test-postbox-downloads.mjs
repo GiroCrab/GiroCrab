@@ -18,17 +18,27 @@ function bodyAfter(source, marker) {
     return source.slice(start + 1, end - 1);
 }
 const flow = read("PostboxWebLoginFlow.qml"), model = read("AppModel.qml"), sheet = read("WebLoginSheet.qml");
-const ctx = { domains: ["meine.norisbank.de"], URL };
+const ctx = { URL, startURL: "https://meine.norisbank.de/" };
 vm.createContext(ctx);
 vm.runInContext(`
 function urlParts(u) {${bodyAfter(sheet, "function urlParts(u)")}}
 var browser = { urlParts: urlParts };
+var domains = (function () {${bodyAfter(flow, "domains: {")}})();
 var AppModel = { domainAllows: function (domains, host) {${bodyAfter(model, "function domainAllows(domains, host)")}} };
 function fromPortal(url) {${bodyAfter(flow, "function fromPortal(url)")}}`, ctx);
 
 test("https downloads of the portal and its subdomains are taken", () => {
     assert.equal(ctx.fromPortal("https://meine.norisbank.de/postbox/doc.pdf"), true);
     assert.equal(ctx.fromPortal("https://files.meine.norisbank.de/a.pdf"), true);
+});
+
+test("the Postfach on a sibling host of the online banking counts (PortalDownloadsTests)", () => {
+    assert.deepEqual([...ctx.domains], ["meine.norisbank.de", "norisbank.de"]);
+    assert.equal(ctx.fromPortal("https://postfach.norisbank.de/api/gateway/wemo/file/v1/getContent"), true);
+    assert.equal(ctx.fromPortal("blob:https://postfach.norisbank.de/0f6c2d4e-1111-4222-8333-944455556666"), true);
+    assert.equal(ctx.fromPortal("http://postfach.norisbank.de/file.pdf"), false);
+    assert.equal(ctx.fromPortal("https://norisbank.de.example.com/file.pdf"), false);
+    assert.equal(ctx.fromPortal("blob:null/0f6c2d4e"), false);
 });
 
 test("blob: URLs count by the page that made them", () => {
@@ -42,7 +52,6 @@ test("http, data:, other hosts and look-alikes are refused", () => {
     assert.equal(ctx.fromPortal("data:application/pdf;base64,JVBERi0="), false);
     assert.equal(ctx.fromPortal("https://example.com/a.pdf"), false);
     assert.equal(ctx.fromPortal("https://meine.norisbank.de.evil.example/a.pdf"), false);
-    assert.equal(ctx.fromPortal("https://evilmeine.norisbank.de/a.pdf"), false);
     assert.equal(ctx.fromPortal(""), false);
     assert.equal(ctx.fromPortal(null), false);
 });
