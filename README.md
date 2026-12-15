@@ -54,6 +54,15 @@ zu Ihren Banken per **FinTS 3.0 / HBCI** und **PSD2 (Enable Banking)** – ohne 
 
 GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6 / QML) und – derzeit als Beta über TestFlight – für iPhone und iPad. Alle Daten liegen verschlüsselt auf deinem Gerät. GiroCrab ist ein junges Community-Projekt: Die Bankenabdeckung wächst noch (siehe Bank-Tabelle), und PSD2-Zugänge laufen über einen eigenen, kostenlosen Enable-Banking-Zugang.
 
+### ✨ Neu in v0.9.4
+
+- 🔐 **Android & Release (#3213, #3227, #3197, #3174):** Die Alpha-APK enthält wieder die eingebaute FinTS-Produktregistrierung; der Release-Build prüft sie in allen nativen Bibliotheken und bricht ab, wenn sie fehlt. Die APK trägt die Version aus dem letzten `v*`-Tag (Obtainium erkennt Updates) und ist mit einem festen Signaturschlüssel signiert, sodass Updates über die installierte Version funktionieren.
+- 🏦 **Banken & Abruf (#2379, #3154, #3199, #3170):** norisbank-Postfach im Browserfenster mit Downloads in den Tresor (Linux), comdirect zeigt den Empfänger von Lastschriften über die REST-API, PIN oder Secret eines Zugangs werden nur gespeichert, wenn der Tresor es annimmt, HTML-Tags aus den Hinweisen der Empfängerprüfung entfernt.
+- 💸 **Überweisungen (#3171, #3172, #3173, #3169):** Erklärung zum TAN-Abgleich von Betrag und IBAN-Ende unter macOS, Linux und Windows; die Anzeige beim Übermitteln einer Überweisung kehrt ins Hauptfenster zurück; AutoFill überschreibt den Verwendungszweck nicht mehr mit dem Benutzernamen.
+- 🐧 **Linux (#2986, #3116, #1784, #2502, #3053, #1124):** Kontoinformationen der Kopfleiste ein- und ausblenden, das ausgewählte Konto aus Kopfleiste, Menü und Palette abrufen, Trading 212 wie am Mac einrichten, Buchungen löschen (auch mehrere) und eine neue Kategorie direkt im Kategorisieren-Dialog anlegen.
+- 🖥️ **macOS & Windows (#3164, #3157, #3163, #3147, #2773):** Kompakte Buchungszeilen bleiben bei Mehrfachauswahl eingeklappt, Mehrfachauswahl beim Drucken von Umsätzen, Salden in der Seitenleiste umbrechen erst bei Platzmangel; Windows zeigt Aufteilungen und gefilterte Teilbeträge, schützt Aufteilungen beim Kategorisieren und lädt die Summen der gesamten Ansicht aus dem Kern; Tags je Teil einer Splitbuchung.
+- 📥 **Import, Kern & Portal (#3166, #3167, #3168, #3098, #3088, #3210, #3220, #3090):** MoneyMoney-Import mit PDF-Bilanz im Ergebnis, Vorschlägen für Kategorie-Konflikte und Fortschritt der PDF-Prüfung; Startsaldo mit Datum im Druck- und PDF-Bericht; Steuer auf die Vorabpauschale wird als Investition erkannt; SQLite-Seitencache je offenem Tresor auf 16 MiB und Betrag/Währung im Datumsindex beschleunigen große Tresore; der Datenspeicher gelöschter Logins wird nicht mehr parallel entfernt.
+
 ### ✨ Neu in v0.9.3
 
 - 🗑️ **Buchungen & Import (#2502, #2741, #3053, #3103, #3068, #3014):** Buchungen lassen sich löschen, auch mehrere auf einmal; im Kategorisieren-Dialog kann eine neue Kategorie direkt angelegt werden. Der Datenbank-Import zeigt abweichend übernommene Buchungen, und CSV-Importe erkennen weitere Exportformate sowie die IBAN im Kopfblock.
@@ -347,6 +356,15 @@ recognition, savings-plan view, loan repayment progress and direct connections t
 ### Who is GiroCrab for?
 
 GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML) and – currently in beta via TestFlight – for iPhone and iPad. All data stays encrypted on your device. GiroCrab is a young community project: bank coverage is still growing (see the bank table), and PSD2 access works through your own free Enable Banking account.
+
+### ✨ What's new in v0.9.4
+
+- 🔐 **Android & release (#3213, #3227, #3197, #3174):** The alpha APK again carries the built-in FinTS product registration; the release build verifies it in every native library and aborts if it is missing. The APK takes its version from the last `v*` tag (Obtainium detects updates) and is signed with a fixed key so updates over the installed version work.
+- 🏦 **Banks & fetching (#2379, #3154, #3199, #3170):** norisbank mailbox in a browser window with downloads into the vault (Linux), comdirect shows the payee of direct debits via the REST API, a login's PIN or secret is only stored if the vault accepts it, HTML tags removed from recipient-check hints.
+- 💸 **Transfers (#3171, #3172, #3173, #3169):** Explanation of the TAN comparison of amount and IBAN ending on macOS, Linux and Windows; the display returns to the main window when a transfer is submitted; AutoFill no longer overwrites the reference with the username.
+- 🐧 **Linux (#2986, #3116, #1784, #2502, #3053, #1124):** Show and hide header account information, fetch the selected account from header, menu and palette, set up Trading 212 as on the Mac, delete transactions (several at once) and create a new category right in the categorise dialog.
+- 🖥️ **macOS & Windows (#3164, #3157, #3163, #3147, #2773):** Compact booking rows stay collapsed during multi-select, multi-select when printing transactions, sidebar balances wrap only when space runs short; Windows shows splits and filtered partial amounts, protects splits while categorising and loads whole-view totals from the core; tags per part of a split transaction.
+- 📥 **Import, core & portal (#3166, #3167, #3168, #3098, #3088, #3210, #3220, #3090):** MoneyMoney import with PDF balance in the result, category conflict suggestions and PDF check progress; opening balance with date in print and PDF report; tax on the advance lump sum recognised as an investment; a 16 MiB SQLite page cache per open vault and amount/currency in the date index speed up large vaults; the data store of deleted logins is no longer removed in parallel.
 
 ### ✨ What's new in v0.9.3
 
