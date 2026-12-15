@@ -37,7 +37,7 @@ Sheet {
         if (!connection) return false
         const l = isTR ? AppModel.coreOrNull("normalize_phone_number", { input: login }) || login : login.trim()
         if (name !== connection.display_name || l !== connection.login_name) return true
-        if (usesPin && (storePin !== (status ? status.has_pin : false) || pin !== "")) return true
+        if (usesPin && (storePin !== (status ? status.has_pin : false) || pin !== "") && !pinMissing) return true
         if (JSON.stringify(values) !== initialValues) return true
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) return true
         if (fullHistory !== initialFullHistory) return true
@@ -45,6 +45,8 @@ Sheet {
         if (isFinTs && tanChoice !== initialTanChoice) return true
         return selection.hasChanges
     }
+    /// „… im Tresor speichern“ switched on with nothing stored and nothing typed: nothing to save.
+    readonly property bool pinMissing: usesPin && storePin && pin === "" && !(status && status.has_pin)
     readonly property bool isFinTs: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › „Abrufintervall“ (#1140): this login's automatic fetch (AutoSync.qml)
     property int syncSchedule: 0
@@ -67,7 +69,7 @@ Sheet {
         || (kind === "FinTsGeneric" && ["20041111", "20041133", "20041144", "20041155"].indexOf(connection.bank_code) >= 0)
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     readonly property bool isConsorsbankFinTS: kind === "FinTsGeneric" && connection.bank_code === "76030080"
-    readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard"].indexOf(kind) >= 0
+    readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Trading212", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › ConnectionEditSheet: these portals take a password, not a PIN
     readonly property bool usesPassword: ["Easybank", "AlteLeipziger", "Uberspace", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank"].indexOf(kind) >= 0
     /// AppModel+Rah.swift › usesRah10 (#460): the secret is the key file's password, the login is fixed.
@@ -202,9 +204,10 @@ Sheet {
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
         AppModel.updateConnection(connection.id, name, l)
+        // a secret the vault did not take: the sheet stays open with the draft for another try
         if (usesPin) {
-            if (!storePin) AppModel.setConnectionPin(connection.id, null)
-            else if (pin !== "") AppModel.setConnectionPin(connection.id, pin)
+            if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false
+            if (storePin && pin !== "" && !AppModel.setConnectionPin(connection.id, pin)) return false
         }
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
@@ -245,7 +248,7 @@ Sheet {
         selection.saveIfChanged((ok, message) => {
             if (ok) {
                 const c = AppModel.connections.find(x => x.id === id)
-                if (thenSync && c) AppModel.requestSync(c)
+                if (thenSync && c) AppModel.requestFullSync(c)
             } else {
                 AppModel.errorTitle = qsTr("Kontenauswahl nicht gespeichert")
                 AppModel.errorMessage = message
@@ -416,7 +419,7 @@ Sheet {
                     }
                     CheckBox {
                         visible: sheet.usesPin
-                        text: sheet.isRah10 ? qsTr("Passwort im Tresor speichern") : sheet.kind === "Bunq" ? qsTr("API-Schlüssel im Tresor speichern") : sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID im Tresor speichern") : sheet.kind === "Bhw" ? qsTr("Anmeldedaten im Tresor speichern") : sheet.usesPassword ? qsTr("Passwort im Tresor speichern") : qsTr("PIN im Tresor speichern")
+                        text: sheet.isRah10 ? qsTr("Passwort im Tresor speichern") : sheet.kind === "Bunq" ? qsTr("API-Schlüssel im Tresor speichern") : sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID im Tresor speichern") : sheet.kind === "Bhw" ? qsTr("Anmeldedaten im Tresor speichern") : sheet.kind === "Trading212" ? qsTr("API-Secret im Tresor speichern") : sheet.usesPassword ? qsTr("Passwort im Tresor speichern") : qsTr("PIN im Tresor speichern")
                         checked: sheet.storePin
                         onToggled: sheet.storePin = checked
                     }
@@ -425,7 +428,7 @@ Sheet {
                         Layout.fillWidth: true
                         echoMode: TextInput.Password
                         text: sheet.pin; onTextEdited: sheet.pin = text
-                        placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte PIN (leer = unverändert)") : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
+                        placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Trading212" ? qsTr("API-Secret") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte PIN (leer = unverändert)") : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
                     }
                     // ConnectionsUI.swift › „TAN-Verfahren“ (#2047): the bank's methods are known after
                     // the first sync; a key file login has no TAN.

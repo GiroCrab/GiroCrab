@@ -18,7 +18,8 @@ QtObject {
         { id: "amount", title: qsTr("Betrag") },
         { id: "reset", title: qsTr("Filter zurücksetzen") },
         { id: "documents", title: qsTr("Dokumente") },
-        { id: "analytics", title: qsTr("Analyse") }]
+        { id: "analytics", title: qsTr("Analyse") },
+        { id: "refreshAccount", title: qsTr("Aktualisieren") }]
     readonly property var itemIDs: items.map(i => i.id)
     readonly property string separatorPrefix: "separator:"
     function title(id) { const i = items.find(x => x.id === id); return i ? i.title : qsTr("Trennbalken") }
