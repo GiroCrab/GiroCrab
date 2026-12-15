@@ -140,7 +140,8 @@ ColumnLayout {
         visible: vc.drawsChart
         unit: vc.unit
         externalHover: true
-        Layout.fillWidth: true; Layout.preferredHeight: 84
+        // about twice the former height, growing with the text size (#2908)
+        Layout.fillWidth: true; Layout.preferredHeight: Theme.scaled(150)
         points: vc.drawsChart ? vc.points : []
         currency: vc.currency
         period: vc.content.kind === "depot" && vc.content.from
