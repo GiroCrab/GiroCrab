@@ -1117,9 +1117,11 @@ struct MultiSelectionCard: View {
             Button("Auswahl aufheben") {
                 if let id = model.selectedBookingID { model.selectBooking(id) }
             }
+            #if os(macOS)
             Text("⌘-Klick fügt eine Buchung hinzu oder entfernt sie, ⇧-Klick wählt einen Bereich, ⌘A alle.")
                 .appFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatSection()
@@ -1159,8 +1161,11 @@ struct ReceiptControls: View {
                 Toggle(isOn: Binding(get: { booking.checked }, set: { model.setChecked($0, for: booking) })) {
                     HStack(spacing: 6) {
                         Text("Geprüft").appFont(.callout, weight: .medium)
+                        #if os(macOS)
+                        // keyboard shortcut hint: only meaningful on the Mac
                         Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
+                        #endif
                         #if os(iOS)
                         // the switch sits at the trailing edge here: the badge goes beside the label, not over the switch
                         pendingBadge
