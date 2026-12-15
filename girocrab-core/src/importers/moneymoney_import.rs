@@ -2413,7 +2413,8 @@ fn scalable_trade_description_matching() {
 /// bank names itself as counterparty) are resolved only when that is safe:
 /// the one closest in date wins; among equally close ones that the bank cannot tell
 /// apart either (see [`same_twin`]), the first is taken – the second bank booking then
-/// finds the other. Anything else stays ambiguous and yields `None`.
+/// finds the other. Otherwise the one with the bank's own text wins (see [`pick_twin`]).
+/// Anything else stays ambiguous and yields `None`.
 fn find_twin(
     conn: &Connection,
     account_id: i64,
@@ -2469,7 +2470,7 @@ fn find_twin(
             hits.push(t);
         }
     }
-    let found = pick_twin(&hits);
+    let found = pick_twin(&hits, &n_purpose);
     // A twin on another day is a guess. When the bank has another booking of this amount
     // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
     // row on the 14th), the row is that booking's twin: taking it here would move a
@@ -2544,17 +2545,21 @@ struct Twin {
 
 /// The candidate to adopt: the only one, else the unique closest in date, else the
 /// first of equally close candidates that are interchangeable ([`same_twin`]).
+/// Candidates that differ, e.g. two payments of the same amount to one party on
+/// one day, are told apart by the bank booking's own text (`purpose`, folded, #3155).
 /// Candidates come ordered by id.
-fn pick_twin(hits: &[Twin]) -> TwinSearch {
+fn pick_twin(hits: &[Twin], purpose: &str) -> TwinSearch {
     let Some(closest) = hits.iter().map(|t| t.days).min() else {
         return TwinSearch::NoCandidate;
     };
-    let best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
-    let first = best[0];
-    if best.iter().all(|t| same_twin(first, t)) {
-        TwinSearch::Found(first.id)
-    } else {
-        TwinSearch::Ambiguous
+    let mut best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
+    let interchangeable = |set: &[&Twin]| set.iter().all(|t| same_twin(set[0], t));
+    if !interchangeable(&best) && !purpose.is_empty() {
+        best.retain(|t| fold(&t.purpose) == purpose);
+    }
+    match best.first() {
+        Some(first) if interchangeable(&best) => TwinSearch::Found(first.id),
+        _ => TwinSearch::Ambiguous,
     }
 }
 
@@ -4329,14 +4334,21 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             note: String::new(),
             days: 0,
         };
-        assert!(matches!(pick_twin(&[]), TwinSearch::NoCandidate));
+        let bakery = [twin(1, "Brötchen"), twin(2, "Kuchen")];
+        assert!(matches!(pick_twin(&[], ""), TwinSearch::NoCandidate));
+        assert!(matches!(pick_twin(&bakery, ""), TwinSearch::Ambiguous));
         assert!(matches!(
-            pick_twin(&[twin(1, "Brötchen"), twin(2, "Kuchen")]),
-            TwinSearch::Ambiguous
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")], ""),
+            TwinSearch::Found(1)
+        ));
+        // the bank's own text tells different candidates apart (#3155)
+        assert!(matches!(
+            pick_twin(&bakery, &fold("Kuchen")),
+            TwinSearch::Found(2)
         ));
         assert!(matches!(
-            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")]),
-            TwinSearch::Found(1)
+            pick_twin(&bakery, &fold("Torte")),
+            TwinSearch::Ambiguous
         ));
     }
 
