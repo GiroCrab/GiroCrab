@@ -2607,6 +2607,7 @@ QtObject {
     function setConnectionEnableBankingApp(id, applicationID, pem) {
         const changed = run(() => core("set_connection_enable_banking_app", { connection_id: id, application_id: applicationID, private_key_pem: pem }))
         if (changed) toast = qsTr("Anwendung für diesen Bankzugang gespeichert. Beim nächsten Abruf ist eine neue Zustimmung nötig.")
+        refreshSelectedAccountEligibility()   // a card's route may have changed (#3116)
     }
 
     // MARK: - Sync (AppModel.swift › requestSync … finishSync)
@@ -2622,9 +2623,14 @@ QtObject {
     property var pendingLogin: null          // BankConnection asking for the PIN
     property var setupRequest: null          // { connection, keys }
     property var advanziaStatementRequest: null
+    /// „Aktualisieren“ of an Advanzia card (#3116): { connection, account } while its portal is open;
+    /// AdvanziaWebLoginFlow imports only when Advanzia reports the card saved for this login.
+    property var advanziaRefreshRequest: null
     onWebLoginConnectionChanged: {
         if (!webLoginConnection || (advanziaStatementRequest && advanziaStatementRequest.connection !== webLoginConnection.id))
             advanziaStatementRequest = null
+        if (!webLoginConnection || (advanziaRefreshRequest && advanziaRefreshRequest.connection !== webLoginConnection.id))
+            advanziaRefreshRequest = null
         if (!webLoginConnection || (postboxRequest && postboxRequest.connection !== webLoginConnection.id))
             postboxRequest = null
     }
@@ -2673,6 +2679,14 @@ QtObject {
             if (strictFor !== null) {
                 statementsAccountID = null
                 postboxConnectionID = null
+                syncAccountID = null
+                // a real Advanzia card: its portal login, checked against the saved card
+                if (connection.connector === "Advanzia" && usesPortalLogin(connection)) {
+                    advanziaStatementRequest = null
+                    advanziaRefreshRequest = { connection: connection.id, account: strictFor }
+                    webLoginConnection = connection
+                    return
+                }
                 syncAccountID = strictFor
                 strictAccountSyncConnectionID = connection.id
             }
@@ -2748,9 +2762,18 @@ QtObject {
         const c = connections.find(x => x.id === a.connection_id)
         return c && !bankingGate(c) ? a : null
     }
-    /// refreshSelectedAccountEligibility: web-portal logins, the file import of Finpension and
-    /// Advanzia's card login fetch the whole login, Trade Republic needs a session; the rest
-    /// asks the core whether the account's bank reference allows a fetch of its own.
+    /// AppModel+Advanzia.swift › refreshableAdvanziaCard: the login's only account, an active
+    /// credit card.
+    function refreshableAdvanziaCard(accountID, connectionID, accounts) {
+        const connected = (accounts || allAccounts).filter(a => a.connection_id === connectionID)
+        if (connected.length !== 1) return false
+        const card = connected[0]
+        return card.id === accountID && card.kind === "CreditCard" && card.archived_unix === null && !card.access_revoked
+    }
+    /// refreshSelectedAccountEligibility: web-portal logins and the file import of Finpension
+    /// fetch the whole login, Trade Republic needs a session, an Advanzia card needs the card
+    /// saved for its login (`advanzia_has_saved_card`); the rest asks the core whether the
+    /// account's bank reference allows a fetch of its own.
     function refreshSelectedAccountEligibility() {
         const gen = ++eligibilityGeneration
         eligibleSelectedSyncAccountID = null
@@ -2758,13 +2781,17 @@ QtObject {
         if (!a || !isUnlocked || a.archived_unix !== null || a.access_revoked || a.connection_id === null) return
         const c = connections.find(x => x.id === a.connection_id)
         const live = !isDemo && c && !isMagicDemoLogin(c.login_name)
-        if (!c || usesFileImport(c) || usesPortal(c) || (live && c.connector === "Advanzia")) return
+        if (!c || usesFileImport(c)) return
+        const advanzia = live && c.connector === "Advanzia"
+        if (advanzia ? !refreshableAdvanziaCard(a.id, c.id) : usesPortal(c)) return
         if (live && c.connector === "TradeRepublic") {
             const st = connectionStatus(c.id)
             if (!(st && st.has_session)) return
         }
         const vault = vaultGeneration
-        coreAsync("account_has_scoped_sync", { account_id: a.id, connection_id: c.id }, allowed => {
+        const check = advanzia ? ["advanzia_has_saved_card", { connection_id: c.id }]
+                               : ["account_has_scoped_sync", { account_id: a.id, connection_id: c.id }]
+        coreAsync(check[0], check[1], allowed => {
             if (gen !== eligibilityGeneration || vault !== vaultGeneration || !selectedAccount || selectedAccount.id !== a.id) return
             if (allowed) eligibleSelectedSyncAccountID = a.id
         }, () => {})
