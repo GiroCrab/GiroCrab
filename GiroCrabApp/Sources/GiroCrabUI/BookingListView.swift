@@ -1178,7 +1178,6 @@ struct BookingRow: View {
                 }
             }
             .modifier(BookingAmountColumn())
-            .padding(.leading, 8)
             .bookingNoteOccupied()
         }
         .frame(minHeight: 32 * textScale)
@@ -2268,22 +2267,27 @@ struct BookingLedgerColumns {
     var iconWidth: CGFloat { 14 * scale }
     var detailInset: CGFloat { statusWidth + Self.statusGap + 36 * scale + 12 }
     var categoryWidth: CGFloat { 136 * scale }
-    // Standard always has two lines. Reserve the same share for each row, even
-    // when the purpose has to truncate. Spacious can stack the fields instead.
-    var standardCategoryWidth: CGFloat {
-        let middle = width - 2 * ViewLayout.streamRowInset - detailInset - 20 - BookingAmountColumn.width * scale
-        return min(categoryWidth, max(0, (middle - gap) * 0.6))
-    }
     var gap: CGFloat { 8 }
+
+    // Budget for the two text fields after the signet, before the amount column.
+    // Standard has a slightly smaller signet, so this also fits its two-line row.
+    private var fieldsWidth: CGFloat {
+        width - 2 * ViewLayout.streamRowInset - detailInset - 12 - BookingAmountColumn.width * scale - gap
+    }
+
+    var stacksCategory: Bool { fieldsWidth < categoryWidth + 76 * scale }
+
+    // Standard stays two lines tall. Keep room for the purpose while both fields
+    // are legible, then give the remaining space to the category.
+    var standardCategoryWidth: CGFloat {
+        let available = max(0, fieldsWidth)
+        return min(categoryWidth, available, max(84 * scale, available - 76 * scale))
+    }
+
     var metadataLayout: AnyLayout {
         stacksCategory
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: gap))
-    }
-
-    var stacksCategory: Bool {
-        let content = width - 2 * ViewLayout.streamRowInset - detailInset
-        return content - categoryWidth - gap - BookingAmountColumn.width * scale < 76 * scale
     }
 }
 

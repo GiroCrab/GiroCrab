@@ -87,6 +87,7 @@ final class BookingDensityTests: XCTestCase {
     func testLedgerColumnsAdaptToTheViewportAndScaledText() {
         let normal = BookingLedgerColumns(width: 472, scale: 1)
         XCTAssertFalse(normal.stacksCategory)
+        XCTAssertTrue(BookingLedgerColumns(width: 471, scale: 1).stacksCategory)
         XCTAssertEqual(normal.detailInset, 20 + 4 + 36 + 12)
         XCTAssertEqual(normal.standardCategoryWidth, normal.categoryWidth)
         let large = BookingLedgerColumns(width: 460, scale: AppTextSize.larger.scale)
