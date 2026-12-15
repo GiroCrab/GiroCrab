@@ -28,6 +28,7 @@ final class NewBookingsTests: XCTestCase {
         b.accountId = account
         b.amountCents = cents
         b.isPending = pending
+        b.checked = false  // the demo seed checks some bookings; sections list only unchecked ones
         return b
     }
 

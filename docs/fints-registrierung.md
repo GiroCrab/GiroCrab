@@ -30,8 +30,8 @@ scripts/fints-registrierung.sh status   # "available" oder "missing", nie der We
 Schutz gegen Auslesen). Danach prüft `fints-registrierung.sh check-app`, dass die ID im
 Binary steckt und nicht als Klartext lesbar ist.
 
-- **Stable:** bricht ohne ID ab (nur für Testläufe: `ALLOW_NO_PRODUCT_ID=1`).
-- **Beta und Nightly:** bauen ohne ID mit Warnung; die App weist darauf hin.
+- **Alle Kanäle (Stable, Beta, Nightly/Alpha):** brechen ohne ID ab (nur für Testläufe: `ALLOW_NO_PRODUCT_ID=1`;
+  dann Warnung, und die App weist darauf hin).
 
 ### Linux (`.deb` und `.flatpak`, Release-Workflow)
 

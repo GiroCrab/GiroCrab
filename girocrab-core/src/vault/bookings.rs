@@ -2921,18 +2921,20 @@ mod paging_tests {
             .list_transactions(BookingFilter::default())
             .unwrap()
             .transactions;
-        let (a, b) = (all[0].id, all[4].id);
+        // a pending demo booking cannot be split, so pick a booked one
+        let split = all[1..].iter().find(|t| !t.is_pending).unwrap();
+        let (a, b) = (all[0].id, split.id);
         let tag = v.create_tag("Urlaub".into(), String::new()).unwrap();
         v.update_transaction_note(a, "neu".into()).unwrap();
         v.set_booking_tags(a, vec![tag.id]).unwrap();
-        let half = all[4].amount_cents / 2;
+        let half = split.amount_cents / 2;
         let part = |amount_cents| TransactionSplitInput {
             uuid: None,
             category_id: None,
             amount_cents,
             note: String::new(),
         };
-        v.set_transaction_splits(b, vec![part(half), part(all[4].amount_cents - half)])
+        v.set_transaction_splits(b, vec![part(half), part(split.amount_cents - half)])
             .unwrap();
 
         let category = v.list_categories(None, None).unwrap()[3].id;
