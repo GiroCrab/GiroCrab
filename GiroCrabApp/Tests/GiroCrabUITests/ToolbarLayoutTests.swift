@@ -1,3 +1,4 @@
+// test: serial-defaults
 import XCTest
 #if os(macOS)
 import AppKit
