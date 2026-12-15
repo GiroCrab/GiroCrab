@@ -387,6 +387,8 @@ fn a_payment_wins_over_a_repayment_rate_in_a_change() {
         &[("2027-03-01", Some(900_00), Some(20_000))],
     ))
     .unwrap();
+    assert_eq!(p.months[0].payment_cents, 500_00);
+    assert_eq!(p.months[1].payment_cents, 900_00);
     assert_eq!(p.months[2].payment_cents, 900_00);
 }
 
