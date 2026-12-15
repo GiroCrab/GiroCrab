@@ -843,6 +843,9 @@ private fun TanChoiceDialog(
 @Composable
 fun SettingsScreen(
     state: AppUiState,
+    /** Aktiver Einstellungen-Tab; beim Haupt-Tabwechsel bewahrt (State liegt beim Aufrufer). */
+    settingsTab: Int = 0,
+    onSettingsTab: (Int) -> Unit = {},
     onLanguage: (String) -> Unit,
     onTogglePrivacy: () -> Unit,
     onUseOwnFintsId: (Boolean) -> Unit,
@@ -890,12 +893,32 @@ fun SettingsScreen(
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
 
         // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
-        var settingsTab by rememberSaveable { mutableStateOf(0) }
+        // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
+        // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
         TabRow(selectedTabIndex = settingsTab) {
             listOf("Allgemein", "Banken", "Verwalten", "Tresor").forEachIndexed { i, title ->
-                Tab(selected = settingsTab == i, onClick = { settingsTab = i }, text = { Text(title, maxLines = 1) })
+                Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
         }
+        var couple by rememberSaveable { mutableStateOf(false) }
+        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
+        var newBank by rememberSaveable { mutableStateOf("") }
+        var newAmount by rememberSaveable { mutableStateOf("") }
+        val limit = if (couple) 2000 else 1000
+        val allocated = bankAlloc.values.sum()
+        var exportFormat by rememberSaveable { mutableStateOf(0) }
+        var exportCsvIban by rememberSaveable { mutableStateOf(false) }
+        var exportCsvTags by rememberSaveable { mutableStateOf(false) }
+        var exportRange by rememberSaveable { mutableStateOf("Dieser Monat") }
+        var exportAccount by rememberSaveable { mutableStateOf("Alle Konten") }
+        var exportMsg by remember { mutableStateOf<String?>(null) }
+        var newVault by rememberSaveable { mutableStateOf("") }
+        var syncOn by rememberSaveable { mutableStateOf(false) }
+        var syncFolder by rememberSaveable { mutableStateOf("") }
+        var backupPw by remember { mutableStateOf("") }
+        val pwOk = backupPw.length >= 8
+        var draft by rememberSaveable { mutableStateOf("") }
+
         when (settingsTab) {
             0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Allgemein") {
@@ -1074,7 +1097,6 @@ fun SettingsScreen(
                 if (state.useOwnFintsId) {
                     // Die ID liegt im Tresor und ist dort ein Geheimnis (#1430): sie wird nicht aus dem
                     // Zustand vorgefüllt, sondern bei Bedarf neu eingegeben.
-                    var draft by rememberSaveable { mutableStateOf("") }
                     val stored = state.settings
                         .firstOrNull { it.key == AppViewModel.FINTS_PRODUCT_ID_KEY }?.hasValue == true
                     OutlinedTextField(
@@ -1099,13 +1121,7 @@ fun SettingsScreen(
                 ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
                 ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
             }
-        var couple by rememberSaveable { mutableStateOf(false) }
 
-        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
-        var newBank by rememberSaveable { mutableStateOf("") }
-        var newAmount by rememberSaveable { mutableStateOf("") }
-        val limit = if (couple) 2000 else 1000
-        val allocated = bankAlloc.values.sum()
             SettingsSection("Freistellungsaufträge & Sparer-Pauschbetrag") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "Einzelperson (1.000 €)", true to "Ehepaar (2.000 €)").forEachIndexed { i, (c, label) ->
@@ -1140,12 +1156,6 @@ fun SettingsScreen(
                 Text(if (state.demoActive) "Ausgeschöpft: 312,40 € aus Zinsen & Dividenden" else "Ausgeschöpft: noch keine Kapitalerträge erfasst")
             }
 
-            var exportFormat by rememberSaveable { mutableStateOf(0) }
-            var exportCsvIban by rememberSaveable { mutableStateOf(false) }
-            var exportCsvTags by rememberSaveable { mutableStateOf(false) }
-            var exportRange by rememberSaveable { mutableStateOf("Dieser Monat") }
-            var exportAccount by rememberSaveable { mutableStateOf("Alle Konten") }
-            var exportMsg by remember { mutableStateOf<String?>(null) }
             SettingsSection("Umsätze exportieren") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("PDF", "CSV", "CAMT.053").forEachIndexed { i, label ->
@@ -1176,7 +1186,6 @@ fun SettingsScreen(
             }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Tresor wechseln / Neuer Tresor …") {
-                var newVault by rememberSaveable { mutableStateOf("") }
                 var pendingDelete by remember { mutableStateOf<String?>(null) }
                 Text("Aktiver Tresor: $activeVault", style = MaterialTheme.typography.labelMedium)
                 vaultNames.forEach { name ->
@@ -1204,8 +1213,6 @@ fun SettingsScreen(
                 }
             }
             SettingsSection("Tresor-Synchronisation (iCloud Drive / Cloud-Ordner)") {
-                var syncOn by rememberSaveable { mutableStateOf(false) }
-                var syncFolder by rememberSaveable { mutableStateOf("") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text("Synchronisation aktiv", Modifier.weight(1f))
                     Switch(checked = syncOn, onCheckedChange = { syncOn = it })
@@ -1221,8 +1228,6 @@ fun SettingsScreen(
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             SettingsSection("Verschlüsseltes Backup") {
-                var backupPw by remember { mutableStateOf("") }
-                val pwOk = backupPw.length >= 8
                 Text(
                     "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
                     style = MaterialTheme.typography.bodySmall,
