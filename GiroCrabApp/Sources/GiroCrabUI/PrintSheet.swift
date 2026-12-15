@@ -159,8 +159,8 @@ struct PrintSheet: View {
     }
 
     private var selectionHeader: some View {
-        // in the currency of the first selected row only (#569)
-        let currency = selectedRows.first.map(PrintReportBuilder.code) ?? "EUR"
+        // one currency only (#569), the same as in the printout
+        let currency = PrintReportBuilder.totalsCurrency(selectedRows)
         let totals = PrintReportBuilder.totals(selectedRows, currency: currency)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {

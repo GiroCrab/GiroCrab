@@ -44,6 +44,7 @@
 mod accounts;
 pub mod bank_keys;
 mod bpd;
+pub(crate) use bpd::IMPLEMENTED as IMPLEMENTED_SEGMENTS;
 pub mod camt;
 mod debit;
 mod dialog;

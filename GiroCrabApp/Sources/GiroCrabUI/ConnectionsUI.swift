@@ -222,6 +222,8 @@ struct ConnectionEditSheet: View {
     @State private var initialValues: [String: String] = [:]
     @State private var initialTanMedium = ""
     @State private var confirmClear: SessionClear?
+    @State private var capabilitiesCopied = false
+    @State private var capabilitiesCopiedTask: Task<Void, Never>?
 
     /// Session data whose deletion is being confirmed.
     private enum SessionClear: Identifiable {
@@ -693,6 +695,26 @@ struct ConnectionEditSheet: View {
                             model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }
                     }
+                    Button {
+                        if let report = model.exportConnectionCapabilities(connection.id) {
+                            copyToPasteboard(report)
+                            capabilitiesCopied = true
+                            capabilitiesCopiedTask?.cancel()
+                            capabilitiesCopiedTask = Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                if !Task.isCancelled {
+                                    capabilitiesCopied = false
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(
+                            capabilitiesCopied ? "Bank-Fähigkeiten kopiert" : "Bank-Fähigkeiten kopieren",
+                            systemImage: capabilitiesCopied ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                    .disabled(!model.exportAllowed)
+                    .help("Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen).")
                 } header: { Text("Status").appSectionHeader() }
             }
             .formStyle(.grouped)
@@ -709,6 +731,7 @@ struct ConnectionEditSheet: View {
         }
         .macFrame(minWidth: 560, minHeight: 640)
         .onAppear(perform: load)
+        .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
             if connection.connector == .advanzia {
                 await advanziaSettings.load(connectionID: connection.id, model: model)

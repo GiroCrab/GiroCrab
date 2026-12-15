@@ -8400,6 +8400,26 @@
         }
       }
     },
+    "Bank-Fähigkeiten kopieren" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy bank capabilities"
+          }
+        }
+      }
+    },
+    "Bank-Fähigkeiten kopiert" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank capabilities copied"
+          }
+        }
+      }
+    },
     "Bank-Logos in der Seitenleiste" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26314,6 +26334,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copied"
+          }
+        }
+      }
+    },
+    "Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copies supported bank features (omits credentials/IBANs; please review before sharing)."
           }
         }
       }
