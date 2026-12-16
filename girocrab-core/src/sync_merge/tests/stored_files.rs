@@ -2,6 +2,8 @@
 //! a vault (#2124). Invented data only.
 use std::sync::Arc;
 
+use rusqlite::params;
+
 use crate::test_support::TempDir;
 use crate::vault::{MergeStats, Vault};
 
@@ -69,6 +71,25 @@ fn merge(into: &Vault, from: &Vault) -> MergeStats {
         .unwrap()
 }
 
+/// What the user sees of each document: file, booking, account, read; sorted.
+fn documents(v: &Vault) -> Vec<(String, String, String, bool)> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT CAST(d.pdf_bytes AS TEXT), IFNULL(t.external_id, '-'),
+                    IFNULL(a.external_ref, '-'), d.seen_at IS NOT NULL
+               FROM booking_documents d
+               LEFT JOIN transactions t ON t.id = d.booking_id
+               LEFT JOIN accounts a ON a.id = d.account_id
+              ORDER BY 1, 2",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
 /// Each document as `file/booking`, sorted.
 fn files(v: &Vault) -> Vec<String> {
     let db = v.db().unwrap();
@@ -89,6 +110,17 @@ fn on_both(a: &Vault, b: &Vault, ext: &str, bytes: &str, source: &str) -> i64 {
         id
     });
     ids[0]
+}
+
+fn uuids(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT uuid FROM booking_documents ORDER BY 1")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
 }
 
 #[test]
@@ -139,6 +171,48 @@ fn a_deletion_reaches_a_copy_the_other_device_fetched_itself_but_not_a_new_one()
     );
     add(&b, Some("T1"), "statement", "bank:1");
     merge(&a, &b);
+    merge(&b, &a);
+    assert_eq!(files(&b), ["statement/T1"]);
+}
+
+#[test]
+fn a_document_comes_over_with_booking_account_and_file() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    add(&a, None, "letter", "");
+    assert_eq!(merge(&b, &a).documents_updated, 2);
+    assert_eq!(documents(&b), documents(&a));
+    assert_eq!(uuids(&b), uuids(&a));
+    // nothing left to do
+    let again = merge(&b, &a);
+    assert_eq!((again.documents_updated, again.changes), (0, 0));
+}
+
+#[test]
+fn a_bank_document_each_device_fetched_itself_becomes_one() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    add(&b, Some("T1"), "statement", "bank:1");
+    merge(&a, &b);
+    merge(&b, &a);
+    assert_eq!(files(&a), ["statement/T1"]);
+    assert_eq!(files(&b), ["statement/T1"]);
+    assert_eq!(uuids(&a), uuids(&b));
+}
+
+#[test]
+fn a_vault_from_before_the_schema_step_is_merged_too() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    exec(
+        &a,
+        "UPDATE booking_documents SET uuid = NULL, content_sha256 = ''",
+    );
+    a.db()
+        .unwrap()
+        .execute("UPDATE booking_documents SET seen_at = ?1", params![1])
+        .unwrap();
+    exec(&a, "PRAGMA user_version = 69");
     merge(&b, &a);
     assert_eq!(files(&b), ["statement/T1"]);
 }
