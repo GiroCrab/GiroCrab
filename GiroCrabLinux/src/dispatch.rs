@@ -2484,6 +2484,7 @@ vault_methods! {
     // --- Tags (AppModel+Tags, TagsUI) ---
     list_tags() create_tag(name, color_hex)
     add_tag_to_bookings(booking_ids, tag_id) remove_tag_from_bookings(booking_ids, tag_id)
+    add_tag_named_to_bookings(booking_ids, name, color_hex)
     rename_tag(id, name) set_tag_color(id, color_hex) reorder_tags(ids) delete_tag(id)
     merge_tag_into(source, target) set_booking_tags(booking_id, tag_ids)
     // --- Tag-Filter und Auswertung (AppModel+Tags, TagFilterUI, TagManagerView, #778) ---
@@ -6162,7 +6163,16 @@ mod tests {
             "add_tag_to_bookings",
             json!({ "booking_ids": [booking], "tag_id": tag["id"] }),
         );
-        assert_eq!(changed, json!([booking]));
+        assert_eq!(changed["changed"], json!([booking]));
+        assert_eq!(changed["skipped_split"], json!([]));
+        let named = call(
+            "add_tag_named_to_bookings",
+            json!({ "booking_ids": [booking], "name": "testlauf", "color_hex": "" }),
+        );
+        assert_eq!(
+            (named["tag_id"].clone(), named["changed"].clone()),
+            (tag["id"].clone(), json!([]))
+        );
         let listed = call("list_tags", json!({}));
         let row = listed
             .as_array()

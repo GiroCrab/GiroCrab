@@ -3710,19 +3710,35 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                 return;
             };
             let res = if add {
-                v.add_tag_to_bookings(ids.clone(), tag.id)
+                v.add_tag_to_bookings(ids, tag.id)
             } else {
-                v.remove_tag_from_bookings(ids.clone(), tag.id)
+                v.remove_tag_from_bookings(ids, tag.id)
             };
             match res {
-                Ok(_) => with_state(|st| {
-                    for r in st.rows.iter_mut().filter(|r| ids.contains(&r.id)) {
-                        r.tags.retain(|t| t.id != tag.id);
-                        if add {
-                            r.tags.push(tag.clone());
-                        }
+                // only the bookings that changed: a split one carries its tags on its parts
+                Ok(change) => {
+                    let skipped = match change.skipped_split.len() {
+                        0 => String::new(),
+                        1 => "1 aufgeteilte Buchung übersprungen".to_string(),
+                        n => format!("{n} aufgeteilte Buchungen übersprungen"),
+                    };
+                    if !skipped.is_empty() {
+                        let text = format!("{skipped}: Ihre Teile haben eigene Tags.");
+                        win.set_sync_status(text.into());
                     }
-                }),
+                    with_state(|st| {
+                        for r in st
+                            .rows
+                            .iter_mut()
+                            .filter(|r| change.changed.contains(&r.id))
+                        {
+                            r.tags.retain(|t| t.id != tag.id);
+                            if add {
+                                r.tags.push(tag.clone());
+                            }
+                        }
+                    })
+                }
                 Err(e) => {
                     win.set_sync_status(e.to_string().into());
                     return;
