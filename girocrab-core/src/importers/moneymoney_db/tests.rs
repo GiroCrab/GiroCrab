@@ -4366,6 +4366,7 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
             "{name}"
         );
     }
+    assert_eq!(connector_for("", "Bitpanda"), Some(ConnectorKind::Bitpanda));
 }
 
 /// Banks without FinTS that GiroCrab reaches through their own login (#2695):
@@ -8640,6 +8641,72 @@ fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
             .collect()
     };
     (v, login, ids)
+}
+
+#[test]
+fn bitpanda_wallets_adopt_the_imported_cash_accounts_by_currency() {
+    // MoneyMoney's import files "Bitpanda Cash (EUR)" as cash (its name); the
+    // connector reports the wallet as a checking account. Two wallets: the
+    // currency decides, the depot finds the imported depot.
+    let _p_dir = crate::test_support::TempDir::new("girocrab-bitpanda-adopt");
+    let v = Vault::open(
+        _p_dir.join("v.db").to_string_lossy().to_string(),
+        vec![3u8; 32],
+    )
+    .unwrap();
+    let conn_id = v
+        .add_bank_connection(ConnectorKind::Bitpanda, String::new(), String::new())
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Krypto", "bitcoinsign.circle", 1).unwrap();
+    for (ext, name, currency, kind) in [
+        ("moneymoney-db:bp-eur", "Bitpanda Cash (EUR)", "EUR", "cash"),
+        ("moneymoney-db:bp-usd", "Bitpanda Cash (USD)", "USD", "cash"),
+        (
+            "moneymoney-db:bp-depot",
+            "Bitpanda Depot",
+            "EUR",
+            "brokerage",
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             VALUES (?1, ?2, ?3, ?4, 'Bitpanda', '', ?5, ?6, 0, '2026-11-01', 'banknote', 1, 1000)",
+            params![conn_id, gid, ext, name, currency, kind],
+        )
+        .unwrap();
+    }
+    let adopt = |ext: &str, currency: &str, kind: AccountKind| {
+        let id = super::adopt_account(&db, conn_id, ext, "", "", currency, kind, &[]).unwrap();
+        id.map(|id| {
+            db.query_row(
+                "SELECT name FROM accounts WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(
+        adopt("bitpanda:fiat:USD", "USD", AccountKind::Checking).as_deref(),
+        Some("Bitpanda Cash (USD)")
+    );
+    assert_eq!(
+        adopt("bitpanda:fiat:EUR", "EUR", AccountKind::Checking).as_deref(),
+        Some("Bitpanda Cash (EUR)")
+    );
+    assert_eq!(
+        adopt("bitpanda:depot", "EUR", AccountKind::Brokerage).as_deref(),
+        Some("Bitpanda Depot")
+    );
+    // other connectors still need the same kind: a cash account is no checking account
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+         VALUES (?1, ?2, 'moneymoney-db:bp-chf', 'Bitpanda Cash (CHF)', 'Bitpanda', '', 'CHF', 'cash', 0, '2026-11-01', 'banknote', 1, 1000)",
+        params![conn_id, gid],
+    )
+    .unwrap();
+    assert_eq!(adopt("other:chf", "CHF", AccountKind::Checking), None);
 }
 
 /// #2112: a depot number matches without leading zeros and spaces, never when
