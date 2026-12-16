@@ -246,7 +246,9 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
-        run: scripts/set-linux-version.sh "${INPUT_TAG:-$REF_NAME}"
+        # a rebuilt tag from before #3192 has no stamp script: build it as it was released
+        run: |
+          if [ -f scripts/set-linux-version.sh ]; then scripts/set-linux-version.sh "${INPUT_TAG:-$REF_NAME}"; fi
       - name: Build .deb
         working-directory: GiroCrabLinux
         env:
@@ -308,8 +310,9 @@ jobs:
       - name: Stamp tag version into GiroCrabLinux (Cargo.toml + Cargo.lock + metainfo)
         env:
           TARGET_TAG: ${{ inputs.tag || github.ref_name }}
+        # a rebuilt tag from before #3192 has no stamp script: build it as it was released
         run: |
-          scripts/set-linux-version.sh "$TARGET_TAG"
+          if [ -f scripts/set-linux-version.sh ]; then scripts/set-linux-version.sh "$TARGET_TAG"; fi
           echo "GIROCRAB_VERSION=${TARGET_TAG#v}" >> "$GITHUB_ENV"
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         env:
