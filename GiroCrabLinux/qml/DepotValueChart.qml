@@ -44,7 +44,8 @@ Item {
         const out = []
         for (let i = 1; i < segments.length; i++) {
             const prev = segments[i - 1][segments[i - 1].length - 1], first = segments[i][0]
-            if (first.total_depots > 1 && !DepotValueHistory.sameCoverage(prev, first))
+            // another count, or another depot behind the same count (a handoff, `coverage_changed`)
+            if (first.total_depots > 1 && (first.coverage_changed || !DepotValueHistory.sameCoverage(prev, first)))
                 out.push({ date: first.date, label: qsTr("ab hier %1 von %2").arg(first.covered_depots).arg(first.total_depots) })
         }
         return out
