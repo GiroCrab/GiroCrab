@@ -238,13 +238,21 @@ impl BankConnector for FintsWithPostbox {
         ctx: &ConnectContext,
         response: ChallengeResponse,
     ) -> CoreResult<Phase> {
-        match self.stage {
+        let polling = matches!(response, ChallengeResponse::Poll);
+        let result = match self.stage {
             Stage::Rest => {
                 let rest = self.rest.respond(ctx, response).await;
                 self.after_rest(ctx, rest).await
             }
             Stage::Download { .. } => self.download_batch(ctx).await,
-            Stage::Fints => self.fints.respond(ctx, response).await,
+            Stage::Fints => return self.fints.respond(ctx, response).await,
+        };
+        // The only error that escapes either PostBox stage is from starting FinTS.
+        // A later poll would call respond on a login that never started.
+        if polling {
+            result.map_err(super::after_approval_error)
+        } else {
+            result
         }
     }
 
@@ -588,27 +596,35 @@ mod tests {
         }
     }
 
-    /// FinTS side: Ready without TAN, reports the invented accounts.
-    struct Fints(Arc<Mutex<Vec<&'static str>>>);
+    /// FinTS side: reports the invented accounts unless the login fails.
+    struct Fints {
+        log: Arc<Mutex<Vec<&'static str>>>,
+        offline: bool,
+    }
 
     #[async_trait]
     impl BankConnector for Fints {
         async fn begin(&mut self, _: &ConnectContext) -> CoreResult<Phase> {
-            self.0.lock().unwrap().push("fints begin");
+            self.log.lock().unwrap().push("fints begin");
+            if self.offline {
+                return Err(crate::error::CoreError::Network {
+                    message: "offline".into(),
+                });
+            }
             Ok(Phase::Ready)
         }
         async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
             Ok(Phase::Ready)
         }
         async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
-            self.0.lock().unwrap().push("fints fetch");
+            self.log.lock().unwrap().push("fints fetch");
             Ok(FetchResult {
                 accounts: accounts(),
                 ..Default::default()
             })
         }
         async fn finish(&mut self, _: &ConnectContext) {
-            self.0.lock().unwrap().push("fints finish");
+            self.log.lock().unwrap().push("fints finish");
         }
     }
 
@@ -690,11 +706,33 @@ mod tests {
             docs,
         };
         let w = FintsWithPostbox::with_source(
-            Box::new(Fints(log.clone())),
+            Box::new(Fints {
+                log: log.clone(),
+                offline: false,
+            }),
             Box::new(rest),
             "2026-11-01".into(),
         );
         (w, log)
+    }
+
+    #[tokio::test]
+    async fn failed_fints_start_after_postbox_poll_is_not_a_retryable_poll_error() {
+        let c = ctx(&[]);
+        for docs in [vec![], vec![doc("Test", "Demo")]] {
+            let download = !docs.is_empty();
+            let (mut w, log) = wrapped(false, Some(docs));
+            w.fints = Box::new(Fints { log, offline: true });
+            w.begin(&c).await.unwrap();
+            w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+            if download {
+                w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+            }
+            assert!(matches!(
+                w.respond(&c, ChallengeResponse::Poll).await,
+                Err(crate::error::CoreError::SessionClosed)
+            ));
+        }
     }
 
     #[tokio::test]

@@ -1083,7 +1083,10 @@ impl BankConnector for HanseaticConnector {
                         self.sca = None;
                         Err(locked())
                     }
-                    Approval::Approved(dt) => self.login_with_device(ctx, dt).await,
+                    Approval::Approved(dt) => self
+                        .login_with_device(ctx, dt)
+                        .await
+                        .map_err(super::after_approval_error),
                 }
             }
         }
