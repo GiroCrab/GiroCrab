@@ -3262,7 +3262,8 @@ pub(crate) fn adopt_account_checked(
         // the other way reports a marked account under another reference
         // (FinTS `<number>-Depot`, REST its depot id): the only live one of
         // its kind and currency is it, deleted leftovers and archived ones
-        // (the switch marks those too) don't count
+        // (the switch marks those too) don't count; a switched-off depot only
+        // by its number
         let marked = {
             let mut st = conn.prepare(
                 "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
@@ -3282,7 +3283,11 @@ pub(crate) fn adopt_account_checked(
                     |r| r.get(0),
                 )?
                 .collect::<Result<_, _>>()?;
-            (ids.len() == 1).then(|| ids[0])
+            match ids.as_slice() {
+                [only] => Some(*only),
+                [] if depot => switched_off_depot(conn, connection_id, &currency, account_number)?,
+                _ => None,
+            }
         };
         // goes through the update below like any other match: the marker
         // is replaced, so no second account of this fetch finds it again
@@ -3615,6 +3620,46 @@ fn same_card_number(a: &str, b: &str) -> bool {
 
 /// Whether two depot numbers name the same depot: by their digits without
 /// leading zeros (`0012345678` = `12345678`); a number without digits names none.
+/// A depot switched off (archived) before „Abrufweg umstellen“ (#3285): the
+/// only marked archived depot whose number names the fetched one, also with
+/// comdirect's sub-account `00` on one side (REST `1234567`, FinTS
+/// `123456700`). Without a number match none: a new depot must not land in a
+/// closed one (#1461). The takeover keeps it archived.
+fn switched_off_depot(
+    conn: &Connection,
+    connection_id: i64,
+    currency: &str,
+    account_number: &str,
+) -> CoreResult<Option<i64>> {
+    let mut st = conn.prepare(
+        "SELECT id, IFNULL(account_number, '') FROM accounts
+          WHERE connection_id = ?1 AND kind = 'brokerage' AND external_ref LIKE ?3 || '%'
+            AND deleted_ms IS NULL AND archived_unix IS NOT NULL
+            AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
+            AND (?2 = '' OR upper(IFNULL(currency, '')) IN ('', ?2))",
+    )?;
+    let rows: Vec<(i64, String)> = st
+        .query_map(
+            params![
+                connection_id,
+                currency,
+                crate::vault::connections::SWITCH_MARK
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    let names = |stored: &str| {
+        same_depot_number(stored, account_number)
+            || same_depot_number(&format!("{stored}00"), account_number)
+            || same_depot_number(stored, &format!("{account_number}00"))
+    };
+    let mut hits = rows.iter().filter(|(_, number)| names(number));
+    Ok(match (hits.next(), hits.next()) {
+        (Some((id, _)), None) => Some(*id),
+        _ => None,
+    })
+}
+
 fn same_depot_number(a: &str, b: &str) -> bool {
     let key = |s: &str| digits(s).trim_start_matches('0').to_string();
     let a = key(a);

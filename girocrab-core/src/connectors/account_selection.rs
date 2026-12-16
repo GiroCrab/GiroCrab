@@ -102,6 +102,22 @@ pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -
     save(db, id, &choices)
 }
 
+/// „Abrufweg umstellen“ (#3285): the other way reports every account under a
+/// reference of its own, so the stored entries name accounts it never delivers
+/// and the list would show each account twice. They go; a switched-off account
+/// stays archived, which the list shows, and the next fetch offers the rest
+/// again. `marked`: (old, marked reference) of the switched accounts, so a
+/// deleted account's reopen choice follows it.
+pub(crate) fn forget_for_switch(
+    db: &Connection,
+    id: i64,
+    marked: &[(String, String)],
+) -> CoreResult<()> {
+    rename_refs(db, id, marked)?;
+    db.execute("DELETE FROM settings WHERE key = ?1", [key(db, id)?])?;
+    Ok(())
+}
+
 fn reopen_key(db: &Connection, id: i64, reference: &str) -> CoreResult<String> {
     Ok(format!("{}:reopen:{reference}", key(db, id)?))
 }
