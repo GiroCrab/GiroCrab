@@ -10531,6 +10531,17 @@
         }
       }
     },
+    "Bitte das zu speichernde Passwort eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please enter the password to be stored."
+          }
+        }
+      }
+    },
     "Bitte den Advanzia-Benutzernamen eintragen." : {
       "extractionState" : "manual",
       "localizations" : {
