@@ -9,18 +9,26 @@ fn main() {
     println!("cargo::rustc-env=GIROCRAB_BUILD_UNIX={now}");
     println!("cargo::rerun-if-changed=../policy/banking-policy.json");
     // The app carries the version of the GiroCrab workspace (core and Mac app), so a new release
-    // upstream needs no edit here. A changed layout of Cargo.toml stops the build.
+    // upstream needs no edit here. A changed layout of Cargo.toml stops the build. A release build
+    // names its tag's version in GIROCRAB_VERSION, which wins and re-runs this script when it
+    // changes: a restored build cache then cannot keep the version of an older release (#3192).
+    println!("cargo::rerun-if-env-changed=GIROCRAB_VERSION");
+    let from_env = std::env::var("GIROCRAB_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty());
     let workspace = std::fs::read_to_string("../Cargo.toml").expect("../Cargo.toml");
-    let version = workspace
-        .split("[workspace.package]")
-        .nth(1)
-        .and_then(|section| {
-            section
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("version = "))
-        })
-        .map(|v| v.trim_matches('"').to_owned())
-        .expect("version in [workspace.package] of ../Cargo.toml");
+    let version = from_env.unwrap_or_else(|| {
+        workspace
+            .split("[workspace.package]")
+            .nth(1)
+            .and_then(|section| {
+                section
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix("version = "))
+            })
+            .map(|v| v.trim_matches('"').to_owned())
+            .expect("version in [workspace.package] of ../Cargo.toml")
+    });
     println!("cargo::rustc-env=GIROCRAB_VERSION={version}");
     println!("cargo::rerun-if-changed=../Cargo.toml");
     // QML files live in qml/ but are registered at the root of module
