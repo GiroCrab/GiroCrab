@@ -2617,7 +2617,7 @@ QtObject {
     property var syncingConnectionID: null
     /// The bank dialog in progress (session handle of src/sessions.rs).
     property var activeSession: null
-    /// { connection, challenge, waiting, busy, error, canSkipOrder, polling }
+    /// { connection, challenge, waiting, busy, error, canSkipOrder, polling, expiresAt, retrying }
     /// canSkipOrder: the TAN is for one order of the fetch, not the login: „TAN auslassen“
     /// leaves that order out and the rest is stored (#1827, step.fetching).
     /// polling: a poll of this question is in flight (fetch only): core may move on to the
@@ -2953,20 +2953,22 @@ QtObject {
             else next()
             return
         }
-        if (step.NeedsChallenge) {
-            const c = step.NeedsChallenge.challenge
-            activeChallenge = { connection: connection, challenge: c, waiting: false, busy: false, error: "",
-                                canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0 }
-            if (c.kind === "DecoupledPush" || c.kind === "Progress") schedulePoll(connection, c.poll_interval_seconds)
-        } else if (step.StillWaiting) {
-            const c = step.StillWaiting.challenge
-            activeChallenge = activeChallenge === null
-                ? { connection: connection, challenge: c, waiting: true, busy: false, error: "",
-                    canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0 }
-                // progress steps bring a new text
-                : Object.assign({}, activeChallenge, { challenge: c, waiting: true, busy: false,
-                                                       canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0 })
-            schedulePoll(connection, c.poll_interval_seconds)
+        if (step.NeedsChallenge || step.StillWaiting) {
+            const c = (step.NeedsChallenge || step.StillWaiting).challenge
+            const waiting = !!step.StillWaiting
+            const previous = activeChallenge && activeChallenge.challenge
+            // StillWaiting can update the message or move on to a new approval (#2660).
+            const same = waiting && previous && previous.kind === c.kind && previous.title === c.title
+                         && previous.method_name === c.method_name
+            let expiresAt = null
+            if (!step.fetching) {
+                if (same && activeChallenge.expiresAt != null) expiresAt = activeChallenge.expiresAt
+                else if (c.expires_in_seconds != null) expiresAt = Date.now() + c.expires_in_seconds * 1000
+            }
+            activeChallenge = { connection: connection, challenge: c, waiting: waiting, busy: false, error: "",
+                                canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0,
+                                expiresAt: expiresAt, retrying: false }
+            if (waiting || c.kind === "DecoupledPush" || c.kind === "Progress") schedulePoll(connection, c.poll_interval_seconds)
         } else if (step.Finished) {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
@@ -3089,13 +3091,29 @@ QtObject {
     function schedulePoll(connection, interval) {
         pollTimer.stop()
         pollTimer.connection = connection
-        pollTimer.interval = Math.max(interval || 1, 1) * 1000
+        let delay = Math.max(interval || 1, 1) * 1000
+        if (activeTransfer === null && activeChallenge && !activeChallenge.canSkipOrder) {
+            delay = Math.min(delay, 30000)
+            const deadline = activeChallenge.expiresAt
+            if (deadline != null) delay = Math.min(delay, Math.max(0, deadline - Date.now()))
+        }
+        pollTimer.interval = delay
         pollTimer.start()
     }
     function pollSession(connection) {
         if (activeTransfer !== null) { pollTransfer(connection); return }
-        const id = activeSession
+        const id = activeSession, ch = activeChallenge
         if (id === null) return
+        if (ch && ch.expiresAt != null && Date.now() >= ch.expiresAt) {
+            // Unlike a failed step, a timeout in the client still owns the open bank dialog.
+            activeChallenge = Object.assign({}, ch, { busy: true, retrying: false })
+            const expired = () => {
+                if (activeSession === id)
+                    finishSync(qsTr("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten."), connection)
+            }
+            coreAsync("session_cancel", { session: id }, expired, expired)
+            return
+        }
         if (activeChallenge && activeChallenge.canSkipOrder) activeChallenge = Object.assign({}, activeChallenge, { polling: true })
         sessionPollsInFlight++
         coreAsync("session_poll", { session: id }, step => {
@@ -3103,6 +3121,12 @@ QtObject {
             if (activeSession !== id) { settleForeignPoll(); return }   // skipped / cancelled meanwhile
             // a TAN or skip answered meanwhile owns the sheet, unless the sync ended with Finished
             if (activeChallenge && activeChallenge.busy && !step.Finished) return
+            if (step.RetryPoll) {
+                if (!ch || activeChallenge !== ch) return
+                activeChallenge = Object.assign({}, ch, { retrying: true })
+                schedulePoll(connection, ch.challenge.poll_interval_seconds)
+                return
+            }
             handleStep(step, connection)
         }, err => {
             sessionPollsInFlight--
@@ -3127,7 +3151,7 @@ QtObject {
         const id = activeSession, ch = activeChallenge
         if (id === null || !ch) return
         pollTimer.stop()   // as skipOrder: no new poll while the TAN is on its way
-        activeChallenge = Object.assign({}, ch, { busy: true, error: "" })
+        activeChallenge = Object.assign({}, ch, { busy: true, error: "", retrying: false })
         coreAsync("session_submit", { session: id, code: code }, step => { if (activeSession === id) handleStep(step, ch.connection) },
                   err => { if (activeSession === id) finishSync(err, ch.connection) })
     }
