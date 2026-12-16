@@ -842,13 +842,16 @@ extension AppModel {
                                               canSkipOrder: activeSession?.isFetching() ?? false)
             if c.kind == .decoupledPush || c.kind == .progress { schedulePoll(connection: connection, interval: c.pollIntervalSeconds) }
         case .stillWaiting(let c):
-            if activeChallenge == nil {
+            // Never carry the login deadline into a new approval or the fetch (#2660).
+            let fetching = activeSession?.isFetching() ?? false
+            if activeChallenge?.canSkipOrder != fetching || activeChallenge?.challenge.kind != c.kind
+                || activeChallenge?.challenge.title != c.title || activeChallenge?.challenge.methodName != c.methodName {
                 activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true,
-                                                  canSkipOrder: activeSession?.isFetching() ?? false)
+                                                  canSkipOrder: fetching)
             } else {
                 activeChallenge?.challenge = c  // progress steps bring a new text
-                activeChallenge?.canSkipOrder = activeSession?.isFetching() ?? false
                 activeChallenge?.polling = false
+                activeChallenge?.retrying = false
                 activeChallenge?.waiting = true
                 activeChallenge?.busy = false
             }
@@ -950,10 +953,36 @@ extension AppModel {
         }
     }
 
+    private struct ApprovalExpired: LocalizedError {
+        var errorDescription: String? { String(localized: "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.") }
+    }
+
+    private func expireApprovalIfNeeded(_ session: any SyncSessionDriving) async -> Bool {
+        guard let deadline = activeChallenge?.pollDeadline, ContinuousClock.now >= deadline else { return false }
+        // A failed login poll leaves the bank dialog open (#3308). Close it before
+        // offering a fresh login, unless the user skipped/cancelled in the meantime.
+        activeChallenge?.busy = true
+        activeChallenge?.retrying = false
+        await session.cancel()
+        guard activeSession === session, !Task.isCancelled else { return true }
+        finishSync(error: ApprovalExpired())
+        return true
+    }
+
     func schedulePoll(connection: BankConnection, interval: UInt32) {
         pollTask?.cancel()
+        let login = activeTransfer == nil && activeChallenge?.canSkipOrder == false
+        if login, activeChallenge?.pollDeadline == nil, let seconds = activeChallenge?.challenge.expiresInSeconds {
+            activeChallenge?.pollDeadline = ContinuousClock.now + .seconds(Int(seconds))
+        }
+        let wake = ContinuousClock.now + .seconds(Int(min(max(1, interval), 30)))
+        let deadline = activeChallenge?.pollDeadline
         pollTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(interval, 1)) * 1_000_000_000)
+            if login {
+                try? await Task.sleep(until: min(wake, deadline ?? wake), clock: .continuous)
+            } else {
+                try? await Task.sleep(nanoseconds: UInt64(max(interval, 1)) * 1_000_000_000)
+            }
             guard !Task.isCancelled, let self else { return }
             if let transfer = self.activeTransfer {
                 do {
@@ -967,17 +996,26 @@ extension AppModel {
                 return
             }
             guard let session = self.activeSession else { return }
+            if await self.expireApprovalIfNeeded(session) { return }
             if self.activeChallenge?.canSkipOrder == true { self.activeChallenge?.polling = true }
             do {
                 let step = try await session.poll()
                 guard self.activeSession === session else { return }  // skipped / cancelled meanwhile
-                if self.activeChallenge?.busy == true {
+                if Task.isCancelled || self.activeChallenge?.busy == true {
                     // a TAN or skip answered meanwhile owns the sheet, unless the sync ended with .finished
                     guard case .finished = step else { return }
                 }
                 self.handle(step, connection: connection)
             } catch {
-                guard self.activeSession === session else { return }
+                guard self.activeSession === session, !Task.isCancelled, self.activeChallenge?.busy != true else { return }
+                // A poll can enter the fetch and fail there in the same call. Only a
+                // login network failure keeps the session alive.
+                if case .Network? = error as? CoreError, !session.isFetching() {
+                    if await self.expireApprovalIfNeeded(session) { return }
+                    self.activeChallenge?.retrying = true
+                    self.schedulePoll(connection: connection, interval: interval)
+                    return
+                }
                 self.finishSync(error: error)
             }
         }
@@ -1008,6 +1046,8 @@ extension AppModel {
             return
         }
         guard let session = activeSession, let ch = activeChallenge else { return }
+        pollTask?.cancel()
+        activeChallenge?.retrying = false
         activeChallenge?.busy = true
         activeChallenge?.error = nil
         Task {
@@ -1282,6 +1322,7 @@ extension AppModel {
         if setupRequest?.connection.id == id { return String(localized: "Angaben fehlen") }
         if webLoginConnection?.id == id { return String(localized: "Anmeldung im Browser-Fenster") }
         if let ch = activeChallenge, ch.connection.id == id {
+            if ch.retrying { return ActiveChallenge.retryNotice }
             switch ch.challenge.kind {
             case .decoupledPush: return String(localized: "Wartet auf Freigabe")
             case .progress: return String(localized: "Wird abgerufen …")

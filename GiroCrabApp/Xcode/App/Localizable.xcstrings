@@ -14139,6 +14139,17 @@
         }
       }
     },
+    "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The approval has expired. Please restart the sync."
+          }
+        }
+      }
+    },
     "Die Gruppe ist leer." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39719,6 +39730,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Connection for %@"
+          }
+        }
+      }
+    },
+    "Verbindung gestört – neuer Versuch läuft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection interrupted – retrying …"
           }
         }
       }

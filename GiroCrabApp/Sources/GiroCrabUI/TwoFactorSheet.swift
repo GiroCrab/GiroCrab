@@ -75,10 +75,12 @@ struct TwoFactorSheet: View {
                         Button { openURL(url) } label: { Label("Im Browser anmelden", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                     }
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(active.waiting ? "Warte auf Freigabe …" : "Push-Nachricht gesendet")
-                            .appFont(.callout).foregroundStyle(.secondary)
+                    if !active.retrying {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(active.waiting ? "Warte auf Freigabe …" : "Push-Nachricht gesendet")
+                                .appFont(.callout).foregroundStyle(.secondary)
+                        }
                     }
                     if c.methodName == "Online-Archiv · Consorsbank App" {
                         // as on the bank's page: the SecurePlus generator instead of the app (#1024)
@@ -99,7 +101,7 @@ struct TwoFactorSheet: View {
                         .padding(.top, 6)
                     Text(c.title).appFont(.title3, weight: .bold)
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    ProgressView().controlSize(.small)
+                    if !active.retrying { ProgressView().controlSize(.small) }
                 case .code, .imageCode:
                     Image(systemName: c.kind == .imageCode ? "qrcode.viewfinder" : "lock.rotation")
                         .font(.system(size: 44, weight: .light))
@@ -195,7 +197,13 @@ struct TwoFactorSheet: View {
                     .appFont(.callout)
                 }
 
-                if active.busy && c.kind == .redirect {
+                if active.retrying {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(ActiveChallenge.retryNotice).appFont(.callout).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if active.busy && c.kind == .redirect {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("Freigabe wird übernommen …").appFont(.callout).foregroundStyle(.secondary)
