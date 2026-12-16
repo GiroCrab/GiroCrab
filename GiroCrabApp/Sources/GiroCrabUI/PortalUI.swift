@@ -755,19 +755,7 @@ final class PortalBrowser {
         return list
     }
 
-    /// Types user name and password into the visible login form, each into an empty field
-    /// only: what the user typed stays. The password value never leaves the script (only its
-    /// emptiness is tested, the result is a Bool; `scripts/lint-webview-security.sh`).
-    /// True also when the form already holds another user name (someone else signs in):
-    /// nothing is written and the autofill ends instead of retrying on every poll.
-    /// An empty password only fills the user name — two-step logins (e-mail first,
-    /// password on the next page) have no visible password field there. Otherwise a
-    /// visible password field is required. Runs in an isolated script world, so the
-    /// page's scripts never get the values as arguments; does not submit. `onlyHost` is
-    /// checked in the document that gets written to, so a page change cannot slip in between.
-    func fillLogin(user: String, password: String, onlyHost: String? = nil) async -> Bool {
-        guard onPortal else { return false }
-        let js = """
+    private static let loginFieldsJS = """
         var host = location.hostname.toLowerCase().replace(/\\.$/, '');
         var allowed = domains.some(function(d) {
           d = String(d).toLowerCase().replace(/\\.$/, '');
@@ -775,15 +763,65 @@ final class PortalBrowser {
         });
         if (location.protocol !== 'https:' || !allowed) return false;
         if (onlyHost && host !== onlyHost) return false;
-        var vis = function(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        var vis = function(e) {
+          var r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === 'visible';
+        };
         var editable = function(i) { return !i.disabled && !i.readOnly; };
-        var pw = Array.prototype.filter.call(document.querySelectorAll('input[type=password]'),
-          function(i) { return vis(i) && editable(i); })[0] || null;
-        if (password && !pw) return false;
+        var allPasswords = Array.from(document.querySelectorAll('input[type=password]'));
+        var passwords = allPasswords.filter(function(i) { return vis(i) && editable(i); });
+        var pw = passwords[0] || null;
         var texts = Array.prototype.filter.call(document.querySelectorAll('input'), function(i) {
           return vis(i) && editable(i) && /^(text|email|tel)?$/i.test(i.getAttribute('type') || ''); });
         var named = texts.find(function(i) {
           return /user|login|benutzer/i.test((i.id || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('autocomplete') || '')); });
+        // A DOM-only login must be unambiguous: a named user and password in
+        // the same form, or explicit login autocomplete types. A hidden password
+        // can identify the first step, but is never filled until visible.
+        var userLike = function(i) {
+          return /user|login|benutzer|email/i.test(
+            (i.id || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('autocomplete') || '')) || i.type === 'email';
+        };
+        var loginUser = null;
+        if (pw && passwords.length === 1 && !/new-password/i.test(pw.autocomplete)) {
+          loginUser = texts.find(function(i) {
+            return (pw.form && i.form === pw.form && userLike(i)
+                && allPasswords.filter(function(p) { return p.form === pw.form; }).length === 1)
+              || (!pw.form && !i.form && i.autocomplete === 'username' && pw.autocomplete === 'current-password');
+          });
+        } else if (!pw) {
+          loginUser = texts.find(function(i) {
+            if (!i.form || !userLike(i)) return false;
+            var fields = allPasswords.filter(function(p) { return p.form === i.form; });
+            return (fields.length === 1 && !/new-password/i.test(fields[0].autocomplete))
+              || (fields.length === 0 && i.autocomplete === 'username'
+                && !!i.form.querySelector('button[type=submit], input[type=submit], button:not([type])'));
+          });
+        }
+        """
+
+    /// Session expiry may replace the page contents without changing its URL.
+    /// No credentials are passed to this probe, only the portal's allowed domains.
+    func hasLoginForm(onlyHost: String? = nil) async -> Bool? {
+        guard onPortal else { return false }
+        return try? await webView.callAsyncJavaScript(Self.loginFieldsJS + "\nreturn !!loginUser;",
+            arguments: ["domains": domains.domains, "onlyHost": onlyHost ?? ""], contentWorld: .defaultClient) as? Bool
+    }
+
+    /// Types user name and password into the visible login form, each into an empty field
+    /// only: what the user typed stays. The password value never leaves the script (only its
+    /// emptiness is tested, the result is a Bool; `scripts/lint-webview-security.sh`).
+    /// True also when the form already holds another user name (someone else signs in).
+    /// An Amazon Visa login may show the username before its password field: keep polling
+    /// until the password appears. A DOM-only login must still match in the writing document.
+    /// Runs in an isolated script world; does not submit. `onlyHost` is checked there too.
+    func fillLogin(user: String, password: String, onlyHost: String? = nil,
+                   usernameFirst: Bool = false, requireLoginForm: Bool = false) async -> Bool {
+        guard onPortal else { return false }
+        let js = Self.loginFieldsJS + """
+
+        if (requireLoginForm && !loginUser) return false;
+        if (password && !pw && !usernameFirst) return false;
         // a username-only page (the password comes on the next one) names its
         // field e-mail — or none of it, and the field is just typed `email`.
         // A newsletter box elsewhere on the page must not win: candidates from
@@ -801,7 +839,11 @@ final class PortalBrowser {
           named = named || mails[mails.length - 1] || (anyMails.length === 1 ? anyMails[0] : null);
         }
         var before = pw ? texts.filter(function(i) { return pw.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING; }) : [];
-        var u = named || before[before.length - 1];
+        var u = requireLoginForm ? loginUser : (named || before[before.length - 1]);
+        // With a stored password, only start a two-step login on an explicit
+        // username field or a form that can be submitted. Do not fill loose text inputs.
+        if (password && !pw && !requireLoginForm && (!u || (u.getAttribute('autocomplete') !== 'username'
+            && !(u.form && u.form.querySelector('button[type=submit], input[type=submit], button:not([type])'))))) return false;
         var set = function(el, v) {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
           el.dispatchEvent(new Event('input', {bubbles: true}));
@@ -811,13 +853,17 @@ final class PortalBrowser {
         // the autofill (false would retry this page on every poll)
         if (u && u.value && u.value !== user) return true;
         if (u && !u.value) set(u, user);
+        // The username events can replace the password element in a reactive form.
+        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw))) return false;
         // a password the user already typed stays; only its emptiness is checked
         if (pw && password && pw.value === '') set(pw, password);
-        return pw ? true : !!u;
+        return pw ? true : (!password && !!u);
         """
         return (try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
                                                                                "domains": domains.domains,
-                                                                               "onlyHost": onlyHost ?? ""],
+                                                                               "onlyHost": onlyHost ?? "",
+                                                                                "usernameFirst": usernameFirst,
+                                                                                "requireLoginForm": requireLoginForm],
                                                         contentWorld: .defaultClient) as? Bool) ?? false
     }
 
@@ -1326,11 +1372,7 @@ struct PortalWebSheet: View {
     @State private var loadingCard: String?
     /// Amex: when the card round began waiting, for its time limit (#1010).
     @State private var cardsSince: Date?
-    /// Amex: the stored login was filled in (or there is none): not tried again.
-    @State private var loginFilled = false
-    /// Amex: polls that found the vault unanswered — ends the retry after a while
-    /// (a vault that stays closed would otherwise be read and logged forever).
-    @State private var missingTries = 0
+    @State private var loginAttempt = StoredLoginAttempt()
     /// Amex: statement PDFs are being downloaded before the sheet closes.
     @State private var loadingStatements = false
     /// Amex: statements were loaded with the button: the automatic import still stores
@@ -1481,12 +1523,17 @@ struct PortalWebSheet: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard !busy, !loadingStatements else { continue }
-                if AppModel.supportsStoredPortalLogin(connection.connector), !loginFilled, browser.onLoginPage, browser.onPortal,
-                   !browser.loading {
-                    loginFilled = await Self.fillStoredLogin(connection, model: model, browser: browser,
-                                                             missingTries: $missingTries)
+                let urlLogin = browser.onLoginPage
+                let domLogin = connection.connector == .amazonVisa && !urlLogin && !browser.loading
+                    ? await browser.hasLoginForm(onlyHost: connection.connector.portalURL?.host) : false
+                let loginPage = urlLogin || domLogin == true
+                if AppModel.supportsStoredPortalLogin(connection.connector),
+                   loginAttempt.shouldFill(loginPage: loginPage, settled: !browser.loading && domLogin != nil),
+                   browser.onPortal {
+                    loginAttempt.finished = await Self.fillStoredLogin(connection, model: model, browser: browser,
+                        missingTries: $loginAttempt.missingTries, requireLoginForm: !urlLogin)
                 }
-                let away = browser.onLoginPage || !browser.onPortal
+                let away = loginPage || domLogin == nil || browser.onLoginPage || !browser.onPortal
                 // Edenred: start the sign-in from the start page (an open SSO session signs in on
                 // its own), then open the card's transaction history, which loads the bookings.
                 if connection.connector == .edenred, !away, !browser.loading, let here = browser.currentURL {
@@ -1506,7 +1553,7 @@ struct PortalWebSheet: View {
                 let n = away ? 0 : await model.previewPortalCapture(connection, bodies: browser.bodies, domRowsJSON: rows)
                 if n != lastSeenCount || n != recognized { lastSeenCount = n; lastChange = Date() }
                 recognized = n
-                if !openedTransactions, !browser.onLoginPage, !browser.loading,
+                if !openedTransactions, !away, !browser.loading,
                    let list = connection.connector.portalTransactionsURL, let here = browser.currentURL,
                    here.host == list.host {
                     openedTransactions = true
@@ -1647,6 +1694,22 @@ struct PortalWebSheet: View {
             + String(localized: "„Vorerst behalten“ lässt sie als Vormerkung stehen; beim nächsten Abruf wird erneut gesucht.")
     }
 
+    /// Stop after the result for this login, not for the lifetime of the sheet.
+    /// Loading or an unanswered DOM probe is not evidence that the login ended.
+    struct StoredLoginAttempt {
+        var finished = false
+        var missingTries = 0
+
+        mutating func shouldFill(loginPage: Bool, settled: Bool) -> Bool {
+            guard settled else { return false }
+            if !loginPage {
+                finished = false
+                missingTries = 0
+            }
+            return loginPage && !finished
+        }
+    }
+
     /// What to do with the stored portal login on this poll. `.retry` keeps the poll
     /// running (the vault has not answered: at app start it opens for a moment;
     /// treating that as "nothing stored" latched the autofill off for one test run
@@ -1681,7 +1744,7 @@ struct PortalWebSheet: View {
     /// false while the form is not there yet, the vault has not answered, or privacy
     /// mode / a bug-report capture hides personal data.
     static func fillStoredLogin(_ connection: BankConnection, model: AppModel, browser: PortalBrowser,
-                                missingTries: Binding<Int>) async -> Bool {
+                                missingTries: Binding<Int>, requireLoginForm: Bool = false) async -> Bool {
         // privacy mode or a running bug-report capture: nothing is read or typed now;
         // the poll goes on and fills once the redaction ends (a transient state must
         // not end the autofill for the session). The environment value in this
@@ -1737,9 +1800,13 @@ struct PortalWebSheet: View {
             AppModel.debugLog("portal: stored login not readable yet – read again (\(missingTries.wrappedValue).)")
             return false
         case let .fill(user, password):
+            let onlyHost = requireLoginForm ? connection.connector.portalURL?.host
+                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
             let filled = await browser.fillLogin(
                 user: user, password: password,
-                onlyHost: connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
+                onlyHost: onlyHost,
+                usernameFirst: connection.connector == .amazonVisa,
+                requireLoginForm: requireLoginForm)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }
