@@ -52,7 +52,7 @@ pub struct LoanRepaymentChange {
     pub date: String,
     /// New monthly payment; wins over the repayment rate. 0 or less = not given.
     pub payment_cents: Option<i64>,
-    /// New repayment rate p. a. in millionths (1 to 30 %), used without a payment.
+    /// New repayment rate p. a. in millionths (0 to 30 %; 0 = not given), used without a payment.
     pub repayment_rate_ppm: Option<i64>,
 }
 
