@@ -2147,6 +2147,14 @@ impl StatementFiles {
                         map.entry(sha256_hex(&bytes)).or_insert(f);
                     }
                 }
+                // the reports above come before each read: say that the last one is done too
+                if let Some(o) = &self.observer {
+                    o.progress(MoneyMoneyDbImportProgress {
+                        documents_done: total,
+                        documents_total: total,
+                        ..Default::default()
+                    });
+                }
                 self.by_digest = Some(map);
             }
             hit = self
