@@ -747,7 +747,13 @@ class AppViewModelTransferTest {
         val before = vm.state.value
         val next = TransferVault(steps = emptyList())
         vm.adoptOwnVault(snapshotWithAccount(), next)
-        assertEquals("der Zustand sieht nach dem Wechsel gleich aus", before, vm.state.value)
+        // Der Tresorwechsel erhöht `analyticsEpoch` (#3189) — die Auswertung lädt danach neu.
+        // Alles andere muss unverändert aussehen: genau das ist die Prämisse dieses Tests.
+        assertEquals(
+            "der Zustand sieht nach dem Wechsel bis auf analyticsEpoch gleich aus",
+            before.copy(analyticsEpoch = before.analyticsEpoch + 1),
+            vm.state.value,
+        )
 
         gate.countDown()
         io.settle()

@@ -1672,12 +1672,17 @@ class AppViewModelWriteTest {
             ),
         )
         vm.reloadAnalytics(6)
+        // Der Read-Path läuft asynchron (ioDispatcher) und setzt `analyticsLoading` erst in
+        // der gestarteten Coroutine — auf das Ergebnis warten, nicht auf das Flag (#3189 CI).
         val deadline = System.currentTimeMillis() + 15_000
-        while (vm.state.value.analyticsLoading && System.currentTimeMillis() < deadline) {
+        while (vm.state.value.analyticsCategoryAmounts.none { it.id == "" } &&
+            System.currentTimeMillis() < deadline
+        ) {
             Thread.sleep(100)
         }
-        val uncategorized = vm.state.value.analyticsCategoryAmounts.first { it.id == "" }
-        assertEquals(5000L, uncategorized.amountCents)
+        val uncategorized = vm.state.value.analyticsCategoryAmounts.firstOrNull { it.id == "" }
+        assertNotNull("die Kern-Antwort für untaggedOnly ergibt eine Ohne-Kategorie-Zeile", uncategorized)
+        assertEquals(5000L, uncategorized!!.amountCents)
     }
 
     /** Die Tresorübernahme stößt den Screen-Effekt an, auch bei gleichem Modus/Scope (# CodeRabbit). */
