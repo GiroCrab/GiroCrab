@@ -2617,7 +2617,7 @@ QtObject {
     property var syncingConnectionID: null
     /// The bank dialog in progress (session handle of src/sessions.rs).
     property var activeSession: null
-    /// { connection, challenge, waiting, busy, error, canSkipOrder, polling, expiresAt, retrying }
+    /// { connection, challenge, waiting, busy, error, canSkipOrder, polling, expiresAt, retryUntil, retrying }
     /// canSkipOrder: the TAN is for one order of the fetch, not the login: „TAN auslassen“
     /// leaves that order out and the rest is stored (#1827, step.fetching).
     /// polling: a poll of this question is in flight (fetch only): core may move on to the
@@ -2960,14 +2960,16 @@ QtObject {
             // StillWaiting can update the message or move on to a new approval (#2660).
             const same = waiting && previous && previous.kind === c.kind && previous.title === c.title
                          && previous.method_name === c.method_name
-            let expiresAt = null
-            if (!step.fetching) {
+            let expiresAt = null, retryUntil = null
+            if (!step.fetching && c.kind === "DecoupledPush") {
                 if (same && activeChallenge.expiresAt != null) expiresAt = activeChallenge.expiresAt
                 else if (c.expires_in_seconds != null) expiresAt = Date.now() + c.expires_in_seconds * 1000
+                // Without a bank deadline, limit only network retries to ten minutes from the first prompt.
+                retryUntil = expiresAt != null ? expiresAt : same ? activeChallenge.retryUntil : Date.now() + 600000
             }
             activeChallenge = { connection: connection, challenge: c, waiting: waiting, busy: false, error: "",
                                 canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0,
-                                expiresAt: expiresAt, retrying: false }
+                                expiresAt: expiresAt, retryUntil: retryUntil, retrying: false }
             if (waiting || c.kind === "DecoupledPush" || c.kind === "Progress") schedulePoll(connection, c.poll_interval_seconds)
         } else if (step.Finished) {
             const s = step.Finished.summary
@@ -3093,8 +3095,8 @@ QtObject {
         pollTimer.connection = connection
         let delay = Math.max(interval || 1, 1) * 1000
         if (activeTransfer === null && activeChallenge && !activeChallenge.canSkipOrder) {
-            delay = Math.min(delay, 30000)
-            const deadline = activeChallenge.expiresAt
+            // A device login can request a longer interval via slow_down (Scalable).
+            const deadline = activeChallenge.retrying ? activeChallenge.retryUntil : activeChallenge.expiresAt
             if (deadline != null) delay = Math.min(delay, Math.max(0, deadline - Date.now()))
         }
         pollTimer.interval = delay
@@ -3104,16 +3106,18 @@ QtObject {
         if (activeTransfer !== null) { pollTransfer(connection); return }
         const id = activeSession, ch = activeChallenge
         if (id === null) return
-        if (ch && ch.expiresAt != null && Date.now() >= ch.expiresAt) {
+        const stop = () => {
             // Unlike a failed step, a timeout in the client still owns the open bank dialog.
             activeChallenge = Object.assign({}, ch, { busy: true, retrying: false })
-            const expired = () => {
-                if (activeSession === id)
-                    finishSync(qsTr("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten."), connection)
+            const closed = () => {
+                if (activeSession === id) finishSync(ch.expiresAt != null
+                    ? qsTr("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
+                    : qsTr("Verbindung unterbrochen. Bitte den Abruf neu starten."), connection)
             }
-            coreAsync("session_cancel", { session: id }, expired, expired)
-            return
+            coreAsync("session_cancel", { session: id }, closed, closed)
         }
+        const deadline = ch && (ch.retrying ? ch.retryUntil : ch.expiresAt)
+        if (deadline != null && Date.now() >= deadline) return stop()
         if (activeChallenge && activeChallenge.canSkipOrder) activeChallenge = Object.assign({}, activeChallenge, { polling: true })
         sessionPollsInFlight++
         coreAsync("session_poll", { session: id }, step => {
@@ -3123,6 +3127,7 @@ QtObject {
             if (activeChallenge && activeChallenge.busy && !step.Finished) return
             if (step.RetryPoll) {
                 if (!ch || activeChallenge !== ch) return
+                if (ch.retryUntil == null || Date.now() >= ch.retryUntil) return stop()
                 activeChallenge = Object.assign({}, ch, { retrying: true })
                 schedulePoll(connection, ch.challenge.poll_interval_seconds)
                 return

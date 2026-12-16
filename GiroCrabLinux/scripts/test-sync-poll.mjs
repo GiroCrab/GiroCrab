@@ -8,9 +8,9 @@ const source = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "ut
 const functions = ["handleStep", "schedulePoll", "pollSession", "settleForeignPoll"]
     .map(name => source.match(new RegExp(`^    function ${name}\\([\\s\\S]*?^    \\}`, "m"))[0]).join("\n");
 
-function session(expires = 300, interval = 2) {
+function session(expires = 300, interval = 2, kind = "DecoupledPush") {
     const connection = { id: 1 };
-    const challenge = { kind: "DecoupledPush", expires_in_seconds: expires, poll_interval_seconds: interval };
+    const challenge = { kind, expires_in_seconds: expires, poll_interval_seconds: interval };
     const noop = () => {};
     const m = vm.createContext({
         activeSession: 42, activeTransfer: null, activeChallenge: null, sessionPollsInFlight: 0,
@@ -87,14 +87,46 @@ test("a new approval gets its own deadline, a fetch never inherits the login dea
     assert.deepEqual(m.calls, ["session_poll", "session_poll", "session_poll"]);
 });
 
-test("a login with no expiry keeps polling at the bank interval", () => {
+test("without an expiry ordinary waiting continues past ten minutes, Network then closes the session", () => {
     const m = session(null, 0);
     m.tick();
     m.now += 600000;
-    m.answer({ RetryPoll: true });
+    m.answer(m.waiting);
     m.tick();
     assert.equal(m.now, 602000);
+    m.answer({ RetryPoll: true });
+    m.closed();
+    assert.equal(m.error, "Verbindung unterbrochen. Bitte den Abruf neu starten.");
+    assert.deepEqual(m.calls, ["session_poll", "session_poll", "session_cancel"]);
+});
+
+test("a retry without an expiry stops ten minutes from the original approval, even after StillWaiting", () => {
+    const m = session(null, 2);
+    m.tick();
+    m.now = 597000;
+    m.answer(m.waiting);
+    m.tick();
+    m.answer({ RetryPoll: true });
+    m.tick();
+    assert.equal(m.now, 600000);
+    assert.deepEqual(m.calls, ["session_poll", "session_poll", "session_cancel"]);
+});
+
+test("a longer bank expiry takes precedence over the retry limit", () => {
+    const m = session(900);
+    m.tick();
+    m.now = 600000;
+    m.answer({ RetryPoll: true });
+    m.tick();
     assert.deepEqual(m.calls, ["session_poll", "session_poll"]);
+});
+
+test("a progress poll is not an approval and cannot be retried", () => {
+    const m = session(null, 1, "Progress");
+    m.tick();
+    m.answer({ RetryPoll: true });
+    assert.deepEqual(m.calls, ["session_poll", "session_cancel"]);
+    assert.equal(m.pollTimer.running, false);
 });
 
 test("other errors, including Network after entering the fetch, end the sync immediately", () => {
@@ -108,10 +140,22 @@ test("other errors, including Network after entering the fetch, end the sync imm
     }
 });
 
+test("a login slow_down above 30 seconds also applies to the retry", () => {
+    const m = session(120, 29);
+    m.tick();
+    const slower = { ...m.waiting.StillWaiting.challenge, poll_interval_seconds: 31 };
+    m.answer({ StillWaiting: { challenge: slower } });
+    m.tick();
+    assert.equal(m.now, 60000);
+    m.answer({ RetryPoll: true });
+    assert.equal(m.pollTimer.interval, 31000);
+    assert.equal(m.activeChallenge.expiresAt, 120000);
+});
+
 test("a late retry cannot reopen a cancelled dialog", () => {
     const m = session(null, 60);
     m.tick();
-    assert.equal(m.now, 30000);
+    assert.equal(m.now, 60000);
     m.activeSession = null;
     m.activeChallenge = null;
     m.answer({ RetryPoll: true });

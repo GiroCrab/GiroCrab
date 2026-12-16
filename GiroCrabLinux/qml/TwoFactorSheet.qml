@@ -65,8 +65,6 @@ Sheet {
             SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: "tray"; size: 56; color: Theme.accent }
             ChallengeTexts {}
             BusyIndicator { Layout.alignment: Qt.AlignHCenter; implicitWidth: 18; implicitHeight: 18; running: parent.visible }
-            Text { visible: sheet.retryHint !== ""; text: sheet.retryHint; Layout.alignment: Qt.AlignHCenter
-                   wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.callout + 1 }
         }
         // .code, .imageCode
         ColumnLayout {
