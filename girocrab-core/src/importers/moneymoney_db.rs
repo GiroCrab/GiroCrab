@@ -3221,12 +3221,17 @@ pub(crate) fn adopt_account_checked(
             // one wallet per currency: the currency tells them apart
             || bitpanda_fiat;
         // only accounts in the fetched currency ("" = any) are candidates, by card
-        // number or not: a card in another currency is never taken over
+        // number or not: a card in another currency is never taken over. A depot
+        // with an IBAN stays a candidate for its depot number: the import may
+        // store the cash account's IBAN on it (#3304); without a number match
+        // it is never guessed (`fits` below)
         let currency = currency.trim().to_uppercase();
+        let depot_by_number = kind == AccountKind::Brokerage;
         let mut rows: Vec<_> = rows
             .into_iter()
             .filter(|(_, _, has_iban, cur)| {
-                (widen || !has_iban) && (currency.is_empty() || cur.is_empty() || *cur == currency)
+                (widen || depot_by_number || !has_iban)
+                    && (currency.is_empty() || cur.is_empty() || *cur == currency)
             })
             .collect();
         if scalable && rows.len() != 1 {
@@ -3284,13 +3289,22 @@ pub(crate) fn adopt_account_checked(
                     account_number,
                 )
             } else if depot {
-                let mut hits = rows
-                    .iter()
-                    .filter(|(_, number, _, _)| same_depot_number(number, account_number));
-                match (hits.next(), hits.next()) {
-                    (None, _) => CardMatch::None,
-                    (Some((id, _, _, _)), None) => CardMatch::One(*id),
-                    _ => CardMatch::Tie,
+                // depots without an IBAN first; one with an IBAN (#3304) only when
+                // none of those has the number: a cash account imported as a depot
+                // carries the same digits (#2283)
+                let by = |with_iban: bool| {
+                    let mut hits = rows.iter().filter(|(_, number, has_iban, _)| {
+                        *has_iban == with_iban && same_depot_number(number, account_number)
+                    });
+                    match (hits.next(), hits.next()) {
+                        (None, _) => CardMatch::None,
+                        (Some((id, _, _, _)), None) => CardMatch::One(*id),
+                        _ => CardMatch::Tie,
+                    }
+                };
+                match by(false) {
+                    CardMatch::None => by(true),
+                    found => found,
                 }
             } else {
                 CardMatch::None
@@ -3324,7 +3338,9 @@ pub(crate) fn adopt_account_checked(
             // by its number: no guess, a visible twin beats history on the wrong
             // depot (#2112). One imported and one fetched still pass, whatever
             // their numbers.
-            if depot && by_number.is_none() && (fetched_cards.len() > 1 || rows.len() > 1) {
+            // (a depot with an IBAN counts only by its number, as before #3304)
+            let guessable = rows.iter().filter(|r| widen || !r.2).count();
+            if depot && by_number.is_none() && (fetched_cards.len() > 1 || guessable > 1) {
                 return Ok(None);
             }
             // else the only one of its kind (also a replacement card with a new
@@ -3370,27 +3386,29 @@ pub(crate) fn adopt_account_checked(
         // login, a direct connector instead of PSD2) takes its accounts over
         // instead of adding a second set (#2283). An IBAN the user typed in (#2607)
         // binds only an account of the fetched kind: it may be another account's.
+        // A depot and its cash account can share one IBAN (the import stores it
+        // on both): the fetched kind decides between them (#3304).
         let currency = currency.trim().to_uppercase();
         let mut st = conn.prepare(
             // includes soft-deleted rows
             "SELECT id, CASE WHEN connection_id = ?1 THEN 0 WHEN connection_id IS NULL THEN 1 ELSE 2 END,
-                    upper(IFNULL(currency, '')) <> ?3
+                    upper(IFNULL(currency, '')) <> ?3, kind <> ?4
              FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
                     OR connection_id IN (SELECT id FROM bank_connections
                          WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
                AND (iban_ms = 0 OR kind = ?4)
-             ORDER BY 2, 3, id",
+             ORDER BY 2, 3, 4, id",
         )?;
-        let hits: Vec<(i64, i64, bool)> = st
+        let hits: Vec<(i64, i64, bool, bool)> = st
             .query_map(params![connection_id, iban, currency, kind.as_str()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<Result<_, _>>()?;
         // two imported accounts equally near to this fetch: no guess (#2283)
         match hits.as_slice() {
-            [best, next, ..] if (best.1, best.2) == (next.1, next.2) => None,
+            [best, next, ..] if (best.1, best.2, best.3) == (next.1, next.2, next.3) => None,
             [best, ..] => Some(best.0),
             [] => None,
         }

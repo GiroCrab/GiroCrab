@@ -419,6 +419,60 @@ fn a_new_fints_login_takes_over_the_account_of_the_unsynced_import_connection() 
     std::fs::remove_file(path).ok();
 }
 
+/// MoneyMoney import of a depot and its cash account, both with the cash
+/// account's IBAN, then the first FinTS fetch on the import's connection
+/// (#3304): both are taken over, whichever the bank lists first.
+#[test]
+fn the_first_sync_takes_over_a_depot_and_its_cash_account_sharing_one_iban() {
+    for depot_first in [true, false] {
+        let (v, path) = vault(&format!("girocrab-takeover-depot-{depot_first}"));
+        let conn = v
+            .add_fints_connection(
+                "10020030".into(),
+                "https://fints.example".into(),
+                "Testbank".into(),
+                "login".into(),
+                String::new(),
+            )
+            .unwrap();
+        let depot = imported(&v, Some(conn), "moneymoney-db:1", SAVINGS_IBAN, "brokerage");
+        let cash = imported(&v, Some(conn), "moneymoney-db:2", SAVINGS_IBAN, "checking");
+        for (id, number) in [(depot, "200000001"), (cash, "0200000001")] {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE accounts SET account_number = ?1 WHERE id = ?2",
+                    params![number, id],
+                )
+                .unwrap();
+        }
+        let mut fetched_depot = remote("200000001-Depot", "", AccountKind::Brokerage);
+        fetched_depot.account_number = "200000001".into();
+        let mut fetched_cash = remote(SAVINGS_IBAN, SAVINGS_IBAN, AccountKind::Checking);
+        fetched_cash.account_number = "0200000001".into();
+        let accounts = if depot_first {
+            vec![fetched_depot, fetched_cash]
+        } else {
+            vec![fetched_cash, fetched_depot]
+        };
+        let fetch = FetchResult {
+            accounts,
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch).unwrap();
+        assert_eq!(
+            live(&v),
+            vec![
+                (depot, conn, "Imported".to_string()),
+                (cash, conn, "Imported".to_string())
+            ],
+            "depot first: {depot_first}"
+        );
+        drop(v);
+        std::fs::remove_file(path).ok();
+    }
+}
+
 /// The fallback for unlinked accounts never takes one in another currency.
 #[test]
 fn an_unlinked_account_in_another_currency_is_not_taken_over() {
