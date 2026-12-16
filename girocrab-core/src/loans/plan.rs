@@ -12,6 +12,14 @@
 //! between the last due day on or before `fixed_until` and `fixed_until` is
 //! missing in `balance_at_fixed_end_cents`; it shows up in the first row with
 //! `after_fixed = true` (decided so: it counts with the next payment).
+//!
+//! A repayment change applies from the first payment due on or after its day,
+//! also after the end of the fixed rate. A payment wins over a repayment rate;
+//! a rate is taken from the loan amount (without it the balance) like at the
+//! start. A rate that rounds to a payment of 0 keeps the previous payment (the
+//! plan must not run on without payments); a rate outside 0 to 30 % is
+//! rejected, even next to a payment. Without a start payment the plan stays empty, even if a later change
+//! has a payment: no payment is defined before it.
 
 use super::*;
 use crate::dates::{clamped_ymd, iso};
@@ -33,6 +41,19 @@ pub struct LoanScheduleInput {
     pub fixed_until: Option<String>,
     /// Extra repayments, in any order; each must fall after the start.
     pub extra_payments: Vec<LoanExtraPayment>,
+    /// Repayment changes, in any order; each must fall after the start.
+    pub repayment_changes: Vec<LoanRepaymentChange>,
+}
+
+/// From a day (`YYYY-MM-DD`) on a new monthly payment or repayment rate applies.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LoanRepaymentChange {
+    pub date: String,
+    /// New monthly payment; wins over the repayment rate. 0 or less = not given.
+    pub payment_cents: Option<i64>,
+    /// New repayment rate p. a. in millionths (0 to 30 %; 0 = not given), used without a payment.
+    pub repayment_rate_ppm: Option<i64>,
 }
 
 /// An extra repayment on a day (`YYYY-MM-DD`), in the loan's currency.
@@ -129,6 +150,36 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         extras.push((d, e.amount_cents));
     }
     extras.sort();
+    let mut changes = Vec::with_capacity(input.repayment_changes.len());
+    for c in &input.repayment_changes {
+        let d = strict_date(&c.date)
+            .map_err(|_| CoreError::invalid(tr("Ungültiges Datum eines Tilgungswechsels.")))?;
+        if d <= start {
+            return Err(CoreError::invalid(tr(
+                "Ein Tilgungswechsel muss nach dem Start liegen.",
+            )));
+        }
+        let pay = c.payment_cents.filter(|p| *p > 0);
+        if !(0..=MAX_RATE_PPM).contains(&c.repayment_rate_ppm.unwrap_or(0)) {
+            return Err(CoreError::invalid(tr(
+                "Der Tilgungssatz muss zwischen 0 und 30 % liegen.",
+            )));
+        }
+        let rate = c.repayment_rate_ppm.filter(|r| *r > 0);
+        if pay.is_none() && rate.is_none() {
+            return Err(CoreError::invalid(tr(
+                "Ein Tilgungswechsel braucht eine Rate oder einen Tilgungssatz bis 30 %.",
+            )));
+        }
+        changes.push((d, pay, rate));
+    }
+    changes.sort();
+    if changes.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(CoreError::invalid(tr(
+            "An einem Tag ist nur ein Tilgungswechsel möglich.",
+        )));
+    }
+    let mut changes = changes.into_iter().peekable();
     let mut extras = extras.into_iter().peekable();
     let mut plan = LoanSchedule {
         start_date: input.start_date.clone(),
@@ -141,13 +192,12 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         fixed_until: input.fixed_until.clone(),
         balance_at_fixed_end_cents: fixed.map(|_| input.balance_cents),
     };
-    let payment = match input.payment_cents.filter(|p| *p > 0) {
+    let base = input.original_cents.filter(|o| *o > 0);
+    let base = base.unwrap_or(input.balance_cents) as i128;
+    let from_rate = |rep: i64| ((base * (ppm + rep) as i128 + 6_000_000) / 12_000_000) as i64;
+    let mut payment = match input.payment_cents.filter(|p| *p > 0) {
         Some(p) => p,
-        None if rep > 0 => {
-            let base = input.original_cents.filter(|o| *o > 0);
-            let base = base.unwrap_or(input.balance_cents) as i128;
-            ((base * (ppm + rep) as i128 + 6_000_000) / 12_000_000) as i64
-        }
+        None if rep > 0 => from_rate(rep),
         None => 0,
     };
     let mut balance = input.balance_cents;
@@ -165,6 +215,11 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         ) else {
             break;
         };
+        while let Some((_, pay, rate)) = changes.next_if(|(d, ..)| *d <= due) {
+            payment = pay
+                .or(rate.map(from_rate).filter(|p| *p > 0))
+                .unwrap_or(payment);
+        }
         let int = interest(balance, ppm, crate::dates::days_between(last, due));
         balance = balance.saturating_add(int);
         let paid = payment.min(balance);

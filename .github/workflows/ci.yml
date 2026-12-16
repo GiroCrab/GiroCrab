@@ -253,6 +253,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)
         run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
+      - name: Test the ISIN search of the Linux depot (#3096)
+        run: node --test GiroCrabLinux/scripts/test-isin-search.mjs
       - name: Test the new category of the Linux categorizer (#3053)
         run: node --test GiroCrabLinux/scripts/test-categorizer-new-category.mjs
       - name: Test the login fields of the Linux bank form (#1784)
@@ -277,6 +279,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: Test the TAN method of a FinTS login in the Linux app (#2047)
         run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
+      - name: Test the sorting of depot activities in the Linux app (#3096)
+        run: node --test GiroCrabLinux/scripts/test-activity-sort.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

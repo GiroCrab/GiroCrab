@@ -504,6 +504,14 @@ impl Vault {
         set_pin_inner(&db, connection_id, pin.as_deref())
     }
 
+    /// Exports a privacy-safe Markdown capability report for a bank connection
+    /// (FinTS BPD segments, TAN methods, pain/camt formats, or non-FinTS metadata
+    /// plus a suggested `BANK_MATRIX` entry) ready to paste into a GitHub issue.
+    pub fn export_connection_capabilities(&self, connection_id: i64) -> Result<String, CoreError> {
+        let db = self.db()?;
+        crate::connectors::capabilities_export::export_connection_capabilities(&db, connection_id)
+    }
+
     /// Hands over session cookies, e.g. from the in-app browser login
     /// (WKWebView): "tr_session=…; tr_refresh=…".
     pub fn set_connection_session(

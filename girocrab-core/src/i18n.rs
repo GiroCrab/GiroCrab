@@ -2267,6 +2267,16 @@ fn english(de: &str) -> Option<&'static str> {
         "Eine Sondertilgung muss größer als 0 sein." => {
             "An extra repayment must be greater than 0."
         }
+        "Ungültiges Datum eines Tilgungswechsels." => "Invalid date of a repayment change.",
+        "Ein Tilgungswechsel muss nach dem Start liegen." => {
+            "A repayment change must fall after the start."
+        }
+        "Ein Tilgungswechsel braucht eine Rate oder einen Tilgungssatz bis 30 %." => {
+            "A repayment change needs a payment or a repayment rate up to 30 %."
+        }
+        "An einem Tag ist nur ein Tilgungswechsel möglich." => {
+            "Only one repayment change is possible on a day."
+        }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
         }
