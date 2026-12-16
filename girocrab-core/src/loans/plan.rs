@@ -360,7 +360,10 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
         };
         let mut adjustment = 0i64;
         loop {
-            let change = changes.peek().filter(|(d, ..)| *d <= due).map(|c| c.0);
+            let next_start = follow_ups.peek().map(|f| f.start);
+            // A change on the day a follow-up starts waits for it (it wins).
+            let due_change = |d: &Date| *d <= due && !(next_start == Some(*d) && *d >= due);
+            let change = changes.peek().filter(|(d, ..)| due_change(d)).map(|c| c.0);
             let follow = follow_ups.peek().filter(|f| f.start < due).map(|f| f.start);
             if follow.is_some_and(|f| change.is_none_or(|c| f <= c)) {
                 let f = follow_ups.next().expect("peeked");
@@ -374,7 +377,7 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
                     .pay
                     .or(f.rate.map(|r| from_rate(base, ppm, r)).filter(|p| *p > 0))
                     .unwrap_or(payment);
-            } else if let Some((_, pay, rate)) = changes.next_if(|(d, ..)| *d <= due) {
+            } else if let Some((_, pay, rate)) = changes.next_if(|(d, ..)| due_change(d)) {
                 payment = pay
                     .or(rate.map(|r| from_rate(base, ppm, r)).filter(|p| *p > 0))
                     .unwrap_or(payment);

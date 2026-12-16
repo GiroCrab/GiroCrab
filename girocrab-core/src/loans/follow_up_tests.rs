@@ -55,7 +55,7 @@ fn the_follow_up_interest_and_payment_apply_from_the_first_payment_after_the_end
     let p = compute_schedule(&base(36_500, 500_00, Some("2027-06-15"), vec![f])).unwrap();
     assert_eq!(row(&p, "2027-06").payment_cents, 500_00);
     assert_eq!(row(&p, "2027-07").payment_cents, 400_00);
-    // 31 days at 7.3 % = 20 cents a day per 100.00
+    // 30 days at 7.3 % = 20 cents a day per 100.00
     let before = row(&p, "2027-06").balance_cents;
     assert_eq!(
         row(&p, "2027-07").interest_cents,
@@ -275,4 +275,51 @@ fn without_a_start_payment_a_follow_up_does_not_start_the_plan() {
     i.payment_cents = None;
     let p = compute_schedule(&i).unwrap();
     assert!(p.months.is_empty());
+}
+
+#[test]
+fn a_repayment_change_on_the_day_a_follow_up_starts_wins() {
+    let change = |date: &str| LoanRepaymentChange {
+        date: date.into(),
+        payment_cents: Some(250_00),
+        ..Default::default()
+    };
+    // own start on a due day
+    let mut i = base(
+        0,
+        500_00,
+        Some("2027-04-15"),
+        vec![follow(Some("2027-05-15"), None, 400_00)],
+    );
+    i.repayment_changes = vec![change("2027-05-15")];
+    let p = compute_schedule(&i).unwrap();
+    assert_eq!(row(&p, "2027-05").payment_cents, 500_00);
+    assert_eq!(row(&p, "2027-06").payment_cents, 250_00);
+    // no own start: it begins at the end of the fixed rate
+    let mut i = base(
+        0,
+        500_00,
+        Some("2027-04-15"),
+        vec![follow(None, None, 400_00)],
+    );
+    i.repayment_changes = vec![change("2027-04-15")];
+    let p = compute_schedule(&i).unwrap();
+    assert_eq!(row(&p, "2027-05").payment_cents, 250_00);
+    check_sums(&p);
+}
+
+#[test]
+fn a_given_balance_is_the_base_of_the_repayment_rate() {
+    let f = LoanFollowUp {
+        balance_cents: Some(6_000_00),
+        repayment_rate_ppm: Some(120_000),
+        ..Default::default()
+    };
+    let p = compute_schedule(&base(0, 500_00, Some("2027-04-15"), vec![f])).unwrap();
+    assert_eq!(row(&p, "2027-05").payment_cents, 60_00);
+    assert_eq!(
+        row(&p, "2027-05").adjustment_cents,
+        6_000_00 - row(&p, "2027-04").balance_cents
+    );
+    check_sums(&p);
 }
