@@ -1059,12 +1059,23 @@ struct ConnectionEditSheet: View {
         }
     }
 
+    /// A blank field preserves an existing vault secret, but cannot create one.
+    static func portalPasswordReady(store: Bool, entered: String, hasSaved: Bool) -> Bool {
+        !store || !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasSaved
+    }
+
     /// Stores or clears the portal password without disturbing an existing alert.
     private func savePortalPin(_ value: String?) -> Bool {
         model.setConnectionPin(connection.id, value)
     }
 
     private func save() -> Bool {
+        if savesPortalLogin, !Self.portalPasswordReady(
+            store: storePortalLogin, entered: pin, hasSaved: model.connectionStatus(connection.id)?.hasPin == true
+        ) {
+            model.errorMessage = String(localized: "Bitte das zu speichernde Passwort eingeben.")
+            return false
+        }
         guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
@@ -1089,22 +1100,20 @@ struct ConnectionEditSheet: View {
                 ? l : portalUser.trimmingCharacters(in: .whitespaces)
             let disabledKey = AppModel.portalLoginAutofillDisabledKey(connection.id)
             if !storePortalLogin {
-                if savePortalPin(nil) {
-                    model.saveSetting(key, "")
-                    AppDefaults.store.removeObject(forKey: disabledKey)
-                } else {
-                    // The old vault password may still exist: suppress autofill even
-                    // though the username secret must remain until the clear succeeds.
+                guard savePortalPin(nil) else {
+                    // Keep the draft and disable autofill until clearing succeeds.
                     AppDefaults.store.set(true, forKey: disabledKey)
+                    return false
                 }
+                model.saveSetting(key, "")
+                AppDefaults.store.removeObject(forKey: disabledKey)
             } else {
-                let passwordReady = pin.isEmpty || savePortalPin(pin)
-                if passwordReady {
-                    AppDefaults.store.removeObject(forKey: disabledKey)
-                    if user != model.revealSetting(key) { model.saveSetting(key, user) }
-                } else {
+                guard pin.isEmpty || savePortalPin(pin) else {
                     AppDefaults.store.set(true, forKey: disabledKey)
+                    return false
                 }
+                AppDefaults.store.removeObject(forKey: disabledKey)
+                if user != model.revealSetting(key) { model.saveSetting(key, user) }
             }
         }
         saveSettings(keys + advancedKeys + postboxKeys)
