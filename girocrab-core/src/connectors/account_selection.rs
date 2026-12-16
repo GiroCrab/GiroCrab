@@ -1,5 +1,5 @@
 //! Per-login account selection, shared by all connector imports. No ledger migration.
-use super::FetchResult;
+use super::{FetchResult, RemoteAccount};
 use crate::{
     error::{CoreError, CoreResult},
     models::ConnectorKind,
@@ -362,6 +362,26 @@ pub(super) fn prepare(
         .map(|c| c.account_ref.clone())
         .collect();
     Ok((blocked, pending))
+}
+
+/// Whether the login has a choice for this account, held back ones included.
+pub(super) fn has_choice(db: &Connection, id: i64, reference: &str) -> CoreResult<bool> {
+    Ok(load(db, id)?.iter().any(|c| c.account_ref == reference))
+}
+
+/// Takes over an account without asking the user, also when another login has it.
+pub(super) fn accept(db: &Connection, id: i64, account: &RemoteAccount) -> CoreResult<()> {
+    let mut choices = load(db, id)?;
+    choices.push(ConnectionAccountChoice {
+        account_ref: account.external_ref.clone(),
+        name: account.name.clone(),
+        number: account.account_number.clone(),
+        owner: account.owner.clone(),
+        enabled: true,
+        pending: false,
+        existing_connection: String::new(),
+    });
+    save(db, id, &choices)
 }
 
 /// External refs of a connection whose fetched data is not stored: switched
