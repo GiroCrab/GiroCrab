@@ -136,3 +136,47 @@ test("the value axis: round steps from 0 over the largest bar", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(15678))), { top: 20000, ticks: [0, 10000, 20000] });
     assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(9914))), { top: 10000, ticks: [0, 5000, 10000] });
 });
+
+const pay = (date, net, extra = {}) => ({ direction: "Dividend", booking_date: date, value_cents: net, taxes_cents: 0, fees_cents: 0,
+                                          currency: "EUR", isin: "DE1", wkn: "", name: "Alpha", account_id: 1, quantity: 0, price_cents: 0, ...extra });
+
+test("the payments of a year by month, largest first, every currency", () => {
+    const list = [pay("2026-02-10", 100), pay("2026-02-20", 300, { name: "Beta", isin: "DE2" }), pay("2026-05-01", 50, { currency: "USD" }),
+                  pay("2025-02-10", 999), { ...pay("2026-02-11", 7), direction: "Buy" }];
+    const months = M.paymentsByMonth(2026, list);
+    assert.equal(months.length, 12);
+    assert.deepEqual(Array.from(months[1].map(t => t.value_cents)), [300, 100]);
+    assert.deepEqual(Array.from(months[4].map(t => t.currency)), ["USD"]);
+    assert.equal(months[0].length, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(M.netByCurrency([pay("2026-02-10", 100, { currency: "USD" }), pay("2026-02-11", 200),
+                                                                pay("2026-02-12", 50, { currency: "CHF" })], "EUR"))),
+                     [{ currency: "EUR", cents: 200 }, { currency: "CHF", cents: 50 }, { currency: "USD", cents: 100 }]);
+});
+
+test("a payment compares its amount per share with the one about a year earlier", () => {
+    const list = [pay("2025-05-12", 1000, { quantity: 10 }), pay("2026-05-11", 1100, { quantity: 10 }),
+                  // a special payment of the same day adds up per share
+                  pay("2026-05-11", 200, { quantity: 10 }),
+                  pay("2026-05-20", 500, { name: "Beta", isin: "DE2" }),
+                  // a second depot paid the same per share: not counted twice
+                  pay("2026-05-11", 2200, { quantity: 20, account_id: 2 })];
+    const r = M.monthPayments("2026-05", list);
+    assert.deepEqual(Array.from(r.map(p => p.t.value_cents)), [2200, 1100, 500, 200]);
+    assert.equal(r[0].perShare, 110);
+    assert.ok(Math.abs(r[1].change - 30) < 1e-9, String(r[1].change));
+    // no amount per share, or nothing a year before: no comparison
+    assert.equal(r[2].change, null);
+    assert.equal(r[2].perShare, null);
+    // a leap day compares with 28 February
+    const leap = M.monthPayments("2024-02", [pay("2023-02-28", 100, { quantity: 1 }), pay("2024-02-29", 150, { quantity: 1 })]);
+    assert.ok(Math.abs(leap[0].change - 50) < 1e-9);
+});
+
+test("a month picked in the chart belongs to the chosen year, else the newest that paid then", () => {
+    const byMonth = { "2025-05": 10, "2024-07": 5 };
+    assert.equal(M.pickedInChart(5, 2024, [2024, 2025, 2026], byMonth), "2024-05");
+    assert.equal(M.pickedInChart(5, null, [2024, 2025, 2026], byMonth), "2025-05");
+    assert.equal(M.pickedInChart(5, 2019, [2024, 2025, 2026], byMonth), "2025-05");
+    assert.equal(M.pickedInChart(3, null, [2024, 2025, 2026], byMonth), "2026-03");
+    assert.equal(M.pickedInChart(3, null, [], byMonth), null);
+});

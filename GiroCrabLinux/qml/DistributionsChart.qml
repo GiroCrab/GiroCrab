@@ -19,7 +19,10 @@ ColumnLayout {
     property bool wide: true
     /// The years drawn in the months chart as the user picked them (null: the newest three).
     property var shownPick: null
+    /// `YYYY-MM` of the month listed below, or null: its month stands out at the axis.
+    property var pickedMonth: null
     signal chooseYear(var year)
+    signal pickMonth(string month)
     signal chooseMode(string mode)
     spacing: 10
 
@@ -43,6 +46,8 @@ ColumnLayout {
 
     // MARK: per month
     readonly property var shownYears: DistributionMetrics.shownYears(shownPick, spanYears, year)
+    /// The picked month's number when its year is drawn, else 0.
+    readonly property int selectedMonth: pickedMonth !== null && shownYears.indexOf(Number(pickedMonth.slice(0, 4))) >= 0 ? Number(pickedMonth.slice(5, 7)) : 0
     readonly property int newest: spanYears.length ? spanYears[spanYears.length - 1] : currentYear
     /// DistributionYears.hues: cool tones of the app palette, the newest year blue.
     readonly property var hues: [Theme.c("#2F6FDB", "#6EA0F5"), Theme.c("#0E8FA8", "#5CC6DB"), Theme.c("#1F7A5C", "#5EC79F"),
@@ -223,13 +228,17 @@ ColumnLayout {
                             width: group.barWidth; height: group.height
                             Rectangle { width: parent.width; y: plot.yOf(parent.cents); height: Math.max(0, plot.yOf(0) - y)
                                         radius: 1.5; color: ch.yearColor(parent.modelData)
-                                        opacity: ch.year === null || ch.year === parent.modelData ? 1 : 0.4 }
+                                        opacity: (ch.year === null || ch.year === parent.modelData)
+                                                 && (ch.pickedMonth === null || Number(ch.pickedMonth.slice(5, 7)) === monthSlot.index + 1) ? 1 : 0.4 }
                         }
                     }
                 }
                 Text { anchors.horizontalCenter: parent.horizontalCenter; y: plot.sumHeight + plot.plotHeight + 3
                        text: Fmt.locale.monthName(monthSlot.index, Locale.ShortFormat).replace(".", "")
-                       font.pixelSize: Theme.caption2; color: Theme.tertiary }
+                       font.pixelSize: Theme.caption2; font.weight: ch.selectedMonth === monthSlot.index + 1 ? Font.Bold : Font.Normal
+                       color: ch.selectedMonth === monthSlot.index + 1 ? Theme.text : Theme.tertiary }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: { const m = DistributionMetrics.pickedInChart(monthSlot.index + 1, ch.year, ch.shownYears, ch.byMonth); if (m) ch.pickMonth(m) } }
             }
         }
         // the bar heights are amounts too
@@ -244,7 +253,7 @@ ColumnLayout {
                text: qsTr("Gebuchte Ausschüttungen, netto in %1. Ein Klick auf ein Jahr zeigt seine Monate.").arg(ch.currency)
                font.pixelSize: Theme.caption; color: Theme.tertiary }
         Text { id: monthsHint; width: parent.width; wrapMode: Text.WordWrap; visible: ch.mode === "months"
-               text: qsTr("Netto je Monat in %1. Ein Klick auf ein Jahr blendet es ein oder aus.").arg(ch.currency)
+               text: qsTr("Netto je Monat in %1. Ein Klick auf ein Jahr blendet es ein oder aus, auf einen Monat zeigt die Zahlungen.").arg(ch.currency)
                font.pixelSize: Theme.caption; color: Theme.tertiary }
     }
 }

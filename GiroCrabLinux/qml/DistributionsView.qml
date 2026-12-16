@@ -45,6 +45,20 @@ ColumnLayout {
     readonly property int currentYear: today.getFullYear()
     readonly property string periodTitle: year === null ? qsTr("Alle Jahre") : String(year)
 
+    // MARK: the month whose payments are listed (`DistributionsState.pickedMonth`)
+    property var pickedMonth: null
+    /// Picks `month`; picking it again clears the choice and hides its payments.
+    function pick(month) { pickedMonth = pickedMonth === month ? null : month }
+    // a picked month stays only while it belongs to the chosen year (the table picks month and year at once)
+    onYearChanged: if (pickedMonth !== null && !(year !== null && pickedMonth.indexOf(String(year) + "-") === 0)) pickedMonth = null
+    // another depot: its month of the same name may hold nothing
+    onIdsChanged: pickedMonth = null
+    /// The activities that match the search (all without one): the months list only these.
+    readonly property var found: searching ? transactions.filter(t => DepotMetrics.matches(query, [t.name || "", t.isin || "", t.wkn || ""])) : transactions
+    /// The year of the tiles: the chosen one; with every year that of the picked month, else the newest with payments.
+    readonly property int tilesYear: year !== null ? year : pickedMonth !== null ? Number(pickedMonth.slice(0, 4))
+                                                         : years.length ? years[years.length - 1] : currentYear
+
     // MARK: loading (all, the chosen period, and the two spans of the comparison)
     property var result: null        // { all, period, spanNow, spanBefore } for `loadedKey`
     property string loadedKey: ""
@@ -209,7 +223,9 @@ ColumnLayout {
                 year: dv.year
                 mode: dv.chartMode
                 wide: dv.wide
+                pickedMonth: dv.pickedMonth
                 onChooseYear: y => dv.year = y
+                onPickMonth: m => dv.pick(m)
                 onChooseMode: m => dv.prefs.chartMode = m
             }
         }
@@ -290,6 +306,11 @@ ColumnLayout {
                                 color: (modelData.kind === "year" || modelData.kind === "sum") && chosen ? Theme.accent
                                      : modelData.kind === "other" || (modelData.kind === "month" && !cents) ? Theme.tertiary : Theme.text
                                 // the colour strength follows the amount
+                                // the picked month
+                                Rectangle {
+                                    visible: parent.modelData.kind === "month" && !!parent.cents && parent.key === dv.pickedMonth
+                                    anchors.fill: parent; radius: 4; color: "transparent"; border.color: Theme.accent; border.width: 1.5
+                                }
                                 Rectangle {
                                     // hidden with the amounts: the tint would show which months paid more
                                     visible: parent.modelData.kind === "month" && !!parent.cents
@@ -297,8 +318,14 @@ ColumnLayout {
                                     anchors.fill: parent; z: -1; radius: 4
                                     color: Theme.withAlpha(Theme.accent, 0.08 + 0.32 * Math.min(1, (parent.cents || 0) / tableCard.maxCell))
                                 }
-                                MouseArea { visible: parent.modelData.kind === "year"; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                            onClicked: dv.year = yearRow.yr }
+                                MouseArea { visible: parent.modelData.kind === "year" || (parent.modelData.kind === "month" && !!parent.cents)
+                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (parent.modelData.kind === "year") { dv.year = yearRow.yr; return }
+                                                // the table shows every year: a month of another year chooses that year
+                                                if (dv.year !== null && dv.year !== yearRow.yr) dv.year = yearRow.yr
+                                                dv.pick(parent.key)
+                                            } }
                                 Sensitive { amounts: true; when: parent.modelData.kind !== "year" }
                             }
                         }
@@ -314,6 +341,21 @@ ColumnLayout {
         Layout.fillWidth: true; wrapMode: Text.WordWrap
         text: qsTr("Die Suche filtert die Zahlungen der Monate und die Liste je Wertpapier. Kennzahlen, Diagramm und Tabelle zählen alle.")
         font.pixelSize: Theme.caption; color: Theme.secondary
+    }
+
+    // MARK: months of a year and the payments of the picked month
+    DistributionsMonths {
+        visible: dv.loaded && dv.all.length > 0
+        Layout.fillWidth: true
+        found: dv.found
+        transactions: dv.transactions
+        currency: dv.currency
+        year: dv.tilesYear
+        pickedMonth: dv.pickedMonth
+        wide: dv.wide
+        searching: dv.searching
+        otherCurrencies: dv.otherYears.length > 0
+        onPick: m => dv.pick(m)
     }
 
     // MARK: by security

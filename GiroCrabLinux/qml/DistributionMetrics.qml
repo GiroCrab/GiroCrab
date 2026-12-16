@@ -191,4 +191,79 @@ QtObject {
         ticks.push(v)
         return { top: v, ticks: ticks }
     }
+
+    // MARK: payments (DistributionPayment): the booked dividends themselves, for the months and the chosen month
+
+    function netOf(t) { return t.value_cents - t.taxes_cents - t.fees_cents }
+    function byNetThenName(a, b) {
+        const d = netOf(b) - netOf(a)
+        return d !== 0 ? d : (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    }
+    /// DistributionPayment.byMonth: the payments of `year` per month (index 0 = January), every currency,
+    /// largest net first.
+    function paymentsByMonth(year, list) {
+        const out = [[], [], [], [], [], [], [], [], [], [], [], []]
+        const prefix = String(year) + "-"
+        for (const t of list)
+            if (t.direction === "Dividend" && t.booking_date.indexOf(prefix) === 0) out[Number(t.booking_date.slice(5, 7)) - 1].push(t)
+        return out.map(m => m.sort(byNetThenName))
+    }
+    /// Net per currency, `cur` first, the others by name: amounts of different currencies are never added up.
+    function netByCurrency(list, cur) {
+        const sums = {}
+        for (const t of list) sums[t.currency] = (sums[t.currency] || 0) + netOf(t)
+        return Object.keys(sums).sort((a, b) => a === cur ? -1 : b === cur ? 1 : (a < b ? -1 : a > b ? 1 : 0))
+                     .map(c => ({ currency: c, cents: sums[c] }))
+    }
+    function dayNumber(iso) { return Math.round(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / 86400000) }
+    /// DistributionPayment.month: the payments of `month` (`YYYY-MM`), largest net first, each with its
+    /// amount per share and the change of that amount against the payment of the same security about a
+    /// year earlier (the closest day within a month of it). One event per security, currency and day:
+    /// the bookings of one depot add up (regular and special payment), several depots paid the same per share.
+    /// [{ t, perShare, change }]
+    function monthPayments(month, list) {
+        const paid = list.filter(t => t.direction === "Dividend" && t.booking_date !== "")
+        const events = {}
+        const byDepot = {}
+        for (const t of paid) {
+            const k = securityKey(t.isin, t.wkn, t.name) + "|" + t.currency + "|" + t.booking_date + "|" + t.account_id
+            byDepot[k] = byDepot[k] || []
+            byDepot[k].push(t)
+        }
+        for (const k of Object.keys(byDepot)) {
+            const shares = byDepot[k].map(perShare)
+            if (shares.some(x => x === null)) continue
+            const parts = k.split("|"), ev = parts[0] + "|" + parts[1], day = parts[2]
+            events[ev] = events[ev] || {}
+            const sum = shares.reduce((a, b) => a + b, 0)
+            events[ev][day] = Math.max(events[ev][day] === undefined ? -Infinity : events[ev][day], sum)
+        }
+        return paid.filter(t => t.booking_date.indexOf(month + "-") === 0).sort(byNetThenName).map(t => {
+            const days = events[securityKey(t.isin, t.wkn, t.name) + "|" + t.currency] || {}
+            const now = days[t.booking_date]
+            let change = null
+            if (now !== undefined) {
+                const y = Number(t.booking_date.slice(0, 4)) - 1
+                let target = String(y) + t.booking_date.slice(4)
+                if (target.slice(5) === "02-29") target = String(y) + "-02-28"
+                const tn = dayNumber(target)
+                let best = null
+                for (const d of Object.keys(days)) {
+                    const dist = Math.abs(dayNumber(d) - tn)
+                    if (dist <= 30 && (best === null || dist < best.dist || (dist === best.dist && d < best.day))) best = { day: d, dist: dist }
+                }
+                const before = best ? days[best.day] : 0
+                if (best && before > 0) change = (now / before - 1) * 100
+            }
+            return { t: t, perShare: perShare(t), change: change }
+        })
+    }
+    /// The month the chart picks in its group of month `m` (1…12): of the chosen year when shown, else of
+    /// the newest shown year that paid then, else of the newest shown year.
+    function pickedInChart(m, chosen, visible, byMonth) {
+        if (!visible.length) return null
+        let y = chosen !== null && visible.indexOf(chosen) >= 0 ? chosen : null
+        for (let i = visible.length - 1; y === null && i >= 0; i--) if (byMonth[monthKey(visible[i], m)] !== undefined) y = visible[i]
+        return monthKey(y === null ? visible[visible.length - 1] : y, m)
+    }
 }
