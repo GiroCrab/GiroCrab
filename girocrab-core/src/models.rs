@@ -463,6 +463,11 @@ pub struct Account {
     pub balance_cents: i64,
     pub balance_date: String,
     pub sf_symbol: String,
+    /// The user picked `sf_symbol` in place of the one of the account's kind; it then goes
+    /// before the bank's logo in the sidebar (#3237).
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub custom_symbol: bool,
     pub sort_order: i32,
     pub transaction_count: u32,
     pub uncategorized_count: u32,
