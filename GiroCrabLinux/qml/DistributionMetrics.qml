@@ -266,4 +266,42 @@ QtObject {
         for (let i = visible.length - 1; y === null && i >= 0; i--) if (byMonth[monthKey(visible[i], m)] !== undefined) y = visible[i]
         return monthKey(y === null ? visible[visible.length - 1] : y, m)
     }
+
+    // MARK: yields (DistributionYield): gross of the last twelve months against the positions' value and cost
+
+    /// DistributionRange.lastTwelveMonths: the day after one year ago up to `today` (29 February: from 1 March).
+    function lastTwelveMonths(today) {
+        const y = today.getFullYear(), m = today.getMonth(), d = today.getDate()
+        const ago = new Date(y - 1, m, d)
+        // a year before 29 February is 28 February
+        if (ago.getMonth() !== m) ago.setDate(0)
+        ago.setDate(ago.getDate() + 1)
+        return { from: iso(ago), to: iso(today) }
+    }
+    /// { current, onCost } in percent, each null without a base or without payments.
+    function yieldOf(grossCents, valueCents, costCents) {
+        return { current: valueCents > 0 && grossCents > 0 ? grossCents / valueCents * 100 : null,
+                 onCost: costCents > 0 && grossCents > 0 ? grossCents / costCents * 100 : null }
+    }
+    /// DistributionYield.positions: value and cost per security key (the core's key: ISIN, else WKN, else
+    /// name). The cost is null as soon as one of its positions has none: a yield on part of the cost would
+    /// be too high. `gainOf(asset)` gives { costCents } or null (DepotMetrics.assetGain).
+    function yieldPositions(assets, gainOf) {
+        const out = {}
+        for (const a of assets) {
+            const h = a.holding, k = securityKey(h.isin, h.wkn, h.name), g = gainOf(a)
+            const old = out[k] || { value: 0, cost: 0 }
+            out[k] = { value: old.value + h.value_cents, cost: old.cost === null || !g ? null : old.cost + g.costCents }
+        }
+        return out
+    }
+    /// The yield of all positions together: { current, onCost } (on cost only when every position knows its cost).
+    function totalYield(grossCents, positions) {
+        let value = 0, cost = 0
+        for (const k of Object.keys(positions)) {
+            value += positions[k].value
+            cost = cost === null || positions[k].cost === null ? null : cost + positions[k].cost
+        }
+        return yieldOf(grossCents, value, cost === null ? 0 : cost)
+    }
 }

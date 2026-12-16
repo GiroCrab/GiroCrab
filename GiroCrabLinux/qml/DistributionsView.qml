@@ -11,7 +11,9 @@ import QtCore
 ColumnLayout {
     id: dv
     /// The depots whose payments count.
-    property var depots: []          // [{ id, name }]
+    property var depots: []          // [{ id, name, currency }]
+    /// Their positions (ClassifiedAsset), for the yields.
+    property var assets: []
     /// Their activities (for "Zuletzt …" and the depots without a payment).
     property var transactions: []
     property bool wide: true
@@ -79,11 +81,11 @@ ColumnLayout {
         const call = r => ["distribution_summary", { account_ids: ids, from: r.from, to: r.to }]
         failure = ""
         AppModel.loadOffMain("distributions", () => {
-            const calls = [call(M.bounds(null, today)), call(range)]
+            const calls = [call(M.bounds(null, today)), call(range), call(M.lastTwelveMonths(today))]
             if (spans) calls.push(call(spans.now), call(spans.before))
             return { calls: calls, ctx: key }
         }, (r, ctx) => {
-            result = { all: r[0], period: r[1], spanNow: r[2] || [], spanBefore: r[3] || [] }
+            result = { all: r[0], period: r[1], lastYear: r[2], spanNow: r[3] || [], spanBefore: r[4] || [] }
             loadedKey = ctx
         }, err => { failure = AppModel.parseCoreError(err).message || String(err); loadedKey = "" })
     }
@@ -95,6 +97,35 @@ ColumnLayout {
     readonly property var periodAmounts: { const p = loaded ? DistributionMetrics.primary(result.period, currency) : null; return p ? p.amounts : null }
     readonly property var others: loaded ? result.period.filter(c => c.currency !== currency) : []
     readonly property var otherYears: DistributionMetrics.otherCurrencyYears(all, currency)
+    // MARK: yields: positions count in their depot's currency, so only when every depot has the payments' one
+    readonly property var yieldPositions: depots.every(d => (d.currency || "EUR") === currency)
+                                          ? DistributionMetrics.yieldPositions(assets, a => DepotMetrics.assetGain(a)) : ({})
+    readonly property var lastYear: { const p = loaded ? DistributionMetrics.primary(result.lastYear, currency) : null; return p }
+    readonly property var lastYearGross: {
+        const out = {}
+        for (const x of lastYear ? lastYear.securities : []) out[x.key] = (out[x.key] || 0) + x.amounts.gross_cents
+        return out
+    }
+    function pct(v) { return DepotMetrics.percent(v, false, 2) }
+    /// "Gesamtrendite (12 M) 2,10 % · auf den Einstand 2,60 %", on a line of its own so it is not taken for a position's.
+    readonly property string summaryYield: {
+        const y = DistributionMetrics.totalYield(lastYear ? lastYear.amounts.gross_cents : 0, yieldPositions)
+        if (y.current !== null && y.onCost !== null) return qsTr("Gesamtrendite (12 M) %1 · auf den Einstand %2").arg(pct(y.current)).arg(pct(y.onCost))
+        if (y.current !== null) return qsTr("Gesamtrendite (12 M) %1").arg(pct(y.current))
+        if (y.onCost !== null) return qsTr("Gesamtrendite auf den Einstand (12 M) %1").arg(pct(y.onCost))
+        return ""
+    }
+    /// "Positionsrendite (12 M) 2,10 %, auf den Einstand 2,60 %" of one security of the figures' currency.
+    function positionYield(key, cur) {
+        const p = cur === currency ? yieldPositions[key] : undefined
+        if (!p) return ""
+        const y = DistributionMetrics.yieldOf(lastYearGross[key] || 0, p.value, p.cost === null ? 0 : p.cost)
+        const parts = []
+        if (y.current !== null) parts.push(qsTr("Positionsrendite (12 M) %1").arg(pct(y.current)))
+        if (y.onCost !== null) parts.push(y.current === null ? qsTr("Positionsrendite auf den Einstand (12 M) %1").arg(pct(y.onCost))
+                                                             : qsTr("auf den Einstand %1").arg(pct(y.onCost)))
+        return parts.join(", ")
+    }
     readonly property var growth: {
         if (!loaded || year === null) return null
         const net = list => { const p = DistributionMetrics.primary(list, currency); return p ? p.amounts.net_cents : 0 }
@@ -198,7 +229,14 @@ ColumnLayout {
                 }
                 HoverHandler { id: detailsHover }
                 ToolTip.visible: detailsHover.hovered; ToolTip.delay: 600
-                ToolTip.text: qsTr("Ø: netto geteilt durch die begonnenen Monate des Zeitraums.")
+                ToolTip.text: qsTr("Ø: netto geteilt durch die begonnenen Monate des Zeitraums. Rendite: Brutto-Ausschüttungen der letzten zwölf Monate geteilt durch den Wert zum Bezugstag (heute oder Stichtag) bzw. den Einstandswert der Positionen.")
+                Sensitive { amounts: true }
+            }
+            Text {
+                visible: dv.summaryYield !== ""
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                text: dv.summaryYield
+                font.pixelSize: Theme.caption; font.weight: Font.Medium; font.features: { "tnum": 1 }; color: Theme.text
                 Sensitive { amounts: true }
             }
             // one line per other currency, also with 0, so the card keeps its height
@@ -383,6 +421,7 @@ ColumnLayout {
                 Item { Layout.fillWidth: true }
                 Text { text: qsTr("Zeitraum: %1").arg(dv.periodTitle); font.pixelSize: Theme.caption; color: Theme.secondary }
             }
+            Text { text: qsTr("Positionsrendite: Brutto der letzten zwölf Monate."); font.pixelSize: Theme.caption; color: Theme.secondary }
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
             Text { visible: dv.loaded && dv.result.period.length === 0
                    text: qsTr("Für diesen Zeitraum sind keine Ausschüttungen gespeichert."); font.pixelSize: Theme.callout; color: Theme.secondary }
@@ -439,6 +478,8 @@ ColumnLayout {
                                                 last += " · " + qsTr("%1 Stück je %2").arg(DepotMetrics.quantityText(t.quantity)).arg(Fmt.money(secRow.share, secRow.cur))
                                             parts.push(last)
                                         }
+                                        const y = dv.positionYield(secRow.modelData.key, secRow.cur)
+                                        if (y !== "") parts.push(y)
                                         return parts.join(dv.wide ? " · " : "\n")
                                     }
                                     Sensitive { amounts: true }

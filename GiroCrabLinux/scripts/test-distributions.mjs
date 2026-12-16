@@ -180,3 +180,19 @@ test("a month picked in the chart belongs to the chosen year, else the newest th
     assert.equal(M.pickedInChart(3, null, [2024, 2025, 2026], byMonth), "2026-03");
     assert.equal(M.pickedInChart(3, null, [], byMonth), null);
 });
+
+test("the yields: gross of twelve months on value and on cost, the cost only when every position knows it", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(M.lastTwelveMonths(new Date(2026, 11, 16)))), { from: "2025-12-17", to: "2026-12-16" });
+    assert.deepEqual(JSON.parse(JSON.stringify(M.lastTwelveMonths(new Date(2028, 1, 29)))), { from: "2027-03-01", to: "2028-02-29" });
+    const asset = (isin, value, cost) => ({ holding: { isin, wkn: "", name: isin, value_cents: value }, cost });
+    const gain = a => a.cost === null ? null : { costCents: a.cost };
+    const positions = M.yieldPositions([asset("A", 10000, 8000), asset("A", 5000, 4000), asset("B", 5000, null)], gain);
+    assert.deepEqual(JSON.parse(JSON.stringify(positions)), { A: { value: 15000, cost: 12000 }, B: { value: 5000, cost: null } });
+    const total = M.totalYield(400, positions);
+    assert.equal(total.current, 2);
+    assert.equal(total.onCost, null);
+    const a = M.yieldOf(300, 15000, 12000);
+    assert.equal(a.current, 2);
+    assert.equal(a.onCost, 2.5);
+    assert.deepEqual(JSON.parse(JSON.stringify(M.yieldOf(0, 15000, 12000))), { current: null, onCost: null });
+});

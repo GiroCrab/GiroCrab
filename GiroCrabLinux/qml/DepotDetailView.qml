@@ -281,7 +281,8 @@ AssetAccountFrame {
         visible: DepotState.depotTab === "distributions"
         active: visible
         Layout.fillWidth: true
-        depots: dv.account ? [{ id: dv.account.id, name: dv.account.name }] : []
+        depots: dv.account ? [{ id: dv.account.id, name: dv.account.name, currency: dv.currency }] : []
+        assets: dv.loaded ? dv.assets : []
         transactions: dv.loaded ? dv.transactions : []
         query: DepotState.query
         wide: dv.wide
