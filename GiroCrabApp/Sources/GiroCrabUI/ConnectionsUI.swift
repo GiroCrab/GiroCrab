@@ -1061,7 +1061,7 @@ struct ConnectionEditSheet: View {
 
     /// A blank field preserves an existing vault secret, but cannot create one.
     static func portalPasswordReady(store: Bool, entered: String, hasSaved: Bool) -> Bool {
-        !store || !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasSaved
+        !store || (entered.isEmpty ? hasSaved : !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     /// Stores or clears the portal password without disturbing an existing alert.
