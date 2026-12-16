@@ -668,6 +668,7 @@ extension ConnectorKind {
         case .ayvensBank: return "Ayvens Bank"
         case .airPlus: return "AirPlus"
         case .bwBankCard: return "BW-Bank Kreditkarte"
+        case .bitpanda: return "Bitpanda"
         }
     }
 
@@ -717,6 +718,7 @@ extension ConnectorKind {
         case .ayvensBank: return "#0F3549"
         case .airPlus: return "#003A70"
         case .bwBankCard: return "#E30613"
+        case .bitpanda: return "#26B074"
         }
     }
 
@@ -773,6 +775,7 @@ extension ConnectorKind {
         case .ayvensBank: return "AY"
         case .airPlus: return "AP"
         case .bwBankCard: return "BW"
+        case .bitpanda: return "BP"
         }
     }
 }
