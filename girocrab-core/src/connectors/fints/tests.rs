@@ -1763,6 +1763,26 @@ fn depot_without_iban_keeps_own_key_next_to_girokonto_with_same_number() {
     assert_eq!(depot.1.as_ref().map(|u| u.product.as_str()), Some("Depot"));
 }
 
+#[tokio::test]
+async fn an_upd_entry_without_an_account_is_no_account() {
+    // HypoVereinsbank (#2997): next to the real account HIUPD lists an entry without number
+    // and IBAN, for orders not tied to an account (FinTS 3.0 Formals E.3). Asking for its
+    // balance was answered with 9160 "Nicht belegt", and it was stored as an empty account.
+    let (url, seen) = mock_bank(vec![
+        SAL_A,
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9160::Nicht belegt.'",
+    ]);
+    let mut c = depot_connector(&url, false);
+    c.st.versions.insert("HKSAL".into(), vec![7]);
+    c.upd.clear();
+    c.learn_bpd(&reply(b"HIUPD:5:6:4+0532013000::280:70020270+DE89370400440532013000+KUNDE+3+EUR+Muster+Alex+Konto++HKSAL:1'HIUPD:6:6:4+++KUNDE+++Muster++++HKIDN:1+HKSAL:1+HKVVB:1'"));
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    let refs: Vec<&str> = r.accounts.iter().map(|a| a.external_ref.as_str()).collect();
+    assert_eq!(refs, [IBAN_A]);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKSAL"]);
+}
+
 #[test]
 fn account_without_iban_still_takes_unclaimed_iban_by_account_number() {
     // Unchanged behaviour: the IBAN of a HISPA entry no UPD account carries

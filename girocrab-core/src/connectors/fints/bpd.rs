@@ -666,6 +666,12 @@ impl FinTsConnector {
         }
         let upds: Vec<UpdAccount> = reply.all("HIUPD").map(parse_upd).collect();
         for a in upds {
+            // No number and no IBAN: not an account, but the orders not tied to one (FinTS
+            // 3.0 Formals E.3). The bank refuses every account order for it (#2997).
+            if a.account_number.is_empty() && a.iban.is_empty() {
+                crate::depot_debug::log("fints UPD entry without an account: skipped");
+                continue;
+            }
             if let Some(existing) = self
                 .upd
                 .iter_mut()

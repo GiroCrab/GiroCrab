@@ -1345,6 +1345,7 @@ pub(crate) fn store_fetch(
             .map(|b| b.trim().to_string())
             .find(|b| !b.is_empty())
             .unwrap_or_else(|| generic_bank_name.clone());
+        super::account_selection::drop_accountless_entry(&tx, kind, connection_id, &data)?;
         let (blocked_refs, pending_refs) =
             super::account_selection::prepare(&tx, kind, connection_id, &data)?;
         let deferred = (!pending_refs.is_empty())
