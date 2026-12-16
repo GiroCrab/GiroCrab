@@ -265,7 +265,7 @@ Rectangle {
                                    font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }
                                    color: rowBox.p.day ? DepotMetrics.tint(rowBox.p.day.cents) : Theme.text
                                    HoverHandler { id: dayHover }
-                                   ToolTip.visible: dayHover.hovered && !PrivacyMode.enabled; ToolTip.delay: 600
+                                   ToolTip.visible: dayHover.hovered && (AppModel.effectiveRedaction & AppModel.redactAmounts) === 0; ToolTip.delay: 600
                                    ToolTip.text: rowBox.p.day ? table.dayText(rowBox.p.day) : ""
                                    Sensitive { amounts: true } } }
                         Text { Layout.preferredWidth: table.shareW; horizontalAlignment: Text.AlignRight
