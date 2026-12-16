@@ -2341,6 +2341,8 @@ vault_methods! {
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
+    // Depot › Sparpläne (#3019): the plans of one depot over a window of months
+    depot_savings_plans(account_id, months, end_offset_months)
     // --- Vermögen (WealthView) ---
     list_security_transactions(account_id)
     list_tangible_account_ids() list_all_asset_items()

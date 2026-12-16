@@ -20568,13 +20568,13 @@
         }
       }
     },
-    "GiroCrab ruft comdirect danach per FinTS ab. Die Bankleitzahl kommt aus der IBAN Ihrer Konten. Beim ersten Abruf werden PIN und Freigabe in der App erneut abgefragt." : {
+    "GiroCrab ruft comdirect danach per FinTS ab. Die Bankleitzahl kommt aus der IBAN Ihrer Konten. Beim ersten Abruf werden PIN und Freigabe in der App erneut abgefragt. Er holt auch ältere Umsätze und kann länger dauern. Für Umsätze, die mehr als 90 Tage zurückliegen, verlangt die Bank meist eine TAN." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "GiroCrab then fetches comdirect via FinTS. The bank code is taken from your accounts' IBAN. The first update asks for your PIN and approval in the app again."
+            "value" : "GiroCrab then fetches comdirect via FinTS. The bank code is taken from your accounts' IBAN. The first update asks for your PIN and approval in the app again. It also fetches older transactions and may take longer. For transactions more than 90 days old, the bank usually asks for a TAN."
           }
         }
       }

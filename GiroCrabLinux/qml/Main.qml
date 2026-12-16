@@ -402,7 +402,7 @@ ApplicationWindow {
                 current: DepotState.depotTab
                 onActivated: id => DepotState.depotTab = id
                 HoverHandler { id: depotTabHover }
-                ToolTip.text: qsTr("Positionen oder Wertpapieraktivitäten (Strg+1, Strg+2)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Positionen, Wertpapieraktivitäten oder Sparpläne (Strg+1, Strg+2, Strg+3)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
             }
             Segmented {
                 visible: AppModel.sidebarSelection !== "wealth" && AppModel.sidebarSelection !== "documents" && DepotState.presentation === "bookings"

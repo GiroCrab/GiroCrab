@@ -108,6 +108,24 @@ Cases that depend on today's date or on a vault prepared by the user (own
 rules, manual marks) need a fixed clock or a starting state in `case.json`;
 these are extensions of the same kind.
 
+## Relation to ADR 0001
+
+- **The patterns ADR 0001 asks for live here.** Its Confirmation requires at
+  least one anonymised booking pattern per bank and per heuristic the
+  connector feeds. A new connector brings its first pattern with its pull
+  request. Standard cases come on top; they do not replace the pattern of a
+  bank.
+- **Mapping tests stay with the connector.** ADR 0001 also asks for fixtures
+  that test a connector's mapping. Bank data fixtures start behind the mapping
+  and do not test it (see the table above).
+- **Direct debits.** ADR 0001 leaves out direct debit *orders* (payment
+  orders). The standard case `standard/buchung/lastschrift` is about incoming
+  direct debits that the bank books and delivers as bookings in a fetch.
+- **File importers.** ADR 0001 leaves them to an ADR of their own. They write
+  through `store_fetch` as well, so a later extension of the runner can replay
+  an import file (table above). Such an extension follows that ADR once it
+  exists.
+
 ## Not covered
 
 - How users export and anonymise a fetch in the app. That is a separate

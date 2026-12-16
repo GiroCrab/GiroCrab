@@ -423,7 +423,8 @@ QtObject {
         const a = p.split(":")
         switch (a[0]) {
         case "all": return qsTr("Gesamter Zeitraum")
-        case "days": return qsTr("%1 Tage").arg(a[1])
+        // the chart chips' "3J" (ChartPeriodChips): whole years by name
+        case "days": return Number(a[1]) >= 730 && Number(a[1]) % 365 === 0 ? qsTr("%1 Jahre").arg(Number(a[1]) / 365) : qsTr("%1 Tage").arg(a[1])
         case "months12": return qsTr("12 Monate")
         case "sinceSalary": return qsTr("Seit letztem Gehalt")
         case "month": return new Date(Number(a[1]), Number(a[2]) - 1, 1).toLocaleDateString(Fmt.locale, "MMMM yyyy")
@@ -6101,8 +6102,9 @@ QtObject {
         if (account) {
             sidebarSelection = "account:" + account.id
             selectedBookingID = null
-            // --depot-tab activities: a securities depot on its activities tab (#564)
-            if (launchValue("--depot-tab") === "activities") DepotState.depotTab = "activities"
+            // --depot-tab activities|plans: a securities depot on that tab (#564, #3019)
+            const tab = launchValue("--depot-tab")
+            if (DepotState.depotTabs.some(t => t.id === tab)) DepotState.depotTab = tab
         }
         switch (launchValue("--demo-filter")) {
         case "income": directionFilter = "Income"; break

@@ -158,6 +158,37 @@ fn switching_from_mt940_to_camt_does_not_duplicate_booking() {
     assert_eq!(stored[0], "camt:REF1");
 }
 
+/// comdirect switched from its API to FinTS (#3155): two payments of one amount to
+/// one party on one day are taken over each by its own text, although the two ways
+/// write the party a little differently. Both used to be stored a second time.
+#[test]
+fn switching_comdirect_takes_over_two_equal_payments_of_one_day() {
+    let (v, conn) = setup();
+    let pay = |id: &str, who: &str, purpose: &str| RemoteTransaction {
+        external_id: id.into(),
+        purpose: purpose.into(),
+        ..tx("2026-11-05", -10_493, who)
+    };
+    let login = |txs| {
+        let mut f = fetch(txs);
+        f.accounts[0].iban = "DE10200411550123456789".into();
+        f
+    };
+    let api = login(vec![
+        pay("A/1", "ZAHLDIENST EUROPE", "1001, Ihr Einkauf"),
+        pay("A/2", "ZAHLDIENST EUROPE", "2002, Ihr Einkauf"),
+    ]);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, api).unwrap();
+    v.switch_comdirect_access(conn).unwrap();
+    let fints = login(vec![
+        pay("camt:B/2", "Zahldienst Europe S.A.", "2002, Ihr Ei nkauf"),
+        pay("camt:B/1", "Zahldienst Europe S.A.", "1001, Ihr Ei nkauf"),
+    ]);
+    let s = store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fints).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(ext_ids(&v), ["camt:B/1", "camt:B/2"]);
+}
+
 /// Deutsche Bank: the MT940 purpose starts with the SEPA purpose code that camt
 /// carries in `Purp/Cd` (#2278).
 fn loan_payment(purpose: &str, code: &str, external_id: &str) -> RemoteTransaction {

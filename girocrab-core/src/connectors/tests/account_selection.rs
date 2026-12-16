@@ -456,3 +456,56 @@ fn renamed_deleted_equateplus_account_keeps_its_reopen_request() {
     assert_ne!(fresh.id, old);
     assert_eq!(count(&v), 2);
 }
+
+/// The entry without an account that a FinTS bank lists (#2997) was stored with an empty
+/// reference. The next fetch removes it, also from the account selection.
+#[test]
+fn a_stored_fints_entry_without_an_account_goes_with_the_next_fetch() {
+    let (_d, v) = open("girocrab-accsel-accountless");
+    let kind = ConnectorKind::FinTsGeneric;
+    let id = login(&v, kind.as_str(), "Bank");
+    let giro = acc(
+        "DE89370400440532013000",
+        "DE89370400440532013000",
+        "0532013000",
+    );
+    let refs = || -> Vec<String> {
+        let choices = v.connection_account_choices(id).unwrap();
+        choices.into_iter().map(|c| c.account_ref).collect()
+    };
+    store_fetch(&v, kind, id, fetch(vec![giro.clone(), acc("", "", "")])).unwrap();
+    assert_eq!((count(&v), refs().len()), (2, 2));
+
+    // a sync of the other account alone leaves it
+    let mut single = fetch(vec![giro.clone()]);
+    single.keep_only(&giro.external_ref);
+    store_fetch(&v, kind, id, single).unwrap();
+    assert_eq!((count(&v), refs().len()), (2, 2));
+
+    store_fetch(&v, kind, id, fetch(vec![giro.clone()])).unwrap();
+    assert_eq!(count(&v), 1);
+    assert_eq!(refs(), [giro.external_ref]);
+}
+
+#[test]
+fn a_fints_entry_without_an_account_stays_while_it_holds_a_booking() {
+    let (_d, v) = open("girocrab-accsel-accountless-used");
+    let kind = ConnectorKind::FinTsGeneric;
+    let id = login(&v, kind.as_str(), "Bank");
+    let giro = acc(
+        "DE89370400440532013000",
+        "DE89370400440532013000",
+        "0532013000",
+    );
+    let mut first = fetch(vec![giro.clone(), acc("", "", "")]);
+    first.transactions.push(RemoteTransaction {
+        external_id: "b1".into(),
+        booking_date: "2026-11-10".into(),
+        currency: "EUR".into(),
+        ..Default::default()
+    });
+    store_fetch(&v, kind, id, first).unwrap();
+
+    store_fetch(&v, kind, id, fetch(vec![giro])).unwrap();
+    assert_eq!(count(&v), 2);
+}

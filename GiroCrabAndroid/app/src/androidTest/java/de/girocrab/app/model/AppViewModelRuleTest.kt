@@ -13,7 +13,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -131,6 +135,28 @@ class AppViewModelRuleTest {
         override fun deleteTag(tagId: Long) = notWired()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long = notWired()
         override fun deleteCategory(categoryId: Long) = notWired()
+
+        // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> = notWired()
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> = notWired()
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired()
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }

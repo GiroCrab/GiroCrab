@@ -226,6 +226,58 @@ async fn only_a_full_user_sync_reaches_back_and_finishes_it() {
     let _ = std::fs::remove_file(path);
 }
 
+/// #3155: comdirect's API delivers no credit cards, FinTS does. The first FinTS
+/// fetch has to reach back for them, not only to the giro's newest bookings.
+#[test]
+fn switching_comdirect_to_fints_fetches_the_whole_period_again() {
+    let (v, path) = demo_vault();
+    let id = v
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "one".into())
+        .unwrap();
+    let back = |n: i64| iso(today() - days(n));
+    let card_start = || {
+        let s = v.clone().begin_sync(id, "pin".into(), true).unwrap();
+        s.clone_context().unwrap().since_for("card").to_string()
+    };
+    // the first fetch over the API is done: giro account with a recent booking
+    v.cancel_full_history(id).unwrap();
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, iban)
+             SELECT ?1, MIN(id), 'A1B2C3', 'Girokonto', 'DE10200411550123456789' FROM account_groups",
+            [id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+             VALUES (?1, 'rest-1', ?2, -100)",
+            rusqlite::params![db.last_insert_rowid(), back(2)],
+        )
+        .unwrap();
+    }
+    assert_eq!(card_start(), back(12));
+
+    v.switch_comdirect_access(id).unwrap();
+    assert_eq!(
+        v.pending_full_history(id).unwrap(),
+        Some(HistoryRange::Maximum)
+    );
+    assert_eq!(card_start(), back(3650));
+
+    // back to the API: nothing is marked
+    v.cancel_full_history(id).unwrap();
+    v.switch_comdirect_access(id).unwrap();
+    assert_eq!(v.pending_full_history(id).unwrap(), None);
+
+    // a period the user already asked for stays
+    let chosen = HistoryRange::Days { days: 90 };
+    v.request_full_history(id, chosen).unwrap();
+    v.switch_comdirect_access(id).unwrap();
+    assert_eq!(v.pending_full_history(id).unwrap(), Some(chosen));
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn enable_banking_preserves_a_bounded_history_for_manual_and_quiet_syncs() {
     let (vault, path) = demo_vault();
