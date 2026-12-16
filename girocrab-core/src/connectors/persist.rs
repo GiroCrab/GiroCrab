@@ -2235,15 +2235,20 @@ pub(crate) fn store_fetch(
                     })?;
                     rows.collect::<Result<_, _>>()?
                 };
+                let mut vanished = Vec::new();
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
                         if kind == ConnectorKind::Advanzia {
+                            // hidden, not gone: it comes back with its entries, so
+                            // they are not copied to a booking as well
                             super::advanzia::withdraw_hold(&tx, row_id, observed_ms)?;
                         } else {
                             crate::sync_merge::soft_delete_booking(&tx, row_id)?;
+                            vanished.push(row_id);
                         }
                     }
                 }
+                take_over_hold_entries(&tx, &vanished, &inserted_ids)?;
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -4174,6 +4179,73 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
         if let Some(row) = row {
             crate::sync_merge::soft_delete_booking(tx, row)?;
         }
+    }
+    Ok(())
+}
+
+/// A bank links a card hold and its booking by no reference. So the category and note
+/// the user set on a hold that `vanished` from one account go to the booking this fetch
+/// stored in its place (#3232), but only when there is no doubt which: one vanished hold
+/// of that amount, and one new booking of it from the hold's day to a week later. What
+/// the booking already has of the user's stays.
+fn take_over_hold_entries(
+    tx: &rusqlite::Connection,
+    vanished: &[i64],
+    inserted: &HashSet<i64>,
+) -> CoreResult<()> {
+    let mut read = tx.prepare_cached(
+        "SELECT account_id, amount_cents, currency, booking_date,
+                category_source = 'manual' OR note <> ''
+           FROM transactions WHERE id = ?1",
+    )?;
+    let holds = vanished
+        .iter()
+        .map(|&id| {
+            read.query_row([id], |r| {
+                Ok((
+                    id,
+                    r.get::<_, i64>(0)?,
+                    (r.get::<_, i64>(1)?, r.get::<_, String>(2)?),
+                    r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (hold, account, amount, date, has_entries) in &holds {
+        if !has_entries || holds.iter().filter(|h| h.2 == *amount).count() != 1 {
+            continue;
+        }
+        let booked: Vec<i64> = tx
+            .prepare_cached(
+                "SELECT id FROM transactions
+                  WHERE account_id = ?1 AND amount_cents = ?2 AND currency = ?3 AND deleted_ms IS NULL
+                    AND external_id NOT LIKE 'pending-%' AND external_id NOT LIKE 'advanzia-hold-%'
+                    AND booking_date BETWEEN ?4 AND date(?4, '+7 days')",
+            )?
+            .query_map(params![account, amount.0, amount.1, date], |r| r.get(0))?
+            .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
+            .collect::<Result<_, _>>()?;
+        let [booking] = booked[..] else { continue };
+        // SET expressions see the old values of the booking
+        const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
+        tx.execute(
+            &format!(
+                "UPDATE transactions SET
+                    note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
+                    note_ms = CASE WHEN transactions.note = '' THEN h.note_ms ELSE transactions.note_ms END,
+                    category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
+                    category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
+                    rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
+                    category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
+                   FROM (SELECT note, note_ms, category_id, category_ms, category_source
+                           FROM transactions WHERE id = ?2) AS h
+                  WHERE transactions.id = ?1"
+            ),
+            params![booking, hold],
+        )?;
+        // an adopted import may be split: no category of its own next to the parts (#1662)
+        crate::planning::enforce_split_rules_for(tx, booking)?;
     }
     Ok(())
 }
