@@ -59,8 +59,9 @@ struct BookingStreamView: View {
                     // rows; dividers provide the structure, everything above is one block.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         #if !os(iOS)
-                        // Keep the anchor at the viewport edge so the first section meets the pinned header.
-                        Color.clear.frame(height: 0).id(Self.topID)
+                        // With a zero-height first target, a direct launch into New Bookings
+                        // can leave the lazy account cards blank (#3271). Keep day lists flush (#3256).
+                        Color.clear.frame(height: isNewBookings ? 1 : 0).id(Self.topID)
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)

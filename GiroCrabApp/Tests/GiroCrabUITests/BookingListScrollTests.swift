@@ -18,11 +18,14 @@ final class BookingListScrollTests: XCTestCase {
         // Use the constrained viewport of the macOS CI runner on larger displays too.
         // The minimised header leaves room for more than a single row (#2269).
         UserDefaults.standard.set(true, forKey: ViewLayout.compactHeaderKey)
-        model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 622),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
+    }
+
+    private func openStream(arguments: [String] = []) async throws {
+        model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
             .environment(model)
             .environment(\.bookingDensity, .spacious) // rows keep their height when selected (#1748)
@@ -103,7 +106,38 @@ final class BookingListScrollTests: XCTestCase {
 
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
 
+    // Mount the stream with the same initial selection as the demo screenshot (#3271).
+    // Switching the sidebar after the window opens does not exercise the first lazy layout.
+    func testNewBookingsDirectLaunchShowsRowsAndInspectorSelection() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"])
+        XCTAssertTrue(model.showsNewBookings)
+        let first = try XCTUnwrap(model.visibleBookings.first?.id)
+        let picked = try XCTUnwrap(model.selectedBooking)
+        XCTAssertTrue(AppModel.pickMatches(picked, "rewe"))
+        try await wait(for: "first and selected rows after launch") {
+            self.visibleIDs.contains(first) && self.visibleIDs.contains(picked.id)
+        }
+        try await scrollSettles()
+        XCTAssertEqual(try offset(), 0, accuracy: 1)
+        XCTAssertTrue(visibleIDs.contains(picked.id))
+    }
+
+    func testNewBookingsStartsAtTopAfterLeavingScrolledDayList() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        model.moveSelectionToEnd()
+        try await wait(for: "scrolled day list") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        try await scrollSettles()
+
+        try await show(.newBookings)
+        let first = try XCTUnwrap(model.visibleBookings.first?.id)
+        try await wait(for: "first booking after sidebar change") { self.visibleIDs.contains(first) }
+        XCTAssertEqual(try offset(), 0, accuracy: 1)
+    }
+
     func testNativeScrollbarLeavesRoomAtBothEnds() async throws {
+        try await openStream()
         try await show(.allAccounts)
         let scroll = try list()
         let originalStyle = scroll.scrollerStyle
@@ -118,6 +152,7 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     func test_new_bookings_scroll_with_selection() async throws {
+        try await openStream()
         try await show(.newBookings)
         XCTAssertGreaterThan(model.visibleBookings.count, 10)
         let first = try XCTUnwrap(model.visibleBookings.first?.id)
@@ -146,6 +181,7 @@ final class BookingListScrollTests: XCTestCase {
 
     /// Key repeat: the list is where the selection is, not only once the key is released.
     func test_list_keeps_up_with_held_arrow_key() async throws {
+        try await openStream()
         try await show(.allAccounts)
         for _ in 0..<25 {
             model.moveSelection(1)
