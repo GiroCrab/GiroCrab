@@ -507,6 +507,20 @@ const FINTS_ALIASES: &[(&str, &str)] = &[
     ("70033100", "traders place finanzen net zero"),
 ];
 
+/// Everyday short names of savings banks that their directory name does not spell
+/// out (#3008): (short name, BLZ). A query that is exactly the short name lists that
+/// bank first, ahead of names that merely contain the letters ("mbs" in "Gimbsheim").
+const FINTS_SHORT_NAMES: &[(&str, &str)] = &[
+    ("haspa", "20050550"),
+    ("naspa", "51050015"),
+    ("nospa", "21750000"),
+    ("taspa", "51250000"),
+    ("fraspa", "50050201"),
+    ("mbs", "16050000"),
+    ("sskm", "70150000"),
+    ("lzo", "28050100"),
+];
+
 fn fints_result(b: FinTsBankInfo) -> BankSearchResult {
     BankSearchResult {
         id: format!("fints:{}", b.blz),
@@ -652,6 +666,12 @@ pub fn search(
         {
             fints.push(fints_result(b));
         }
+    }
+    if let Some((_, blz)) = FINTS_SHORT_NAMES.iter().find(|(name, _)| *name == q)
+        && let Some(b) = fints_directory::lookup(blz)
+    {
+        fints.retain(|r| r.blz != *blz);
+        fints.insert(0, fints_result(b));
     }
     // comdirect by name: FinTS next to its own API (the FinTS directory
     // search above leaves it out, see `fints_directory::COMDIRECT_BLZ`)
@@ -1172,6 +1192,25 @@ mod tests {
                 1,
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn everyday_short_names_find_the_savings_bank() {
+        for (query, blz) in [
+            ("Haspa", "20050550"),
+            ("Naspa", "51050015"),
+            ("Nospa", "21750000"),
+            ("Taspa", "51250000"),
+            ("Fraspa", "50050201"),
+            ("MBS", "16050000"),
+            ("SSKM", "70150000"),
+            ("LzO", "28050100"),
+        ] {
+            let r = search(query, vec![], 10);
+            let first = r.first().unwrap_or_else(|| panic!("{query}: no result"));
+            assert_eq!(first.blz, blz, "{query}: {}", first.name);
+            assert_eq!(first.mode, BankAccessMode::FinTs, "{query}");
         }
     }
 
