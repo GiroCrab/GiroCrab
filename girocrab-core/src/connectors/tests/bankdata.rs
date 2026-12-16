@@ -36,6 +36,10 @@ struct Fetch {
     mt940_accounts: Vec<String>,
     balances_unknown: Vec<String>,
     accounts_complete: bool,
+    /// Set when the fetch lists all open holds: id prefix of these bookings.
+    hold_prefix: Option<String>,
+    /// Accounts whose list of holds is not complete although `hold_prefix` is set.
+    holds_incomplete: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -117,6 +121,8 @@ impl Fetch {
             mt940_accounts: self.mt940_accounts,
             balances_unknown: self.balances_unknown,
             accounts_complete: self.accounts_complete,
+            hold_prefix: self.hold_prefix,
+            holds_incomplete: self.holds_incomplete,
             ..Default::default()
         }
     }
