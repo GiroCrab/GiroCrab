@@ -312,7 +312,7 @@ extension AppModel {
         let live = connections.filter { !$0.allAccountsArchived }
         let unattended = live.filter {
             supportsSyncSchedule($0) && syncSchedule($0.id) != AutoSync.never
-                && !offersSyncAllPortal($0)
+                && !($0.connector == .fnz && offersSyncAllPortal($0))
         }
         return unattended + live.filter { offersSyncAllPortal($0) && syncAllIncludesPortal($0.id) }
     }
