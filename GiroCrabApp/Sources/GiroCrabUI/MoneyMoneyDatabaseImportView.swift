@@ -1530,7 +1530,10 @@ final class ImportProgressRelay: MoneyMoneyImportObserver, @unchecked Sendable {
     func progress(progress: MoneyMoneyDbImportProgress) -> Bool {
         lock.lock()
         let now = Date()
-        let send = progress.accountIndex != lastAccount || progress.fraction >= 1 || now.timeIntervalSince(lastSent) > 0.05
+        // the preview's checksum search has no account or fraction: its last count comes right
+        // after the one before and would fall to the throttle (#3278)
+        let searched = progress.accountCount == 0 && progress.documentsTotal > 0 && progress.documentsDone == progress.documentsTotal
+        let send = searched || progress.accountIndex != lastAccount || progress.fraction >= 1 || now.timeIntervalSince(lastSent) > 0.05
         if send { lastSent = now; lastAccount = progress.accountIndex }
         let go = !cancelled
         lock.unlock()
