@@ -17,13 +17,13 @@ final class ComdirectSwitchTests: XCTestCase {
         let connector = { try vault.listBankConnections().first { $0.id == id }?.connector }
 
         model.syncingConnectionID = id
-        model.switchComdirectAccess(id)
+        XCTAssertFalse(model.switchComdirectAccess(id), "the settings sheet would close")
         XCTAssertNotNil(model.errorMessage, "the switch ran while a fetch was running")
         XCTAssertNotEqual(try connector(), .comdirect)
 
         model.errorMessage = nil
         model.syncingConnectionID = nil
-        model.switchComdirectAccess(id)
+        XCTAssertTrue(model.switchComdirectAccess(id))
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(try connector(), .comdirect)
     }

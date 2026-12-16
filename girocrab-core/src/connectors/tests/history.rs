@@ -147,7 +147,7 @@ fn a_new_login_is_marked_for_a_full_fetch() {
     // the same login added again while it exists: nothing is marked anew
     {
         let db = v.db().unwrap();
-        history::finish(&db, first, "max").unwrap();
+        history::finish(&db, first, ConnectorKind::Comdirect, "max").unwrap();
     }
     let again = v
         .add_bank_connection(ConnectorKind::Comdirect, String::new(), "one".into())
@@ -274,6 +274,13 @@ fn switching_comdirect_to_fints_fetches_the_whole_period_again() {
     let chosen = HistoryRange::Days { days: 90 };
     v.request_full_history(id, chosen).unwrap();
     v.switch_comdirect_access(id).unwrap();
+    assert_eq!(v.pending_full_history(id).unwrap(), Some(chosen));
+    // ... also when an API sync that read it ends after the switch (#3252)
+    {
+        let db = v.db().unwrap();
+        let read = history::pending(&db, id).unwrap().unwrap();
+        history::finish(&db, id, ConnectorKind::Comdirect, &read).unwrap();
+    }
     assert_eq!(v.pending_full_history(id).unwrap(), Some(chosen));
     let _ = std::fs::remove_file(path);
 }

@@ -508,16 +508,19 @@ extension AppModel {
 
     /// comdirect: switches the login between FinTS and comdirect's own API,
     /// keeping accounts, categories and notes (see `Vault.switchComdirectAccess`).
-    func switchComdirectAccess(_ id: Int64) {
-        guard let vault else { return }
+    /// False when it did not run: the settings sheet then keeps its draft.
+    @discardableResult
+    func switchComdirectAccess(_ id: Int64) -> Bool {
+        guard let vault else { return false }
         // A fetch still running the old way would store its result after the switch and
         // could clear the full fetch the switch asks for (#3252).
         guard syncingConnectionID == nil else {
             errorMessage = String(localized: "Während eines Abrufs lässt sich der Abrufweg nicht umstellen.")
-            return
+            return false
         }
         runCore { _ = try vault.switchComdirectAccess(connectionId: id) }
         reloadAll()
+        return true
     }
 
     /// Whether a portal supports storing its username and password in the vault.

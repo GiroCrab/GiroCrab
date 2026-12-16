@@ -2601,8 +2601,9 @@ QtObject {
     /// comdirect: switch the login between FinTS and comdirect's own API (keeps accounts, categories, notes).
     function switchComdirectAccess(id) {
         // a fetch still running the old way could clear the full fetch the switch asks for (#3252)
-        if (syncingConnectionID !== null) { errorMessage = qsTr("Während eines Abrufs lässt sich der Abrufweg nicht umstellen."); return }
+        if (syncingConnectionID !== null) { errorMessage = qsTr("Während eines Abrufs lässt sich der Abrufweg nicht umstellen."); return false }
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
+        return true
     }
     function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
     /// False when the vault did not take it (`errorMessage` says why).

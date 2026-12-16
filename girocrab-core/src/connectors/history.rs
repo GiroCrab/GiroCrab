@@ -221,9 +221,26 @@ pub(crate) fn request_first_fetch(
     Vault::set_setting_inner(db, &key(connection_id), &range.setting_value())
 }
 
-/// The full fetch with `value` is stored: later syncs go on incrementally. A
-/// period asked for in the meantime stays.
-pub(crate) fn finish(db: &Connection, connection_id: i64, value: &str) -> CoreResult<()> {
+/// The full fetch with `value` by a sync of `kind` is stored: later syncs go on
+/// incrementally. A period asked for in the meantime stays, and so does the one of
+/// a login switched to another way while this fetch ran (comdirect, #3252): it
+/// belongs to the new way.
+pub(crate) fn finish(
+    db: &Connection,
+    connection_id: i64,
+    kind: ConnectorKind,
+    value: &str,
+) -> CoreResult<()> {
+    let connector: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if connector.as_deref().and_then(ConnectorKind::from_str) != Some(kind) {
+        return Ok(());
+    }
     db.execute(
         "DELETE FROM settings WHERE key = ?1 AND value = ?2",
         params![key(connection_id), value],

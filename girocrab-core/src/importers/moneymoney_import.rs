@@ -2585,7 +2585,7 @@ fn pick_twin(hits: &[Twin], purpose: &str) -> TwinSearch {
     let interchangeable = |set: &[&Twin]| set.iter().all(|t| same_twin(set[0], t));
     if !interchangeable(&best) && !purpose.is_empty() {
         best.retain(|t| {
-            fold(&t.purpose) == purpose || fold(&purpose_without_refs(&t.purpose)) == purpose
+            fold(&t.purpose) == purpose || fold(purpose_before_refs(&t.purpose)) == purpose
         });
     }
     match best.first() {
@@ -2638,6 +2638,21 @@ fn purpose_without_refs(p: &str) -> String {
         }
     }
     out.join(" ")
+}
+
+/// Purpose up to the first `EREF:` / `MREF:` / `CRED:` that [`MmRow::stored_purpose`]
+/// appends: they come last, and a value may have several words (a mandate).
+fn purpose_before_refs(p: &str) -> &str {
+    let end = ["EREF:", "MREF:", "CRED:"]
+        .iter()
+        .filter_map(|label| {
+            p.match_indices(label)
+                .map(|(i, _)| i)
+                .find(|&i| i == 0 || p[..i].ends_with(char::is_whitespace))
+        })
+        .min()
+        .unwrap_or(p.len());
+    p[..end].trim_end()
 }
 
 /// Two normalised purposes that share a long common start (≥ 24 characters).
@@ -4469,6 +4484,15 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         let imported = [twin(1, "Brötchen EREF: R-1"), twin(2, "Kuchen EREF: R-2")];
         assert!(matches!(
             pick_twin(&imported, &fold("Kuchen")),
+            TwinSearch::Found(2)
+        ));
+        // a mandate of several words: the row whose own text is the bank's
+        let mandates = [
+            twin(1, "Miete Wohnung MREF: Mandat A"),
+            twin(2, "Miete Wohnung A MREF: Mandat B"),
+        ];
+        assert!(matches!(
+            pick_twin(&mandates, &fold("Miete Wohnung A")),
             TwinSearch::Found(2)
         ));
     }

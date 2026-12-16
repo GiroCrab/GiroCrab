@@ -747,8 +747,7 @@ struct ConnectionEditSheet: View {
         .confirmRemoveConnection($confirmRemove) { dismiss() }
         .confirmationDialog("Abrufweg umstellen?", isPresented: $confirmSwitch, titleVisibility: .visible) {
             Button("Umstellen") {
-                model.switchComdirectAccess(connection.id)
-                dismiss()
+                if model.switchComdirectAccess(connection.id) { dismiss() }
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
