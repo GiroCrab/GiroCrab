@@ -28,14 +28,12 @@ patch("GiroCrabLinux/Cargo.lock", r'(^name = "girocrab-linux"\nversion = ")[^"]+
 if "-" not in ver:
     meta = "GiroCrabLinux/packaging/de.girocrab.GiroCrab.metainfo.xml"
     s = open(meta, encoding="utf-8").read()
-    entry = f'<release version="{ver}" date="{today}"/>'
-    existing = re.compile(rf'<release version="{re.escape(ver)}" date="[^"]*"/>')
-    if existing.search(s):
-        s = existing.sub(entry, s, count=1)
-    else:
+    # an entry that is there keeps its date: a rebuild on a later day must not move the release date
+    if f'<release version="{ver}"' not in s:
+        entry = f'<release version="{ver}" date="{today}"/>'
         s, n = re.subn(r'(<releases>\n)', lambda m: m.group(1) + "    " + entry + "\n", s, count=1)
         if n != 1:
             sys.exit(f"error: <releases> not found in {meta}")
-    open(meta, "w", encoding="utf-8").write(s)
+        open(meta, "w", encoding="utf-8").write(s)
 PY
 grep -m1 '^version' GiroCrabLinux/Cargo.toml
