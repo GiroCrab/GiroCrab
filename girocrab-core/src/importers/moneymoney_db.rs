@@ -3169,15 +3169,23 @@ pub(crate) fn adopt_account_checked(
             "SELECT id, IFNULL(account_number, ''), replace(IFNULL(iban, ''), ' ', '') <> '' AND iban_ms = 0,
                     upper(IFNULL(currency, ''))
              FROM accounts WHERE connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%'
-               AND kind = ?2 AND archived_unix IS NULL",
+               AND kind IN (?2, ?3) AND archived_unix IS NULL",
         )?;
+        // a Bitpanda fiat wallet: MoneyMoney's import files "Bitpanda Cash (EUR)"
+        // as cash because of its name
+        let bitpanda_fiat = external_ref.starts_with(crate::connectors::bitpanda::FIAT_PREFIX);
+        let also = if bitpanda_fiat {
+            AccountKind::Cash
+        } else {
+            kind
+        };
         let mut rows: Vec<(i64, String, bool, String)> = Vec::new();
         let mut own_ids: Vec<i64> = Vec::new();
         for login in
             std::iter::once(connection_id).chain(unsynced_twin_logins(conn, connection_id)?)
         {
             let found = st
-                .query_map(params![login, kind.as_str()], |r| {
+                .query_map(params![login, kind.as_str(), also.as_str()], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -3209,7 +3217,9 @@ pub(crate) fn adopt_account_checked(
         // an IBAN of its own is otherwise never taken over without matching it
         let widen = scalable
             || kind == AccountKind::CreditCard
-            || (kind == AccountKind::Checking && external_ref == "tr:cash");
+            || (kind == AccountKind::Checking && external_ref == "tr:cash")
+            // one wallet per currency: the currency tells them apart
+            || bitpanda_fiat;
         // only accounts in the fetched currency ("" = any) are candidates, by card
         // number or not: a card in another currency is never taken over
         let currency = currency.trim().to_uppercase();

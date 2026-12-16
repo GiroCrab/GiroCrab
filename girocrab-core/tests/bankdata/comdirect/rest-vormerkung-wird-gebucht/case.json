@@ -1,0 +1,82 @@
+{
+  "connector": "comdirect",
+  "description": "comdirect per REST-API, echtes Muster, anonymisiert. Girokonto. Eine Kartenzahlung ist erst vorgemerkt, mit kurzem Text und ohne Gegenpartei, und einen Tag später gebucht, mit Händler und neuer Referenz der Bank. Dazu eine Zahlung, die in beiden Abrufen gleich vorkommt. Zwei echte Abrufe. Erwartet: Nach dem zweiten Abruf ist die Vormerkung weg und nur die Buchung da, nichts doppelt.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 444518,
+          "balance_date": "2026-05-18",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -890,
+          "booking_date": "2026-05-18",
+          "booking_text": "Direct Debit",
+          "counterparty": "ALDI SUED",
+          "currency": "EUR",
+          "external_id": "2N4Q96HR925L4NZR/81578",
+          "purpose": "ALDI SUED, Nenefadifu DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-05-16 00:00:00",
+          "value_date": "2026-05-18"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -2644,
+          "booking_date": "2026-05-18",
+          "booking_text": "Card transaction",
+          "currency": "EUR",
+          "external_id": "pending-hold-comdirect-t05o18wfom0y7nrtr",
+          "purpose": "NOSUB.KIF/NARI 67251335688 GOK     2026-05-17T00:31:15"
+        }
+      ],
+      "hold_prefix": "pending-hold-comdirect-"
+    },
+    {
+      "accounts": [
+        {
+          "account_number": "886514049888",
+          "balance_cents": 440719,
+          "balance_date": "2026-05-19",
+          "currency": "EUR",
+          "external_ref": "ACC70141181",
+          "iban": "DE17999999990220649888",
+          "kind": "checking",
+          "name": "Girokonto"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -2644,
+          "booking_date": "2026-05-19",
+          "booking_text": "Card transaction",
+          "counterparty": "APPLE.COM BILL",
+          "currency": "EUR",
+          "external_id": "BU3F35SC5OOQ7DFW/90309",
+          "purpose": "APPLE.COM BILL, 67251335688 RI Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-05-17 00:00:00",
+          "value_date": "2026-05-19"
+        },
+        {
+          "account_ref": "ACC70141181",
+          "amount_cents": -890,
+          "booking_date": "2026-05-18",
+          "booking_text": "Direct Debit",
+          "counterparty": "ALDI SUED",
+          "currency": "EUR",
+          "external_id": "2N4Q96HR925L4NZR/81578",
+          "purpose": "ALDI SUED, Nenefadifu DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-05-16 00:00:00",
+          "value_date": "2026-05-18"
+        }
+      ],
+      "hold_prefix": "pending-hold-comdirect-"
+    }
+  ]
+}

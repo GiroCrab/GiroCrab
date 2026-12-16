@@ -27,28 +27,28 @@ struct NavigationToolbar: ToolbarContent {
     }
 }
 
-private struct BackToolbarButton: View {
+struct BackToolbarButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         Button { model.goBack() } label: { Label("Zurück", systemImage: "chevron.backward") }
-            .help("Zurück zur vorherigen Ansicht")
             .disabled(!model.canGoBack)
+            .toolbarHelp(String(localized: "Zurück zur vorherigen Ansicht"))
     }
 }
 
-private struct ForwardToolbarButton: View {
+struct ForwardToolbarButton: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         Button { model.goForward() } label: { Label("Vor", systemImage: "chevron.forward") }
-            .help("Vor zur nächsten Ansicht")
             .disabled(!model.canGoForward)
+            .toolbarHelp(String(localized: "Vor zur nächsten Ansicht"))
     }
 }
 
 /// On: the header in full; off: its one-line form. The same setting as Ansicht › Kopfbereich minimieren.
-private struct HeaderToolbarToggle: View {
+struct HeaderToolbarToggle: View {
     @Environment(AppModel.self) private var model
     @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
 
@@ -59,8 +59,8 @@ private struct HeaderToolbarToggle: View {
         })) {
             Label("Kopfbereich", systemImage: "rectangle.topthird.inset.filled")
         }
-        .help(compactHeader ? String(localized: "Kopfbereich einblenden") : String(localized: "Kopfbereich minimieren"))
         .disabled(!model.hasMinimizableHeader)
+        .toolbarHelp(compactHeader ? String(localized: "Kopfbereich einblenden") : String(localized: "Kopfbereich minimieren"))
     }
 }
 
@@ -85,3 +85,30 @@ struct NavigationMenuItems: View {
         step()
     }
 }
+
+extension View {
+    func toolbarHelp(_ title: String) -> some View {
+        #if os(macOS)
+        background(ToolbarHelpRegion(title: title))
+        #else
+        help(title)
+        #endif
+    }
+}
+
+#if os(macOS)
+/// The AppKit tracking region is outside the disabled control and leaves its clicks and focus alone.
+private struct ToolbarHelpRegion: NSViewRepresentable {
+    let title: String
+
+    final class Region: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> NSView { Region() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.toolTip = title
+    }
+}
+#endif

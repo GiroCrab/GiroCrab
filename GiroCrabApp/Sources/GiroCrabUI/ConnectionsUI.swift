@@ -222,6 +222,8 @@ struct ConnectionEditSheet: View {
     @State private var initialValues: [String: String] = [:]
     @State private var initialTanMedium = ""
     @State private var confirmClear: SessionClear?
+    @State private var capabilitiesCopied = false
+    @State private var capabilitiesCopiedTask: Task<Void, Never>?
 
     /// Session data whose deletion is being confirmed.
     private enum SessionClear: Identifiable {
@@ -254,7 +256,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda: return []
         }
     }
 
@@ -332,7 +334,7 @@ struct ConnectionEditSheet: View {
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .bitpanda].contains(connection.connector) }
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
@@ -381,9 +383,9 @@ struct ConnectionEditSheet: View {
                         LabeledContent("BLZ", value: blz)
                     }
                     if usesPin {
-                        Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bunq ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : connection.connector == .trading212 ? "API-Secret im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
+                        Toggle(isRah10 ? "Passwort im Tresor speichern" : [.bunq, .bitpanda].contains(connection.connector) ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : connection.connector == .trading212 ? "API-Secret im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
                         if storePin {
-                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
+                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bitpanda ? "API-Schlüssel" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
                         }
                     }
                     if isFinTs {
@@ -693,6 +695,26 @@ struct ConnectionEditSheet: View {
                             model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }
                     }
+                    Button {
+                        if let report = model.exportConnectionCapabilities(connection.id) {
+                            copyToPasteboard(report)
+                            capabilitiesCopied = true
+                            capabilitiesCopiedTask?.cancel()
+                            capabilitiesCopiedTask = Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                if !Task.isCancelled {
+                                    capabilitiesCopied = false
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(
+                            capabilitiesCopied ? "Bank-Fähigkeiten kopiert" : "Bank-Fähigkeiten kopieren",
+                            systemImage: capabilitiesCopied ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                    .disabled(!model.exportAllowed)
+                    .help("Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen).")
                 } header: { Text("Status").appSectionHeader() }
             }
             .formStyle(.grouped)
@@ -709,6 +731,7 @@ struct ConnectionEditSheet: View {
         }
         .macFrame(minWidth: 560, minHeight: 640)
         .onAppear(perform: load)
+        .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
             if connection.connector == .advanzia {
                 await advanziaSettings.load(connectionID: connection.id, model: model)
@@ -781,6 +804,7 @@ struct ConnectionEditSheet: View {
         case .kontist: return "Kontist OAuth2-Client"
         case .bitcoin: return "Bitcoin-Server (Esplora)"
         case .bunq: return "bunq API"
+        case .bitpanda: return "Bitpanda Public API"
         case .ibkr: return "Interactive Brokers Flex Web Service"
         case .alteLeipziger: return "fin4u"
         case .bitcoinCore: return String(localized: "Bitcoin Core (eigener Knoten)")

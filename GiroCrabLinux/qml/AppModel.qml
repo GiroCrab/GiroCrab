@@ -619,6 +619,7 @@ QtObject {
         // their bookings are the previous vault's: a confirmation must not write them here
         newCategoryRequest = null
         splitCategoryRequest = null
+        coverageAccountIds = null
         UndoManager.busy = false
         dropPendingPage()   // a "load more" page of the previous vault must not land in this list
         // a Strg+A waiting at lock or switch time must not run on the next vault's list (#1696)
@@ -2495,6 +2496,7 @@ QtObject {
         return true
     }
     function connectionStatus(id) { return run(() => core("connection_status", { connection_id: id })) || null }
+    function exportConnectionCapabilities(id) { return run(() => core("export_connection_capabilities", { connection_id: id })) || null }
     /// Amex / Amazon Visa / FNZ / Quirion / Schwäbisch Hall / EquatePlus / Amazon orders: embedded web-portal login.
     function usesPortal(c) { return usesPortalLogin(c) }   // MARK: Web logins
 
@@ -4475,6 +4477,8 @@ QtObject {
     property var rules: []
     /// NewCategoryRequest: `{ parent: id | null }`, null = no sheet.
     property var newCategoryRequest: null
+    /// "Datenlage …" (DepotHistoryCoverageSheet.qml, #2725): the depots shown ([] = all), null = closed.
+    property var coverageAccountIds: null
     /// Category whose "Umbenennen …" / "Kategorie löschen …" dialog is open.
     property var renameCategoryTarget: null
     property var deleteCategoryTarget: null
@@ -4910,7 +4914,7 @@ QtObject {
         coreAsync("list_transactions", { filter: filter }, page => {
             if (gen !== vaultGeneration) { done(null); return }
             // with the KPI share of every row: the printout takes income and expenses from the core
-            withKpi(page.transactions, gen, bookings => done(printReportOf({ transactions: bookings }, filter)), e => {
+            withKpi(page.transactions, filter, gen, bookings => done(printReportOf({ transactions: bookings }, filter)), e => {
                 if (e) {
                     errorTitle = qsTr("Drucken nicht möglich")
                     errorMessage = parseCoreError(e).message
@@ -4926,10 +4930,11 @@ QtObject {
             done(null)
         })
     }
-    /// `done(bookings)`: the bookings with their `kpi` (`BookingKpiShare`, ADR 0003), read off the
-    /// GUI thread; `failed("")` for a vault that is no longer shown.
-    function withKpi(bookings, gen, done, failed) {
-        coreAsync("booking_kpi_shares", { ids: bookings.map(b => b.id) }, shares => {
+    /// `done(bookings)`: the bookings with their `kpi` (`BookingKpiShare`, ADR 0003), split
+    /// bookings narrowed by `filter` as in the printout (#1662), read off the GUI thread;
+    /// `failed("")` for a vault that is no longer shown.
+    function withKpi(bookings, filter, gen, done, failed) {
+        coreAsync("booking_kpi_shares_for_filter", { ids: bookings.map(b => b.id), filter: filter }, shares => {
             if (gen !== vaultGeneration) { failed(""); return }
             const byId = {}
             for (const s of shares) byId[s.booking_id] = s
