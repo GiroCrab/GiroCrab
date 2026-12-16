@@ -227,6 +227,8 @@ object VaultSnapshotMapper {
         monthlyBudgetCents = row.budgetCents,
         role = row.role?.let { role(it) },
         inheritedRole = role(row.inheritedRole),
+        // Der Pfad trennt gleichnamige Blätter („Travel/Food" vs. „Home/Food"); CodeRabbit #3189.
+        path = row.path,
     )
 
     /** Core-Rolle → App-Rolle; die Namen sind dieselben, die Zuordnung steht an einer Stelle. */

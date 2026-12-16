@@ -27,6 +27,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import org.junit.Assert.assertEquals
@@ -374,6 +378,44 @@ class AppViewModelWriteTest {
         // #2401: der Tresor dieses Tests kennt keine Empfänger; ein Fehler hier würde als
         // Fehlermeldung im Zustand landen und die Schreibprüfungen darunter stören.
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
+
+        // 3.4 (#3148): die Auswertung liest die Summen aus dem Kern; der Fake hält beide Listen bereit.
+        var analyticsCashflow: List<CorePeriodCashflow> = emptyList()
+        var analyticsCategories: List<CoreCategory> = emptyList()
+        // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
+        var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
+        var analyticsUncategorized: List<CoreCategory> = emptyList()
+
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> {
+            calls += "cashflowByPeriod($granularity, $count, $accountIds, $respectInTotal)"
+            return analyticsCashflow
+        }
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> {
+            calls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction, untaggedOnly=$untaggedOnly)"
+            if (untaggedOnly) return analyticsUncategorized
+            // Die Monats-Query beginnt am ersten des laufenden Monats (# CodeRabbit #3189 review).
+            val monthList = dateFrom != null && dateFrom == LocalDate.now().withDayOfMonth(1).toString()
+            return if (monthList) analyticsCategoriesMonth else analyticsCategories
+        }
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) =
+            write("setCategoryBudget($categoryId, ${budgetCents ?: "null"})")
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
@@ -1545,4 +1587,191 @@ class AppViewModelWriteTest {
         assertTrue("der Lauf ist geschlossen", vault.syncClosed)
         assertNull(vm.state.value.error)
     }
+
+    /** 3.4 (#3148): die Auswertung liest Cashflow und Kategorie-Summen aus dem Kern, in Kern-Reihenfolge. */
+    @Test
+    fun theAnalyticsReadsItsSumsFromTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vault.analyticsCashflow = listOf(
+            // Der Kern akkumuliert Ausgaben positiv (planning.rs, KpiSide::Expense → saturating_add).
+            CorePeriodCashflow(key = "2026-11", incomeCents = 300L, expenseCents = 700L),
+            CorePeriodCashflow(key = "2026-12", incomeCents = 500L, expenseCents = 900L),
+        )
+        vault.analyticsCategories = listOf(
+            CoreCategory(
+                id = 3L, parentId = null, name = "Wohnen", editName = "Wohnen", sfSymbol = "",
+                colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Wohnen",
+                ownTotalCents = -12000L, totalCents = -12000L, transactionCount = 5u,
+                budgetCents = 10000L, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        vault.analyticsCategoriesMonth = listOf(
+            CoreCategory(
+                id = 3L, parentId = null, name = "Wohnen", editName = "Wohnen", sfSymbol = "",
+                colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Wohnen",
+                ownTotalCents = -5000L, totalCents = -5000L, transactionCount = 2u,
+                budgetCents = 10000L, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.reloadAnalytics(6)
+        // Der Read-Path läuft asynchron (ioDispatcher) und schreibt NICHT `lastWrite` — polling mit Deadline statt await(vm).
+        val deadline = System.currentTimeMillis() + 15_000
+        while (vm.state.value.analyticsCashflow.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100)
+        }
+
+        assertEquals(2, vm.state.value.analyticsCashflow.size)
+        assertEquals("2026-11", vm.state.value.analyticsCashflow.first().key)
+        assertEquals(300L, vm.state.value.analyticsCashflow.first().incomeCents)
+        // Die Testdaten ergeben kein „Ohne Kategorie": die Kategoriesumme ist größer als die Ausgaben.
+        assertEquals(1, vm.state.value.analyticsCategoryAmounts.size)
+        assertEquals("3", vm.state.value.analyticsCategoryAmounts.first().id)
+        assertEquals(12000L, vm.state.value.analyticsCategoryAmounts.first().amountCents)
+        assertEquals(10000L, vm.state.value.analyticsCategoryAmounts.first().monthlyBudgetCents)
+        assertEquals(5000L, vm.state.value.analyticsBudgetUsage["3"])
+        assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
+        // „Ohne Kategorie" kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
+        // wie die Kategorie-Summen) und nicht als Differenz zum Cashflow (# CodeRabbit #3189 review).
+        assertEquals(3, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertTrue(vault.calls.any { it.contains("untaggedOnly=true") })
+    }
+
+    /** „Ohne Kategorie" folgt den Kernregeln: eine Erstattung im Cashflow verfälscht die Differenz. */
+    @Test
+    fun theUncategorizedSumUsesTheCoreNotTheCashflowDifference() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vault.analyticsCategories = listOf(
+            CoreCategory(
+                id = 3L, parentId = null, name = "Leben", editName = "Leben", sfSymbol = "",
+                colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = "Leben",
+                ownTotalCents = -10_000L, totalCents = -10_000L, transactionCount = 5u,
+                budgetCents = null, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        // Kern-Antwort für untaggedOnly: 50 € unkategorisiert, obwohl
+        // Cashflow(130) − Kategorien(100) = 30 ergeben würde (# CodeRabbit #3189 review).
+        vault.analyticsUncategorized = listOf(
+            CoreCategory(
+                id = 0L, parentId = null, name = "", editName = "", sfSymbol = "",
+                colorHex = "", sortOrder = 0, depth = 0u, path = "",
+                ownTotalCents = -5_000L, totalCents = -5_000L, transactionCount = 2u,
+                budgetCents = null, role = null,
+                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+            ),
+        )
+        vm.reloadAnalytics(6)
+        // Der Read-Path läuft asynchron (ioDispatcher) und setzt `analyticsLoading` erst in
+        // der gestarteten Coroutine — auf das Ergebnis warten, nicht auf das Flag (#3189 CI).
+        val deadline = System.currentTimeMillis() + 15_000
+        while (vm.state.value.analyticsCategoryAmounts.none { it.id == "" } &&
+            System.currentTimeMillis() < deadline
+        ) {
+            Thread.sleep(100)
+        }
+        val uncategorized = vm.state.value.analyticsCategoryAmounts.firstOrNull { it.id == "" }
+        assertNotNull("die Kern-Antwort für untaggedOnly ergibt eine Ohne-Kategorie-Zeile", uncategorized)
+        assertEquals(5000L, uncategorized!!.amountCents)
+    }
+
+    /** Die Tresorübernahme stößt den Screen-Effekt an, auch bei gleichem Modus/Scope (# CodeRabbit). */
+    @Test
+    fun theVaultAdoptionBumpsTheAnalyticsEpoch() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        val before = vm.state.value.analyticsEpoch
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        assertEquals(before + 1, vm.state.value.analyticsEpoch)
+        assertTrue(vm.state.value.analyticsCashflow.isEmpty())
+    }
+
+    /** Nach einem Sync-Write lädt der Screen-Effekt die Auswertung neu (# CodeRabbit #3189 review). */
+    @Test
+    fun theSyncWriteBumpsTheAnalyticsEpoch() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        await(vm)
+        val before = vm.state.value.analyticsEpoch
+        vm.deleteBankConnection(7)
+        await(vm)
+        // Der Bankzugang-Löschzugriff läuft über `runBankWrite` und stößt die Auswertung an —
+        // der Screen-Effekt lädt danach neu (# CodeRabbit #3189 review).
+        assertEquals(before + 1, vm.state.value.analyticsEpoch)
+    }
+
+    /** 3.4 (#3148): das Budget-Speichern geht an den Kern, nicht in eine lokale Map. */
+    @Test
+    fun theBudgetSaveReachesTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.setCategoryBudget("7", 15000L)
+        await(vm)
+
+        // Der VM stößt danach selbst einen Read an (# CodeRabbit #3189 review).
+        assertEquals(
+            listOf("setCategoryBudget(7, 15000)"),
+            vault.calls.filter { it.startsWith("setCategoryBudget") },
+        )
+    }
+    /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
+    private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
+        override val nativeAvailable: Boolean get() = false
+        override fun openOwnVault(path: String, key: ByteArray): OwnVault? = null
+        override fun demoSnapshot(): VaultSnapshot = snapshot
+    }
+
+    @Test
+    fun theDemoReloadComputesBudgetUsageFromDemoBookings() {
+        val category = Category(id = "5", name = "Essen", role = CategoryRole.Consumption)
+        val today = LocalDate.now()
+        val simple = booking(id = "1", categoryId = "5").copy(bookingDate = today.withDayOfMonth(3))
+        val split = booking(id = "2").copy(
+            bookingDate = today.withDayOfMonth(4),
+            splits = listOf(SplitPart(categoryId = "5", amountCents = -4_00, note = "A")),
+        )
+        // Im Vormonat: gehört nicht in die Budgetnutzung des laufenden Monats.
+        val lastMonth = booking(id = "3", categoryId = "5").copy(
+            bookingDate = today.minusMonths(1).withDayOfMonth(5),
+        )
+        val core = DemoCore(
+            VaultSnapshot(
+                // Der Scope-Filter ist konto-basiert (`scopedAccountIds`): ohne Konto läuft
+                // `filterBookings` leer und die Budgetnutzung bliebe {}.
+                accounts = listOf(
+                    Account(id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+                            iban = null, kind = AccountKind.Giro, balanceCents = 0),
+                ),
+                categories = listOf(category), bookings = listOf(simple, split, lastMonth),
+            ),
+        )
+        val vm = AppViewModel(core = core)
+        vm.showDemo()
+        // Auf den Demo-Modus warten (läuft am Main-Dispatcher des Instrumentariums).
+        val deadline = System.currentTimeMillis() + 10_000
+        while (vm.state.value.vaultState != VaultState.Demo && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        vm.reloadAnalytics(6)
+        val budgetDeadline = System.currentTimeMillis() + 10_000
+        while (vm.state.value.analyticsBudgetUsage.isEmpty() && System.currentTimeMillis() < budgetDeadline) {
+            Thread.sleep(50)
+        }
+        // 12,34 € einfache Ausgabe + 4,00 € Split-Teil, Vormonat ausgeschlossen.
+        assertEquals(mapOf("5" to 12_34L + 4_00L), vm.state.value.analyticsBudgetUsage)
+    }
+
 }

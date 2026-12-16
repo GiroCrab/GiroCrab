@@ -1,10 +1,11 @@
 //! How far back a sync reaches (#1043): the setting `sync.days_back` and the
 //! full fetch of a login.
 //!
-//! A login added by the user is marked for a full fetch. Its next full sync
-//! the user starts reaches back the chosen period for every account, also for
-//! accounts that already have bookings, and once that sync is stored the
-//! login goes on from each account's newest booking ([`since_window`]).
+//! A login added by the user, or switched from comdirect's API to FinTS
+//! (#3155), is marked for a full fetch. Its next full sync the user starts
+//! reaches back the chosen period for every account, also for accounts that
+//! already have bookings, and once that sync is stored the login goes on from
+//! each account's newest booking ([`since_window`]).
 //! Automatic syncs and syncs of one account start an account without
 //! bookings at most [`QUIET_MAX_DAYS`] back: beyond that many banks want a
 //! TAN. Catching up from an account's newest booking is the same in every
@@ -91,6 +92,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         ConnectorKind::TradeRepublic
         | ConnectorKind::Bunq
         | ConnectorKind::Monefit
+        | ConnectorKind::Bitpanda
         | ConnectorKind::AyvensBank
         | ConnectorKind::HanseaticBank
         | ConnectorKind::Bhw
@@ -201,8 +203,8 @@ pub(crate) fn pending(db: &Connection, connection_id: i64) -> CoreResult<Option<
     Vault::setting_inner(db, &key(connection_id))
 }
 
-/// Marks a login the user just added for a full fetch with the period of
-/// `sync.days_back`.
+/// Marks a login the user just added or switched to FinTS for a full fetch
+/// with the period of `sync.days_back`.
 pub(crate) fn request_default(db: &Connection, connection_id: i64) -> CoreResult<()> {
     request_first_fetch(db, connection_id, None)
 }

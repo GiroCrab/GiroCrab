@@ -247,6 +247,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
       - name: Test the header layout of the Linux booking list (#2876)
         run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
+      - name: Test the period chips above the Linux value charts (#2908)
+        run: node --test GiroCrabLinux/scripts/test-chart-period-chips.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
@@ -279,6 +281,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: Test the TAN method of a FinTS login in the Linux app (#2047)
         run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
+      - name: Test cost price and previous day in the Linux depot table (#3096)
+        run: node --test GiroCrabLinux/scripts/test-depot-day-change.mjs
       - name: Test the sorting of depot activities in the Linux app (#3096)
         run: node --test GiroCrabLinux/scripts/test-activity-sort.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)

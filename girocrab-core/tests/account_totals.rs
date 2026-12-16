@@ -1364,22 +1364,27 @@ fn group_balances_per_currency_follow_the_order_rule() {
         )
     };
 
-    // mixed group: the included bank balance plus the evidence value, in both figures
-    assert_eq!(
-        balances(),
-        (100_000 - 11638, vec![("EUR".to_string(), 100_000 - 11638)])
-    );
+    // mixed group: only money counts, the evidence value would understate the bank balance
+    assert_eq!(balances(), (100_000, vec![("EUR".to_string(), 100_000)]));
+
+    // a group of only the order account shows its evidence value in both figures
+    c.execute(
+        "UPDATE accounts SET user_group_uuid = NULL WHERE id = ?1",
+        [bank],
+    )
+    .unwrap();
+    assert_eq!(balances(), (-11638, vec![("EUR".to_string(), -11638)]));
 
     // an archived order account is still listed but counts nowhere
     v.set_account_archived(order, true).unwrap();
-    assert_eq!(balances(), (100_000, vec![("EUR".to_string(), 100_000)]));
+    assert_eq!(balances().0, 0);
 }
 
 // ------------------------------------------------- order overview (group level)
 
 /// The sidebar sums of order accounts show their evidence value although the
-/// overall money totals keep them out; mixed groups add the evidence value to
-/// the included balances; no double counting anywhere (#337).
+/// overall money totals keep them out; mixed groups show only the included
+/// balances; no double counting anywhere (#337).
 #[test]
 fn order_group_sum_shows_the_evidence_value() {
     let (v, tmp) = vault("totals-order-group");
@@ -1403,7 +1408,7 @@ fn order_group_sum_shows_the_evidence_value() {
         "sidebar sum shows the evidence value"
     );
 
-    // mixed group: included bank balance plus the evidence value
+    // mixed group: only the included bank balance, not the evidence value
     let mixed = v
         .create_user_group("Alles".into(), "folder".into())
         .unwrap();
@@ -1414,7 +1419,7 @@ fn order_group_sum_shows_the_evidence_value() {
     .unwrap();
     let groups = v.list_user_groups().unwrap();
     let m = groups.iter().find(|g| g.uuid == mixed).unwrap();
-    assert_eq!(m.balance_cents, 100_000 - 11638);
+    assert_eq!(m.balance_cents, 100_000);
 
     // no double counting: overall flows and available stay without the orders
     let totals = v.list_transactions(totals_filter()).unwrap();

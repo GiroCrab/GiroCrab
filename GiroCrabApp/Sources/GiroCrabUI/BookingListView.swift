@@ -59,8 +59,9 @@ struct BookingStreamView: View {
                     // rows; dividers provide the structure, everything above is one block.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         #if !os(iOS)
-                        // Keep the anchor at the viewport edge so the first section meets the pinned header.
-                        Color.clear.frame(height: 0).id(Self.topID)
+                        // With a zero-height first target, a direct launch into New Bookings
+                        // can leave the lazy account cards blank (#3271). Keep day lists flush (#3256).
+                        Color.clear.frame(height: isNewBookings ? 1 : 0).id(Self.topID)
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)
@@ -987,6 +988,10 @@ struct BookingRow: View {
     #if os(macOS)
     @Environment(\.compactBookingWidth) private var compactBookingWidth
 
+    private var ledgerColumns: BookingLedgerColumns {
+        BookingLedgerColumns(width: compactBookingWidth, scale: textScale)
+    }
+
     private var compactColumns: CompactBookingColumns {
         CompactBookingColumns(width: compactBookingWidth, scale: textScale, hasBalance: hasRunningBalanceColumn)
     }
@@ -1006,7 +1011,7 @@ struct BookingRow: View {
 
     private var categoryInSummary: Bool {
         #if os(macOS)
-        density == .compact && showsCategoryChip && compactColumns.showsCategory
+        showsCategoryChip && (isLedger || compactColumns.showsCategory)
         #else
         false
         #endif
@@ -1040,7 +1045,7 @@ struct BookingRow: View {
     }
     private var rowSignetSize: CGFloat {
         #if os(macOS)
-        density == .compact ? CompactBookingColumns.signetSize : 36
+        density == .compact ? CompactBookingColumns.signetSize : (density == .standard ? 32 : 36)
         #else
         isSingleLine ? 26 : 36
         #endif
@@ -1048,9 +1053,10 @@ struct BookingRow: View {
 
     private var detailInset: CGFloat {
         #if os(macOS)
-        if density == .compact { return CompactBookingColumns.textInset(scale: textScale) }
-        #endif
+        return isLedger ? ledgerColumns.detailInset : CompactBookingColumns.textInset(scale: textScale)
+        #else
         return 36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0)
+        #endif
     }
     private var isSingleLine: Bool { density == .compact && !showsDetails }
 
@@ -1091,21 +1097,12 @@ struct BookingRow: View {
     /// The pointer is over the row: it shows its "•••" actions.
     @State private var isHovered = false
 
-    /// Mac, standard and spacious (Golden Gate workbench, #1866): signet · two lines · amount.
-    /// Category above the indicator slots, both aligned to the amount column.
+    /// The standard row stays two lines tall even when selected.
     private var ledgerBody: some View {
         let sel = isSelected
         let sub: Color = sel ? .white.opacity(0.88) : Theme.secondary
         return HStack(alignment: .center, spacing: 12) {
-            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: 32, showNewDot: !booking.checked)
-                .opacity(booking.isPending ? 0.7 : 1)
-                .overlay {
-                    if booking.isPending {
-                        RoundedRectangle(cornerRadius: 7 * textScale, style: .continuous)
-                            .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
-                    }
-                }
-                .bookingNoteOccupied()
+            rowSignet
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
@@ -1120,38 +1117,36 @@ struct BookingRow: View {
                         }
                     }
                     .bookingNoteOccupied()
-                    Spacer(minLength: 8)
-                    if showsCategoryChip {
-                        if booking.categoryName.isEmpty {
-                            BookingSuggestionHint(booking: booking)
-                        }
-                        BookingCategoryLabel(booking: booking, asTag: true, onSelection: sel)
-                            .fixedSize()
-                            .bookingNoteOccupied()
-                    }
-                }
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        // one line of purpose (the inspector shows the rest), else what identifies
-                        // the booking instead (order items, counter account, payment method)
-                        if amazonRef == nil, !visiblePurpose.isEmpty {
-                            BookingRowText(visiblePurpose, tint: sel ? sub : nil, onSingleClick: onTextSingleClick)
-                                .layoutPriority(1)
-                        } else {
-                            secondaryMeta
-                        }
-                        ViewThatFits(in: .horizontal) {
-                            BookingTagPills(tags: booking.tags, onSelection: sel)
-                            Color.clear.frame(width: 0, height: 0)
-                        }
-                    }
-                    .bookingNoteOccupied()
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .clipped()
+                    Spacer(minLength: 0)
                     if booking.shownCents != nil {
                         wholeAmountLabel(tint: sub)
                     }
-                    rowIndicators(sel: sel)
+                }
+                HStack(spacing: ledgerColumns.gap) {
+                    if showsCategoryChip {
+                        ledgerCategory
+                            .frame(width: ledgerColumns.standardCategoryWidth, alignment: .leading)
+                            .layoutPriority(1)
+                    }
+                    if !showsCategoryChip || !ledgerColumns.stacksCategory {
+                        HStack(spacing: 6) {
+                            // one line of purpose (the inspector shows the rest), else what identifies
+                            // the booking instead (order items, counter account, payment method)
+                            if amazonRef == nil, !visiblePurpose.isEmpty {
+                                BookingRowText(visiblePurpose, tint: sel ? sub : nil, onSingleClick: onTextSingleClick)
+                                    .layoutPriority(1)
+                            } else {
+                                secondaryMeta
+                            }
+                            ViewThatFits(in: .horizontal) {
+                                BookingTagPills(tags: booking.tags, onSelection: sel)
+                                Color.clear.frame(width: 0, height: 0)
+                            }
+                        }
+                        .bookingNoteOccupied()
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        .clipped()
+                    }
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -1167,15 +1162,18 @@ struct BookingRow: View {
                     AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency, badge: false, onSelection: sel)
                         .help(balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") } ?? "")
                 }
-                // Only the hovered or selected row builds the menu.
-                if sel || isHovered {
-                    BookingActionsMenu(booking: booking, tint: sel ? sub : Theme.tertiary)
-                } else {
+                HStack(spacing: 4) {
+                    // A fixed slot keeps the selection and hover from resizing the row.
                     Text(verbatim: "•••").appFont(.caption2, weight: .bold).hidden()
+                        .overlay {
+                            if sel || isHovered {
+                                BookingActionsMenu(booking: booking, tint: sel ? sub : Theme.tertiary)
+                            }
+                        }
+                    rowIndicators(sel: sel)
                 }
             }
             .modifier(BookingAmountColumn())
-            .padding(.leading, 8)
             .bookingNoteOccupied()
         }
         .frame(minHeight: 32 * textScale)
@@ -1185,17 +1183,69 @@ struct BookingRow: View {
         .background { rowBackground }
     }
 
+    @ViewBuilder
+    private var ledgerCategory: some View {
+        if booking.splitCount > 0 {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.triangle.branch")
+                    .appFont(.caption)
+                    .frame(width: ledgerColumns.iconWidth)
+                Text(verbatim: "\(String(localized: "Aufgeteilt")) (\(booking.splitCount))")
+                    .appFont(.callout, weight: .medium)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(RowText.secondary)
+            .bookingNoteOccupied()
+        } else {
+            BookingCategoryLabel(booking: booking, showsPath: density == .spacious,
+                                 onSelection: isSelected, ledgerIconWidth: ledgerColumns.iconWidth)
+                .bookingNoteOccupied()
+        }
+    }
+
+    private var ledgerDetails: (type: String, purpose: String) {
+        let type = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
+        return BookingInlineDetails.ledgerDetails(type: type, purpose: amazonRef == nil ? visiblePurpose : "")
+    }
+
+    private var spaciousMetadata: some View {
+        let type = ledgerDetails.type
+        return ledgerColumns.metadataLayout {
+            if showsCategoryChip {
+                ledgerCategory
+                    .frame(width: ledgerColumns.stacksCategory ? nil : ledgerColumns.categoryWidth,
+                           alignment: .leading)
+            }
+            if !type.isEmpty {
+                Text(type)
+                    .appFont(.callout)
+                    .foregroundStyle(RowText.secondary)
+                    .sensitive()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .bookingNoteOccupied()
+            }
+        }
+        .padding(.leading, detailInset)
+        .padding(.trailing, 8)
+    }
+
     private func rowIndicators(sel: Bool) -> some View {
         HStack(spacing: 4) {
+            if isLedger {
+                BookingNoteIndicator(booking: booking)
+                pendingSlot
+            }
             if density.showsDatedDayHeaders && !hasDatedDayHeader {
                 Text(DateText.medium(booking.bookingDate))
                     .appFont(.caption2, monospacedDigit: true)
                     .foregroundStyle(sel ? .white.opacity(0.88) : Theme.secondary)
                     .lineLimit(1).fixedSize()
             }
-            pendingSlot
-            BookingNoteIndicator(booking: booking)
-            checkedMark(sel: sel)
+            if !isLedger {
+                pendingSlot
+                BookingNoteIndicator(booking: booking)
+                checkedMark(sel: sel)
+            }
         }
         .fixedSize()
         .bookingNoteOccupied()
@@ -1231,7 +1281,7 @@ struct BookingRow: View {
                 .foregroundStyle(tint)
                 .help("\(booking.documentCount) Beleg(e) – Leertaste für Vorschau")
         }
-        if booking.splitCount > 0 {
+        if booking.splitCount > 0 && !showsCategoryChip {
             Image(systemName: "arrow.triangle.branch")
                 .appFont(.caption2, weight: .semibold)
                 .foregroundStyle(tint)
@@ -1241,7 +1291,9 @@ struct BookingRow: View {
         RefundLinkMarker(booking: booking)
     }
 
-    /// Checked: a green check in a circle; unchecked: a faint empty ring. A click toggles the
+    @State private var hoveringCheck = false
+
+    /// A check, a new dot (ledger) or an empty ring (compact). A click toggles the
     /// stored state without selecting the row (a row just checked in a list of new bookings keeps
     /// its ring until it leaves, #470; a click there marks it as new again).
     private func checkedMark(sel: Bool) -> some View {
@@ -1252,6 +1304,15 @@ struct BookingRow: View {
                 Image(systemName: "checkmark.circle")
                     .appFont(.caption, weight: .semibold)
                     .foregroundStyle(sel ? .white : Theme.inflow)
+            } else if isLedger && !booking.checked {
+                if hoveringCheck {
+                    Image(systemName: "checkmark.circle")
+                        .appFont(.body)
+                        .foregroundStyle(sel ? .white : Theme.accent)
+                } else {
+                    Circle().fill(sel ? Color.white : Theme.accent)
+                        .frame(width: 8 * textScale, height: 8 * textScale)
+                }
             } else {
                 Circle()
                     .strokeBorder(sel ? Color.white : Theme.secondary, lineWidth: 1)
@@ -1259,12 +1320,14 @@ struct BookingRow: View {
                     .frame(width: 11 * textScale, height: 11 * textScale)
             }
         }
-        .frame(width: 14 * textScale, height: 16 * textScale)
+        .frame(width: isLedger ? ledgerColumns.statusWidth : 14 * textScale,
+               height: (isLedger ? 24 : 16) * textScale)
         .contentShape(Rectangle())
+        .onHover { if isLedger { hoveringCheck = $0 } }
         .onTapGesture { model.toggleChecked(booking) }
         .help(booking.checked ? "Als ungeprüft markieren" : "Als geprüft markieren")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(shown ? "Geprüft" : "Nicht geprüft")
+        .accessibilityLabel(booking.checked ? "Geprüft" : "Nicht geprüft")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.toggleChecked(booking) }
         .bookingRowControl()
@@ -1281,9 +1344,38 @@ struct BookingRow: View {
             (striped ? Theme.surfaces(surfaceStyle).rowAlternate : Theme.surfaces(surfaceStyle).row).color
             #endif
             // not booked yet: diagonal hatching under the whole row
-            if booking.isPending { PendingHatch() }
+            if booking.isPending {
+                PendingHatch().opacity(isLedger ? 0.35 : 1)
+            }
             RowSelectionBackground(id: booking.id)
         }
+    }
+
+    private var rowSignet: some View {
+        #if os(macOS)
+        let gap = BookingLedgerColumns.statusGap
+        #else
+        let gap: CGFloat = 0
+        #endif
+        return HStack(spacing: gap) {
+            #if os(macOS)
+            if isLedger { checkedMark(sel: isSelected) }
+            #endif
+            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol,
+                           size: rowSignetSize, showNewDot: !isLedger && !booking.checked)
+                .opacity(booking.isPending ? 0.7 : 1)
+                .overlay {
+                    if booking.isPending {
+                        RoundedRectangle(cornerRadius: rowSignetSize * (isLedger ? textScale * 0.22 : 0.28), style: .continuous)
+                            .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                    }
+                }
+                .bookingNoteOccupied()
+        }
+        #if os(macOS)
+        // The expanded compact row reserves room for the signet as a whole.
+        .frame(height: density == .compact && showsDetails ? 0 : nil, alignment: .top)
+        #endif
     }
 
     private var fullBody: some View {
@@ -1298,21 +1390,7 @@ struct BookingRow: View {
                     .bookingNoteOccupied()
                     .frame(width: 80 * textScale, alignment: .leading)
             }
-            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: rowSignetSize, showNewDot: !booking.checked)
-                .opacity(booking.isPending ? 0.7 : 1)
-                .overlay {
-                    // not booked yet: dashed outline instead of a solid tile
-                    if booking.isPending {
-                        RoundedRectangle(cornerRadius: rowSignetSize * 0.28, style: .continuous)
-                            .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
-                    }
-                }
-                .bookingNoteOccupied()
-                #if os(macOS)
-                // The expanded compact row reserves room for the signet as a whole.
-                // Keep it beside the purpose without making the title line as tall as the signet.
-                .frame(height: density == .compact && showsDetails ? 0 : nil, alignment: .top)
-                #endif
+            rowSignet
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     BookingRowText(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name,
@@ -1322,7 +1400,11 @@ struct BookingRow: View {
                     if booking.documentCount > 0 {
                         Image(systemName: "doc.text.fill")
                             .appFont(.caption)
+                            #if os(macOS)
+                            .foregroundStyle(isSelected ? Color.white : Theme.accent.opacity(0.8))
+                            #else
                             .foregroundStyle(Theme.accent.opacity(0.8))
+                            #endif
                             .help("\(booking.documentCount) Beleg(e) – Leertaste für Vorschau")
                     }
                     if model.recurringSeries(for: booking) != nil {
@@ -1332,7 +1414,7 @@ struct BookingRow: View {
                             .help("Wiederkehrende Buchung")
                             .accessibilityLabel("Wiederkehrend")
                     }
-                    if booking.splitCount > 0 {
+                    if booking.splitCount > 0 && !(isLedger && showsCategoryChip) {
                         // a split booking has no type of its own: its parts count (#1662)
                         Image(systemName: "arrow.triangle.branch")
                             .appFont(.caption, weight: .semibold)
@@ -1377,11 +1459,6 @@ struct BookingRow: View {
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .clipped()
                 }
-                if isLedger, amazonRef == nil, !visiblePurpose.isEmpty {
-                    BookingRowText(visiblePurpose, wraps: true, onSingleClick: onTextSingleClick)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .bookingNoteOccupied()
-                }
             }
             #if os(macOS)
             // Keep a readable start of the merchant name before showing a full category badge.
@@ -1392,7 +1469,6 @@ struct BookingRow: View {
             #endif
             .layoutPriority(0)
             #if os(macOS)
-            if density != .compact { Spacer(minLength: 8) }
             if density == .compact, showsCategoryChip, compactColumns.showsCategory {
                 // The text column gives way first; the amount and icons keep their slots.
                 ViewThatFits(in: .horizontal) {
@@ -1409,20 +1485,9 @@ struct BookingRow: View {
                 }
                 .layoutPriority(1)
             }
-            VStack(alignment: .trailing, spacing: 2) {
-                if isLedger, showsCategoryChip {
-                    BookingCategoryLabel(booking: booking, asTag: true)
-                        .fixedSize()
-                        .bookingNoteOccupied()
-                }
-                HStack(spacing: 8) {
-                    if isLedger, booking.shownCents != nil {
-                        wholeAmountLabel(tint: RowText.tertiary)
-                    }
-                    rowIndicators(sel: isSelected)
-                }
+            if !isLedger {
+                rowIndicators(sel: isSelected)
             }
-            .fixedSize()
             #else
             Spacer(minLength: isSingleLine ? 0 : 8)
             HStack(spacing: 4) {
@@ -1503,6 +1568,16 @@ struct BookingRow: View {
                     rowBalanceLabel(balance).lineLimit(1).fixedSize()
                 }
                 #endif
+                #if os(macOS)
+                if isLedger {
+                    rowIndicators(sel: isSelected)
+                        .padding(.trailing, 8)
+                    if booking.shownCents != nil {
+                        wholeAmountLabel(tint: RowText.tertiary)
+                            .padding(.trailing, 8)
+                    }
+                }
+                #endif
             }
             #if os(macOS)
             .modifier(BookingAmountColumn())
@@ -1525,25 +1600,31 @@ struct BookingRow: View {
             }
             #endif
         }
-        if !isLedger, (showsDetails || density == .standard), amazonRef == nil, !visiblePurpose.isEmpty {
-            BookingRowText(visiblePurpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
+        #if os(macOS)
+        if isLedger {
+            spaciousMetadata
+            if !booking.parts.isEmpty { splitParts }
+        }
+        #endif
+        #if os(macOS)
+        let purpose = isLedger ? ledgerDetails.purpose : visiblePurpose
+        #else
+        let purpose = visiblePurpose
+        #endif
+        if (showsDetails || density == .standard), amazonRef == nil, !purpose.isEmpty {
+            BookingRowText(purpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
                 .fixedSize(horizontal: false, vertical: true)
                 .bookingNoteOccupied()
                 .padding(.leading, detailInset)
         }
         if showsDetails {
             BookingInlineDetails(booking: booking, showsCategoryDropdown: showsCategoryChip,
-                                 categoryInSummary: categoryInSummary,
+                                 categoryInSummary: categoryInSummary, typeInSummary: isLedger,
                                  onTextSingleClick: onTextSingleClick)
                 .padding(.top, 4)
                 .padding(.leading, detailInset)
         }
-        if showsDetails, !booking.parts.isEmpty {
-            // an opened split booking lists its parts (#1662)
-            SplitPartList(booking: booking)
-                .padding(.top, 2).padding(.bottom, 4)
-                .padding(.leading, detailInset)
-        }
+        if !isLedger, showsDetails, !booking.parts.isEmpty { splitParts }
         if (amazonExpanded && density != .compact) || showsDetails, let ref = amazonRef {
             let source = model.amazonRefundSource(booking, requiresItems: true)
             let items = source?.list ?? ref.itemList
@@ -1572,6 +1653,17 @@ struct BookingRow: View {
         .background { rowBackground }
         // the row is reused for another booking (positional identity, `StreamItem`)
         .onChange(of: booking.id) { amazonExpanded = false }
+    }
+
+    private var splitParts: some View {
+        #if os(macOS)
+        let parts = SplitPartList(booking: booking, columns: isLedger ? ledgerColumns : nil)
+        #else
+        let parts = SplitPartList(booking: booking)
+        #endif
+        return parts
+            .padding(.top, 2).padding(.bottom, 4)
+            .padding(.leading, detailInset)
     }
 
     /// For a split booking shown in a filtered scope, name the whole bank booking.
@@ -1851,12 +1943,14 @@ private struct SelectionScroller: View {
 
 /// Where the stream scrolls a newly selected booking to (#993).
 enum SelectionScrollAnchor {
-    /// Keyboard moves in a dense list pin the row to the top: an expanded row can exceed
-    /// the viewport, and its title must stay visible. A click hits a row that is already
-    /// visible: scroll only as far as needed (usually not at all), so the row expands in
-    /// place instead of the whole list jumping.
+    /// Only compact rows expand on selection. In the two multi-line densities
+    /// let the proxy reveal just the clipped edge, even on keyboard repeat.
     static func anchor(density: BookingDensity, byKeyboard: Bool) -> UnitPoint? {
+        #if os(macOS)
+        density == .compact && byKeyboard ? .top : nil
+        #else
         density != .standard && byKeyboard ? .top : nil
+        #endif
     }
 }
 
@@ -1921,6 +2015,7 @@ struct BookingCategoryLabel: View {
     /// The pill on a selected (solid) row: white on a white tint.
     var onSelection = false
     var iconOnly = false
+    var ledgerIconWidth: CGFloat? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     #if os(macOS)
@@ -1943,7 +2038,7 @@ struct BookingCategoryLabel: View {
                         label(none: none)
                         Image(systemName: "chevron.down").appFont(.caption2).accessibilityHidden(true)
                     }
-                    .foregroundStyle(color)
+                    .foregroundStyle(onSelection ? .white : color)
                 }
             }
             .contentShape(Rectangle())
@@ -2008,11 +2103,13 @@ struct BookingCategoryLabel: View {
                 ? "questionmark.folder"
                 : (booking.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : booking.categorySymbol))
                 .appFont(.caption)
+                .frame(width: ledgerIconWidth)
             let name = showsPath && !booking.categoryPath.isEmpty ? booking.categoryPath : booking.categoryName
             Text(none ? model.uncategorizedLabel : name)
                 .sensitive(.labels)
                 .appFont(.callout, weight: .medium)
-                .lineLimit(1)
+                .lineLimit(ledgerIconWidth != nil && showsPath ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -2067,7 +2164,7 @@ private struct BookingSuggestionHint: View {
                 Image(systemName: "clock.arrow.circlepath").appFont(.caption)
                 Text(category.name).sensitive(.labels).appFont(.callout).lineLimit(1)
             }
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(RowText.secondary)
             .padding(.leading, 4)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Vorschlag: \(category.name)"))
@@ -2164,6 +2261,36 @@ private struct AccountChipLayout: Layout {
 #if os(macOS)
 extension EnvironmentValues {
     @Entry var compactBookingWidth: CGFloat = .infinity
+}
+
+/// One budget per viewport, independent of the merchant, review state and split notes.
+struct BookingLedgerColumns {
+    let width: CGFloat
+    let scale: CGFloat
+
+    var statusWidth: CGFloat { 20 * scale }
+    static let statusGap: CGFloat = 4
+    var iconWidth: CGFloat { 14 * scale }
+    var detailInset: CGFloat { statusWidth + Self.statusGap + 36 * scale + 12 }
+    var categoryWidth: CGFloat { 136 * scale }
+    var gap: CGFloat { 8 }
+
+    // Budget for the two text fields after the signet, before the amount column.
+    // Standard has a slightly smaller signet, so this also fits its two-line row.
+    private var fieldsWidth: CGFloat {
+        width - 2 * ViewLayout.streamRowInset - detailInset - 12 - BookingAmountColumn.width * scale - gap
+    }
+
+    var stacksCategory: Bool { fieldsWidth < categoryWidth + 76 * scale }
+
+    // At narrow widths the category owns the second line. The inspector keeps the purpose.
+    var standardCategoryWidth: CGFloat? { stacksCategory ? nil : categoryWidth }
+
+    var metadataLayout: AnyLayout {
+        stacksCategory
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: gap))
+    }
 }
 
 /// Shared width budget for the compact list, including its selected row.
@@ -2697,6 +2824,9 @@ enum ClickModifiers {
 struct SplitPartList: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
+    #if os(macOS)
+    var columns: BookingLedgerColumns? = nil
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -2715,50 +2845,88 @@ struct SplitPartList: View {
     }
 
     private func partRow(_ part: BookingPart) -> some View {
-        HStack(spacing: 6) {
-            let named = part.categoryId != nil
-            Image(systemName: named
-                ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
-                : "questionmark.folder")
-                .appFont(.caption)
-                .foregroundStyle(named ? AnyShapeStyle(Color.readable(hex: part.categoryColorHex)) : AnyShapeStyle(RowText.tertiary))
-            Group {
-                if named {
-                    Text(part.categoryName).sensitive(.labels)
-                } else {
-                    Text(model.uncategorizedLabel)
+        #if os(macOS)
+        let alignment: VerticalAlignment = columns == nil ? .center : .firstTextBaseline
+        #else
+        let alignment: VerticalAlignment = .center
+        #endif
+        return HStack(alignment: alignment, spacing: 6) {
+            #if os(macOS)
+            if let columns {
+                columns.metadataLayout {
+                    HStack(spacing: 3) {
+                        partCategory(part, iconWidth: columns.iconWidth)
+                    }
+                    .frame(width: columns.stacksCategory ? nil : columns.categoryWidth, alignment: .leading)
+                    if !part.note.isEmpty || part.loanAccountId != nil {
+                        VStack(alignment: .leading, spacing: 2) { partDetails(part) }
+                            .padding(.leading, columns.stacksCategory ? columns.iconWidth + 3 : 0)
+                    }
                 }
+            } else {
+                partCategory(part)
+                partDetails(part)
             }
-            .appFont(.callout)
-            .foregroundStyle(RowText.text)
-            .lineLimit(1)
-            if !part.note.isEmpty {
-                Text(part.note)
-                    .sensitive()
-                    .appFont(.callout)
-                    .foregroundStyle(RowText.secondary)
-                    .lineLimit(1)
-            }
-            if part.loanAccountId != nil, !part.loanAccountName.isEmpty {
-                HStack(spacing: 3) {
-                    Image(systemName: "house")
-                        .appFont(.caption2)
-                    Text(part.loanAccountName)
-                        .sensitive()
-                        .appFont(.caption)
-                        .lineLimit(1)
-                }
-                .foregroundStyle(RowText.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Capsule().fill(Theme.secondary.opacity(0.12)))
-            }
+            #else
+            partCategory(part)
+            partDetails(part)
+            #endif
             Spacer(minLength: 8)
             Text(Money.format(part.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(RowText.secondary)
                 .fixedSize()
+        }
+        #if os(macOS)
+        .padding(.trailing, columns == nil ? 0 : 8)
+        #endif
+    }
+
+    @ViewBuilder
+    private func partCategory(_ part: BookingPart, iconWidth: CGFloat? = nil) -> some View {
+        let named = part.categoryId != nil
+        Image(systemName: named
+            ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
+            : "questionmark.folder")
+            .appFont(.caption)
+            .frame(width: iconWidth)
+            .foregroundStyle(named ? AnyShapeStyle(Color.readable(hex: part.categoryColorHex)) : AnyShapeStyle(RowText.tertiary))
+        Group {
+            if named {
+                Text(part.categoryName).sensitive(.labels)
+            } else {
+                Text(model.uncategorizedLabel)
+            }
+        }
+        .appFont(.callout)
+        .foregroundStyle(RowText.text)
+        .lineLimit(iconWidth == nil ? 1 : nil)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func partDetails(_ part: BookingPart) -> some View {
+        if !part.note.isEmpty {
+            Text(part.note)
+                .sensitive()
+                .appFont(.callout)
+                .foregroundStyle(RowText.secondary)
+                .lineLimit(1)
+        }
+        if part.loanAccountId != nil, !part.loanAccountName.isEmpty {
+            HStack(spacing: 3) {
+                Image(systemName: "house")
+                    .appFont(.caption2)
+                Text(part.loanAccountName)
+                    .sensitive()
+                    .appFont(.caption)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(RowText.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Theme.secondary.opacity(0.12)))
         }
     }
 }

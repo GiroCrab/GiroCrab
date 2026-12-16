@@ -46,6 +46,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | BHW Bausparkasse | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | [Bitcoin Core](bitcoin-core-connector.md) | Offizielle API | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
 | Bitcoin-Wallet (xpub/ypub/zpub) | Offizielle API | – | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
+| [Bitpanda](bitpanda-connector.md) | Offizielle API | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
 | bunq | Offizielle API | ✓ | ✓ | – | – | ✓ | – | ✓ | ✅ Verifiziert |
 | [BW-Bank Kreditkarte (Kartenservice online)](bwbank-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -113,6 +114,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | BHW Bausparkasse | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | [Bitcoin Core](bitcoin-core-connector.md) | Official API | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
 | Bitcoin-Wallet (xpub/ypub/zpub) | Official API | – | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
+| [Bitpanda](bitpanda-connector.md) | Official API | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
 | bunq | Official API | ✓ | ✓ | – | – | ✓ | – | ✓ | ✅ Verified |
 | [BW-Bank Kreditkarte (Kartenservice online)](bwbank-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#2084](https://github.com/GiroCrab/GiroCrab/issues/2084) |
 | C24 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |

@@ -162,6 +162,53 @@ fn normalized(value: &str) -> String {
         .collect()
 }
 
+/// FinTS banks may list an entry without an account (#2997). Earlier versions stored it as
+/// an account with an empty reference, which no fetch delivers any more: it goes, also from
+/// the selection, unless it holds something.
+pub(super) fn drop_accountless_entry(
+    db: &Connection,
+    kind: ConnectorKind,
+    id: i64,
+    data: &FetchResult,
+) -> CoreResult<()> {
+    let fints = matches!(
+        kind,
+        ConnectorKind::FinTsGeneric
+            | ConnectorKind::VolksbankKasselGoettingen
+            | ConnectorKind::Direkt1822
+    );
+    // a sync of one account leaves the others alone (`FetchResult::keep_only`); without
+    // another account the login would be left with none
+    if !fints || data.single_account || !data.accounts.iter().any(|a| !a.external_ref.is_empty()) {
+        return Ok(());
+    }
+    let stored: Option<(i64, bool)> = db
+        .query_row(
+            "SELECT a.id, a.note <> ''
+                 OR EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = a.id AND t.deleted_ms IS NULL)
+                 OR EXISTS (SELECT 1 FROM holdings h WHERE h.account_id = a.id)
+                 OR EXISTS (SELECT 1 FROM booking_documents d WHERE d.account_id = a.id)
+                 OR EXISTS (SELECT 1 FROM document_links l WHERE l.account_id = a.id AND l.deleted_ms IS NULL)
+               FROM accounts a
+              WHERE a.connection_id = ?1 AND a.external_ref = '' AND a.deleted_ms IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match stored {
+        Some((_, true)) => return Ok(()),
+        Some((account, false)) => crate::sync_merge::soft_delete_account(db, account)?,
+        None => {}
+    }
+    let mut choices = load(db, id)?;
+    let before = choices.len();
+    choices.retain(|c| !c.account_ref.is_empty());
+    if choices.len() != before {
+        save(db, id, &choices)?;
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     db: &Connection,
     kind: ConnectorKind,

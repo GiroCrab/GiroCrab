@@ -721,6 +721,7 @@ impl Vault {
     /// IBAN and by booking (amount, date ±2 days, counterparty) instead of
     /// adding them a second time – the same path as after a database import.
     /// Open card holds are dropped: the new way reports them again (#1134).
+    /// Switching to FinTS marks the login for a full fetch (#3155).
     /// Returns the new connector key.
     pub fn switch_comdirect_access(&self, connection_id: i64) -> Result<String, CoreError> {
         let db = self.db()?;
@@ -795,6 +796,12 @@ impl Vault {
                     crate::connectors::fints_directory::COMDIRECT_FINTS_URL
                 ],
             )?;
+        }
+        // FinTS can deliver accounts the API did not (credit cards): unknown to
+        // the vault, they would start at the login's incremental date and never get
+        // their older bookings (#3155). A period the user asked for stays.
+        if from_api && crate::connectors::history::pending(&tx, connection_id)?.is_none() {
+            crate::connectors::history::request_default(&tx, connection_id)?;
         }
         // A leftover of an earlier switch whose fetch never took it over
         // (before #537 was fixed): an account already carrying the marked
@@ -2976,8 +2983,8 @@ mod tests {
         let db = v.db().unwrap();
         let add = |ext: &str| {
             db.execute(
-                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
-                 VALUES (?1, ?2, '2026-11-19', -2500, 'SHOP, Berlin 19.11. comdirect Visa-Debitkarte')",
+                "INSERT INTO transactions(account_id, external_id, import_fp, booking_date, amount_cents, purpose)
+                 VALUES (?1, ?2, ?2, '2026-11-19', -2500, 'SHOP, Berlin 19.11. comdirect Visa-Debitkarte')",
                 params![giro, ext],
             )
             .unwrap();

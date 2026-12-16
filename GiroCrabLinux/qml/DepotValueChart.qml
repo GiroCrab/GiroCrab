@@ -20,6 +20,36 @@ Item {
     signal selectDay(string day)
     /// The ISO day under the pointer ("" = none).
     property string hoveredDay: ""
+    /// ValueChartUnit (#2908): "amount", or "percent" (the change since the start of the period).
+    property string unit: "amount"
+    /// The host names the hovered day itself (AssetValueChart's line above the chart): no own box.
+    property bool externalHover: false
+    /// Percent needs a positive start of every stretch; otherwise the chart stays in amounts.
+    readonly property var percentByDay: unit === "percent" ? DepotValueHistory.percentChange(points) : null
+    readonly property bool inPercent: percentByDay !== null
+    /// The value of a point on the axis: cents, or percent.
+    function yOf(p) { return inPercent ? percentByDay[p.date] : p.value_cents }
+    /// "16.000 €" (no cents on the axis) or "+5 %".
+    function axisLabel(v) {
+        return inPercent ? DepotMetrics.percent(v, true, DepotValueHistory.axisDigits(yTicks)) : wholeAmount(v)
+    }
+    function wholeAmount(cents) { return Fmt.money(Math.round(cents / 100) * 100, currency).replace(Fmt.locale.decimalPoint + "00", "") }
+    /// The last value as a capsule on the axis, where the line ends (#2908).
+    readonly property var lastPoint: { const v = DepotValueHistory.valued(points); return v.length ? v[v.length - 1] : null }
+    readonly property string endLabel: !lastPoint ? "" : inPercent ? DepotMetrics.percent(yOf(lastPoint), true, 1) : wholeAmount(lastPoint.value_cents)
+    /// An axis value too close to the capsule would sit under it.
+    readonly property var shownTicks: lastPoint ? yTicks.filter(v => Math.abs(yOf(lastPoint) - v) > (yDomain.hi - yDomain.lo) * 0.09) : yTicks
+    /// Where another depot joins the sum inside the period: { date, label } ("ab hier 2 von 3").
+    readonly property var joins: {
+        const out = []
+        for (let i = 1; i < segments.length; i++) {
+            const prev = segments[i - 1][segments[i - 1].length - 1], first = segments[i][0]
+            // another count, or another depot behind the same count (a handoff, `coverage_changed`)
+            if (first.total_depots > 1 && (first.coverage_changed || !DepotValueHistory.sameCoverage(prev, first)))
+                out.push({ date: first.date, label: qsTr("ab hier %1 von %2").arg(first.covered_depots).arg(first.total_depots) })
+        }
+        return out
+    }
 
     readonly property var segments: DepotValueHistory.drawnSegments(points)
     /// The point whose value holds on the hovered day; null past the last point or in a gap.
@@ -33,8 +63,8 @@ Item {
         const valued = DepotValueHistory.valued(points)
         if (!valued.length) return { lo: 0, hi: 100 }
         let lo = Infinity, hi = -Infinity
-        for (const p of valued) { lo = Math.min(lo, p.value_cents); hi = Math.max(hi, p.value_cents) }
-        const pad = Math.max((hi - lo) * 0.12, Math.abs(hi) * 0.004, 100)
+        for (const p of valued) { lo = Math.min(lo, yOf(p)); hi = Math.max(hi, yOf(p)) }
+        const pad = inPercent ? Math.max((hi - lo) * 0.12, 0.1) : Math.max((hi - lo) * 0.12, Math.abs(hi) * 0.004, 100)
         return { lo: lo - pad, hi: hi + pad }
     }
     /// xDomain in ms: the period, widened to the data, at least one day.
@@ -59,7 +89,7 @@ Item {
         for (let v = Math.ceil(yDomain.lo / step) * step; v <= yDomain.hi; v += step) out.push(v)
         return out
     }
-    /// The same on the time axis: calendar steps (days, weeks or months) giving about three marks.
+    /// The same on the time axis: calendar steps (days, weeks or months) giving about four marks.
     readonly property var xTicks: {
         const lo = new Date(xDomain.lo), hi = xDomain.hi
         const days = (hi - xDomain.lo) / 86400000
@@ -81,15 +111,17 @@ Item {
             else start.setFullYear(start.getFullYear() - start.getFullYear() % (stride / 12))
             for (const d = start; d.getTime() <= hi; d.setMonth(d.getMonth() + stride)) out.push(new Date(d))
             const kept = marks(out)
-            if (kept.length <= 3) return kept
+            if (kept.length <= 4) return kept
         }
         return []
     }
 
     FontMetrics { id: metrics; font.pixelSize: Theme.caption2; font.features: { "tnum": 1 } }
+    FontMetrics { id: endMetrics; font.pixelSize: Theme.caption2; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
     readonly property real labelWidth: {
         let w = 0
-        for (const v of yTicks) w = Math.max(w, metrics.advanceWidth(Fmt.money(Math.round(v), currency)))
+        for (const v of yTicks) w = Math.max(w, metrics.advanceWidth(axisLabel(v)))
+        w = Math.max(w, endMetrics.advanceWidth(endLabel) + 12)
         return Math.ceil(w) + 6
     }
     readonly property real plotWidth: Math.max(1, width - labelWidth)
@@ -106,6 +138,7 @@ Item {
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
     onYDomainChanged: canvas.requestPaint()
+    onInPercentChanged: canvas.requestPaint()
     onXDomainChanged: canvas.requestPaint()
     onVisibleChanged: if (!visible) hoveredDay = ""
     Connections { target: Theme; function onDarkChanged() { canvas.requestPaint() } }
@@ -120,46 +153,69 @@ Item {
             // AxisGridLine per value mark
             ctx.save()
             ctx.strokeStyle = Theme.withAlpha(Theme.tertiary, 0.35); ctx.lineWidth = 0.5
-            for (const v of chart.yTicks) {
+            for (const v of chart.shownTicks) {
                 const y = Math.round(chart.yAt(v)) + 0.5
                 ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(chart.plotWidth, y); ctx.stroke()
             }
             ctx.restore()
             // .interpolationMethod(.stepEnd): the value holds until the next point, then steps
             const trace = (seg) => {
-                ctx.moveTo(chart.xOfDay(seg[0].date), chart.yAt(seg[0].value_cents))
+                ctx.moveTo(chart.xOfDay(seg[0].date), chart.yAt(chart.yOf(seg[0])))
                 for (let i = 1; i < seg.length; i++) {
                     const x = chart.xOfDay(seg[i].date)
-                    ctx.lineTo(x, chart.yAt(seg[i - 1].value_cents))
-                    ctx.lineTo(x, chart.yAt(seg[i].value_cents))
+                    ctx.lineTo(x, chart.yAt(chart.yOf(seg[i - 1])))
+                    ctx.lineTo(x, chart.yAt(chart.yOf(seg[i])))
                 }
+            }
+            // where the period started: above or below it at a glance (dotted)
+            const start = DepotValueHistory.valued(chart.points)[0]
+            if (start) {
+                const y = Math.round(chart.yAt(chart.yOf(start))) + 0.5
+                ctx.save()
+                ctx.strokeStyle = Theme.tertiary; ctx.lineWidth = 1; ctx.setLineDash([1, 3])
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(chart.plotWidth, y); ctx.stroke()
+                ctx.restore()
             }
             for (const seg of chart.segments) {
                 const partial = DepotValueHistory.isPartial(seg)
-                // a soft fill under the solid stretches; a partial sum is only a dashed line
-                if (!partial && seg.length > 1) {
+                // a soft fill under the line; a partial sum gets a lighter one and a dashed line
+                if (seg.length > 1) {
                     ctx.beginPath()
                     trace(seg)
                     ctx.lineTo(chart.xOfDay(seg[seg.length - 1].date), chart.plotHeight)
                     ctx.lineTo(chart.xOfDay(seg[0].date), chart.plotHeight)
                     ctx.closePath()
                     const g = ctx.createLinearGradient(0, 0, 0, chart.plotHeight)
-                    g.addColorStop(0, Theme.withAlpha(Theme.accent, 0.14)); g.addColorStop(1, Theme.withAlpha(Theme.accent, 0.01))
+                    const a = partial ? 0.5 : 1
+                    g.addColorStop(0, Theme.withAlpha(Theme.accent, 0.14 * a)); g.addColorStop(1, Theme.withAlpha(Theme.accent, 0.01 * a))
                     ctx.fillStyle = g; ctx.fill()
                 }
                 ctx.save()
                 ctx.beginPath()
                 trace(seg)
-                if (seg.length === 1) ctx.lineTo(chart.xOfDay(seg[0].date) + 1, chart.yAt(seg[0].value_cents))
-                ctx.strokeStyle = Theme.accent; ctx.lineWidth = 2
-                if (partial) ctx.setLineDash([2, 1.5])   // [4, 3] pt at line width 2
+                if (seg.length === 1) ctx.lineTo(chart.xOfDay(seg[0].date) + 1, chart.yAt(chart.yOf(seg[0])))
+                ctx.strokeStyle = Theme.accent; ctx.lineWidth = 1.75; ctx.lineJoin = "round"
+                if (partial) ctx.setLineDash([4 / 1.75, 3 / 1.75])   // [4, 3] pt
                 ctx.stroke()
                 ctx.restore()
+            }
+            // another depot joins here: the step is its value, not growth
+            for (const j of chart.joins) {
+                const x = Math.round(chart.xOfDay(j.date)) + 0.5
+                ctx.save()
+                ctx.strokeStyle = Theme.tertiary; ctx.lineWidth = 1; ctx.setLineDash([2, 3])
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, chart.plotHeight); ctx.stroke()
+                ctx.restore()
+            }
+            // the last value: a point where the line ends
+            if (chart.lastPoint) {
+                ctx.fillStyle = Theme.accent
+                ctx.beginPath(); ctx.arc(chart.xOfDay(chart.lastPoint.date), chart.yAt(chart.yOf(chart.lastPoint)), 2.75, 0, 2 * Math.PI); ctx.fill()
             }
             // RuleMark and PointMark of the pinned Stichtag
             if (chart.selectedPoint) {
                 const sx = chart.xOfDay(chart.selectedDate)
-                const sy = chart.yAt(chart.selectedPoint.value_cents)
+                const sy = chart.yAt(chart.yOf(chart.selectedPoint))
                 ctx.save()
                 ctx.strokeStyle = Theme.withAlpha(Theme.accent, 0.8); ctx.lineWidth = 1.5
                 ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, chart.plotHeight); ctx.stroke()
@@ -174,20 +230,41 @@ Item {
                 ctx.strokeStyle = Theme.tertiary; ctx.lineWidth = 1
                 ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, chart.plotHeight); ctx.stroke()
                 ctx.fillStyle = Theme.accent
-                ctx.beginPath(); ctx.arc(x, chart.yAt(chart.hovered.value_cents), 3.5, 0, 2 * Math.PI); ctx.fill()
+                ctx.beginPath(); ctx.arc(x, chart.yAt(chart.yOf(chart.hovered)), 3.5, 0, 2 * Math.PI); ctx.fill()
             }
         }
     }
     // chartYAxis: trailing labels in the depots' currency
     Repeater {
-        model: chart.points.length ? chart.yTicks : []
+        model: chart.points.length ? chart.shownTicks : []
         Text {
             required property var modelData
-            text: Fmt.money(Math.round(modelData), chart.currency)
+            text: chart.axisLabel(modelData)
             font.pixelSize: Theme.caption2; font.features: { "tnum": 1 }; color: Theme.secondary
             x: chart.plotWidth + 4
             y: Math.max(0, Math.min(chart.plotHeight - height, chart.yAt(modelData) - height / 2))
             Sensitive { amounts: true }
+        }
+    }
+    // the last value as a capsule on the axis
+    Rectangle {
+        visible: !!chart.lastPoint
+        x: chart.plotWidth + 2
+        width: endText.implicitWidth + 12; height: endText.implicitHeight + 4; radius: height / 2
+        y: chart.lastPoint ? Math.max(0, Math.min(chart.plotHeight - height, chart.yAt(chart.yOf(chart.lastPoint)) - height / 2)) : 0
+        color: Theme.accent
+        Text { id: endText; anchors.centerIn: parent; text: chart.endLabel; color: "white"
+               font.pixelSize: Theme.caption2; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+        Sensitive { amounts: true }
+    }
+    // „ab hier n von m“ at the top of each join
+    Repeater {
+        model: chart.joins
+        Text {
+            required property var modelData
+            text: modelData.label
+            font.pixelSize: Theme.caption2; color: Theme.secondary
+            x: Math.max(0, Math.min(chart.plotWidth - width, chart.xOfDay(modelData.date) + 4)); y: 0
         }
     }
     // chartXAxis: "Nov. 2026" over more than about a year, else "9. Nov."
@@ -205,7 +282,7 @@ Item {
     Rectangle {
         id: readout
         readonly property var change: chart.hovered ? DepotValueHistory.changeIn(chart.hovered, chart.points) : null
-        visible: !!chart.hovered
+        visible: !!chart.hovered && !chart.externalHover
         x: 0; y: 0
         width: readoutRow.implicitWidth + 12; height: readoutRow.implicitHeight + 4
         radius: 5

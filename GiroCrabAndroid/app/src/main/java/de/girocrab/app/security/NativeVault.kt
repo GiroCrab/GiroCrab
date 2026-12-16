@@ -23,7 +23,10 @@ import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FinTsTanFunction as CoreTanFunction
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
@@ -283,6 +286,37 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+
+    /**
+     * Income vs. expenses for the last `count` periods over the core (`cashflow_by_period`),
+     * oldest first, empty periods included; `accountIds = null` means all accounts.
+     */
+    fun cashflowByPeriod(
+        granularity: CorePeriodGranularity,
+        count: Int,
+        accountIds: List<Long>?,
+        respectInTotal: Boolean = false,
+    ): List<CorePeriodCashflow>
+
+    /**
+     * Categories with their sums over the selected range (`list_categories_filtered_amount`);
+     * `checked`, `amountMinCents` and `amountMaxCents` are optional filters, `tagIds` and
+     * `untaggedOnly` filter by tags.
+     */
+    fun listCategoriesFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): List<CoreCategory>
+
+    /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
+    fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
     // ---- Einstellungen (#1430) ----
     //
     // Die Einstellungen liegen im Tresor, nicht in der App: sonst überschreibt der nächste
@@ -591,6 +625,49 @@ class NativeVaultOpener {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> =
             callWith("listTransactionSplits", bookingId) as? List<CoreSplit>
                 ?: throw IllegalStateException("listTransactionSplits did not return a list")
+
+        // Die Auswertung folgt der gewählten Auswahl, nicht dem Gesamtsaldo — der Interface-Default
+        // für `respectInTotal` ist `false`; hier wird er als 4. Binding-Parameter durchgerechnet.
+        @Suppress("UNCHECKED_CAST")
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> =
+            callWith("cashflowByPeriod", granularity, count, accountIds, respectInTotal) as? List<CorePeriodCashflow>
+                ?: throw IllegalStateException("cashflowByPeriod did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> =
+            callWith(
+                "listCategoriesFilteredAmount",
+                dateFrom,
+                dateTo,
+                accountIds,
+                checked,
+                direction,
+                amountMinCents,
+                amountMaxCents,
+                tagIds,
+                untaggedOnly,
+            ) as? List<CoreCategory>
+                ?: throw IllegalStateException("listCategoriesFilteredAmount did not return a list")
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) {
+            callWith("setCategoryBudget", categoryId, budgetCents)
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun listBankConnections(): List<CoreBankConnection> =
             callWith("listBankConnections") as? List<CoreBankConnection>
