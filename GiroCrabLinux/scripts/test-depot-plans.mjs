@@ -100,3 +100,24 @@ test("the average is rounded to the nearest cent", () => {
     assert.equal(P.average(-1, 2), -1);
     assert.equal(P.average(500, 0), 0);
 });
+
+test("the header chart stacks each month by plan and its scale shows whole amounts", () => {
+    const m3 = ["2026-10", "2026-11", "2026-12"];
+    const d = { months: m3, total_monthly_cents: 150,
+                plans: [plan("A", "A1", 100, true, [100, 0, 100], m3), plan("B", "B1", 50, true, [50, 50, 0], m3)] };
+    assert.deepEqual(plain(P.monthBars(d)), [
+        { month: "2026-10", parts: [{ plan: 0, cents: 100 }, { plan: 1, cents: 50 }], total: 150 },
+        { month: "2026-11", parts: [{ plan: 1, cents: 50 }], total: 50 },
+        // a month without any run keeps its place
+        { month: "2026-12", parts: [{ plan: 0, cents: 100 }], total: 100 }]);
+    assert.deepEqual(plain(P.axis(150)), { top: 200, ticks: [0, 100, 200] });
+    assert.deepEqual(plain(P.axis(50000)), { top: 60000, ticks: [0, 20000, 40000, 60000] });
+});
+
+test("the share card splits the rate of the active plans", () => {
+    const d = { months: months6, total_monthly_cents: 400,
+                plans: [plan("A", "A1", 300, true, [0, 0, 0, 0, 0, 0], months6), plan("Old", "O1", 999, false, [0, 0, 0, 0, 0, 0], months6),
+                        plan("B", "B1", 100, true, [0, 0, 0, 0, 0, 0], months6)] };
+    // inactive plans are left out; a plan keeps its index (its colour)
+    assert.deepEqual(plain(P.shares(d)), [{ plan: 0, name: "A", cents: 300, percent: 75 }, { plan: 2, name: "B", cents: 100, percent: 25 }]);
+});

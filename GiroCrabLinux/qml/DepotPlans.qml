@@ -89,4 +89,39 @@ QtObject {
         return [qsTr("%1 monatlich").arg(money(f.monthlyCents)), qsTr("Ø %1 je Monat im Zeitraum").arg(money(f.averageCents)),
                 executed, qsTr("%1 aktive Pläne").arg(f.activePlans)].join(" · ")
     }
+
+    // MARK: header chart and share card (DepotPlansChart / DepotPlanShareCard)
+
+    /// The paid-in amount of each month, stacked by plan (its index in the depot's list keeps its colour).
+    /// [{ month, parts: [{ plan, cents }], total }]
+    function monthBars(d) {
+        return d.months.map(m => {
+            const parts = []
+            d.plans.forEach((p, i) => {
+                const e = p.executions.find(x => x.month === m)
+                if (e && e.amount_cents > 0) parts.push({ plan: i, cents: e.amount_cents })
+            })
+            return { month: m, parts: parts, total: parts.reduce((t, x) => t + x.cents, 0) }
+        })
+    }
+    /// The value axis: about three round steps from 0 over `maxCents`, a whole unit at least (the labels
+    /// show whole amounts). { top, ticks }
+    function axis(maxCents) {
+        if (!(maxCents > 0)) return { top: 100, ticks: [0, 100] }
+        const raw = maxCents / 3
+        const mag = Math.pow(10, Math.floor(Math.log10(raw)))
+        const step = Math.max(100, [1, 2, 2.5, 5, 10].map(f => f * mag).find(st => st >= raw) || 10 * mag)
+        const ticks = []
+        let v = 0
+        for (; v < maxCents; v += step) ticks.push(v)
+        ticks.push(v)
+        return { top: v, ticks: ticks }
+    }
+    /// How the monthly rate splits over the active plans: [{ plan, name, cents, percent }].
+    function shares(d) {
+        const active = []
+        d.plans.forEach((p, i) => { if (p.active && p.monthly_cents > 0) active.push({ plan: i, name: p.merchant.name, cents: p.monthly_cents }) })
+        const total = Math.max(active.reduce((t, x) => t + x.cents, 0), 1)
+        return active.map(x => Object.assign(x, { percent: x.cents * 100 / total }))
+    }
 }

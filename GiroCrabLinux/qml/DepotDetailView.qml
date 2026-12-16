@@ -342,8 +342,11 @@ AssetAccountFrame {
         visible: dv.shownPlans !== null && dv.shownPlans.plans.length > 0
         Layout.fillWidth: true
         spacing: 8
+        /// The share card beside the grid (min. 260 px) where 6 months still fit next to it, else below it.
+        readonly property real nameRoom: 360 * Theme.textScale
+        readonly property bool shareBeside: width - 274 - nameRoom >= 6 * 50
         /// Months that fit beside the plan names: 12, 9 or 6 (a month column is 50 px).
-        readonly property int size: { const room = width - 360 * Theme.textScale
+        readonly property int size: { const room = width - nameRoom - (shareBeside ? 274 : 0)
                                       return [12, 9, 6].find(n => n * 50 <= room) || 6 }
         readonly property var all: dv.currentPlans ? dv.currentPlans.months : []
         readonly property var page: DepotPlans.page(all, size, dv.planBack)
@@ -360,35 +363,28 @@ AssetAccountFrame {
             IconButton { visible: planPage.page.earlier || planPage.page.later; enabled: planPage.page.later; symbol: "chevron.right"; symbolSize: 12
                          ToolTip.text: qsTr("Spätere Monate"); onClicked: dv.planBack = Math.max(planPage.page.back - planPage.page.shown.length, 0) }
         }
-        PlanGrid {
+        GridLayout {
             Layout.fillWidth: true
-            currency: dv.currency
-            showsCaption: false
-            dashboard: dv.shownPlans ? Object.assign({}, dv.shownPlans, { months: planPage.page.shown }) : null
+            columns: planPage.shareBeside ? 2 : 1
+            columnSpacing: 14; rowSpacing: 14
+            PlanGrid {
+                Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+                currency: dv.currency
+                showsCaption: false
+                dashboard: dv.shownPlans ? Object.assign({}, dv.shownPlans, { months: planPage.page.shown }) : null
+            }
+            DepotPlanShareCard {
+                Layout.fillWidth: !planPage.shareBeside; Layout.preferredWidth: 260; Layout.alignment: Qt.AlignTop
+                dashboard: dv.currentPlans
+                currency: dv.currency
+            }
         }
     }
 
-    // DepotPlansChart › summary: „7.250,00 € eingezahlt“ with the period, the figures below
+    // DepotPlansChart: what was paid in, the period chips and the months stacked by plan
     Component {
         id: plansSummary
-        ColumnLayout {
-            id: ps
-            readonly property var f: dv.currentPlans ? DepotPlans.figures(dv.currentPlans) : null
-            spacing: 3
-            Flow {
-                Layout.fillWidth: true
-                spacing: 6
-                Text { id: investedText; text: ps.f ? qsTr("%1 eingezahlt").arg(Fmt.money(ps.f.investedCents, dv.currency)) : " "
-                       font.pixelSize: Theme.title3 + 2; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.invest
-                       Sensitive { amounts: true } }
-                Text { text: DepotState.depotPeriodTitle; font.pixelSize: Theme.callout; color: Theme.secondary
-                       height: investedText.height; verticalAlignment: Text.AlignBottom; bottomPadding: 3 }
-            }
-            Text { visible: ps.f !== null; Layout.fillWidth: true; wrapMode: Text.WordWrap
-                   text: ps.f ? DepotPlans.detail(ps.f, c => Fmt.money(c, dv.currency)) : ""
-                   font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
-                   Sensitive { amounts: true } }
-        }
+        DepotPlansChart { dashboard: dv.currentPlans; currency: dv.currency }
     }
 
     component Unavailable: ColumnLayout {
