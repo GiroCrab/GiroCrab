@@ -404,10 +404,8 @@ fn build_row(get: impl Fn(Field) -> String) -> Option<MmRow> {
         booking_date: date,
         value_date: value,
         amount_cents: cents,
-        currency: {
-            let c = get(Field::Currency).trim().to_uppercase();
-            if c.is_empty() { "EUR".into() } else { c }
-        },
+        // empty when the file names none: the account's currency then
+        currency: get(Field::Currency).trim().to_uppercase(),
         name: clean(get(Field::Name)),
         iban: normalize_iban(&get(Field::Iban)),
         bic: get(Field::Bic).trim().to_string(),
@@ -699,6 +697,7 @@ pub(crate) struct Existing {
     pub(crate) deleted: bool,
     booking_date: String,
     amount_cents: i64,
+    currency: String,
     bare_bank_purpose: Option<String>,
     /// Counterparty IBAN and accent-free name, for [`match_folded_name`].
     iban_norm: String,
@@ -724,7 +723,7 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
                 import_fp, category_source, note, deleted_ms IS NOT NULL, external_id,
                 splits_ms != 0 OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id),
                 external_id LIKE 'mm-%' AND external_id NOT LIKE 'mm-switch-%',
-                external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id
+                external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id, currency
          FROM transactions WHERE account_id = ?1
            AND NOT (deleted_ms IS NOT NULL
                     AND (external_id LIKE 'pending-%' OR external_id LIKE 'mm-switch-pending-hold-%'
@@ -758,6 +757,7 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
             name_fold: fold(&name),
             booking_date: date.clone(),
             amount_cents: cents,
+            currency: r.get(15)?,
             split_set: r.get(11)?,
             switched: external_id.starts_with("mm-switch-"),
             imported: r.get::<_, bool>(12)?.then_some((date, cents)),
@@ -1272,7 +1272,7 @@ fn join_notes(notes: impl IntoIterator<Item = String>) -> String {
 /// For each row the existing booking it duplicates (index into `existing`), among
 /// the bookings not `used` so far; each one is used once (multiset – two identical
 /// coffees on one day stay two rows). A row and a booking whose end-to-end
-/// references differ never match ([`e2e_differs`]):
+/// references or currencies differ never match ([`never_same`]):
 /// 0. same date, amount and end-to-end reference (#1995),
 /// 1. exact fingerprint,
 /// 2. rows still unmatched: same date, amount and counterparty (purpose
@@ -1332,7 +1332,7 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
                 && e.amount_cents == row.amount_cents
                 && e.name_fold == name
                 && (iban.is_empty() || e.iban_norm.is_empty() || e.iban_norm == iban)
-                && !e2e_differs(row, e)
+                && !never_same(row, e)
         });
         if let Some(j) = hit {
             used[j] = true;
@@ -1382,7 +1382,7 @@ fn match_by_key<R: Borrow<MmRow>>(
         let Some(q) = by_key.get_mut(&k) else {
             continue;
         };
-        let hit = q.iter().position(|&j| !e2e_differs(row, &existing[j]));
+        let hit = q.iter().position(|&j| !never_same(row, &existing[j]));
         if let Some(j) = hit.and_then(|i| q.remove(i)) {
             used[j] = true;
             *m = Some(j);
@@ -1390,10 +1390,14 @@ fn match_by_key<R: Borrow<MmRow>>(
     }
 }
 
-/// Row and booking both carry an end-to-end reference and they differ: never
-/// the same booking, whatever else matches (#1995).
-fn e2e_differs(r: &MmRow, e: &Existing) -> bool {
+/// Row and booking both carry an end-to-end reference (#1995) or a currency
+/// (#2884) and they differ: never the same booking, whatever else matches. The
+/// fingerprint leaves the currency out.
+fn never_same(r: &MmRow, e: &Existing) -> bool {
     matches!((r.e2e(), e.e2e.as_deref()), (Some(a), Some(b)) if a != b)
+        || (!r.currency.is_empty()
+            && !e.currency.is_empty()
+            && !r.currency.eq_ignore_ascii_case(&e.currency))
 }
 
 #[test]
@@ -1456,7 +1460,7 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
                         (name.len() >= 3 && p.contains(&name)) || purposes_alike(p, &purpose)
                     }
                 })
-                && !e2e_differs(row, e)
+                && !never_same(row, e)
         });
         if let (Some((j, _)), None) = (hits.next(), hits.next()) {
             used[j] = true;
@@ -1865,6 +1869,7 @@ fn run(
             account_currency = rows
                 .first()
                 .map(|r| r.currency.clone())
+                .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| "EUR".into());
             let gid = Vault::ensure_group(conn, ARCHIVE_GROUP, "archivebox", 90)?;
             conn.execute(
@@ -3056,6 +3061,11 @@ impl Vault {
         // Preview counts rows and duplicates without resolving categories so
         // ambiguous category paths do not block imports with categories off.
         let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
+        let currency: String = tx.query_row(
+            "SELECT currency FROM accounts WHERE id = ?1",
+            [st.account_id],
+            |r| r.get(0),
+        )?;
         let mut cats: Vec<String> = rows
             .iter()
             .map(|r| r.category_path().join(" › "))
@@ -3075,7 +3085,13 @@ impl Vault {
                 .iter()
                 .take(6)
                 .enumerate()
-                .map(|(i, r)| sample(r, i as i64, target_account_id.unwrap_or(0), &merchants))
+                .map(|(i, r)| {
+                    let mut b = sample(r, i as i64, target_account_id.unwrap_or(0), &merchants);
+                    if b.currency.is_empty() {
+                        b.currency.clone_from(&currency);
+                    }
+                    b
+                })
                 .collect(),
             suggested_account_name: account_name_from_file(&file_name),
             suggested_account_id,
@@ -4401,6 +4417,112 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[1].0, "fints-1");
         assert!(rows[1].1.is_some(), "category carried over: {rows:?}");
+    }
+
+    /// A bank account with `bookings` as (date, cents, currency, name, purpose).
+    fn fetched(v: &Vault, currency: &str, bookings: &[(&str, i64, &str, &str)]) -> i64 {
+        use crate::connectors::{FetchResult, RemoteAccount, RemoteTransaction, store_fetch};
+        use crate::models::{AccountKind, ConnectorKind};
+        let conn = v
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .unwrap();
+        let fetch = FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "ACC".into(),
+                name: "Giro".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: currency.into(),
+                kind: AccountKind::Checking,
+                balance_cents: 0,
+                balance_date: "2026-11-10".into(),
+            }],
+            transactions: bookings
+                .iter()
+                .map(|&(date, cents, name, purpose)| RemoteTransaction {
+                    account_ref: "ACC".into(),
+                    external_id: format!("{date}-{cents}"),
+                    booking_date: date.into(),
+                    value_date: date.into(),
+                    amount_cents: cents,
+                    currency: currency.into(),
+                    counterparty: name.into(),
+                    purpose: purpose.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        store_fetch(v, ConnectorKind::Comdirect, conn, fetch).unwrap();
+        v.db()
+            .unwrap()
+            .query_row("SELECT id FROM accounts", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Imports `csv` into `acc`; returns the number of new bookings.
+    fn import_into(v: &Vault, acc: i64, csv: &str) -> u32 {
+        v.import_moneymoney_data(
+            csv.as_bytes().to_vec(),
+            "t.csv".into(),
+            Some(acc),
+            false,
+            false,
+        )
+        .unwrap()
+        .imported
+    }
+
+    fn currencies(v: &Vault) -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT currency FROM transactions WHERE deleted_ms IS NULL ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The same number in another currency is another amount (#2884). The first row is
+    /// alike in every text, the second only by date, amount and name, the third names
+    /// a counterparty the bank does not.
+    #[test]
+    fn file_import_keeps_a_booking_in_another_currency_than_the_bank_booking() {
+        let (_dir, v) = vault();
+        let acc = fetched(
+            &v,
+            "EUR",
+            &[
+                ("2026-11-05", -350, "Café", "Einkauf"),
+                ("2026-11-08", -1_200, "Kiosk", "Einkauf"),
+                ("2026-11-09", 500, "", "Abschluss Zinsen Konto"),
+            ],
+        );
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Währung\n\
+                   05.11.2026;Café;Einkauf;-3,50;USD\n\
+                   08.11.2026;Kiosk;Zeitung;-12,00;USD\n\
+                   09.11.2026;Abschluss Zinsen;Konto;5,00;USD\n";
+
+        assert_eq!(import_into(&v, acc, csv), 3);
+        // and the next import finds them again
+        assert_eq!(import_into(&v, acc, csv), 0);
+        assert_eq!(currencies(&v), ["EUR", "EUR", "EUR", "USD", "USD", "USD"]);
+    }
+
+    /// A file without a currency column names no currency: it does not decide.
+    #[test]
+    fn file_import_without_currency_finds_the_bank_booking_in_another_currency() {
+        let (_dir, v) = vault();
+        let acc = fetched(&v, "USD", &[("2026-11-05", -350, "Café", "Einkauf")]);
+        let csv = "Datum;Name;Verwendungszweck;Betrag\n\
+                   05.11.2026;Café;Einkauf;-3,50\n\
+                   06.11.2026;Kiosk;Zeitung;-12,00\n";
+
+        assert_eq!(import_into(&v, acc, csv), 1);
+        // a new row takes the currency of the account
+        assert_eq!(currencies(&v), ["USD", "USD"]);
     }
 
     #[test]
