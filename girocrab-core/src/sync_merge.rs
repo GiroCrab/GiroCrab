@@ -148,6 +148,25 @@ pub(crate) fn category_uuid_for_path(path: &[&str]) -> String {
     Uuid::new_v5(&NAMESPACE, format!("category{SEP}{joined}").as_bytes()).to_string()
 }
 
+/// Identity of a document stored before it had one (#2124): copies of a vault share row
+/// id, file, source and creation time, so they derive the same.
+pub(crate) fn document_uuid_for_existing(
+    id: i64,
+    content_sha256: &str,
+    source_url: &str,
+    created_at: i64,
+) -> String {
+    let key = [
+        "document",
+        content_sha256,
+        source_url,
+        &created_at.to_string(),
+        &id.to_string(),
+    ]
+    .join(&SEP.to_string());
+    Uuid::new_v5(&NAMESPACE, key.as_bytes()).to_string()
+}
+
 /// Same tag name (case-folded, whitespace collapsed) -> same uuid (#228).
 pub(crate) fn tag_uuid_for_name(name: &str) -> String {
     let key = crate::tags::fold(name);
