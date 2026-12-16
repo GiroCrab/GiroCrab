@@ -57,7 +57,11 @@ pub(crate) fn schema(conn: &Connection) -> CoreResult<()> {
     }
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS booking_documents_uuid ON booking_documents(uuid);
-         CREATE INDEX IF NOT EXISTS booking_documents_hash ON booking_documents(content_sha256);",
+         CREATE INDEX IF NOT EXISTS booking_documents_hash ON booking_documents(content_sha256);
+         -- what a merge compares, so an unchanged archive is not read through its files
+         CREATE INDEX IF NOT EXISTS booking_documents_sync ON booking_documents(
+             uuid, content_sha256, source_url, created_at, booking_id, account_id, doc_date,
+             seen_at, updated_ms, seen_ms);",
     )?;
     conn.execute_batch(TOMBSTONES)?;
     Ok(())

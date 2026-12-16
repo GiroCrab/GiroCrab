@@ -6,6 +6,7 @@ index booking_documents_booking booking_documents: CREATE INDEX booking_document
 index booking_documents_hash booking_documents: CREATE INDEX booking_documents_hash ON booking_documents(content_sha256)
 index booking_documents_info booking_documents: CREATE INDEX booking_documents_info ON booking_documents(doc_date DESC,id DESC,booking_id,account_id,title,doc_type,mime_type,file_name,length(pdf_bytes),source_url,created_at,seen_at)
 index booking_documents_source booking_documents: CREATE UNIQUE INDEX booking_documents_source ON booking_documents(source_url)WHERE source_url != ''
+index booking_documents_sync booking_documents: CREATE INDEX booking_documents_sync ON booking_documents(uuid,content_sha256,source_url,created_at,booking_id,account_id,doc_date,seen_at,updated_ms,seen_ms)
 index booking_documents_unseen booking_documents: CREATE INDEX booking_documents_unseen ON booking_documents(id)WHERE seen_at IS NULL
 index booking_documents_uuid booking_documents: CREATE UNIQUE INDEX booking_documents_uuid ON booking_documents(uuid)
 index categories_sibling_name categories: CREATE INDEX categories_sibling_name ON categories(parent_id,name COLLATE NOCASE)WHERE deleted_ms IS NULL
