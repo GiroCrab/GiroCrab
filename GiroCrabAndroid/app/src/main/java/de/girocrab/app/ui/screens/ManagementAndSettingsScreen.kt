@@ -264,6 +264,9 @@ fun AddBankDialog(
                                         bankAspsp = ""
                                         bankCountry = ""
                                         access = b.ways.first()
+                                        // Andere Bank, andere PIN: die zuvor getippte bleibt nicht
+                                        // für den ersten Abruf der neuen Bank stehen (#3324 Review).
+                                        pin = ""
                                         // Auch hier: ein Klick reicht — die populären Banken
                                         // landen direkt bei den Anmeldedaten.
                                         step = 2
@@ -305,6 +308,9 @@ fun AddBankDialog(
                                         bankAspsp = hit.aspsp
                                         bankCountry = hit.country
                                         access = if (hit.mode == BankAccessMode.PSD2) BankAccess.Psd2 else BankAccess.FinTS
+                                        // Andere Bank, andere PIN: die zuvor getippte bleibt nicht
+                                        // für den ersten Abruf der neuen Bank stehen (#3324 Review).
+                                        pin = ""
                                         // Ein Treffer Klick genügt: der Weg steht fest, also direkt
                                         // zu den Anmeldedaten. Der Zwischenschritt bleibt über
                                         // „Zurück" erreichbar.
