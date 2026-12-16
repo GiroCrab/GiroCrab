@@ -21,7 +21,11 @@ final class FinTsTanChoiceTests: XCTestCase {
     override func tearDown() async throws { model = nil }
 
     func testChoiceIsStoredAndShownWhileTheBankOffersIt() {
-        XCTAssertTrue(model.finTsTanFunctions(login).isEmpty, "the demo login has no sync with methods")
+        XCTAssertEqual(
+            model.finTsTanFunctions(login),
+            [FinTsTanFunction(code: "946", name: "SecureGo plus")],
+            "the demo login carries the seeded demo FinTS TAN method"
+        )
         XCTAssertEqual(model.finTsTanChoice(login, offered: offered), "")
         XCTAssertTrue(model.setFinTsTanChoice(login, "910"))
         XCTAssertEqual(model.finTsTanChoice(login, offered: offered), "910")

@@ -1721,7 +1721,7 @@ mod tests {
             store(vec![9]);
             let db = vault.db().unwrap();
             db.execute(
-                "UPDATE transactions SET external_id = 'mm-9-0', booking_date = ?1",
+                "UPDATE transactions SET external_id = 'mm-9-0', import_fp = 'fp', booking_date = ?1",
                 [format!("2026-11-{:02}", 9 + import_lag)],
             )
             .unwrap();
@@ -1731,9 +1731,9 @@ mod tests {
                         continue;
                     }
                     db.execute(
-                        "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                        "INSERT INTO transactions(account_id, external_id, import_fp, booking_date, value_date,
                                 amount_cents, currency, counterparty, purpose)
-                         SELECT account_id, ?1, ?2, ?3, amount_cents, currency, counterparty, purpose
+                         SELECT account_id, ?1, import_fp, ?2, ?3, amount_cents, currency, counterparty, purpose
                            FROM transactions WHERE external_id = 'mm-9-0'",
                         rusqlite::params![
                             format!("mm-{day}-{n}"),

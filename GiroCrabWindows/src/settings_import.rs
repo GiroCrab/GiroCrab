@@ -948,7 +948,7 @@ mod tests {
     }
 
     /// The demo's FinTS logins are listed, other connectors are not; a stored choice the bank
-    /// does not offer (no sync brought methods) shows as automatic.
+    /// does not offer shows as automatic.
     #[test]
     fn tan_logins_of_the_demo_vault() {
         let path = crate::test_tmp::path("tan-logins.sqlite");
@@ -966,7 +966,13 @@ mod tests {
             .iter()
             .find(|l| l.id == fints.id)
             .expect("the FinTS login is listed");
-        assert!(l.offered.is_empty());
+        assert_eq!(
+            l.offered
+                .iter()
+                .map(|m| (m.code.as_str(), m.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("946", "SecureGo plus")]
+        );
         assert_eq!(l.chosen, "");
         assert_eq!(l.synced, fints.last_sync_unix.is_some());
         for c in conns.iter().filter(|c| {
