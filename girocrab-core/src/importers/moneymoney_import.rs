@@ -1317,11 +1317,11 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
     out: &mut [Option<usize>],
     used: &mut [bool],
 ) {
-    for (r, m) in rows.iter().zip(out.iter_mut()) {
-        if m.is_some() {
+    for i in named_currency_first(rows) {
+        if out[i].is_some() {
             continue;
         }
-        let row = r.borrow();
+        let row = rows[i].borrow();
         let (name, iban) = (fold(&row.name), norm(&row.iban));
         if name.len() < 3 {
             continue;
@@ -1336,9 +1336,19 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
         });
         if let Some(j) = hit {
             used[j] = true;
-            *m = Some(j);
+            out[i] = Some(j);
         }
     }
+}
+
+/// The order in which every pass gives out bookings: the rows naming a currency
+/// first. A row without one matches any currency and would take the booking a
+/// later row needs (#2884).
+fn named_currency_first<R: Borrow<MmRow>>(rows: &[R]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    // stable: otherwise in file order
+    order.sort_by_key(|&i| rows[i].borrow().currency.is_empty());
+    order
 }
 
 /// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
@@ -1376,16 +1386,19 @@ fn match_by_key<R: Borrow<MmRow>>(
             by_key.entry(k).or_default().push_back(j);
         }
     }
-    for (r, m) in rows.iter().zip(out.iter_mut()).filter(|(_, m)| m.is_none()) {
-        let row = r.borrow();
+    for i in named_currency_first(rows) {
+        if out[i].is_some() {
+            continue;
+        }
+        let row = rows[i].borrow();
         let Some(k) = row_key(row) else { continue };
         let Some(q) = by_key.get_mut(&k) else {
             continue;
         };
         let hit = q.iter().position(|&j| !never_same(row, &existing[j]));
-        if let Some(j) = hit.and_then(|i| q.remove(i)) {
+        if let Some(j) = hit.and_then(|at| q.remove(at)) {
             used[j] = true;
-            *m = Some(j);
+            out[i] = Some(j);
         }
     }
 }
@@ -1440,11 +1453,11 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
         let d = |s: &str| jiff::civil::Date::strptime("%Y-%m-%d", s).ok();
         Some(crate::dates::days_between(d(a)?, d(b)?).abs())
     };
-    for (r, m) in rows.iter().zip(out.iter_mut()) {
-        if m.is_some() {
+    for i in named_currency_first(rows) {
+        if out[i].is_some() {
             continue;
         }
-        let row = r.borrow();
+        let row = rows[i].borrow();
         let (name, purpose) = (fold(&row.name), fold(&purpose_without_refs(&row.purpose)));
         // Neither side names a counterparty: only the purpose tells them apart,
         // so a shared prefix ("… Filiale A" / "… Filiale B") is not enough (#1995).
@@ -1464,7 +1477,7 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
         });
         if let (Some((j, _)), None) = (hits.next(), hits.next()) {
             used[j] = true;
-            *m = Some(j);
+            out[i] = Some(j);
         }
     }
 }
@@ -4523,6 +4536,34 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(import_into(&v, acc, csv), 1);
         // a new row takes the currency of the account
         assert_eq!(currencies(&v), ["USD", "USD"]);
+    }
+
+    /// A row without a currency matches any, so it must not take the booking the row
+    /// naming one needs, though it comes first in the file (#2884). One booking per
+    /// pass: every text, date, amount and name, the name apart from accents.
+    #[test]
+    fn row_without_currency_leaves_the_booking_of_the_named_currency() {
+        let (_dir, v) = vault();
+        let acc = fetched(&v, "EUR", &[]);
+        let head = "Datum;Name;Verwendungszweck;Betrag;Währung\n";
+        for currency in ["USD", "EUR"] {
+            let csv = format!(
+                "{head}05.11.2026;Café;Einkauf;-3,50;{currency}\n\
+                 08.11.2026;Kiosk;Einkauf;-12,00;{currency}\n\
+                 09.11.2026;Müller;Einkauf;-7,00;{currency}\n"
+            );
+            assert_eq!(import_into(&v, acc, &csv), 3);
+        }
+        let csv = format!(
+            "{head}05.11.2026;Café;Einkauf;-3,50;\n\
+             05.11.2026;Café;Einkauf;-3,50;USD\n\
+             08.11.2026;Kiosk;Zeitung;-12,00;\n\
+             08.11.2026;Kiosk;Zeitung;-12,00;USD\n\
+             09.11.2026;Muller;Einkauf;-7,00;\n\
+             09.11.2026;Muller;Einkauf;-7,00;USD\n"
+        );
+
+        assert_eq!(import_into(&v, acc, &csv), 0);
     }
 
     #[test]
