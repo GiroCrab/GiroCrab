@@ -16,6 +16,9 @@ ColumnLayout {
     property string footnote: ""
     /// What a sum leaves out (depots in another currency), shown like a partial sum.
     property string excludedNote: ""
+    /// AssetValueChart.PeriodControl: the period chips above the chart: "none" (the host has its own
+    /// period control), "depot" (no pay cycle) or "general" (Sachwerte: the app's period as it is).
+    property string periodControl: "none"
     /// Optional pinned reference date (ISO `YYYY-MM-DD`, "" = none).
     property string selectedDate: ""
     /// Enables left-click date selection (`selectDay`).
@@ -27,6 +30,11 @@ ColumnLayout {
     readonly property bool drawsChart: content.kind === "depot" && points.length > 1 && hasValue
     spacing: 4
 
+    ChartPeriodChips {
+        visible: vc.periodControl !== "none"
+        Layout.alignment: Qt.AlignRight
+        forDepot: vc.periodControl === "depot"
+    }
     BusyIndicator { visible: vc.content.kind === "loading"; running: visible; Layout.alignment: Qt.AlignHCenter
                     implicitWidth: 18; implicitHeight: 18; padding: 0 }
     Text {
