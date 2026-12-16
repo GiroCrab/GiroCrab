@@ -164,13 +164,14 @@ QtObject {
         const inSpan = {}
         for (const y of spanYears) inSpan[String(y)] = true
         const cells = (p && p.cells ? p.cells : []).filter(c => inSpan[c.month.slice(0, 4)])
-        const byKey = {}
+        // without a prototype: a security named only "constructor" must not read an inherited function
+        const byKey = Object.create(null)
         for (const c of cells) byKey[c.security_key] = (byKey[c.security_key] || 0) + c.amounts.net_cents
         const named = Object.keys(byKey).sort((a, b) => byKey[a] !== byKey[b] ? byKey[b] - byKey[a] : (a < b ? -1 : a > b ? 1 : 0)).slice(0, 5)
-        const sums = {}
+        const sums = Object.create(null)
         for (const c of cells) {
             const y = c.month.slice(0, 4), k = named.indexOf(c.security_key) >= 0 ? c.security_key : restKey
-            sums[y] = sums[y] || {}
+            sums[y] = sums[y] || Object.create(null)
             sums[y][k] = (sums[y][k] || 0) + c.amounts.net_cents
         }
         const order = named.concat([restKey])
@@ -180,16 +181,22 @@ QtObject {
         })
         return { bars: bars, named: named }
     }
-    /// The value axis of both charts: about three round steps from 0 over `maxCents` (whole units).
-    function axisTicks(maxCents) {
-        if (!(maxCents > 0)) return { top: 100, ticks: [0] }
-        const raw = maxCents / 3
+    /// The value axis of both charts: about three round steps from 0 over `maxCents`, in whole units (a step
+    /// is one unit at least, so every label is a whole amount). A negative net (a fee above the payment)
+    /// takes the axis below zero in the same steps down to `minCents`.
+    function axisTicks(maxCents, minCents) {
+        const low = minCents < 0 ? -minCents : 0
+        const span = Math.max(maxCents > 0 ? maxCents : 0, low)
+        if (!(span > 0)) return { top: 100, bottom: 0, ticks: [0] }
+        const raw = span / 3
         const mag = Math.pow(10, Math.floor(Math.log10(raw)))
-        const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(st => st >= raw) || 10 * mag
+        const step = Math.max(100, [1, 2, 2.5, 5, 10].map(f => f * mag).find(st => st >= raw) || 10 * mag)
         const ticks = []
-        let v = 0
-        for (; v < maxCents; v += step) ticks.push(v)
-        ticks.push(v)
-        return { top: v, ticks: ticks }
+        let b = 0
+        while (b > -low) b -= step
+        let v = b
+        for (; v < maxCents || v <= 0; v += step) ticks.push(v)
+        if (maxCents > 0) ticks.push(v)
+        return { top: ticks[ticks.length - 1] > 0 ? ticks[ticks.length - 1] : (b < 0 ? 0 : 100), bottom: b, ticks: ticks }
     }
 }

@@ -131,10 +131,20 @@ test("a year bar stacks the five largest securities and folds the rest", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(r.bars.map(b => [b.id, b.total]))), [["2025", 900], ["2026", 660]]);
     assert.deepEqual(JSON.parse(JSON.stringify(r.bars[1].parts.map(p => [p.key, p.cents]))), [["A", 10], ["C", 300], ["D", 200], ["E", 100], ["\u0001rest", 50]]);
     assert.equal(M.yearBars(data, "CHF", [2026]).bars[0].parts.length, 0);
+    // a security known only by a name like "constructor" still sums to a number
+    const odd = M.yearBars([{ currency: "EUR", months: [], cells: [cell("2026-01", "constructor", 120), cell("2026-02", "constructor", 30)] }], "EUR", [2026]);
+    assert.deepEqual(JSON.parse(JSON.stringify(odd.bars[0].parts)), [{ key: "constructor", cents: 150 }]);
+    assert.equal(odd.bars[0].total, 150);
 });
 
 test("the value axis: round steps from 0 over the largest bar", () => {
-    assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(0))), { top: 100, ticks: [0] });
-    assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(15678))), { top: 20000, ticks: [0, 10000, 20000] });
-    assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(9914))), { top: 10000, ticks: [0, 5000, 10000] });
+    const axis = (max, min) => JSON.parse(JSON.stringify(M.axisTicks(max, min)));
+    assert.deepEqual(axis(0), { top: 100, bottom: 0, ticks: [0] });
+    assert.deepEqual(axis(15678), { top: 20000, bottom: 0, ticks: [0, 10000, 20000] });
+    assert.deepEqual(axis(9914), { top: 10000, bottom: 0, ticks: [0, 5000, 10000] });
+    // never a step below one whole unit: the labels show whole amounts
+    assert.deepEqual(axis(150), { top: 200, bottom: 0, ticks: [0, 100, 200] });
+    // a negative net takes the axis below zero in the same steps
+    assert.deepEqual(axis(10000, -5000), { top: 10000, bottom: -5000, ticks: [-5000, 0, 5000, 10000] });
+    assert.deepEqual(axis(0, -3000), { top: 0, bottom: -3000, ticks: [-3000, -2000, -1000, 0] });
 });
