@@ -2023,9 +2023,18 @@ private struct SelectionScroller: View {
         guard let slot = model.showsNewBookings ? .newBooking(id) : model.streamSlots.booking[id] else { return }
         // Without animation for the keyboard: while an arrow key is held down each step restarted
         // it, and the list fell behind the selection until the key was released.
+        let anchor = SelectionScrollAnchor.anchor(
+            density: density, byKeyboard: byKeyboard, exceedsViewport: exceedsViewport)
         withAnimation(byKeyboard ? nil : Motion.animation(.easeOut(duration: 0.15))) {
-            proxy.scrollTo(slot, anchor: SelectionScrollAnchor.anchor(
-                density: density, byKeyboard: byKeyboard, exceedsViewport: exceedsViewport))
+            proxy.scrollTo(slot, anchor: anchor)
+        }
+        guard byKeyboard else { return }
+        // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
+        // short of its target: aim again once they are measured, unless the selection moved on.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard model.selectedBookingID == id else { return }
+            proxy.scrollTo(slot, anchor: anchor)
         }
     }
 }
