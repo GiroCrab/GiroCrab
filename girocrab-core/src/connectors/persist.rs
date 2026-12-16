@@ -1327,6 +1327,7 @@ pub(crate) fn store_fetch(
         if kind == ConnectorKind::EquatePlus {
             super::equateplus::prepare_import(&tx, connection_id, &mut data)?;
         }
+        super::depot_split::leave_out_skipped(&tx, connection_id, &mut data)?;
         let generic_bank_name = descriptor(kind).name;
         // No name from the bank: the connection's display name (the bank picked
         // when adding it, or renamed later) beats the generic "FinTS-Bank".
@@ -1700,6 +1701,7 @@ pub(crate) fn store_fetch(
                 [id],
             )?;
         }
+        super::depot_split::share_out(&tx, connection_id, &data)?;
         let mut revoked_accounts: Vec<String> = Vec::new();
         let mut revoked_refs = data.revoked_refs.clone();
         // Archived accounts are the user's business: skipped above even when
