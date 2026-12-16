@@ -17,7 +17,7 @@ const body = name => {
     return source.slice(source.indexOf(marker), end);
 };
 const pad = n => String(n).padStart(2, "0");
-const ctx = { qsTr: s => s, maxShown: 5,
+const ctx = { qsTr: s => s, maxShown: 5, restKey: "\u0001rest",
               Qt: { formatDate: (d, f) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` } };
 vm.createContext(ctx);
 vm.runInContext(`String.prototype.arg = function (v) { return this.replace(/%\\d/, String(v)) };
@@ -93,4 +93,46 @@ test("the newest payment of a security and its amount per share", () => {
     assert.equal(M.perShare(newest), 250);
     assert.equal(M.perShare({ quantity: 0, value_cents: 100, price_cents: 0 }), null);
     assert.equal(M.newestPayment(t, "DE1", "USD"), null);
+});
+
+test("the chart years: five from the first payment up to today, moved back for an older chosen year", () => {
+    assert.deepEqual(Array.from(M.span([], 2026, null)), []);
+    assert.deepEqual(Array.from(M.span([2024, 2026], 2026, null)), [2024, 2025, 2026]);
+    assert.deepEqual(Array.from(M.span([2018, 2020, 2025], 2026, null)), [2022, 2023, 2024, 2025, 2026]);
+    // the last payment long ago: the window ends there, not with empty years
+    assert.deepEqual(Array.from(M.span([2012, 2015], 2026, null)), [2012, 2013, 2014, 2015]);
+    assert.deepEqual(Array.from(M.span([2018, 2020, 2025], 2026, 2018)), [2018, 2019, 2020, 2021, 2022]);
+    // an older year without payments does not move it
+    assert.deepEqual(Array.from(M.span([2018, 2020, 2025], 2026, 2019)), [2022, 2023, 2024, 2025, 2026]);
+});
+
+test("the months chart shows the newest three years, a chosen one always, never none", () => {
+    const span = [2022, 2023, 2024, 2025, 2026];
+    assert.deepEqual(Array.from(M.shownYears(null, span, null)), [2024, 2025, 2026]);
+    assert.deepEqual(Array.from(M.shownYears(null, span, 2022)), [2022, 2024, 2025, 2026]);
+    assert.deepEqual(Array.from(M.shownYears([2019], span, null)), [2024, 2025, 2026]);
+    assert.deepEqual(Array.from(M.toggledYears([2025, 2026], 2023)), [2023, 2025, 2026]);
+    assert.deepEqual(Array.from(M.toggledYears([2025, 2026], 2025)), [2026]);
+    assert.deepEqual(Array.from(M.toggledYears([2026], 2026)), [2026]);
+    assert.equal(M.yearHue(2026, 2026, 6), 0);
+    assert.equal(M.yearHue(2019, 2026, 6), 1);
+});
+
+test("a year bar stacks the five largest securities and folds the rest", () => {
+    const cell = (month, key, net) => ({ month, security_key: key, amounts: amounts(net) });
+    const cells = [cell("2025-03", "A", 500), cell("2025-06", "B", 400), cell("2026-01", "C", 300), cell("2026-02", "D", 200),
+                   cell("2026-03", "E", 100), cell("2026-04", "F", 50), cell("2026-05", "A", 10), cell("2019-05", "Z", 9999)];
+    const data = [{ currency: "EUR", months: [], cells }, { currency: "USD", months: [], cells: [cell("2026-01", "U", 7)] }];
+    const r = M.yearBars(data, "EUR", [2025, 2026]);
+    // outside the span (2019) and other currencies count nowhere
+    assert.deepEqual(Array.from(r.named), ["A", "B", "C", "D", "E"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(r.bars.map(b => [b.id, b.total]))), [["2025", 900], ["2026", 660]]);
+    assert.deepEqual(JSON.parse(JSON.stringify(r.bars[1].parts.map(p => [p.key, p.cents]))), [["A", 10], ["C", 300], ["D", 200], ["E", 100], ["\u0001rest", 50]]);
+    assert.equal(M.yearBars(data, "CHF", [2026]).bars[0].parts.length, 0);
+});
+
+test("the value axis: round steps from 0 over the largest bar", () => {
+    assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(0))), { top: 100, ticks: [0] });
+    assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(15678))), { top: 20000, ticks: [0, 10000, 20000] });
+    assert.deepEqual(JSON.parse(JSON.stringify(M.axisTicks(9914))), { top: 10000, ticks: [0, 5000, 10000] });
 });

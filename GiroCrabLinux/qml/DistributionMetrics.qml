@@ -119,4 +119,76 @@ QtObject {
         if (t.quantity > 0) return Math.round(t.value_cents / t.quantity)
         return t.price_cents > 0 ? t.price_cents : null
     }
+
+    // MARK: charts (DistributionBar, DistributionMonthBar, DistributionYears)
+
+    /// DistributionBar.restKey: the securities folded into "Übrige".
+    readonly property string restKey: "\u0001rest"
+    /// DistributionYears.span: five years at most, from the first payment on, up to the running year, or up
+    /// to the last payment when that is so long ago that only empty years would show. A chosen year with
+    /// payments before them moves the window back to it. Empty without payments.
+    function span(yearList, currentYear, chosen) {
+        if (!yearList.length) return []
+        const first = yearList[0], last = yearList[yearList.length - 1]
+        let end = currentYear - last < maxShown ? Math.max(last, currentYear) : last
+        let start = Math.max(first, end - maxShown + 1)
+        if (chosen !== null && chosen !== undefined && chosen < start && yearList.indexOf(chosen) >= 0) {
+            start = chosen
+            end = Math.min(end, chosen + maxShown - 1)
+        }
+        const out = []
+        for (let y = start; y <= end; y++) out.push(y)
+        return out
+    }
+    /// DistributionYears.shown: the picked years inside `spanYears`, else the newest three; a chosen year always.
+    function shownYears(pick, spanYears, chosen) {
+        let shown = (pick || spanYears.slice(-3)).filter(y => spanYears.indexOf(y) >= 0)
+        if (!shown.length) shown = spanYears.slice(-3)
+        if (chosen !== null && chosen !== undefined && spanYears.indexOf(chosen) >= 0 && shown.indexOf(chosen) < 0) shown.push(chosen)
+        return shown.sort((a, b) => a - b)
+    }
+    /// A year switched on or off in the months chart; the last one shown stays.
+    function toggledYears(shown, year) {
+        if (shown.indexOf(year) < 0) return shown.concat([year]).sort((a, b) => a - b)
+        return shown.length > 1 ? shown.filter(y => y !== year) : shown
+    }
+    /// DistributionYears.color: the index of a year's hue, the newest year first; a year keeps it while
+    /// others are switched on or off.
+    function yearHue(year, newest, hues) { return Math.max(0, newest - year) % hues }
+    /// DistributionBar.years: one bar per year of `span`, net in `cur`, stacked by security: the five
+    /// largest over these years by name (largest first), the rest as `restKey`.
+    /// { bars: [{ id: "2026", year, parts: [{ key, cents }], total }], named: [key] }
+    function yearBars(all, cur, spanYears) {
+        const p = primary(all, cur)
+        const inSpan = {}
+        for (const y of spanYears) inSpan[String(y)] = true
+        const cells = (p && p.cells ? p.cells : []).filter(c => inSpan[c.month.slice(0, 4)])
+        const byKey = {}
+        for (const c of cells) byKey[c.security_key] = (byKey[c.security_key] || 0) + c.amounts.net_cents
+        const named = Object.keys(byKey).sort((a, b) => byKey[a] !== byKey[b] ? byKey[b] - byKey[a] : (a < b ? -1 : a > b ? 1 : 0)).slice(0, 5)
+        const sums = {}
+        for (const c of cells) {
+            const y = c.month.slice(0, 4), k = named.indexOf(c.security_key) >= 0 ? c.security_key : restKey
+            sums[y] = sums[y] || {}
+            sums[y][k] = (sums[y][k] || 0) + c.amounts.net_cents
+        }
+        const order = named.concat([restKey])
+        const bars = spanYears.map(y => {
+            const parts = order.filter(k => sums[String(y)] && sums[String(y)][k] !== undefined).map(k => ({ key: k, cents: sums[String(y)][k] }))
+            return { id: String(y), year: y, parts: parts, total: parts.reduce((t, x) => t + x.cents, 0) }
+        })
+        return { bars: bars, named: named }
+    }
+    /// The value axis of both charts: about three round steps from 0 over `maxCents` (whole units).
+    function axisTicks(maxCents) {
+        if (!(maxCents > 0)) return { top: 100, ticks: [0] }
+        const raw = maxCents / 3
+        const mag = Math.pow(10, Math.floor(Math.log10(raw)))
+        const step = [1, 2, 2.5, 5, 10].map(f => f * mag).find(st => st >= raw) || 10 * mag
+        const ticks = []
+        let v = 0
+        for (; v < maxCents; v += step) ticks.push(v)
+        ticks.push(v)
+        return { top: v, ticks: ticks }
+    }
 }

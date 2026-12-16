@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtCore
 
 // DistributionsView.swift (#3070): the booked distributions (dividends of shares, distributions of funds
 // and ETFs) of the shown depots: the figures of a year with a fair comparison to the year before, the
@@ -21,6 +22,13 @@ ColumnLayout {
     property string query: ""
     readonly property bool searching: query.trim() !== ""
     spacing: 14
+
+    /// `@AppStorage("distributions.chartMode")`: per year or per month, for depot and Vermögen alike.
+    property Settings prefs: Settings {
+        category: "distributions"
+        property string chartMode: "years"
+    }
+    readonly property string chartMode: prefs.chartMode === "months" ? "months" : "years"
 
     /// The view's own period: a calendar year (default: the running one) or null for every year.
     property var year: new Date().getFullYear()
@@ -109,6 +117,17 @@ ColumnLayout {
                 spacing: 12
                 Text { text: qsTr("Ausschüttungen"); font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text }
                 Item { Layout.fillWidth: true }
+                // in the place of the depot chart's €/% switch
+                Segmented {
+                    fontSize: Theme.caption
+                    options: [{ id: "years", title: qsTr("Jahr") }, { id: "months", title: qsTr("Monat") }]
+                    current: dv.chartMode
+                    Accessible.name: qsTr("Darstellung")
+                    onActivated: id => dv.prefs.chartMode = id
+                    HoverHandler { id: modeHover }
+                    ToolTip.visible: modeHover.hovered; ToolTip.delay: 600
+                    ToolTip.text: qsTr("Ausschüttungen je Jahr oder je Monat")
+                }
                 // the period of the figures and lists: the newest years with payments and „Alle“
                 Segmented {
                     fontSize: Theme.caption
@@ -180,6 +199,18 @@ ColumnLayout {
                     font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
                     Sensitive { amounts: true }
                 }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; height: 1; color: Theme.border }
+            DistributionsChart {
+                Layout.fillWidth: true
+                all: dv.all
+                currency: dv.currency
+                currentYear: dv.currentYear
+                year: dv.year
+                mode: dv.chartMode
+                wide: dv.wide
+                onChooseYear: y => dv.year = y
+                onChooseMode: m => dv.prefs.chartMode = m
             }
         }
     }
