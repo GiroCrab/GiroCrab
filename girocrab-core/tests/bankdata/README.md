@@ -3,7 +3,7 @@
 Standard cases and anonymised booking patterns of real banks as regression tests
 (ADR 0009, proposed in #3043; plan in #3042).
 The runner (`src/connectors/tests/bankdata.rs`) replays every case through
-`store_fetch` into an empty vault and compares the vault after each fetch
+`store_fetch` into a new vault (see "Starting state") and compares the vault after each fetch
 with `expected.json`.
 
 ```
@@ -17,6 +17,37 @@ standard/<area>/<case>/        standard cases derived from use cases, fetch sequ
 Run: `cargo test -p girocrab-core --lib bankdata`.
 After an intended change: `BANKDATA_UPDATE=1 cargo test -p girocrab-core --lib bankdata`,
 then a reviewer of that bank checks the diff of `expected.json`.
+
+## Format of `case.json`
+
+The format is the runner's own, not `FetchResult`: it names only what a
+connector delivers. Every field is optional, empty is the default, unknown
+fields are rejected. Amounts are cents with a sign (outgoing is negative),
+dates `YYYY-MM-DD`. The structs are at the top of `bankdata.rs`.
+
+- **Case:** `connector`, `description`, `fetches` (in the order they run).
+- **Fetch:**
+  - `accounts` and `transactions`.
+  - `accounts_complete`: the list holds every account the bank grants access to;
+    the login's other accounts are marked as revoked.
+  - `mt940_accounts`: accounts (by `external_ref`) whose bookings came via MT940
+    instead of camt in this fetch.
+  - `balances_unknown`: accounts whose balance could not be read; the stored
+    balance stays.
+  - `hold_prefix`: id prefix of the holds this fetch lists completely; stored
+    ones missing from it are removed. `holds_incomplete`: accounts whose list of
+    holds is not complete although `hold_prefix` is set.
+- **Account:** `external_ref` (stable id at the bank), `name`, `owner`, `iban`,
+  `account_number`, `currency`, `kind` (e.g. `checking`), `balance_cents`,
+  `balance_date`.
+- **Transaction:** `account_ref` (the `external_ref` of its account),
+  `external_id` (the bank's id; empty = the core derives a content id),
+  `booking_date`, `value_date`, `amount_cents`, `currency`, `counterparty`,
+  `counterparty_iban`, `purpose`, `booking_text`, `purpose_code`, `gvc`,
+  `end_to_end_id`, `mandate_id`, `creditor_id`.
+
+A field the runner does not know yet is added to the runner together with the
+first case that needs it, and described here.
 
 ## Starting state and environment
 

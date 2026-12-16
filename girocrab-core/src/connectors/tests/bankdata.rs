@@ -1,6 +1,7 @@
 //! Bank data fixtures (ADR 0009): standard cases and anonymised booking patterns
-//! of real banks, replayed through `store_fetch` into an empty vault and compared with a
-//! golden file. One folder per case under `tests/bankdata/` (`<bank>/<case>/`
+//! of real banks, replayed through `store_fetch` into a new vault (starter
+//! categories and rules) and compared with a golden file. One folder per case
+//! under `tests/bankdata/` (`<bank>/<case>/`
 //! or `standard/<area>/<case>/`):
 //! `case.json` (connector and the fetches in order) and `expected.json`.
 //!
