@@ -8,6 +8,9 @@ import QtQuick.Layouts
 AbstractButton {
     id: pm
     property bool forDepot: false
+    /// Next to the chart's period chips (ChartPeriodChips): only the calendar while a chip names the period.
+    property bool iconOnly: false
+    readonly property string title: forDepot ? DepotState.depotPeriodTitle : AppModel.periodTitle
     property int fontSize: Theme.caption
     property color tint: Theme.secondary
     padding: 0
@@ -22,10 +25,12 @@ AbstractButton {
         id: r
         spacing: 5
         SFIcon { symbol: "calendar"; size: pm.fontSize + 2; color: pm.tint }
-        Text { text: pm.forDepot ? DepotState.depotPeriodTitle : AppModel.periodTitle; font.pixelSize: pm.fontSize; color: pm.tint }
+        Text { visible: !pm.iconOnly; text: pm.title; font.pixelSize: pm.fontSize; color: pm.tint }
         SFIcon { symbol: "chevron.down"; size: 9; color: pm.tint }
     }
     HoverHandler { cursorShape: Qt.PointingHandCursor }
+    Accessible.role: Accessible.ButtonMenu
+    Accessible.name: iconOnly ? qsTr("Weitere Zeiträume, aktuell: %1").arg(title) : title
     onClicked: { menu.rebuild(); menu.popup() }
     // sections as in the usual period menus (#382), rebuilt on every open (they count back from today)
     Component { id: periodEntry

@@ -145,6 +145,32 @@ QtObject {
         return points.length ? change(point, points[0]) : null
     }
 
+    /// percentChange(_:) (#2908): the change of every valued point since the first of the period, in
+    /// percent, by ISO day. A new stretch (another depot joins, days without a value) continues from
+    /// where the previous one ended, so a joining depot's value is no jump: the line shows how the value
+    /// moved, never a return. null when a stretch starts at zero or below.
+    function percentChange(points) {
+        const out = {}
+        let factor = 1
+        for (const seg of segments(points)) {
+            const base = seg[0].value_cents
+            if (!(base > 0)) return null
+            for (const p of seg) out[p.date] = (factor * p.value_cents / base - 1) * 100
+            factor *= seg[seg.length - 1].value_cents / base
+        }
+        return out
+    }
+    /// axisDigits(_:): decimal places that tell neighbouring axis values apart (0 for whole steps, 1 for 2.5 …).
+    function axisDigits(ticks) {
+        if (ticks.length < 2) return 0
+        const step = Math.abs(ticks[1] - ticks[0])
+        for (let digits = 0; digits <= 3; digits++) {
+            const scaled = step * Math.pow(10, digits)
+            if (Math.abs(scaled - Math.round(scaled)) < 1e-6) return digits
+        }
+        return 3
+    }
+
     /// startNote(_:from:): "Werte ab 19.07.2026" when the first value is clearly later than the
     /// start of the shown period (the left of the chart is empty then).
     function startNote(points, from) {

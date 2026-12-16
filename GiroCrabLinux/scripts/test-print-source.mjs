@@ -36,7 +36,8 @@ const shares = [share(1, "EUR", 0, -1200), share(2, "EUR", 0, 300), share(3, "US
 function reportObject() {
     const s = vm.createContext({ qsTr });
     const names = ["rowFromBooking(b)", "includes(direction, cents)", "displayCents(r)", "rows(list, options)",
-                   "totalsCurrency(list)", "totals(list, currency)", "extraCurrencies(list, primary)"];
+                   "totalsCurrency(list)", "totals(list, currency)", "extraCurrencies(list, primary)",
+                   "initialSelection(list, marked)"];
     vm.runInContext(names.map(n => `function ${n} {${bodyAfter("function " + n, reportQml)}}`).join("\n")
         + `\nvar PrintReport = { ${names.map(n => n.split("(")[0]).join(", ")} }`, s);
     return s.PrintReport;
@@ -138,4 +139,14 @@ test("print and PDF export share one slot: a second job is refused with a messag
     vm.runInContext("renderPdf({ html: 'x', booking_count: 1 }, () => { failed = 'done' }, m => { failed = m })", e);
     assert.equal(e.failed, "busy");
     assert.equal(e.AppModel.printJob, held, "the print keeps its slot");
+});
+
+test("the dialog checks a multi-selection only, a single booking checks every row (#3157)", () => {
+    const report = reportObject();
+    const rows = [1, 2, 3].map(id => ({ id }));
+    const checked = marked => Object.keys(report.initialSelection(rows, marked)).map(Number);
+    assert.deepEqual(checked({}), [1, 2, 3]);
+    assert.deepEqual(checked({ 2: true }), [1, 2, 3]);
+    assert.deepEqual(checked({ 2: true, 99: true }), [2]);
+    assert.deepEqual(checked({ 98: true, 99: true }), []);
 });

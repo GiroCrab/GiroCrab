@@ -107,7 +107,8 @@ Card {
         ValueBlock { visible: hc.stacked; Layout.fillWidth: true }
         // the chart over the full width under name and value (735f8de)
         AssetValueChart { visible: !hc.compact && !hc.plain; Layout.fillWidth: true; content: hc.chartContent; currency: hc.currency
-                          footnote: hc.chartFootnote; excludedNote: hc.chartExcludedNote }
+                          footnote: hc.chartFootnote; excludedNote: hc.chartExcludedNote
+                          periodControl: hc.periodForDepot ? "depot" : "general" }
         // Period and documents stay at hand; the kind-specific actions follow, on a second line
         // if the card is too narrow for one (ViewThatFits).
         GridLayout {
@@ -118,7 +119,8 @@ Card {
             RowLayout {
                 id: controlsRow
                 spacing: 12
-                PeriodMenuButton { forDepot: hc.periodForDepot }
+                // with the chart shown, the period chips above it choose the period (AssetValueChart)
+                PeriodMenuButton { visible: hc.compact; forDepot: hc.periodForDepot }
                 IconButton { text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
                              onClicked: AppModel.openAccountDocuments(hc.account) }
             }

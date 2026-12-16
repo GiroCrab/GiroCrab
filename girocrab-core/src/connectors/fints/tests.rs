@@ -1763,6 +1763,26 @@ fn depot_without_iban_keeps_own_key_next_to_girokonto_with_same_number() {
     assert_eq!(depot.1.as_ref().map(|u| u.product.as_str()), Some("Depot"));
 }
 
+#[tokio::test]
+async fn an_upd_entry_without_an_account_is_no_account() {
+    // HypoVereinsbank (#2997): next to the real account HIUPD lists an entry without number
+    // and IBAN, for orders not tied to an account (FinTS 3.0 Formals E.3). Asking for its
+    // balance was answered with 9160 "Nicht belegt", and it was stored as an empty account.
+    let (url, seen) = mock_bank(vec![
+        SAL_A,
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9160::Nicht belegt.'",
+    ]);
+    let mut c = depot_connector(&url, false);
+    c.st.versions.insert("HKSAL".into(), vec![7]);
+    c.upd.clear();
+    c.learn_bpd(&reply(b"HIUPD:5:6:4+0532013000::280:70020270+DE89370400440532013000+KUNDE+3+EUR+Muster+Alex+Konto++HKSAL:1'HIUPD:6:6:4+++KUNDE+++Muster++++HKIDN:1+HKSAL:1+HKVVB:1'"));
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    let refs: Vec<&str> = r.accounts.iter().map(|a| a.external_ref.as_str()).collect();
+    assert_eq!(refs, [IBAN_A]);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(business_requests(&seen.lock().unwrap()), ["HKSAL"]);
+}
+
 #[test]
 fn account_without_iban_still_takes_unclaimed_iban_by_account_number() {
     // Unchanged behaviour: the IBAN of a HISPA entry no UPD account carries
@@ -4031,6 +4051,91 @@ async fn a_depotkonto_without_hkwpd_in_its_upd_stays_a_cash_account() {
     assert!(!sent.iter().flatten().any(|id| id == "HKWPD"), "{sent:?}");
 }
 
+/// HypoVereinsbank (#2997): one HIUPD entry (Kontoart 3, own IBAN) is both the cash account
+/// and the depot, with the bookings and HKWPD.
+const UPD_CASH_AND_DEPOT: &[u8] = b"HIUPD:5:6:4+0532013000::280:70020270+DE89370400440532013000+KUNDE+3+EUR+Muster+Alex+Depot Plus++HKKAZ:1+HKSAL:1+HKWPD:1'";
+
+/// A login with `upd`. The bank answers balance and bookings (`cash`), then the holdings.
+fn cash_and_depot_login(upd: &[u8], cash: bool) -> FinTsConnector {
+    let statement = ":16R:FIN\r\n:35B:ISIN DE0000000001\r\n:90B::MRKT//ACTU/EUR10,\r\n:93B::AGGR//UNIT/5,\r\n:19A::HOLD//EUR50,\r\n:16S:FIN\r\n-";
+    let bookings = reply_with_binary("HIKAZ:3:7:3+", MT940_CLOSING_347655);
+    let holdings = reply_with_binary("HIWPD:3:6:3+", statement);
+    let (url, _) = mock_bank(if cash {
+        vec![SAL_A, bookings, holdings]
+    } else {
+        vec![holdings]
+    });
+    let mut c = depot_connector(&url, true);
+    c.st.versions.insert("HKSAL".into(), vec![7]);
+    c.st.versions.insert("HKKAZ".into(), vec![7]);
+    c.upd.clear();
+    c.learn_bpd(&reply(upd));
+    c
+}
+
+/// Account reference, name, kind and balance of everything fetched.
+fn fetched(r: &crate::connectors::FetchResult) -> Vec<(&str, &str, AccountKind, i64)> {
+    r.accounts
+        .iter()
+        .map(|a| {
+            let reference = a.external_ref.as_str();
+            (reference, a.name.as_str(), a.kind, a.balance_cents)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_entry_that_is_cash_account_and_depot_becomes_two_accounts() {
+    let mut c = cash_and_depot_login(UPD_CASH_AND_DEPOT, true);
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    assert_eq!(
+        fetched(&r),
+        [
+            (IBAN_A, "Depot Plus", AccountKind::Checking, 123_456),
+            ("0532013000", "Depot", AccountKind::Brokerage, 5_000),
+        ]
+    );
+    let holdings: Vec<&str> = r.holdings.iter().map(|h| h.account_ref.as_str()).collect();
+    assert_eq!(holdings, ["0532013000"]);
+    assert!(!r.transactions.is_empty());
+    assert!(r.transactions.iter().all(|t| t.account_ref == IBAN_A));
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+}
+
+#[tokio::test]
+async fn a_single_refresh_of_the_cash_half_also_reads_the_depot_half() {
+    // Stored as one account until now, refreshed as one: the depot half must come along, or
+    // the cash balance would be taken for the depot value.
+    for (only, expected) in [
+        (IBAN_A, vec![IBAN_A, "0532013000"]),
+        ("0532013000", vec!["0532013000"]),
+    ] {
+        let mut c = cash_and_depot_login(UPD_CASH_AND_DEPOT, only == IBAN_A);
+        let ctx = ConnectContext {
+            only_account: Some(only.into()),
+            ..test_ctx()
+        };
+        let mut r = c.fetch(&ctx).await.unwrap();
+        r.keep_only(only);
+        let refs: Vec<&str> = fetched(&r).into_iter().map(|a| a.0).collect();
+        assert_eq!(refs, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_cash_account_whose_depot_the_bank_lists_itself_is_not_split() {
+    // the depot has an entry of its own under the same number, as at comdirect (#805)
+    let upd = [
+        UPD_CASH_AND_DEPOT,
+        b"HIUPD:6:6:4+0532013000:01:280:70020270++KUNDE+30+EUR+Muster+Alex+Depot++HKWPD:1'",
+    ]
+    .concat();
+    let mut c = cash_and_depot_login(&upd, true);
+    let r = c.fetch(&test_ctx()).await.unwrap();
+    let refs: Vec<&str> = fetched(&r).into_iter().map(|a| a.0).collect();
+    assert_eq!(refs, [IBAN_A, "0532013000-01"]);
+}
+
 /// A Sparkasse's answer to HKWPD for a depot whose HIUPD leaves it out (#2778).
 const WPD_ACCOUNT_NOT_ASSIGNED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9010::Der Auftrag wurde nicht ausgeführt.+9010::Konto nicht zugeordnet. (MOB90000000071)'";
 
@@ -4395,6 +4500,8 @@ async fn a_tan_skipped_before_the_bookings_does_not_leave_out_the_balance() {
         "Depot",
         &["HKSAL", "HKKAZ", "HKWPD"],
     )];
+    // a depot with bookings of its own; with Kontoart 1 it would be split in two (#2997)
+    c.upd[0].kind_code = 30;
     let mut first = true;
     let (prompt, asked) = answering_prompt(move |_| {
         Some(if std::mem::take(&mut first) {

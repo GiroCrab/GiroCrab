@@ -1320,7 +1320,8 @@ Rectangle {
                     spacing: 6
                     Text { visible: wv.scope !== "all"; text: wv.scope === "cash" ? qsTr("Cash") : wv.scope === "securities" ? qsTr("Wertpapiere") : qsTr("Sachwerte")
                            font.pixelSize: Theme.title3 + 2; font.weight: Font.DemiBold; color: Theme.text }
-                    PeriodMenuButton { visible: wv.scope === "securities"; forDepot: true }
+                    // with depots, the chart's period chips choose the period
+                    PeriodMenuButton { visible: wv.scope === "securities" && wv.depotHistoryAccounts.length === 0; forDepot: true }
                     // WealthView.swift › coverageDepotIds (#2725): open depots, no tangible-asset accounts
                     IconButton {
                         readonly property var depots: { void AppModel.tangibleAccountIDs
@@ -1371,6 +1372,7 @@ Rectangle {
                 currency: DepotValueHistory.chartCurrency(currencies)
                 footnote: DepotValueHistory.footnote
                 excludedNote: DepotValueHistory.excludedNote(currencies)
+                periodControl: "depot"
                 selectedDate: wv.selectedDate
                 selectable: true
                 onSelectDay: day => wv.selectSnapshotDate(day)

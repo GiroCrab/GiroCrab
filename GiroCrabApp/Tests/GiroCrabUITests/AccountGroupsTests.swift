@@ -55,10 +55,12 @@ final class AccountGroupsTests: XCTestCase {
         for g in model.userGroups {
             // like the core's sum (#337): effectively included accounts — but an
             // excluded group's header keeps its own sum (review point 1 on
-            // #1100); order accounts are evidence and sum either way unless archived
+            // #1100); order accounts are evidence and sum either way unless archived,
+            // but only in a group of nothing but order accounts
+            let evidence = !g.accounts.isEmpty && g.accounts.allSatisfy { $0.kind == .order }
             let summands = g.inTotal
-                ? g.accounts.filter { $0.currency == "EUR" && ($0.inTotal || ($0.kind == .order && !$0.isArchived)) }
-                : g.accounts.filter { $0.currency == "EUR" && ($0.includeInTotal || $0.kind == .order) && !$0.isArchived }
+                ? g.accounts.filter { $0.currency == "EUR" && ($0.inTotal || (evidence && $0.kind == .order && !$0.isArchived)) }
+                : g.accounts.filter { $0.currency == "EUR" && ($0.includeInTotal || (evidence && $0.kind == .order)) && !$0.isArchived }
             let sum = summands.reduce(Int64(0)) { $0 + $1.balanceCents }
             XCTAssertEqual(g.balanceCents, sum, "sum of \(g.name)", file: file, line: line)
             for a in g.accounts {
@@ -546,7 +548,7 @@ final class AccountGroupsTests: XCTestCase {
     }
 
     /// The header of a group with several currencies shows the core's EUR sum, also with an order
-    /// account that is out of the total (its evidence value counts in a group's sum, #337).
+    /// account that is out of the total (next to money accounts its evidence value stays out, #337).
     func testMixedCurrencyGroupHeaderShowsTheCoresSums() throws {
         let vault = try XCTUnwrap(model.vault)
         let usd = try vault.createOfflineAccount(name: "Dollar (569)", kind: .cash, currency: "USD", openingCents: 0)
@@ -563,7 +565,7 @@ final class AccountGroupsTests: XCTestCase {
 
         model.sidebarSelection = .userGroup(uuid)
         let g = try group(uuid)
-        XCTAssertEqual(g.balanceCents, eur.balanceCents + order.balanceCents)
+        XCTAssertEqual(g.balanceCents, eur.balanceCents, "the order account's evidence value stays out")
         XCTAssertEqual(model.headerTotalSplit?.others.map(\.currency), ["USD"])
         XCTAssertEqual(model.headerBalance?.cents, g.balanceCents)
     }
