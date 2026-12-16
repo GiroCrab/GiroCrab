@@ -228,6 +228,8 @@ Rectangle {
 
     // MARK: distributions (#3070): „Bestand | Ausschüttungen“ in the securities tab, like the tabs of a depot
     readonly property bool showsDistributions: scope === "securities" && AppModel.wealthShowsDistributions
+    // the tile below the chart opens the page: start it at its top
+    onShowsDistributionsChanged: if (showsDistributions) flick.contentY = 0
     /// Counted open depots in another currency (makeSummary leaves them out).
     readonly property var foreignDepotIds: { void AppModel.tangibleAccountIDs
         return AppModel.allAccounts.filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.archived_unix === null
@@ -792,7 +794,7 @@ Rectangle {
             const ids = selection.summary.securities.map(a => a.id)
             const r = DepotState.depotPeriodRange
             return DepotMetrics.securitiesTiles(heldAssets, securityTransactions.filter(t => ids.indexOf(t.account_id) >= 0), "EUR",
-                                                DepotState.depotPeriodTitle, r[0], r[1])
+                                                DepotState.depotPeriodTitle, r[0], r[1], () => AppModel.wealthShowsDistributions = true)
         }
         if (scope === "tangibles") return DepotMetrics.tangibleTiles(tangibleRows.map(r => r.item), tangiblePreviousUnit, "EUR")
         return []

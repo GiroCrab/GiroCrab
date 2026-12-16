@@ -525,7 +525,8 @@ QtObject {
 
     // MARK: DepotKPIs – the figure tiles { title, value, detail, tint, footnote, missing, help }
     function otherCurrencyNote(t) { return t.otherCurrencyCount > 0 ? " · " + qsTr("%1 in Fremdwährung nicht enthalten").arg(t.otherCurrencyCount) : "" }
-    function securitiesTiles(assets, transactions, currency, period, from, to) {
+    /// `showDistributions` (optional): opens the distributions; the distributions tile then is a button.
+    function securitiesTiles(assets, transactions, currency, period, from, to, showDistributions) {
         const totals = activityTotals(transactions, currency, from, to)
         const unreal = unrealized(assets.map(assetGain))
         const day = dayChangeSum(assets.map(a => a.holding))
@@ -551,7 +552,8 @@ QtObject {
               tint: Theme.inflow,
               footnote: qsTr("Zeitraum: %1").arg(period) + otherCurrencyNote(totals),
               missing: qsTr("Keine Aktivitäten im Zeitraum erfasst"),
-              help: qsTr("Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.") },
+              help: qsTr("Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab."),
+              action: showDistributions || null },
             { title: qsTr("Gebühren & Steuern"),
               value: totals.isEmpty ? null : Fmt.money(-totals.costsCents, currency),
               detail: totals.isEmpty ? null : qsTr("Gebühren %1 · Steuern %2").arg(Fmt.money(totals.feesCents, currency)).arg(Fmt.money(totals.taxesCents, currency)),

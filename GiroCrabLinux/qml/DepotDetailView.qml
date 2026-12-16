@@ -174,7 +174,8 @@ AssetAccountFrame {
         visible: dv.loaded && DepotState.depotTab !== "distributions"
         Layout.fillWidth: true
         wide: dv.wide
-        tiles: dv.loaded ? DepotMetrics.securitiesTiles(dv.assets, dv.transactions, dv.currency, DepotState.depotPeriodTitle, dv.periodRange[0], dv.periodRange[1]) : []
+        tiles: dv.loaded ? DepotMetrics.securitiesTiles(dv.assets, dv.transactions, dv.currency, DepotState.depotPeriodTitle, dv.periodRange[0], dv.periodRange[1],
+                                                             () => DepotState.depotTab = "distributions") : []
     }
 
     // MARK: composition
