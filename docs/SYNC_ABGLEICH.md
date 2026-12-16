@@ -12,11 +12,10 @@ Löschungen bleiben Löschungen, ein Zeitstempel je Wert entscheidet. Es gibt ke
 der einzige Transportweg. Die Abbilder sind mit dem Tresorschlüssel verschlüsselt und enthalten den ganzen Tresor,
 also auch gespeicherte PINs.
 
-Gespeicherte Dokumente (Kontoauszüge, Postfach-Dokumente, angehängte Belege) kommen mit Konto und Buchung auf alle
-Geräte (`documents::merge`), verlinkte Belege ebenso. Gelöschte bleiben gelöscht. Dasselbe Bankdokument, auf zwei
-Geräten getrennt abgerufen, wird zu einem. Dokumente, die vor der Einführung des Löschvermerks gelöscht wurden, können
-von einem anderen Gerät zurückkommen. Der erste Abgleich eines großen Archivs dauert länger.
-Spätere Änderungen an Zuordnung und Gelesen-Status werden noch nicht abgeglichen.
+Gespeicherte Dokumente (Kontoauszüge, Postfach-Dokumente, angehängte Belege) kommen mit Konto, Buchung und
+Gelesen-Status auf alle Geräte (`documents::merge`), verlinkte Belege ebenso. Gelöschte bleiben gelöscht. Dasselbe
+Bankdokument, auf zwei Geräten getrennt abgerufen, wird zu einem. Dokumente, die vor der Einführung des Löschvermerks
+gelöscht wurden, können von einem anderen Gerät zurückkommen. Der erste Abgleich eines großen Archivs dauert länger.
 
 ## Zwei Orte, ein Weg
 
