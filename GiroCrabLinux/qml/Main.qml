@@ -611,6 +611,7 @@ ApplicationWindow {
     Loader { active: AppModel.splitBookingID !== null; sourceComponent: Component { SplitSheet {} } }
     Loader { active: AppModel.isUnlocked && AppModel.refundBookingID !== null; sourceComponent: Component { RefundSheet {} } }
     Loader { active: AppModel.newCategoryRequest !== null; sourceComponent: Component { NewCategoryDialog {} } }
+    Loader { active: AppModel.coverageAccountIds !== null; sourceComponent: Component { DepotHistoryCoverageSheet {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
     CategoryDialogs {}
     Loader {

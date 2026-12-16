@@ -388,7 +388,14 @@ impl<'a> Builder<'a> {
                 return Some((*eod).clone());
             }
             // Several accounts: one adds nothing on a day it has no balance for, nor before
-            // its dated start balance (#212), as in `balance_history`.
+            // its dated start balance (#212), as in `balance_history`. A start balance up to
+            // the first booking day stays: the day before that is the opening balance.
+            let first = rows
+                .iter()
+                .filter(|r| ids.contains(&r.account_id) && !r.date.is_empty())
+                .map(|r| r.date.as_str())
+                .min()
+                .unwrap_or_default();
             let mut out = EndOfDay::new();
             for (id, eod) in ids.iter().zip(eods) {
                 let from = self
@@ -397,7 +404,8 @@ impl<'a> Builder<'a> {
                     .iter()
                     .find(|a| a.id == *id)
                     .map_or("", |a| a.known_from.as_str());
-                for (day, cents) in eod.iter().filter(|(day, _)| day.as_str() >= from) {
+                let counts = |day: &str| day >= from || from <= first;
+                for (day, cents) in eod.iter().filter(|(day, _)| counts(day)) {
                     *out.entry(day.clone()).or_default() += cents;
                 }
             }

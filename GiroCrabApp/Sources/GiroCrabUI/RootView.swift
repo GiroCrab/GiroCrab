@@ -70,6 +70,7 @@ public struct GiroCrabScenes: Scene {
         #if os(macOS)
         // Fits a 13" MacBook Air (1470 × 956 pt) with room for the Dock.
         .defaultSize(width: 1280, height: 820)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .windowResizability(.contentMinSize)
         .commands {
             FileCommands(model: model)
@@ -538,11 +539,16 @@ struct MainSplitView: View {
     private final class ColumnWidth { var value: CGFloat = 0 }
     #endif
 
+    private var sidebarMinimumWidth: CGFloat { 240 * textScale }
+
     private var sidebar: some View {
         SidebarView()
             .frame(minHeight: 0, maxHeight: .infinity)
+            #if os(macOS)
+            .toolbar(removing: .sidebarToggle)
+            #endif
             // wider with larger text (#343): balances must not be cut off
-            .macColumnWidth(min: 240 * textScale, ideal: 260 * textScale, max: 480 * textScale)
+            .macColumnWidth(min: sidebarMinimumWidth, ideal: 260 * textScale, max: 480 * textScale)
     }
 
     private var bookingColumn: some View {
@@ -560,11 +566,7 @@ struct MainSplitView: View {
         // the booking list and the asset account bring their own ⋯ menu (`MainToolbar`)
         .modifier(ColumnAppMenu(column: model.mainColumn))
         #else
-        // The toolbar belongs to the column, not to the view in it: its items
-        // stay when Belege replaces the booking list.
-        .modifier(MainToolbar())
-        // Window title for both views here too, so the toolbar keeps the same
-        // compact style (and height) when switching to Belege.
+        // Keep the window's title for the Window menu and accessibility.
         .modifier(WindowTitle())
         #endif
         .frame(minHeight: 0, maxHeight: .infinity)
@@ -602,13 +604,19 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
-        // The native sidebar leaves a window-background inset. Match it to the panes
-        // instead of exposing the blue start/lock-screen background around the list (#932).
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
-        .sidebarDividerToTop()
+        .toolbar(removing: .sidebarToggle)
+        .background {
+            MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown) {
+                MacWindowToolbar(columns: $columns)
+            }
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+        .sidebarDividerToTop(minimumSidebarWidth: sidebarMinimumWidth)
     }
 
     /// Draggable grip between the booking column and the inspector; the system
@@ -1161,9 +1169,15 @@ import AppKit
 
 /// Bearbeiten › Suchen … (⌘F): puts the cursor into the window's toolbar search field:
 /// a `.searchable(placement: .toolbar)` field (`searchFocused` needs macOS 15), else the booking
-/// list's own `ToolbarSearchField` (via `focusRequest`).
+/// list's own `ToolbarSearchField` (via `focusRequest`). When no rendered field takes the request
+/// (the toolbar item sits in the `»` overflow of a narrow window), `fallbackRequest` opens the
+/// list's `ToolbarSearchFallback` instead (#3225).
 enum ToolbarSearch {
     static let focusRequest = Notification.Name("ToolbarSearch.focusRequest")
+    /// `object` is the window ⌘F was pressed in; only the list in that window answers.
+    static let fallbackRequest = Notification.Name("ToolbarSearch.fallbackRequest")
+    /// Set by a rendered `ToolbarSearchField` while it handles `focusRequest` (delivered synchronously).
+    @MainActor static var fieldHandled = false
 
     @MainActor
     static func focus() {
@@ -1171,9 +1185,25 @@ enum ToolbarSearch {
         if let window, let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
             window.makeFirstResponder(item.searchField)
         } else {
-            // A view without search does not listen: ⌘F does nothing there.
-            NotificationCenter.default.post(name: focusRequest, object: nil)
+            requestFocus(window: window)
         }
+    }
+
+    /// A view without search does not listen: ⌘F does nothing there.
+    @MainActor
+    static func requestFocus(center: NotificationCenter = .default, window: NSWindow? = nil) {
+        fieldHandled = false
+        center.post(name: focusRequest, object: nil)
+        if !fieldHandled {
+            center.post(name: fallbackRequest, object: window)
+        }
+    }
+
+    /// Whether a `fallbackRequest` came from `window` (not from e.g. the help window in front of it).
+    @MainActor
+    static func isRequest(_ request: Notification, from window: NSWindow?) -> Bool {
+        guard let window, let sender = request.object as? NSWindow else { return false }
+        return sender === window
     }
 }
 
@@ -1217,6 +1247,7 @@ struct ToolbarSearchField: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Suche löschen")
+                .toolbarHelp(String(localized: "Suche löschen"))
             }
         }
         .appFont(.callout)
@@ -1224,21 +1255,78 @@ struct ToolbarSearchField: View {
         .padding(.vertical, 4)
         .frame(width: 208 * textScale)
         .modifier(SearchCapsule())
-        .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
+            ToolbarSearch.fieldHandled = true
+            focused = true
+        }
     }
 }
 
-/// The search field's capsule: from macOS 26 the toolbar item's Liquid Glass (the system draws
-/// it, and opaque with "Transparenz reduzieren"); before, a plain capsule with a hairline.
+/// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
+/// shows the same field as an overlay at the top of the list and focuses it.
+struct ToolbarSearchFallback: ViewModifier {
+    @Binding var text: String
+    let showsLiteralSearch: Bool
+    let searchLiterally: () -> Void
+    @State private var shown = false
+    @State private var host = SearchHostView()
+
+    func body(content: Content) -> some View {
+        content
+            .background(SearchHostReader(host: host))
+            .overlay(alignment: .top) {
+                if shown {
+                    HStack(spacing: 8) {
+                        ToolbarSearchField(text: $text, showsLiteralSearch: showsLiteralSearch,
+                                           searchLiterally: searchLiterally)
+                            .background(.regularMaterial, in: Capsule())
+                        Button {
+                            // no filtered list without a visible search field
+                            text = ""
+                            shown = false
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Schließen")
+                    }
+                    .padding(8)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { request in
+                guard ToolbarSearch.isRequest(request, from: host.view?.window) else { return }
+                shown = true
+                // the overlay field exists after this pass: it takes the focus then
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: ToolbarSearch.focusRequest, object: nil)
+                }
+            }
+    }
+}
+
+/// The AppKit view behind `ToolbarSearchFallback`; its `window` is the window the list is in.
+private final class SearchHostView {
+    weak var view: NSView?
+}
+
+private struct SearchHostReader: NSViewRepresentable {
+    let host: SearchHostView
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        host.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// The search field's surface when hosted in the toolbar row or the fallback overlay.
 private struct SearchCapsule: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-        } else {
-            content
-                .background(Theme.systemSurface, in: Capsule())
-                .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
-        }
+        content
+            .background(Theme.systemSurface, in: Capsule())
+            .overlay { Capsule().strokeBorder(Theme.border, lineWidth: 1) }
     }
 }
 #endif

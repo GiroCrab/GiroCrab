@@ -364,6 +364,30 @@ ColumnLayout {
         })
     }
 
+    /// #3166: the PDFs the checksum search of the preview has read, and since when it reads them.
+    property var previewProgress: null
+    property double previewStart: 0
+    property int previewSeconds: 0
+    readonly property bool checkingFiles: loading && !isDemo && !!previewProgress && previewProgress.documents_total > 0
+    property Timer previewTimer: Timer {
+        interval: 250; repeat: true
+        running: v.loading && !v.isDemo
+        onRunningChanged: if (running) { v.previewProgress = null; v.previewStart = 0; v.previewSeconds = 0 }
+        onTriggered: {
+            const p = AppModel.core("moneymoney_import_progress")
+            if (p && p.documents_total > 0 && v.previewStart === 0) v.previewStart = Date.now()
+            v.previewProgress = p
+            if (v.previewStart > 0) v.previewSeconds = Math.floor((Date.now() - v.previewStart) / 1000)
+        }
+    }
+    function previewProgressDetail() {
+        if (!previewProgress) return ""
+        const s = previewSeconds
+        return [qsTr("%1 von %2 PDFs gelesen").arg(previewProgress.documents_done).arg(previewProgress.documents_total),
+                qsTr("Läuft seit") + " " + Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60),
+                qsTr("Jede PDF wird gelesen; bei vielen Dateien kann das einige Minuten dauern.")].join("\n")
+    }
+
     property Timer progressTimer: Timer {
         interval: 100; repeat: true
         running: v.step === "importing" && !v.isDemo
@@ -481,6 +505,7 @@ ColumnLayout {
                     onChoose: filePicker.open()
                     Button { text: qsTr("Ordner …"); onClicked: folderPicker.open() }
                 }
+                FormRow { visible: v.checkingFiles; label: qsTr("Gefundene Dateien werden geprüft …"); detail: v.previewProgressDetail() }
                 FormRow {
                     label: qsTr("Datenbank-Passwort")
                     TextField {
@@ -668,6 +693,7 @@ ColumnLayout {
                         label: qsTr("Ordner mit Kontoauszügen")
                         Button { text: v.statementsPath === "" ? qsTr("Auswählen …") : qsTr("Ändern …"); enabled: !v.loading; onClicked: statementsPicker.open() }
                     }
+                    FormRow { visible: v.checkingFiles; label: qsTr("Gefundene Dateien werden geprüft …"); detail: v.previewProgressDetail() }
                 }
                 FormSection {
                     title: qsTr("Bankzugänge")
@@ -812,7 +838,12 @@ ColumnLayout {
                     CountRow { label: qsTr("Regeln"); n: doneCol.r ? doneCol.r.rules_created : 0
                                detail: doneCol.r && doneCol.r.rules_disabled > 0 ? qsTr("%1 davon ausgeschaltet").arg(doneCol.r.rules_disabled) : "" }
                     CountRow { label: qsTr("Kontogruppen"); n: doneCol.r ? doneCol.r.groups_created : 0 }
-                    CountRow { label: qsTr("Kontoauszüge und Dokumente"); n: doneCol.r ? doneCol.r.documents_imported : 0 }
+                    // documentsRow (#3167): how many of the listed PDFs are in the archive now, and whether any is missing
+                    CountRow { readonly property int total: doneCol.r ? doneCol.r.documents_imported + doneCol.r.documents_existing + doneCol.documentsSkipped : 0
+                               label: qsTr("Kontoauszüge und Dokumente"); n: total
+                               value: qsTr("%1 von %2").arg(Fmt.count(total - doneCol.documentsSkipped)).arg(Fmt.count(total))
+                               detail: doneCol.documentsSkipped === 0 ? qsTr("Alle PDFs der Datenbank gefunden")
+                                                                      : qsTr("%1 nicht übernommen, Gründe unten").arg(Fmt.count(doneCol.documentsSkipped)) }
                     CountRow { label: qsTr("Depotpositionen"); n: doneCol.r ? doneCol.r.holdings_imported : 0 }
                     CountRow { label: qsTr("Überweisungsvorlagen"); n: doneCol.r ? doneCol.r.transfer_templates_created : 0
                                detail: doneCol.r && doneCol.r.transfer_templates_existing > 0 ? qsTr("%1 bereits vorhanden").arg(doneCol.r.transfer_templates_existing) : "" }
