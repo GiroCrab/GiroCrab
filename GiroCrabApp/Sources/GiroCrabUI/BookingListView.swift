@@ -1134,23 +1134,25 @@ struct BookingRow: View {
                             .frame(width: ledgerColumns.standardCategoryWidth, alignment: .leading)
                             .layoutPriority(1)
                     }
-                    HStack(spacing: 6) {
-                        // one line of purpose (the inspector shows the rest), else what identifies
-                        // the booking instead (order items, counter account, payment method)
-                        if amazonRef == nil, !visiblePurpose.isEmpty {
-                            BookingRowText(visiblePurpose, tint: sel ? sub : nil, onSingleClick: onTextSingleClick)
-                                .layoutPriority(1)
-                        } else {
-                            secondaryMeta
+                    if !showsCategoryChip || !ledgerColumns.stacksCategory {
+                        HStack(spacing: 6) {
+                            // one line of purpose (the inspector shows the rest), else what identifies
+                            // the booking instead (order items, counter account, payment method)
+                            if amazonRef == nil, !visiblePurpose.isEmpty {
+                                BookingRowText(visiblePurpose, tint: sel ? sub : nil, onSingleClick: onTextSingleClick)
+                                    .layoutPriority(1)
+                            } else {
+                                secondaryMeta
+                            }
+                            ViewThatFits(in: .horizontal) {
+                                BookingTagPills(tags: booking.tags, onSelection: sel)
+                                Color.clear.frame(width: 0, height: 0)
+                            }
                         }
-                        ViewThatFits(in: .horizontal) {
-                            BookingTagPills(tags: booking.tags, onSelection: sel)
-                            Color.clear.frame(width: 0, height: 0)
-                        }
+                        .bookingNoteOccupied()
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        .clipped()
                     }
-                    .bookingNoteOccupied()
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .clipped()
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -1207,8 +1209,13 @@ struct BookingRow: View {
         }
     }
 
-    private var spaciousMetadata: some View {
+    private var ledgerDetails: (type: String, purpose: String) {
         let type = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
+        return BookingInlineDetails.ledgerDetails(type: type, purpose: amazonRef == nil ? visiblePurpose : "")
+    }
+
+    private var spaciousMetadata: some View {
+        let type = ledgerDetails.type
         return ledgerColumns.metadataLayout {
             if showsCategoryChip {
                 ledgerCategory
@@ -1605,8 +1612,13 @@ struct BookingRow: View {
             if !booking.parts.isEmpty { splitParts }
         }
         #endif
-        if (showsDetails || density == .standard), amazonRef == nil, !visiblePurpose.isEmpty {
-            BookingRowText(visiblePurpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
+        #if os(macOS)
+        let purpose = isLedger ? ledgerDetails.purpose : visiblePurpose
+        #else
+        let purpose = visiblePurpose
+        #endif
+        if (showsDetails || density == .standard), amazonRef == nil, !purpose.isEmpty {
+            BookingRowText(purpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
                 .fixedSize(horizontal: false, vertical: true)
                 .bookingNoteOccupied()
                 .padding(.leading, detailInset)
@@ -2277,12 +2289,8 @@ struct BookingLedgerColumns {
 
     var stacksCategory: Bool { fieldsWidth < categoryWidth + 76 * scale }
 
-    // Standard stays two lines tall. Keep room for the purpose while both fields
-    // are legible, then give the remaining space to the category.
-    var standardCategoryWidth: CGFloat {
-        let available = max(0, fieldsWidth)
-        return min(categoryWidth, available, max(84 * scale, available - 76 * scale))
-    }
+    // At narrow widths the category owns the second line. The inspector keeps the purpose.
+    var standardCategoryWidth: CGFloat? { stacksCategory ? nil : categoryWidth }
 
     var metadataLayout: AnyLayout {
         stacksCategory

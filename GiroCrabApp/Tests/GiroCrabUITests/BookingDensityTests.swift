@@ -84,6 +84,23 @@ final class BookingDensityTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testLedgerDoesNotRepeatTypeOrLosePurpose() {
+        let details = BookingInlineDetails.ledgerDetails
+        let plan = details("Sparplan", "sparplan")
+        XCTAssertEqual(plan.type, "Sparplan")
+        XCTAssertTrue(plan.purpose.isEmpty)
+        let card = details("Kartenzahlung", "Kartenzahlung girocard")
+        XCTAssertEqual(card.type, "Kartenzahlung girocard")
+        XCTAssertTrue(card.purpose.isEmpty)
+        let narrative = details("Lastschrift", "Lastschrift Rechnung 4711")
+        XCTAssertTrue(narrative.type.isEmpty)
+        XCTAssertEqual(narrative.purpose, "Lastschrift Rechnung 4711")
+        let distinct = details("Karte", "Kartenzahlung")
+        XCTAssertEqual(distinct.type, "Karte")
+        XCTAssertEqual(distinct.purpose, "Kartenzahlung")
+        XCTAssertEqual(details("", "Einkauf").purpose, "Einkauf")
+    }
+
     func testLedgerColumnsAdaptToTheViewportAndScaledText() {
         let normal = BookingLedgerColumns(width: 472, scale: 1)
         XCTAssertFalse(normal.stacksCategory)
@@ -92,8 +109,7 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(normal.standardCategoryWidth, normal.categoryWidth)
         let large = BookingLedgerColumns(width: 460, scale: AppTextSize.larger.scale)
         XCTAssertTrue(large.stacksCategory)
-        XCTAssertGreaterThan(large.standardCategoryWidth, 0)
-        XCTAssertLessThan(large.standardCategoryWidth, large.categoryWidth)
+        XCTAssertNil(large.standardCategoryWidth)
 
         for size in AppTextSize.allCases {
             let wide = BookingLedgerColumns(width: 850, scale: size.scale)

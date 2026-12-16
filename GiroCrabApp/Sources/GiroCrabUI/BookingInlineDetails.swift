@@ -18,6 +18,20 @@ struct BookingInlineDetails: View {
         let redaction: ReportRedaction
     }
 
+    // Keep a short payment qualifier in the type column. Longer narratives retain
+    // their full-width, selectable purpose line and need no repeated type.
+    static func ledgerDetails(type: String, purpose: String) -> (type: String, purpose: String) {
+        guard !type.isEmpty, let prefix = purpose.range(of: type, options: [.anchored, .caseInsensitive])
+        else { return (type, purpose) }
+        let rest = purpose[prefix.upperBound...]
+        guard let first = rest.first else { return (type, "") }
+        guard first.isWhitespace else { return (type, purpose) }
+        if first == " ", !rest.dropFirst().contains(where: { $0.isWhitespace }), purpose.count < 25 {
+            return (purpose, "")
+        }
+        return ("", purpose)
+    }
+
     static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false,
                        typeInSummary: Bool = false) -> [Field] {
         var result: [Field] = []
