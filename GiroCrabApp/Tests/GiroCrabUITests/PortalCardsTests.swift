@@ -68,6 +68,14 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertTrue(AppModel.portalLoginKey(7).hasPrefix("pin."))
     }
 
+    func testPortalPasswordCannotBeMarkedSavedWithoutASecret() {
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "", hasSaved: false))
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "   ", hasSaved: false))
+        XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: true, entered: "new-password", hasSaved: false))
+        XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: true, entered: "", hasSaved: true))
+        XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: false, entered: "", hasSaved: false))
+    }
+
     func testPortalsSupportStoredLogin() {
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.americanExpress))
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.amazonVisa))
