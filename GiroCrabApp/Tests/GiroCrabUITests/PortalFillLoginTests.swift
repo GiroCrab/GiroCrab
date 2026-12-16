@@ -151,6 +151,46 @@ final class PortalFillLoginTests: XCTestCase {
         }
     }
 
+    func testCodeStepWithFixedEmailAfterSessionExpiry() async throws {
+        for field in [
+            "<input type='email' readonly value='max@example.com'>",
+            "<input type='email' disabled value='max@example.com'>",
+            "<span>max@example.com</span>"
+        ] {
+            try await withBrowser(html: "<form>\(field)<input id='pw' type='password' autocomplete='current-password'></form>",
+                                  path: "/transactions") { browser in
+                let detected = await browser.hasLoginForm(onlyHost: "portal.example", usernameFirst: true)
+                XCTAssertEqual(detected, true)
+                let filled = await browser.fillLogin(user: "max@example.com", password: "fake-code",
+                    onlyHost: "portal.example", usernameFirst: true, requireLoginForm: true)
+                XCTAssertTrue(filled)
+                let code = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+                XCTAssertEqual(code, "fake-code")
+                let account = try await browser.webView.evaluateJavaScript(
+                    "document.querySelector('input[type=email], span').value || document.querySelector('span').textContent") as? String
+                XCTAssertEqual(account, "max@example.com")
+            }
+        }
+    }
+
+    func testCodeStepNeverFillsAnotherOrUnverifiedAccount() async throws {
+        for field in [
+            "<input type='email' readonly value='other@example.com'>",
+            "<span>other@example.com</span>",
+            "<input type='email' readonly>",
+            "<span>max@example.com</span><span>other@example.com</span>",
+            ""
+        ] {
+            try await withBrowser(html: "<form>\(field)<input id='pw' type='password' autocomplete='current-password'></form>") { browser in
+                // Even a URL suggesting login is not enough to disclose the code.
+                _ = await browser.fillLogin(user: "max@example.com", password: "fake-code",
+                    onlyHost: "portal.example", usernameFirst: true)
+                let code = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+                XCTAssertEqual(code, "")
+            }
+        }
+    }
+
     func testDOMOnlyLoginDoesNotFillPasswordChangeForm() async throws {
         try await withBrowser(html: """
         <form><input name="username"><input id="pw" type="password" autocomplete="new-password"></form>
