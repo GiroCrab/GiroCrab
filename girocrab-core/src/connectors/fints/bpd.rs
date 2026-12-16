@@ -10,7 +10,7 @@ use super::{
 };
 
 /// Versions of each business transaction this client implements.
-const IMPLEMENTED: &[(&str, &[u32])] = &[
+pub(crate) const IMPLEMENTED: &[(&str, &[u32])] = &[
     ("HKSAL", &[5, 6, 7, 8]),
     ("HKCAZ", &[1]),
     ("HKCCS", &[1]),

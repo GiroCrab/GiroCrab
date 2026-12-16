@@ -120,6 +120,7 @@
   "Der Ordner für die Vorschau ist nicht sicher und wurde nicht verwendet.": "The preview folder is not secure and was not used.",
   "Der Schlüssel liegt im Schlüsselbund Ihrer Sitzung, nie neben der Tresordatei. Sichern Sie ihn, bevor Sie das System neu aufsetzen, und fügen Sie ihn auf einem anderen Rechner ein, um denselben Tresor zu öffnen.": "The key is kept in your session’s keyring, never next to the vault file. Back it up before you reinstall the system, and paste it on another computer to open the same vault.",
   "Der Schlüssel passt nicht zu diesem Tresor.": "The key does not match this vault.",
+  "Der Schlüsselbund hat den Tresor-Schlüssel verändert zurückgegeben.": "The keyring returned the vault key altered.",
   "Der Tag ist %1 Buchungen zugeordnet und wird bei allen entfernt. Die Buchungen bleiben.": "The tag is on %1 bookings and will be removed from all of them. The bookings stay.",
   "Der Tag ist einer Buchung zugeordnet und wird dort entfernt. Die Buchung bleibt.": "The tag is on one booking and will be removed from it. The booking stays.",
   "Der Tag ist keiner Buchung zugeordnet.": "The tag is not on any booking.",

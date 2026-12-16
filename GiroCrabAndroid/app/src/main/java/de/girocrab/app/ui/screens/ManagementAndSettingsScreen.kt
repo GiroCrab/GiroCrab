@@ -58,6 +58,8 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -841,6 +843,9 @@ private fun TanChoiceDialog(
 @Composable
 fun SettingsScreen(
     state: AppUiState,
+    /** Aktiver Einstellungen-Tab; beim Haupt-Tabwechsel bewahrt (State liegt beim Aufrufer). */
+    settingsTab: Int = 0,
+    onSettingsTab: (Int) -> Unit = {},
     onLanguage: (String) -> Unit,
     onTogglePrivacy: () -> Unit,
     onUseOwnFintsId: (Boolean) -> Unit,
@@ -884,105 +889,369 @@ fun SettingsScreen(
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AnnouncementsBanner(verifiedAnnouncements)
 
-        SettingsSection("Verwalten") {
-            ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
-            ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
-            ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
-            ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
-        }
 
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
 
-        SettingsSection("Bankzugänge") {
-            Text(
-                "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (state.bankConnections.isEmpty()) {
-                Text("Kein Bankzugang im Tresor.", style = MaterialTheme.typography.bodySmall)
+        // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
+        // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
+        // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
+        TabRow(selectedTabIndex = settingsTab) {
+            listOf("Allgemein", "Banken", "Verwalten", "Tresor").forEachIndexed { i, title ->
+                Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
-            state.bankConnections.forEach { conn ->
-                ListItem(
-                    headlineContent = { Text(conn.displayName) },
-                    supportingContent = {
-                        Text(
-                            buildString {
-                                append(conn.connectorLabel)
-                                append(" · ")
-                                append(if (conn.loginName.isBlank()) "ohne Anmeldenamen" else conn.loginName)
-                                append(" · ")
-                                append(lastSyncText(conn.lastSyncUnix))
-                                if (conn.allAccountsArchived) append(" · alle Konten archiviert")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // iOS `ConnectionEditSheet` › „TAN-Verfahren" (#2047): nur FinTS fragt TANs nach Verfahren
-                            if (conn.connector == ConnectorKind.FinTS) {
-                                IconButton(onClick = { onTanChoice(conn) }) {
+        }
+        var couple by rememberSaveable { mutableStateOf(false) }
+        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
+        var newBank by rememberSaveable { mutableStateOf("") }
+        var newAmount by rememberSaveable { mutableStateOf("") }
+        val limit = if (couple) 2000 else 1000
+        val allocated = bankAlloc.values.sum()
+        var exportFormat by rememberSaveable { mutableStateOf(0) }
+        var exportCsvIban by rememberSaveable { mutableStateOf(false) }
+        var exportCsvTags by rememberSaveable { mutableStateOf(false) }
+        var exportRange by rememberSaveable { mutableStateOf("Dieser Monat") }
+        var exportAccount by rememberSaveable { mutableStateOf("Alle Konten") }
+        var exportMsg by remember { mutableStateOf<String?>(null) }
+        var newVault by rememberSaveable { mutableStateOf("") }
+        var syncOn by rememberSaveable { mutableStateOf(false) }
+        var syncFolder by rememberSaveable { mutableStateOf("") }
+        var backupPw by remember { mutableStateOf("") }
+        val pwOk = backupPw.length >= 8
+        var draft by rememberSaveable { mutableStateOf("") }
+
+        when (settingsTab) {
+            0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Allgemein") {
+                Text("Sprache", style = MaterialTheme.typography.labelMedium)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("de" to "Deutsch", "en" to "English").forEachIndexed { i, (code, label) ->
+                        SegmentedButton(
+                            selected = state.language == code, onClick = { onLanguage(code) },
+                            shape = SegmentedButtonDefaults.itemShape(i, 2),
+                        ) { Text(label) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Privatsphäre-Modus")
+                        Text("Blendet Beträge aus und sperrt Screenshots.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = state.privacyMode, onCheckedChange = { onTogglePrivacy() })
+                }
+            }
+            }
+            1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Bankzugänge") {
+                Text(
+                    "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (state.bankConnections.isEmpty()) {
+                    Text("Kein Bankzugang im Tresor.", style = MaterialTheme.typography.bodySmall)
+                }
+                state.bankConnections.forEach { conn ->
+                    ListItem(
+                        headlineContent = { Text(conn.displayName) },
+                        supportingContent = {
+                            Text(
+                                buildString {
+                                    append(conn.connectorLabel)
+                                    append(" · ")
+                                    append(if (conn.loginName.isBlank()) "ohne Anmeldenamen" else conn.loginName)
+                                    append(" · ")
+                                    append(lastSyncText(conn.lastSyncUnix))
+                                    if (conn.allAccountsArchived) append(" · alle Konten archiviert")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                // iOS `ConnectionEditSheet` › „TAN-Verfahren" (#2047): nur FinTS fragt TANs nach Verfahren
+                                if (conn.connector == ConnectorKind.FinTS) {
+                                    IconButton(onClick = { onTanChoice(conn) }) {
+                                        Icon(
+                                            Icons.Default.Password,
+                                            contentDescription = "TAN-Verfahren von ${conn.displayName}",
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onSyncBank(conn) },
+                                    enabled = !state.syncBusy && !state.demoActive,
+                                ) {
                                     Icon(
-                                        Icons.Default.Password,
-                                        contentDescription = "TAN-Verfahren von ${conn.displayName}",
+                                        Icons.Default.Sync,
+                                        contentDescription = "Bankzugang ${conn.displayName} abrufen",
+                                    )
+                                }
+                                IconButton(onClick = { bankToDelete = conn }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Bankzugang ${conn.displayName} löschen",
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = { onSyncBank(conn) },
-                                enabled = !state.syncBusy && !state.demoActive,
-                            ) {
-                                Icon(
-                                    Icons.Default.Sync,
-                                    contentDescription = "Bankzugang ${conn.displayName} abrufen",
-                                )
-                            }
-                            IconButton(onClick = { bankToDelete = conn }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Bankzugang ${conn.displayName} löschen",
-                                )
-                            }
-                        }
-                    },
+                        },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
+                    TextButton(
+                        onClick = onStartQuietSync,
+                        enabled = state.bankConnections.isNotEmpty() && !state.syncBusy && !state.demoActive,
+                    ) { Text("Alle still abrufen") }
+                }
+                Text(
+                    "Still abrufen fragt niemanden: läuft der Abruf mit der gespeicherten PIN und eine " +
+                        "Bank will trotzdem etwas wissen, erscheint der Zugang unten als eigene Zeile.",
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onAddBank) { Text("Bankzugang hinzufügen") }
-                TextButton(
-                    onClick = onStartQuietSync,
-                    enabled = state.bankConnections.isNotEmpty() && !state.syncBusy && !state.demoActive,
-                ) { Text("Alle still abrufen") }
-            }
-            Text(
-                "Still abrufen fragt niemanden: läuft der Abruf mit der gespeicherten PIN und eine " +
-                    "Bank will trotzdem etwas wissen, erscheint der Zugang unten als eigene Zeile.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
 
-        // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
-        if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
-            // Privater Modus blendet diese Zeilen ganz aus (#2809 review): Kern-Warnungen können
-            // Kontonamen tragen (persist.rs nennt die betroffenen Konten beim Namen), und der
-            // Umschalter wirkt nachträglich — maskiert wird beim Zeichnen, nicht beim Speichern.
-            if (!state.privacyMode) {
-                SettingsSection("Letzter Abruf") {
-                    if (state.syncBusy) {
-                        Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+            // Abruf: Fortschritt, Ergebnis und was nicht gelaufen ist. Alle Zahlen kommen aus dem Kern.
+            if (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty()) {
+                // Privater Modus blendet diese Zeilen ganz aus (#2809 review): Kern-Warnungen können
+                // Kontonamen tragen (persist.rs nennt die betroffenen Konten beim Namen), und der
+                // Umschalter wirkt nachträglich — maskiert wird beim Zeichnen, nicht beim Speichern.
+                if (!state.privacyMode) {
+                    SettingsSection("Letzter Abruf") {
+                        if (state.syncBusy) {
+                            Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                        }
+                        state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        state.syncWarnings.forEach { warning ->
+                            Text(
+                                warning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    if (!state.syncBusy) {
+                        TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
                     }
-                    state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    state.syncWarnings.forEach { warning ->
-                        Text(
-                            warning,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
                     }
-                if (!state.syncBusy) {
-                    TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
                 }
+            }
+            if (state.settings.isNotEmpty()) {
+                var editing by remember { mutableStateOf<VaultSetting?>(null) }
+                SettingsSection("Zugangsdaten & Verbindungen (aus dem Tresor)") {
+                    Text(
+                        "Diese Einstellungen liegen im verschlüsselten Tresor, nicht in der App: sie gelten auf jedem Gerät mit diesem Tresor. Geheimnisse zeigt die Liste nie an — den Wert holen Sie bewusst im Eintrag.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    state.settings.groupBy { it.groupTitle }.forEach { (group, entries) ->
+                        Text(group, style = MaterialTheme.typography.labelMedium)
+                        entries.forEach { entry ->
+                            ListItem(
+                                headlineContent = { Text(entry.label) },
+                                supportingContent = {
+                                    // Die Liste trägt die wirksame Einstellung: den gespeicherten Wert
+                                    // oder den Standard des Kerns. Bei Geheimnissen steht dort nichts.
+                                    Text(
+                                        when {
+                                            entry.isSecret && entry.hasValue -> "Wert hinterlegt (nicht sichtbar)"
+                                            entry.isSecret -> "nicht gesetzt"
+                                            entry.value.isEmpty() -> "leer"
+                                            else -> entry.value
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                modifier = Modifier.clickable { editing = entry },
+                            )
+                        }
+                    }
                 }
+                editing?.let { setting ->
+                    SettingEditDialog(
+                        setting = setting,
+                        onSave = { onSaveSetting(setting.key, it) },
+                        onReveal = onRevealSetting,
+                        onDismiss = { editing = null },
+                    )
+                }
+            }
+            SettingsSection("FinTS-Produkt-ID") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(false to "GiroCrab (integriert)", true to "Eigene ID").forEachIndexed { i, (own, label) ->
+                        SegmentedButton(
+                            selected = state.useOwnFintsId == own, onClick = { onUseOwnFintsId(own) },
+                            shape = SegmentedButtonDefaults.itemShape(i, 2),
+                        ) { Text(label) }
+                    }
+                }
+                if (state.fintsBuiltinAvailable) {
+                    Text("Die offizielle FinTS-Produktregistrierung von GiroCrab ist aktiv.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    // iOS `SettingsView.swift`: Warnung, wenn der Bau keine Registrierung einbindet.
+                    Text(
+                        "Diese Version enthält keine FinTS-Produktregistrierung. FinTS-Abrufe brauchen eine Registrierung " +
+                            "bei der Deutschen Kreditwirtschaft (Die DK nimmt für GiroCrab keine Einzelregistrierungen " +
+                            "mehr an — wer selbst baut, wendet sich an registrierung@hbci-zka.de, siehe #1126).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (state.useOwnFintsId) {
+                    // Die ID liegt im Tresor und ist dort ein Geheimnis (#1430): sie wird nicht aus dem
+                    // Zustand vorgefüllt, sondern bei Bedarf neu eingegeben.
+                    val stored = state.settings
+                        .firstOrNull { it.key == AppViewModel.FINTS_PRODUCT_ID_KEY }?.hasValue == true
+                    OutlinedTextField(
+                        draft, { draft = it }, label = { Text("Produkt-ID") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { onCommitFintsProductId() }),
+                        // Ein leerer Eintrag ändert nichts: die gespeicherte Nummer wird nie angezeigt.
+                        supportingText = { Text("Wird beim Übernehmen im Tresor gespeichert (Modus „eigene Registrierung“).") },
+                    )
+                } else if (!state.fintsBuiltinAvailable) {
+                    Text("Ohne integrierte Registrierung brauchst du eine eigene — unten „Eigene ID“ wählen und eintragen.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            }
+            2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Verwalten") {
+                ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
+                ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
+                ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
+                ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+            }
+
+            SettingsSection("Freistellungsaufträge & Sparer-Pauschbetrag") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(false to "Einzelperson (1.000 €)", true to "Ehepaar (2.000 €)").forEachIndexed { i, (c, label) ->
+                        SegmentedButton(selected = couple == c, onClick = { couple = c }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                    }
+                }
+                Text("Erteilt je Bank", style = MaterialTheme.typography.labelMedium)
+                if (bankAlloc.isEmpty()) Text("Noch keine Freistellungsaufträge erfasst", style = MaterialTheme.typography.bodySmall)
+                bankAlloc.forEach { (bank, amt) ->
+                    ListItem(
+                        headlineContent = { Text(bank) },
+                        supportingContent = { Text("$amt €") },
+                        trailingContent = { IconButton(onClick = { bankAlloc = bankAlloc - bank }) { Icon(Icons.Default.Delete, "Entfernen") } },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    OutlinedTextField(newBank, { newBank = it }, label = { Text("Bank") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        newAmount, { newAmount = it.filter(Char::isDigit) }, label = { Text("€") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(90.dp),
+                    )
+                    TextButton(
+                        enabled = newBank.isNotBlank() && (newAmount.toIntOrNull() ?: 0) > 0,
+                        onClick = { bankAlloc = bankAlloc + (newBank.trim() to newAmount.toInt()); newBank = ""; newAmount = "" },
+                    ) { Text("Hinzufügen") }
+                }
+                val free = limit - allocated
+                Text(
+                    if (free >= 0) "Verfügbar / Nicht verteilt: $free €" else "Überzeichnet um ${-free} €",
+                    color = if (free >= 0) Color.Unspecified else MaterialTheme.colorScheme.error,
+                )
+                Text(if (state.demoActive) "Ausgeschöpft: 312,40 € aus Zinsen & Dividenden" else "Ausgeschöpft: noch keine Kapitalerträge erfasst")
+            }
+
+            SettingsSection("Umsätze exportieren") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("PDF", "CSV", "CAMT.053").forEachIndexed { i, label ->
+                        SegmentedButton(selected = exportFormat == i, onClick = { exportFormat = i }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(label) }
+                    }
+                }
+                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Dieser Monat", "Letzter Monat", "Dieses Jahr", "Alles").forEach { r ->
+                        FilterChip(selected = exportRange == r, onClick = { exportRange = r }, label = { Text(r) })
+                    }
+                }
+                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (listOf("Alle Konten") + state.data.accounts.map { it.name }).forEach { a ->
+                        FilterChip(selected = exportAccount == a, onClick = { exportAccount = a }, label = { Text(a) })
+                    }
+                }
+                if (exportFormat == 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = exportCsvIban, onClick = { exportCsvIban = !exportCsvIban }, label = { Text("IBAN") })
+                        FilterChip(selected = exportCsvTags, onClick = { exportCsvTags = !exportCsvTags }, label = { Text("Tags") })
+                    }
+                }
+                Button(onClick = {
+                    exportMsg = "Export vorbereitet: ${listOf("PDF", "CSV", "CAMT.053")[exportFormat]} · $exportRange · $exportAccount"
+                }) { Text("Exportieren …") }
+                exportMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            }
+            3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Tresor wechseln / Neuer Tresor …") {
+                var pendingDelete by remember { mutableStateOf<String?>(null) }
+                Text("Aktiver Tresor: $activeVault", style = MaterialTheme.typography.labelMedium)
+                vaultNames.forEach { name ->
+                    ListItem(
+                        headlineContent = { Text(name) },
+                        trailingContent = {
+                            if (name != vaultNames.first()) {
+                                TextButton(onClick = { pendingDelete = name }) { Text("Löschen") }
+                            }
+                        },
+                        modifier = Modifier.clickable { onVaultSwitch(name) },
+                    )
+                }
+                Text("Jeder Tresor ist getrennt verschlüsselt (z. B. Familie / Kinder, Geschäftlich). Löschen betrifft nur den gewählten Tresor.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(newVault, { newVault = it }, label = { Text("Name des neuen Tresors") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(onClick = { onVaultCreate(newVault.trim()); newVault = "" }, enabled = newVault.isNotBlank() && !state.demoActive) { Text("Neuer Tresor") }
+                pendingDelete?.let { victim ->
+                    AlertDialog(
+                        onDismissRequest = { pendingDelete = null },
+                        title = { Text("Tresor „$victim“ löschen?") },
+                        text = { Text("Nur dieser Tresor wird gelöscht, die übrigen Tresore bleiben erhalten.") },
+                        confirmButton = { TextButton(onClick = { onVaultDelete(victim); pendingDelete = null }) { Text("Löschen") } },
+                        dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Abbrechen") } },
+                    )
+                }
+            }
+            SettingsSection("Tresor-Synchronisation (iCloud Drive / Cloud-Ordner)") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Synchronisation aktiv", Modifier.weight(1f))
+                    Switch(checked = syncOn, onCheckedChange = { syncOn = it })
+                }
+                OutlinedTextField(
+                    syncFolder, { syncFolder = it }, label = { Text("Ordnerpfad") },
+                    singleLine = true, enabled = syncOn, modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onSyncNow(syncFolder) }, enabled = syncOn && syncFolder.isNotBlank() && !state.demoActive) { Text("Jetzt synchronisieren") }
+                    OutlinedButton(onClick = onCopyVaultKey, enabled = !state.demoActive) { Text("Tresor-Schlüssel kopieren") }
+                }
+                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
+            }
+            SettingsSection("Verschlüsseltes Backup") {
+                Text(
+                    "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    backupPw, { backupPw = it }, label = { Text("Backup-Passwort (mind. 8 Zeichen)") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), isError = backupPw.isNotEmpty() && !pwOk,
+                    supportingText = { if (backupPw.isNotEmpty() && !pwOk) Text("Das Passwort muss mindestens 8 Zeichen lang sein.") },
+                    // ContentType.Password (#2682): autofill can save this password and put it back in
+                    // here — the vault key itself lives in the AndroidKeyStore and has no export path.
+                    modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onExportBackup(backupPw) }, enabled = !state.demoActive && pwOk && !backupBusy) {
+                        Text("Exportieren")
+                    }
+                    OutlinedButton(onClick = onRestoreBackup, enabled = !state.demoActive && !backupBusy) {
+                        Text("Wiederherstellen")
+                    }
+                }
+                if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
+                Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
+                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
+            }
             }
         }
 
@@ -1017,259 +1286,6 @@ fun SettingsScreen(
                     TextButton(onClick = { bankToDelete = null }) { Text("Abbrechen") }
                 },
             )
-        }
-
-
-        var couple by rememberSaveable { mutableStateOf(false) }
-
-        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
-        var newBank by rememberSaveable { mutableStateOf("") }
-        var newAmount by rememberSaveable { mutableStateOf("") }
-        val limit = if (couple) 2000 else 1000
-        val allocated = bankAlloc.values.sum()
-        SettingsSection("Freistellungsaufträge & Sparer-Pauschbetrag (#616)") {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf(false to "Einzelperson (1.000 €)", true to "Ehepaar (2.000 €)").forEachIndexed { i, (c, label) ->
-                    SegmentedButton(selected = couple == c, onClick = { couple = c }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
-                }
-            }
-            Text("Erteilt je Bank", style = MaterialTheme.typography.labelMedium)
-            if (bankAlloc.isEmpty()) Text("Noch keine Freistellungsaufträge erfasst", style = MaterialTheme.typography.bodySmall)
-            bankAlloc.forEach { (bank, amt) ->
-                ListItem(
-                    headlineContent = { Text(bank) },
-                    supportingContent = { Text("$amt €") },
-                    trailingContent = { IconButton(onClick = { bankAlloc = bankAlloc - bank }) { Icon(Icons.Default.Delete, "Entfernen") } },
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                OutlinedTextField(newBank, { newBank = it }, label = { Text("Bank") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(
-                    newAmount, { newAmount = it.filter(Char::isDigit) }, label = { Text("€") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(90.dp),
-                )
-                TextButton(
-                    enabled = newBank.isNotBlank() && (newAmount.toIntOrNull() ?: 0) > 0,
-                    onClick = { bankAlloc = bankAlloc + (newBank.trim() to newAmount.toInt()); newBank = ""; newAmount = "" },
-                ) { Text("Hinzufügen") }
-            }
-            val free = limit - allocated
-            Text(
-                if (free >= 0) "Verfügbar / Nicht verteilt: $free €" else "Überzeichnet um ${-free} €",
-                color = if (free >= 0) Color.Unspecified else MaterialTheme.colorScheme.error,
-            )
-            Text(if (state.demoActive) "Ausgeschöpft: 312,40 € aus Zinsen & Dividenden" else "Ausgeschöpft: noch keine Kapitalerträge erfasst")
-        }
-
-        var exportFormat by rememberSaveable { mutableStateOf(0) }
-        var exportCsvIban by rememberSaveable { mutableStateOf(false) }
-        var exportCsvTags by rememberSaveable { mutableStateOf(false) }
-        var exportRange by rememberSaveable { mutableStateOf("Dieser Monat") }
-        var exportAccount by rememberSaveable { mutableStateOf("Alle Konten") }
-        var exportMsg by remember { mutableStateOf<String?>(null) }
-        SettingsSection("Umsätze exportieren … (#831)") {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("PDF", "CSV", "CAMT.053").forEachIndexed { i, label ->
-                    SegmentedButton(selected = exportFormat == i, onClick = { exportFormat = i }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(label) }
-                }
-            }
-            Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Dieser Monat", "Letzter Monat", "Dieses Jahr", "Alles").forEach { r ->
-                    FilterChip(selected = exportRange == r, onClick = { exportRange = r }, label = { Text(r) })
-                }
-            }
-            Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                (listOf("Alle Konten") + state.data.accounts.map { it.name }).forEach { a ->
-                    FilterChip(selected = exportAccount == a, onClick = { exportAccount = a }, label = { Text(a) })
-                }
-            }
-            if (exportFormat == 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = exportCsvIban, onClick = { exportCsvIban = !exportCsvIban }, label = { Text("IBAN") })
-                    FilterChip(selected = exportCsvTags, onClick = { exportCsvTags = !exportCsvTags }, label = { Text("Tags") })
-                }
-            }
-            Button(onClick = {
-                exportMsg = "Export vorbereitet: ${listOf("PDF", "CSV", "CAMT.053")[exportFormat]} · $exportRange · $exportAccount"
-            }) { Text("Exportieren …") }
-            exportMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        }
-
-        if (state.settings.isNotEmpty()) {
-            var editing by remember { mutableStateOf<VaultSetting?>(null) }
-            SettingsSection("Zugangsdaten & Verbindungen (aus dem Tresor)") {
-                Text(
-                    "Diese Einstellungen liegen im verschlüsselten Tresor, nicht in der App: sie gelten auf jedem Gerät mit diesem Tresor. Geheimnisse zeigt die Liste nie an — den Wert holen Sie bewusst im Eintrag.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                state.settings.groupBy { it.groupTitle }.forEach { (group, entries) ->
-                    Text(group, style = MaterialTheme.typography.labelMedium)
-                    entries.forEach { entry ->
-                        ListItem(
-                            headlineContent = { Text(entry.label) },
-                            supportingContent = {
-                                // Die Liste trägt die wirksame Einstellung: den gespeicherten Wert
-                                // oder den Standard des Kerns. Bei Geheimnissen steht dort nichts.
-                                Text(
-                                    when {
-                                        entry.isSecret && entry.hasValue -> "Wert hinterlegt (nicht sichtbar)"
-                                        entry.isSecret -> "nicht gesetzt"
-                                        entry.value.isEmpty() -> "leer"
-                                        else -> entry.value
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            modifier = Modifier.clickable { editing = entry },
-                        )
-                    }
-                }
-            }
-            editing?.let { setting ->
-                SettingEditDialog(
-                    setting = setting,
-                    onSave = { onSaveSetting(setting.key, it) },
-                    onReveal = onRevealSetting,
-                    onDismiss = { editing = null },
-                )
-            }
-        }
-
-        SettingsSection("Allgemein") {
-            Text("Sprache", style = MaterialTheme.typography.labelMedium)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("de" to "Deutsch", "en" to "English").forEachIndexed { i, (code, label) ->
-                    SegmentedButton(
-                        selected = state.language == code, onClick = { onLanguage(code) },
-                        shape = SegmentedButtonDefaults.itemShape(i, 2),
-                    ) { Text(label) }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Privatsphäre-Modus")
-                    Text("Blendet Beträge aus und sperrt Screenshots.", style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(checked = state.privacyMode, onCheckedChange = { onTogglePrivacy() })
-            }
-        }
-
-        SettingsSection("FinTS-Produkt-ID") {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf(false to "GiroCrab (integriert)", true to "Eigene ID").forEachIndexed { i, (own, label) ->
-                    SegmentedButton(
-                        selected = state.useOwnFintsId == own, onClick = { onUseOwnFintsId(own) },
-                        shape = SegmentedButtonDefaults.itemShape(i, 2),
-                    ) { Text(label) }
-                }
-            }
-            if (state.fintsBuiltinAvailable) {
-                Text("Die offizielle FinTS-Produktregistrierung von GiroCrab ist aktiv.", style = MaterialTheme.typography.bodySmall)
-            } else {
-                // iOS `SettingsView.swift`: Warnung, wenn der Bau keine Registrierung einbindet.
-                Text(
-                    "Diese Version enthält keine FinTS-Produktregistrierung. FinTS-Abrufe brauchen eine Registrierung " +
-                        "bei der Deutschen Kreditwirtschaft (Die DK nimmt für GiroCrab keine Einzelregistrierungen " +
-                        "mehr an — wer selbst baut, wendet sich an registrierung@hbci-zka.de, siehe #1126).",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (state.useOwnFintsId) {
-                // Die ID liegt im Tresor und ist dort ein Geheimnis (#1430): sie wird nicht aus dem
-                // Zustand vorgefüllt, sondern bei Bedarf neu eingegeben.
-                var draft by rememberSaveable { mutableStateOf("") }
-                val stored = state.settings
-                    .firstOrNull { it.key == AppViewModel.FINTS_PRODUCT_ID_KEY }?.hasValue == true
-                OutlinedTextField(
-                    draft, { draft = it }, label = { Text("Produkt-ID") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onCommitFintsProductId() }),
-                    // Ein leerer Eintrag ändert nichts: die gespeicherte Nummer wird nie angezeigt.
-                    supportingText = { Text("Wird beim Übernehmen im Tresor gespeichert (Modus „eigene Registrierung“).") },
-                )
-            } else if (!state.fintsBuiltinAvailable) {
-                Text("Ohne integrierte Registrierung brauchst du eine eigene — unten „Eigene ID“ wählen und eintragen.", style = MaterialTheme.typography.bodySmall)
-            } else {
-                Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-
-        SettingsSection("Tresor wechseln / Neuer Tresor …") {
-            var newVault by rememberSaveable { mutableStateOf("") }
-            var pendingDelete by remember { mutableStateOf<String?>(null) }
-            Text("Aktiver Tresor: $activeVault", style = MaterialTheme.typography.labelMedium)
-            vaultNames.forEach { name ->
-                ListItem(
-                    headlineContent = { Text(name) },
-                    trailingContent = {
-                        if (name != vaultNames.first()) {
-                            TextButton(onClick = { pendingDelete = name }) { Text("Löschen") }
-                        }
-                    },
-                    modifier = Modifier.clickable { onVaultSwitch(name) },
-                )
-            }
-            Text("Jeder Tresor ist getrennt verschlüsselt (z. B. Familie / Kinder, Geschäftlich). Löschen betrifft nur den gewählten Tresor.", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(newVault, { newVault = it }, label = { Text("Name des neuen Tresors") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { onVaultCreate(newVault.trim()); newVault = "" }, enabled = newVault.isNotBlank() && !state.demoActive) { Text("Neuer Tresor") }
-            pendingDelete?.let { victim ->
-                AlertDialog(
-                    onDismissRequest = { pendingDelete = null },
-                    title = { Text("Tresor „$victim“ löschen?") },
-                    text = { Text("Nur dieser Tresor wird gelöscht, die übrigen Tresore bleiben erhalten.") },
-                    confirmButton = { TextButton(onClick = { onVaultDelete(victim); pendingDelete = null }) { Text("Löschen") } },
-                    dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Abbrechen") } },
-                )
-            }
-        }
-
-        SettingsSection("Tresor-Synchronisation (iCloud Drive / Cloud-Ordner)") {
-            var syncOn by rememberSaveable { mutableStateOf(false) }
-            var syncFolder by rememberSaveable { mutableStateOf("") }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("Synchronisation aktiv", Modifier.weight(1f))
-                Switch(checked = syncOn, onCheckedChange = { syncOn = it })
-            }
-            OutlinedTextField(
-                syncFolder, { syncFolder = it }, label = { Text("Ordnerpfad") },
-                singleLine = true, enabled = syncOn, modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSyncNow(syncFolder) }, enabled = syncOn && syncFolder.isNotBlank() && !state.demoActive) { Text("Jetzt synchronisieren") }
-                OutlinedButton(onClick = onCopyVaultKey, enabled = !state.demoActive) { Text("Tresor-Schlüssel kopieren") }
-            }
-            if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
-        }
-
-        SettingsSection("Verschlüsseltes Backup") {
-            var backupPw by remember { mutableStateOf("") }
-            val pwOk = backupPw.length >= 8
-            Text(
-                "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedTextField(
-                backupPw, { backupPw = it }, label = { Text("Backup-Passwort (mind. 8 Zeichen)") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), isError = backupPw.isNotEmpty() && !pwOk,
-                supportingText = { if (backupPw.isNotEmpty() && !pwOk) Text("Das Passwort muss mindestens 8 Zeichen lang sein.") },
-                // ContentType.Password (#2682): autofill can save this password and put it back in
-                // here — the vault key itself lives in the AndroidKeyStore and has no export path.
-                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onExportBackup(backupPw) }, enabled = !state.demoActive && pwOk && !backupBusy) {
-                    Text("Exportieren")
-                }
-                OutlinedButton(onClick = onRestoreBackup, enabled = !state.demoActive && !backupBusy) {
-                    Text("Wiederherstellen")
-                }
-            }
-            if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
-            Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
-            if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
