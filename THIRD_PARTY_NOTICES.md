@@ -35,7 +35,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`ripemd`** (Bitcoin address hashing) | `0.2.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`rusqlite`** | `0.44.0` | `MIT` | [https://github.com/rusqlite/rusqlite](https://github.com/rusqlite/rusqlite) |
 | **`rust_decimal`** | `1.43.0` | `MIT` | [https://github.com/paupino/rust-decimal](https://github.com/paupino/rust-decimal) |
-| **`rustls`** | `0.23.48` | `Apache-2.0 OR ISC OR MIT` | [https://github.com/rustls/rustls](https://github.com/rustls/rustls) |
+| **`rustls`** | `0.23.49` | `Apache-2.0 OR ISC OR MIT` | [https://github.com/rustls/rustls](https://github.com/rustls/rustls) |
 | **`rustls-platform-verifier`** | `0.7.1` | `MIT OR Apache-2.0` | [https://github.com/rustls/rustls-platform-verifier](https://github.com/rustls/rustls-platform-verifier) |
 | **`serde`** | `1.0.230` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
 | **`serde_json`** | `1.0.157` | `MIT OR Apache-2.0` | [https://github.com/serde-rs/json](https://github.com/serde-rs/json) |
@@ -43,7 +43,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 | **`sha2`** | `0.11.3` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`simpleicons-rs`** | `16.37.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
 | **`thiserror`** | `2.0.21` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
-| **`tokio`** | `1.54.1` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
+| **`tokio`** | `1.54.2` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
 | **`tokio-tungstenite`** | `0.30.0` | `MIT` | [https://github.com/snapview/tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
 | **`uniffi`** | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
 | **`url`** | `2.5.9` | `MIT OR Apache-2.0` | [https://github.com/servo/rust-url](https://github.com/servo/rust-url) |
@@ -54,7 +54,7 @@ The macOS user interface uses only native Apple system frameworks (`SwiftUI`, `A
 
 | Crate | Version | License | Repository |
 |---|---|---|---|
-| **`roxmltree`** (dev-dependency of `girocrab-core`: independent XML parser for the payment invariant tests, #947) | `0.21.2` | `MIT OR Apache-2.0` | [https://github.com/RazrFalcon/roxmltree](https://github.com/RazrFalcon/roxmltree) |
+| **`roxmltree`** (dev-dependency of `girocrab-core`: independent XML parser for the payment invariant tests, #947) | `0.21.3` | `MIT OR Apache-2.0` | [https://github.com/RazrFalcon/roxmltree](https://github.com/RazrFalcon/roxmltree) |
 | **`uniffi`** (`uniffi-bindgen`, feature `cli`) | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
 
 ## Linux Direct Dependencies (`GiroCrabLinux`)
@@ -173,7 +173,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `codespan-reporting` | `0.13.1` | `Apache-2.0` | [Repo](https://github.com/brendanzab/codespan) (Brendan Zabarauskas <bjzaba@yahoo.com.au>) |
 | `combine` | `4.6.10` | `MIT` | [Repo](https://github.com/Marwes/combine) (Markus Westerlind <marwes91@gmail.com>) |
 | `const-oid` | `0.10.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
-| `cookie` | `0.18.3` | `MIT OR Apache-2.0` | [Repo](https://github.com/SergioBenitez/cookie-rs) (Sergio Benitez <sb@sergio.bz>, Alex Crichton <alex@alexcrich) |
+| `cookie` | `0.18.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/SergioBenitez/cookie-rs) (Sergio Benitez <sb@sergio.bz>, Alex Crichton <alex@alexcrich) |
 | `cookie_store` | `0.22.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/pfernie/cookie_store) (Patrick Fernie <patrick.fernie@gmail.com>) |
 | `core-foundation` | `0.10.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/core-foundation-rs) (The Servo Project Developers) |
 | `core-foundation-sys` | `0.8.7` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/core-foundation-rs) (The Servo Project Developers) |
@@ -272,7 +272,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `memchr` | `2.8.4` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/memchr) (Andrew Gallant <jamslam@gmail.com>, bluss) |
 | `minimal-lexical` | `0.2.1` | `MIT/Apache-2.0` | [Repo](https://github.com/Alexhuszagh/minimal-lexical) (Alex Huszagh <ahuszagh@gmail.com>) |
 | `miniz_oxide` | `0.9.1` | `MIT OR Zlib OR Apache-2.0` | [Repo](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) (Frommi <daniil.liferenko@gmail.com>, oyvindln <oyvindln@user) |
-| `mio` | `1.2.5` | `MIT` | [Repo](https://github.com/tokio-rs/mio) (Carl Lerche <me@carllerche.com>, Thomas de Zeeuw <thomasdeze) |
+| `mio` | `1.2.6` | `MIT` | [Repo](https://github.com/tokio-rs/mio) (Carl Lerche <me@carllerche.com>, Thomas de Zeeuw <thomasdeze) |
 | `nom` | `7.1.3` | `MIT` | [Repo](https://github.com/Geal/nom) (contact@geoffroycouprie.com) |
 | `num-bigint` | `0.4.8` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-num/num-bigint) (The Rust Project Developers) |
 | `num-conv` | `0.2.2` | `MIT OR Apache-2.0` | [Repo](https://github.com/jhpratt/num-conv) (Jacob Pratt <jacob@jhpratt.dev>) |
@@ -333,7 +333,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `rustc-hash` | `2.1.4` | `Apache-2.0 OR MIT` | [Repo](https://github.com/rust-lang/rustc-hash) (The Rust Project Developers) |
 | `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/djc/rustc-version-rs) |
 | `rustix` | `1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | [Repo](https://github.com/bytecodealliance/rustix) (Dan Gohman <dev@sunfishcode.online>, Jakub Konka <kubkon@jak) |
-| `rustls` | `0.23.48` | `Apache-2.0 OR ISC OR MIT` | [Repo](https://github.com/rustls/rustls) |
+| `rustls` | `0.23.49` | `Apache-2.0 OR ISC OR MIT` | [Repo](https://github.com/rustls/rustls) |
 | `rustls-native-certs` | `0.8.5` | `Apache-2.0 OR ISC OR MIT` | [Repo](https://github.com/rustls/rustls-native-certs) |
 | `rustls-pki-types` | `1.15.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/rustls/pki-types) |
 | `rustls-platform-verifier` | `0.7.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/rustls/rustls-platform-verifier) |
@@ -365,11 +365,11 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `simdutf8` | `0.1.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/rusticstuff/simdutf8) (Hans Kratz <hans@appfour.com>) |
 | `simple_asn1` | `0.6.4` | `ISC` | [Repo](https://github.com/acw/simple_asn1) (Adam Wick <awick@uhsure.com>) |
 | `simpleicons-rs` | `16.37.0` | `MIT AND CC0-1.0` | [Repo](https://github.com/cscnk52/simpleicons-rs) |
-| `siphasher` | `1.0.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/jedisct1/rust-siphash) (Frank Denis <github@pureftpd.org>) |
+| `siphasher` | `1.0.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/jedisct1/rust-siphash) (Frank Denis <github@pureftpd.org>) |
 | `slab` | `0.4.12` | `MIT` | [Repo](https://github.com/tokio-rs/slab) (Carl Lerche <me@carllerche.com>) |
 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/rust-smallvec) (The Servo Project Developers) |
 | `smawk` | `0.3.3` | `MIT` | [Repo](https://github.com/mgeisler/smawk) (Martin Geisler <martin@geisler.net>) |
-| `socket2` | `0.6.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/socket2) (Alex Crichton <alex@alexcrichton.com>, Thomas de Zeeuw <thom) |
+| `socket2` | `0.6.7` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/socket2) (Alex Crichton <alex@alexcrichton.com>, Thomas de Zeeuw <thom) |
 | `spki` | `0.8.1` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `sqlcipher-src` | `421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2` | `MIT AND BSD-3-Clause AND blessing AND WTFPL` | [Repo](https://github.com/LucaCappelletti94/sqlcipher-src) |
 | `sqlite-wasm-rs` | `0.7.0` | `MIT` | [Repo](https://github.com/Spxg/sqlite-wasm-rs) (Spxg <noz@live.com>) |
@@ -392,11 +392,11 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `time-macros` | `0.2.32` | `MIT OR Apache-2.0` | [Repo](https://github.com/time-rs/time) (Jacob Pratt <open-source@jhpratt.dev>, Time contributors) |
 | `tinystr` | `0.8.5` | `Unicode-3.0` | [Repo](https://github.com/unicode-org/icu4x) (The ICU4X Project Developers) |
 | `tinyvec` | `1.13.3` | `Zlib OR Apache-2.0 OR MIT` | [Repo](https://github.com/Lokathor/tinyvec) (Lokathor <zefria@gmail.com>) |
-| `tokio` | `1.54.1` | `MIT` | [Repo](https://github.com/tokio-rs/tokio) (Tokio Contributors <team@tokio.rs>) |
+| `tokio` | `1.54.2` | `MIT` | [Repo](https://github.com/tokio-rs/tokio) (Tokio Contributors <team@tokio.rs>) |
 | `tokio-macros` | `2.7.2` | `MIT` | [Repo](https://github.com/tokio-rs/tokio) (Tokio Contributors <team@tokio.rs>) |
 | `tokio-rustls` | `0.26.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/rustls/tokio-rustls) |
 | `tokio-tungstenite` | `0.30.0` | `MIT` | [Repo](https://github.com/snapview/tokio-tungstenite) (Daniel Abramov <dabramov@snapview.de>, Alexey Galakhov <agal) |
-| `toml` | `1.2.2+spec-1.1.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
+| `toml` | `1.2.3+spec-1.1.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
 | `toml_datetime` | `1.1.3+spec-1.1.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
 | `toml_parser` | `1.1.7+spec-1.1.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
 | `toml_writer` | `1.2.0+spec-1.1.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/toml-rs/toml) |
@@ -405,7 +405,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `tower-layer` | `0.3.3` | `MIT` | [Repo](https://github.com/tower-rs/tower) (Tower Maintainers <team@tower-rs.com>) |
 | `tower-service` | `0.3.3` | `MIT` | [Repo](https://github.com/tower-rs/tower) (Tower Maintainers <team@tower-rs.com>) |
 | `tracing` | `0.1.44` | `MIT` | [Repo](https://github.com/tokio-rs/tracing) (Eliza Weisman <eliza@buoyant.io>, Tokio Contributors <team@t) |
-| `tracing-core` | `0.1.36` | `MIT` | [Repo](https://github.com/tokio-rs/tracing) (Tokio Contributors <team@tokio.rs>) |
+| `tracing-core` | `0.1.37` | `MIT` | [Repo](https://github.com/tokio-rs/tracing) (Tokio Contributors <team@tokio.rs>) |
 | `try-lock` | `0.2.5` | `MIT` | [Repo](https://github.com/seanmonstar/try-lock) (Sean McArthur <sean@seanmonstar.com>) |
 | `tungstenite` | `0.30.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/snapview/tungstenite-rs) (Alexey Galakhov, Daniel Abramov) |
 | `typenum` | `1.20.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/paholg/typenum) |
