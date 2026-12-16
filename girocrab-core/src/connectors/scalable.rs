@@ -1529,8 +1529,9 @@ struct DayChange {
     rel: f64,
 }
 
-/// From the quote's `ONE_DAY` performance: `simpleAbsoluteReturn` is the change of one piece
-/// against the previous close, `performance` the same change as a fraction. Used only when both
+/// From the quote's `INTRADAY` performance (Scalable sends no `ONE_DAY`): `simpleAbsoluteReturn`
+/// is the change of one piece against the previous close, not the day's opening, `performance`
+/// the same change as a fraction. Used only when both
 /// agree and the quote is in euros (its price is read as euros), so a misread field leaves the
 /// day change empty instead of showing a wrong one. The previous value scales the bank's
 /// valuation by the price ratio, which holds even when the valuation is not quantity × price.
@@ -1547,14 +1548,14 @@ fn day_change(quote: &Value, value_cents: i64) -> Result<DayChange, String> {
     }
     let Some(day) = quote["performancesByTimeframe"]
         .as_array()
-        .and_then(|a| a.iter().find(|p| str_of(&p["timeframe"]) == "ONE_DAY"))
+        .and_then(|a| a.iter().find(|p| str_of(&p["timeframe"]) == "INTRADAY"))
     else {
-        return Err("no ONE_DAY".into());
+        return Err("no INTRADAY".into());
     };
     let (Some(abs), Some(performance)) =
         (num(&day["simpleAbsoluteReturn"]), num(&day["performance"]))
     else {
-        return Err("ONE_DAY without figures".into());
+        return Err("INTRADAY without figures".into());
     };
     let prev = mid - abs;
     if prev <= 0.0 || value_cents <= 0 {
@@ -3118,12 +3119,12 @@ mod tests {
     fn day_change_log_reason_names_the_cause_without_figures() {
         let quote = |performance: f64| {
             json!({"midPrice": 100, "currency": "EUR", "performancesByTimeframe": [
-                {"timeframe": "ONE_DAY", "performance": performance, "simpleAbsoluteReturn": 2}]})
+                {"timeframe": "INTRADAY", "performance": performance, "simpleAbsoluteReturn": 2}]})
         };
         let why = |q: Value| day_change(&q, 1000_00).err().unwrap_or_default();
         assert_eq!(why(quote(2.0408)), "performance in percent");
         assert_eq!(why(quote(0.5)), "figures disagree");
-        assert_eq!(why(json!({"midPrice": 100})), "no ONE_DAY");
+        assert_eq!(why(json!({"midPrice": 100})), "no INTRADAY");
         assert!(day_change(&quote(0.020408), 1000_00).is_ok());
     }
 

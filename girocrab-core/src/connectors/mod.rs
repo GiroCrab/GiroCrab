@@ -26,6 +26,7 @@ pub mod berghauscie;
 pub mod bhw;
 pub mod bitcoin;
 pub mod bitcoin_core;
+pub mod bitpanda;
 pub mod broker_documents;
 pub mod bunq;
 pub mod bwbank;
@@ -71,6 +72,7 @@ pub mod volkswagen_bank;
 
 pub(crate) mod account_selection;
 pub use account_selection::ConnectionAccountChoice;
+pub(crate) mod capabilities_export;
 mod catalog;
 pub(crate) mod history;
 mod html;
