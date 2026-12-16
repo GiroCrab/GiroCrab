@@ -1126,6 +1126,9 @@ impl Vault {
         // is the evidence value, so a group of order accounts sums it even
         // while the overall money totals keep them out — no double counting:
         // Verfügbar / wealth / dashboard filter exactly as before (#337).
+        // Only a group of nothing but order accounts does so (`evidence`): in a
+        // group with money accounts the negative evidence value would distort
+        // their sum, and it never rolls up into the groups above.
         // an account without a currency counts as EUR, codes upper case,
         // like „Alle Konten“ (#2154)
         let code = |a: &Account| -> String {
@@ -1135,21 +1138,25 @@ impl Vault {
                 a.currency.to_ascii_uppercase()
             }
         };
-        let sum = |v: &[Account]| {
+        let only_orders =
+            |v: &[Account]| !v.is_empty() && v.iter().all(|a| a.kind == AccountKind::Order);
+        let sum = |v: &[Account], evidence: bool| {
             v.iter()
                 .filter(|a| {
                     code(a) == "EUR"
                         && (a.in_total
-                            || (a.kind == AccountKind::Order && a.archived_unix.is_none()))
+                            || (evidence
+                                && a.kind == AccountKind::Order
+                                && a.archived_unix.is_none()))
                 })
                 .map(|a| a.balance_cents)
                 .sum()
         };
-        let sum_own = |v: &[Account]| {
+        let sum_own = |v: &[Account], evidence: bool| {
             v.iter()
                 .filter(|a| {
                     code(a) == "EUR"
-                        && (a.include_in_total || a.kind == AccountKind::Order)
+                        && (a.include_in_total || (evidence && a.kind == AccountKind::Order))
                         && a.archived_unix.is_none()
                 })
                 .map(|a| a.balance_cents)
@@ -1157,14 +1164,14 @@ impl Vault {
         };
         // the same rules per currency (#1844) as `sum` / `sum_own`: order accounts
         // add their evidence value unless archived; `own` = like `sum_own`
-        let per_currency = |v: &[Account], own: bool| -> BTreeMap<String, i64> {
+        let per_currency = |v: &[Account], own: bool, evidence: bool| -> BTreeMap<String, i64> {
             let mut m = BTreeMap::new();
             for a in v {
+                let order = evidence && a.kind == AccountKind::Order;
                 let counts = if own {
-                    (a.include_in_total || a.kind == AccountKind::Order)
-                        && a.archived_unix.is_none()
+                    (a.include_in_total || order) && a.archived_unix.is_none()
                 } else {
-                    a.in_total || (a.kind == AccountKind::Order && a.archived_unix.is_none())
+                    a.in_total || (order && a.archived_unix.is_none())
                 };
                 if counts {
                     *m.entry(code(a)).or_insert(0) += a.balance_cents;
@@ -1196,8 +1203,12 @@ impl Vault {
             children.entry(parent).or_default().push(i);
         }
         let mut out: Vec<UserGroup> = Vec::with_capacity(groups.len() + 1);
-        // per-currency sums, parallel to `out`
-        let mut currencies: Vec<BTreeMap<String, i64>> = Vec::with_capacity(groups.len());
+        // per group, parallel to `out`: [money only, with the evidence value of
+        // order accounts], each as (EUR sum, per-currency sums)
+        type Sums = (i64, BTreeMap<String, i64>);
+        let mut sums: Vec<[Sums; 2]> = Vec::with_capacity(groups.len());
+        // (own accounts are all order accounts or none, has own accounts)
+        let mut own_orders: Vec<(bool, bool)> = Vec::with_capacity(groups.len());
         // (index into `groups`, depth); a group's subgroups follow it
         let mut stack: Vec<(usize, u32)> = children
             .get(&None)
@@ -1209,13 +1220,22 @@ impl Vault {
             if let Some(kids) = children.get(&Some(uuid.as_str())) {
                 stack.extend(kids.iter().rev().map(|k| (*k, depth + 1)));
             }
-            currencies.push(per_currency(&accs, excluded.contains(uuid)));
-            out.push(UserGroup {
-                balance_cents: if excluded.contains(uuid) {
-                    sum_own(&accs)
+            let own = excluded.contains(uuid);
+            let total = |evidence: bool| -> Sums {
+                let cents = if own {
+                    sum_own(&accs, evidence)
                 } else {
-                    sum(&accs)
-                },
+                    sum(&accs, evidence)
+                };
+                (cents, per_currency(&accs, own, evidence))
+            };
+            sums.push([total(false), total(true)]);
+            own_orders.push((
+                accs.iter().all(|a| a.kind == AccountKind::Order),
+                !accs.is_empty(),
+            ));
+            out.push(UserGroup {
+                balance_cents: 0,
                 balances: Vec::new(),
                 uuid: uuid.clone(),
                 name: name.clone(),
@@ -1230,27 +1250,57 @@ impl Vault {
                 accounts: accs,
             });
         }
-        // sums include the subgroups: add each group to its parent, deepest
-        // first – except subgroups taken out of the total themselves, which
-        // keep their own sum but don't count for the groups above
-        // (GiroCrab/GiroCrab#208)
         let index: HashMap<String, usize> = out
             .iter()
             .enumerate()
             .map(|(i, g)| (g.uuid.clone(), i))
             .collect();
+        let parent_of = |g: &UserGroup| g.parent_uuid.as_ref().and_then(|p| index.get(p)).copied();
+        // a group shows the evidence value only when its whole subtree holds
+        // order accounts and nothing else (like the sidebar header, #337);
+        // subgroups follow their parent in `out`, so deepest first
+        let mut subtree = own_orders.clone();
+        for i in (0..out.len()).rev() {
+            if let Some(p) = parent_of(&out[i]) {
+                subtree[p].0 &= subtree[i].0;
+                subtree[p].1 |= subtree[i].1;
+            }
+        }
+        let evidence: Vec<bool> = subtree.iter().map(|(all, any)| *all && *any).collect();
+        let mut money: Vec<Sums> = sums.iter().map(|s| s[0].clone()).collect();
+        let mut shown: Vec<Sums> = sums
+            .into_iter()
+            .zip(&evidence)
+            .map(|([m, e], ev)| if *ev { e } else { m })
+            .collect();
+        // sums include the subgroups: add each group to its parent, deepest
+        // first – except subgroups taken out of the total themselves, which
+        // keep their own sum but don't count for the groups above
+        // (GiroCrab/GiroCrab#208). A parent with money accounts in its subtree
+        // takes only the money of its subgroups, never an evidence value.
         for i in (0..out.len()).rev() {
             if !out[i].include_in_total {
                 continue;
             }
-            if let Some(p) = out[i].parent_uuid.as_ref().and_then(|p| index.get(p)) {
-                out[*p].balance_cents += out[i].balance_cents;
-                for (currency, cents) in currencies[i].clone() {
-                    *currencies[*p].entry(currency).or_insert(0) += cents;
-                }
+            if let Some(p) = parent_of(&out[i]) {
+                let add = |into: &mut Sums, from: &Sums| {
+                    into.0 += from.0;
+                    for (currency, cents) in &from.1 {
+                        *into.1.entry(currency.clone()).or_insert(0) += cents;
+                    }
+                };
+                let child_money = money[i].clone();
+                let child_shown = if evidence[p] {
+                    shown[i].clone()
+                } else {
+                    child_money.clone()
+                };
+                add(&mut money[p], &child_money);
+                add(&mut shown[p], &child_shown);
             }
         }
-        for (g, m) in out.iter_mut().zip(currencies) {
+        for (g, (cents, m)) in out.iter_mut().zip(shown) {
+            g.balance_cents = cents;
             g.balances = amounts(m);
         }
         let rest = members(None);
@@ -1266,8 +1316,8 @@ impl Vault {
                 is_ungrouped: true,
                 parent_uuid: None,
                 depth: 0,
-                balance_cents: sum(&rest),
-                balances: amounts(per_currency(&rest, false)),
+                balance_cents: sum(&rest, only_orders(&rest)),
+                balances: amounts(per_currency(&rest, false, only_orders(&rest))),
                 accounts: rest,
             });
         }

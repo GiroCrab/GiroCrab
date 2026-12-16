@@ -76,6 +76,17 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(rows.map(\.depth), [0, 1, 2, 0])
         XCTAssertEqual(rows.map(\.isGroup), [true, true, false, false])
     }
+
+    func testInlinePickerTypeAheadMatchesCategoryNamesWithoutCaseOrDiacritics() throws {
+        let category = try XCTUnwrap(model.categories.first)
+        var food = category
+        food.name = "Lebensmittel"
+        let row = BookingCategoryPicker.Row(category: food, depth: 0, isGroup: false)
+
+        XCTAssertEqual(BookingCategoryPicker.matchingCategoryID(for: "leb", rows: [row]), food.id)
+        XCTAssertEqual(BookingCategoryPicker.matchingCategoryID(for: "LEB", rows: [row]), food.id)
+        XCTAssertNil(BookingCategoryPicker.matchingCategoryID(for: "xyz", rows: [row]))
+    }
     #endif
 
     func testPickerAppliesCategoryToSelectionWhenClickedBookingAlreadyHasIt() throws {

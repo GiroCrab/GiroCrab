@@ -50,6 +50,15 @@ QtObject {
     /// Linux addition: about how many A4 pages `n` rows fill (measured: 44,474 demo bookings
     /// with the default options gave 1,729 pages, about 26 rows a page). For the hint in the
     /// print dialog and while the report is laid out, which takes about a minute at that size.
+    /// PrintReport.initialSelection (#3157): the rows checked when the dialog opens. A single focused
+    /// booking is not a multi-selection; deciding before intersecting keeps marked bookings that are
+    /// not in the list from broadening a multi-selection to the whole list (#3146).
+    function initialSelection(list, marked) {
+        const multiple = Object.keys(marked).length > 1
+        const s = {}
+        for (const r of list) if (!multiple || marked[r.id]) s[r.id] = true
+        return s
+    }
     function pageEstimate(n) { return Math.max(1, Math.ceil(n / 26)) }
 
     /// Currency of the totals, as in the printout (#3098): EUR when a row is in EUR, else the

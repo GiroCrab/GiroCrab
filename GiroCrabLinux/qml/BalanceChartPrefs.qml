@@ -17,6 +17,9 @@ QtObject {
         /// PieValueMode.headerPieKey (`chart.headerPie.valueMode`, #889): the header pie's legend
         /// shows the share (default) or the amount.
         property string headerPieValueMode: "share"
+        /// ValueChartUnit.defaultsKey (#2908): the value charts show amounts ("amount") or the change
+        /// since the start of the period in percent ("percent"), the same for every value chart.
+        property string valueChartUnit: "amount"
     }
     /// `@AppStorage(ViewLayout.headerChartCollapsedKey)`: top level like the other ViewLayout keys.
     property Settings layout: Settings {

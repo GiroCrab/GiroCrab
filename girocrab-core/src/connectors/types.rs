@@ -625,6 +625,8 @@ pub struct FetchResult {
     pub holdings: Vec<RemoteHolding>,
     /// Explicitly fetched complete inventories, including empty depots.
     pub holdings_fetched: Vec<String>,
+    /// Bank entries delivered as a cash account and a depot (#2997).
+    pub depot_splits: Vec<super::depot_split::DepotSplit>,
     /// Accounts (external refs) whose balance could not be read this time: the
     /// reported `balance_cents` is a placeholder and the stored balance stays.
     pub balances_unknown: Vec<String>,
@@ -727,6 +729,8 @@ impl FetchResult {
         self.transactions.retain(|t| keep(&t.account_ref));
         self.holdings.retain(|h| keep(&h.account_ref));
         self.holdings_fetched.retain(|r| keep(r));
+        self.depot_splits
+            .retain(|s| keep(&s.cash) || keep(&s.depot));
         self.balances_unknown.retain(|r| keep(r));
         self.balances_reported.retain(|r| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
@@ -754,7 +758,15 @@ impl FetchResult {
             .iter()
             .find(|(old, _)| old == account_ref)
             .map(|(_, new)| new.clone());
-        self.retain_accounts(|r| r == account_ref || renamed.as_deref() == Some(r));
+        // one entry at the bank: its depot half is fetched with the cash half
+        let depot = self
+            .depot_splits
+            .iter()
+            .find(|s| s.cash == account_ref)
+            .map(|s| s.depot.clone());
+        self.retain_accounts(|r| {
+            r == account_ref || renamed.as_deref() == Some(r) || depot.as_deref() == Some(r)
+        });
         self.accounts_complete = false;
         self.account_inventory = None;
         self.single_account = true;
