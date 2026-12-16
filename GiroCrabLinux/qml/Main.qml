@@ -243,6 +243,7 @@ ApplicationWindow {
             Action { text: DepotState.menuTitle(0, qsTr("Alle Buchungen")); shortcut: "Ctrl+1"; onTriggered: DepotState.applyScopeShortcut(0, "All") }
             Action { text: DepotState.menuTitle(1, qsTr("Alltag && Konsum")); shortcut: "Ctrl+2"; onTriggered: DepotState.applyScopeShortcut(1, "Everyday") }
             Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Perks")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
+            Action { text: DepotState.menuTitle(3, "–"); enabled: DepotState.presentation === "securities"; shortcut: "Ctrl+4"; onTriggered: DepotState.applyScopeShortcut(3, "") }
             // MARK: manual loans – LoanAssignMenu(model:booking: model.selectedBooking)
             AppMenuSeparator {}
             LoanAssignMenu { booking: AppModel.selectedBooking }
@@ -402,7 +403,7 @@ ApplicationWindow {
                 current: DepotState.depotTab
                 onActivated: id => DepotState.depotTab = id
                 HoverHandler { id: depotTabHover }
-                ToolTip.text: qsTr("Positionen oder Wertpapieraktivitäten (Strg+1, Strg+2)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (Strg+1, Strg+2, Strg+3, Strg+4)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
             }
             Segmented {
                 visible: AppModel.sidebarSelection !== "wealth" && AppModel.sidebarSelection !== "documents" && DepotState.presentation === "bookings"

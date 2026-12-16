@@ -174,7 +174,7 @@ struct BookingCategoryPicker: View {
         .frame(width: 238 * textScale)
         .focusable()
         .focused($keyboardFocused)
-        .onKeyPress(keys: .characters) { press in
+        .onKeyPress(characters: CharacterSet.letters.union(.whitespaces)) { press in
             let characters = press.characters
             guard characters.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || CharacterSet.whitespaces.contains($0) }) else {
                 return .ignored
