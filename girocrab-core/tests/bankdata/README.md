@@ -21,15 +21,19 @@ then a reviewer of that bank checks the diff of `expected.json`.
 ## Format of `case.json`
 
 The format is the runner's own, not `FetchResult`: it names only what a
-connector delivers. Every field is optional, empty is the default, unknown
-fields are rejected. Amounts are cents with a sign (outgoing is negative),
-dates `YYYY-MM-DD`. The structs are at the top of `bankdata.rs`.
+connector delivers. `connector`, `description` and `fetches` of a case are
+required; every field of a fetch, account and transaction is optional, empty is
+the default. Unknown fields are rejected. Amounts are cents with a sign
+(outgoing is negative), dates `YYYY-MM-DD`. The structs are at the top of
+`bankdata.rs`.
 
 - **Case:** `connector`, `description`, `fetches` (in the order they run).
 - **Fetch:**
   - `accounts` and `transactions`.
   - `accounts_complete`: the list holds every account the bank grants access to;
-    the login's other accounts are marked as revoked.
+    the login's other accounts are marked as revoked, but only if `accounts` is
+    not empty. `expected.json` has no field for the revoked state, so a case
+    cannot check it yet.
   - `mt940_accounts`: accounts (by `external_ref`) whose bookings came via MT940
     instead of camt in this fetch.
   - `balances_unknown`: accounts whose balance could not be read; the stored
