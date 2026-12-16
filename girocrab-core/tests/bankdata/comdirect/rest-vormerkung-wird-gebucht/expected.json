@@ -1,0 +1,86 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 444518
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "pending-hold-comdirect-t05o18wfom0y7nrtr",
+          "booking_date": "2026-05-18",
+          "value_date": "",
+          "amount_cents": -2644,
+          "counterparty": "",
+          "purpose": "NOSUB.KIF/NARI 67251335688 GOK     2026-05-17T00:31:15",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": true
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "2N4Q96HR925L4NZR/81578",
+          "booking_date": "2026-05-18",
+          "value_date": "2026-05-18",
+          "amount_cents": -890,
+          "counterparty": "ALDI SUED",
+          "purpose": "ALDI SUED, Nenefadifu DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-05-16 00:00:00",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 440719
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "2N4Q96HR925L4NZR/81578",
+          "booking_date": "2026-05-18",
+          "value_date": "2026-05-18",
+          "amount_cents": -890,
+          "counterparty": "ALDI SUED",
+          "purpose": "ALDI SUED, Nenefadifu DE Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-05-16 00:00:00",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "BU3F35SC5OOQ7DFW/90309",
+          "booking_date": "2026-05-19",
+          "value_date": "2026-05-19",
+          "amount_cents": -2644,
+          "counterparty": "APPLE.COM BILL",
+          "purpose": "APPLE.COM BILL, 67251335688 RI Karte Nr. 1946 78XX XXXX 8568 Kartenzahlung comdirect Visa-Debitkarte 2026-05-17 00:00:00",
+          "purpose_code": "",
+          "category": "Freizeit › Streaming & Musik",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

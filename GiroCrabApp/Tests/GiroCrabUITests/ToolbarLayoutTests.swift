@@ -1,156 +1,105 @@
 // test: serial-defaults
 import XCTest
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 @testable import GiroCrabUI
 
-/// The stored main toolbar (#2049) and the one-time takeover of AppKit's saved layout of the former
-/// customizable toolbar (#1832, #2010).
 final class ToolbarLayoutTests: XCTestCase {
-    private var defaults: UserDefaults!
-    private var suiteName: String!
+    private let defaults = InMemoryDefaults()
 
-    override func setUp() {
-        super.setUp()
-        suiteName = testDefaultsSuite("ToolbarLayoutTests")
-        defaults = UserDefaults(suiteName: suiteName)
+    #if os(macOS)
+    @MainActor
+    func testTitlebarAccessoryStaysOutsideTheNativeToolbarAndDetaches() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: true)
+        window.toolbar = NSToolbar(identifier: "toolbar-test")
+        let host = MacTitlebarAccessory<EmptyView>.Host(frame: .zero)
+        window.contentView?.addSubview(host)
+
+        let accessory = try XCTUnwrap(window.titlebarAccessoryViewControllers.first)
+        XCTAssertEqual(accessory.layoutAttribute, .leading)
+        XCTAssertGreaterThan(accessory.view.frame.width, 600)
+        XCTAssertTrue(window.toolbar?.items.isEmpty == true)
+        XCTAssertFalse(window.isVisible)
+
+        let originalWidth = accessory.view.frame.width
+        window.setContentSize(NSSize(width: 720, height: 600))
+        XCTAssertEqual(accessory.view.frame.width, originalWidth - 180, accuracy: 1)
+
+        host.update(content: AnyView(EmptyView()), showsToolbar: false)
+        XCTAssertEqual(accessory.view.frame.width, 40)
+        host.removeFromSuperview()
+        XCTAssertTrue(window.titlebarAccessoryViewControllers.isEmpty)
     }
+    #endif
 
-    override func tearDown() {
-        super.tearDown()
-    }
-
-    private func setLegacy(_ items: [String]) {
-        defaults.set(["TB Item Identifiers": items, "TB Display Mode": 2], forKey: ToolbarLayout.legacyDefaultsKey)
-    }
-
-    func testDefaultIsTheFormerDefaultToolbar() {
-        XCTAssertEqual(ToolbarLayout.load(from: defaults), ToolbarLayout(
-            showsScope: true, leading: [.transfer, .newBooking, .sync, .inspector, .privacy], trailing: []))
-    }
-
-    func testConvertsTheLayoutOf1832() {
-        let layout = ToolbarLayout.converting(legacyItems: [
-            "com.apple.SwiftUI.navigationSplitView.toggleSidebar", "com.apple.SwiftUI.splitViewSeparator-0",
-            "export", "print", "sync", "privacy", "NSToolbarFlexibleSpaceItem", "settings", "inspector", "com.apple.SwiftUI.search",
+    func testStandardHasTwoFlexibleSpacesAroundTheFilters() {
+        let layout = ToolbarLayout.load(from: defaults)
+        XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind), [
+            "navigation", "header", "flexible", "scope", "direction", "flexible",
+            "transfer", "newBooking", "sync", "inspector", "privacy", "search",
         ])
-        XCTAssertEqual(layout, ToolbarLayout(showsScope: false, leading: [.export, .print, .sync, .privacy], trailing: [.settings, .inspector]))
     }
 
-    func testConvertsTheLayoutOf2010() {
-        let layout = ToolbarLayout.converting(legacyItems: [
-            "com.apple.SwiftUI.navigationSplitView.toggleSidebar", "print", "transfer", "sync", "newBooking", "privacy", "scope",
-            "com.apple.SwiftUI.splitViewSeparator-0", "NSToolbarFlexibleSpaceItem", "com.apple.SwiftUI.search", "export", "inspector", "settings",
-        ])
-        XCTAssertEqual(layout, ToolbarLayout(
-            showsScope: true, leading: [.print, .transfer, .sync, .newBooking, .privacy], trailing: [.export, .inspector, .settings]))
+    func testFormerStandardAdoptsTheCenteredDefault() throws {
+        let json = #"{"showsScope":true,"leading":["transfer","newBooking","sync","inspector","privacy"],"trailing":[]}"#
+        XCTAssertEqual(try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8)), .standard)
     }
 
-    func testWithoutFlexibleSpaceEverythingIsLeading() {
-        let layout = ToolbarLayout.converting(legacyItems: ["scope", "sync", "NSToolbarSpaceItem", "lock", "com.apple.SwiftUI.search"])
-        XCTAssertEqual(layout, ToolbarLayout(showsScope: true, leading: [.sync, .lock], trailing: []))
+    func testOlderLayoutKeepsVisibleActionsTheirOrderAndGroupBreak() throws {
+        let json = #"{"showsScope":true,"showsDirection":false,"leading":["sync","teleport","sync"],"trailing":["export","sync"],"toolbarShown":false}"#
+        let layout = try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8))
+        XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind),
+                       ["navigation", "header", "scope", "sync", "flexible", "export", "search"])
+        XCTAssertFalse(layout.toolbarShown)
     }
 
-    func testUnknownIDsAndSpacesAreIgnored() {
-        let layout = ToolbarLayout.converting(legacyItems: [
-            "futureButton", "transfer", "NSToolbarSpaceItem", "transfer", "NSToolbarFlexibleSpaceItem",
-            "com.apple.SwiftUI.unknown", "NSToolbarFlexibleSpaceItem", "palette", "somethingElse", "rules",
-        ])
-        XCTAssertEqual(layout, ToolbarLayout(showsScope: false, leading: [.transfer], trailing: [.palette, .rules]))
-    }
-
-    func testTakeoverStoresTheLayoutAndDeletesTheOldKey() {
-        setLegacy(["sync", "NSToolbarFlexibleSpaceItem", "inspector"])
+    func testAppKitTakeoverConvertsAndDeletesOldConfiguration() {
+        defaults.set([
+            "TB Is Shown": false,
+            "TB Item Identifiers": ["sync", "NSToolbarFlexibleSpaceItem", "settings"],
+        ], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
-        XCTAssertNil(defaults.object(forKey: ToolbarLayout.legacyDefaultsKey))
-        XCTAssertEqual(ToolbarLayout.load(from: defaults), ToolbarLayout(showsScope: false, leading: [.sync], trailing: [.inspector]))
-    }
-
-    func testTakeoverKeepsAHiddenToolbar() {
-        defaults.set(["TB Item Identifiers": ["sync", "NSToolbarFlexibleSpaceItem", "inspector"], "TB Is Shown": 0],
-                     forKey: ToolbarLayout.legacyDefaultsKey)
-        ToolbarLayout.migrateLegacy(in: defaults)
-        var expected = ToolbarLayout(showsScope: false, leading: [.sync], trailing: [.inspector])
-        expected.toolbarShown = false
-        XCTAssertEqual(ToolbarLayout.load(from: defaults), expected)
+        let layout = ToolbarLayout.load(from: defaults)
+        XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind),
+                       ["navigation", "header", "direction", "sync", "flexible", "settings", "search"])
+        XCTAssertFalse(layout.toolbarShown)
         XCTAssertNil(defaults.object(forKey: ToolbarLayout.legacyDefaultsKey))
     }
 
-    func testTakeoverOfAShownToolbarOrWithoutTheFlag() {
-        defaults.set(["TB Item Identifiers": ["sync"], "TB Is Shown": 1], forKey: ToolbarLayout.legacyDefaultsKey)
-        ToolbarLayout.migrateLegacy(in: defaults)
-        XCTAssertTrue(ToolbarLayout.load(from: defaults).toolbarShown)
-        defaults.removeObject(forKey: ToolbarLayout.defaultsKey)
-        setLegacy(["sync"])
-        ToolbarLayout.migrateLegacy(in: defaults)
-        XCTAssertTrue(ToolbarLayout.load(from: defaults).toolbarShown)
-    }
-
-    func testTakeoverOfAHiddenToolbarWithoutItemsKeepsTheDefaultButtons() {
+    func testAppKitTakeoverKeepsNewerConfiguration() {
+        ToolbarLayout.standard.save(to: defaults)
         defaults.set(["TB Is Shown": false], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
-        var expected = ToolbarLayout.standard
-        expected.toolbarShown = false
-        XCTAssertEqual(ToolbarLayout.load(from: defaults), expected)
-    }
-
-    func testLayoutStoredWithoutTheFlagDecodesAsShown() throws {
-        let json = #"{"showsScope":true,"leading":["sync"],"trailing":[]}"#
-        XCTAssertTrue(try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8)).toolbarShown)
-    }
-
-    func testLayoutStoredWithoutTheDirectionFlagShowsTheDirectionFilter() throws {
-        let json = #"{"showsScope":true,"leading":["sync"],"trailing":[]}"#
-        XCTAssertTrue(try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8)).showsDirection)
-    }
-
-    func testHidingTheDirectionFilterSurvivesSaveLoadAndRowEdits() {
-        var layout = ToolbarLayout.standard
-        layout.showsDirection = false
-        layout.save(to: defaults)
-        XCTAssertFalse(ToolbarLayout.load(from: defaults).showsDirection)
-        XCTAssertFalse(layout.hasStandardArrangement)
-        let rows = layout.listRows(oneGroup: false)
-        let edited = ToolbarLayout.from(rows: rows, shown: layout.shown, showsScope: true, showsDirection: false)
-        XCTAssertFalse(edited.showsDirection)
-        XCTAssertEqual(edited.leading, layout.leading)
-    }
-
-    func testTakeoverWithoutItemsKeepsTheDefaultAndDeletesTheOldKey() {
-        defaults.set(["TB Is Shown": 1], forKey: ToolbarLayout.legacyDefaultsKey)
-        ToolbarLayout.migrateLegacy(in: defaults)
-        XCTAssertNil(defaults.object(forKey: ToolbarLayout.legacyDefaultsKey))
-        XCTAssertNil(defaults.object(forKey: ToolbarLayout.defaultsKey))
         XCTAssertEqual(ToolbarLayout.load(from: defaults), .standard)
     }
 
-    func testTakeoverDoesNothingWhenOwnLayoutExists() {
-        let own = ToolbarLayout(showsScope: false, leading: [.lock], trailing: [])
-        own.save(to: defaults)
-        setLegacy(["print", "NSToolbarFlexibleSpaceItem", "export"])
+    func testAppKitVisibilityWithoutItemsKeepsDefaultOrder() {
+        defaults.set(["TB Is Shown": false], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
-        XCTAssertEqual(ToolbarLayout.load(from: defaults), own)
-        XCTAssertNotNil(defaults.object(forKey: ToolbarLayout.legacyDefaultsKey))
+        let layout = ToolbarLayout.load(from: defaults)
+        XCTAssertTrue(layout.hasStandardArrangement)
+        XCTAssertFalse(layout.toolbarShown)
     }
 
-    @MainActor
-    func testStoreRunsTheTakeoverAndSavesChanges() {
-        setLegacy(["print", "NSToolbarFlexibleSpaceItem", "export"])
-        let store = ToolbarLayoutStore(defaults: defaults)
-        XCTAssertEqual(store.layout, ToolbarLayout(showsScope: false, leading: [.print], trailing: [.export]))
-        store.layout.trailing.append(.rules)
-        XCTAssertEqual(ToolbarLayout.load(from: defaults).trailing, [.export, .rules])
-    }
+    func testPersistenceKeepsHiddenPositionsReorderedControlsAndIndividualSpacers() {
+        let first = ToolbarLayout.Entry(.fixed)
+        let second = ToolbarLayout.Entry(.fixed)
+        let flexible = ToolbarLayout.Entry(.flexible)
+        var layout = ToolbarLayout.standard
+        layout.entries.removeAll { $0.item == .search || $0.item == .scope }
+        layout.entries.insert(contentsOf: [.init(.search), first, .init(.scope, shown: false), second, flexible], at: 0)
+        layout.save(to: defaults)
 
-    func testJSONRoundTrip() throws {
-        var layout = ToolbarLayout(showsScope: false, leading: [.settings, .rules, .palette], trailing: [.lock, .print])
-        layout.toolbarShown = false
-        let data = try JSONEncoder().encode(layout)
-        XCTAssertEqual(try JSONDecoder().decode(ToolbarLayout.self, from: data), layout)
-    }
-
-    func testDecodingDropsUnknownAndDuplicateIDs() throws {
-        let json = #"{"showsScope":true,"leading":["sync","teleport","sync"],"trailing":["export","sync"]}"#
-        XCTAssertEqual(try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8)),
-                       ToolbarLayout(showsScope: true, leading: [.sync], trailing: [.export]))
+        var loaded = ToolbarLayout.load(from: defaults)
+        XCTAssertEqual(loaded, layout)
+        XCTAssertNotEqual(first.id, second.id)
+        loaded.entries.removeAll { $0.id == first.id }
+        XCTAssertEqual(loaded.entries.prefix(4).map(\.kind), ["search", "scope", "fixed", "flexible"])
+        XCTAssertEqual(loaded.entries[2].id, second.id)
     }
 
     func testUnreadableLayoutFallsBackToDefault() {
@@ -158,115 +107,29 @@ final class ToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(ToolbarLayout.load(from: defaults), .standard)
     }
 
-    // MARK: List of the dialog „Symbolleiste anpassen“
-
-    private let sample = ToolbarLayout(showsScope: true, leading: [.transfer, .sync], trailing: [.settings])
-
-    private func layout(_ rows: [ToolbarListRow], shown: Set<ToolbarLayout.Item>? = nil) -> ToolbarLayout {
-        .from(rows: rows, shown: shown ?? sample.shown, showsScope: sample.showsScope)
-    }
-
-    func testRowsMirrorTheToolbarThenHiddenButtons() {
-        XCTAssertEqual(sample.listRows(oneGroup: false), [
-            .item(.transfer), .item(.sync), .flexibleSpace, .item(.settings), .item(.newBooking), .item(.inspector),
-            .item(.privacy), .item(.palette), .item(.export), .item(.print), .item(.rules), .item(.lock),
-        ])
-        XCTAssertEqual(layout(sample.listRows(oneGroup: false)), sample)
-        XCTAssertEqual(ToolbarLayout.from(rows: ToolbarLayout.standard.listRows(oneGroup: false), shown: ToolbarLayout.standard.shown,
-                                          showsScope: true), .standard)
-    }
-
-    func testMovingAButtonBelowTheSpacePutsItNextToTheSearch() {
-        var rows = sample.listRows(oneGroup: false)
-        rows.move(fromOffsets: [0], toOffset: 4) // Überweisen below Einstellungen
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [.sync], trailing: [.settings, .transfer]))
-    }
-
-    func testMovingTheSpaceUpMovesButtonsToTheRight() {
-        var rows = sample.listRows(oneGroup: false)
-        rows.move(fromOffsets: [2], toOffset: 0)
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [], trailing: [.transfer, .sync, .settings]))
-    }
-
-    func testHiddenButtonsKeepTheirRowAndShowWhereTheyStand() {
-        var rows = sample.listRows(oneGroup: false)
-        rows.move(fromOffsets: [5], toOffset: 1) // Informationen (hidden) between Überweisen and Abrufen
-        XCTAssertEqual(layout(rows), sample, "a hidden row changes nothing in the toolbar")
-        var shown = sample.shown
-        shown.insert(.inspector)
-        shown.remove(.settings)
-        XCTAssertEqual(layout(rows, shown: shown), ToolbarLayout(showsScope: true, leading: [.transfer, .inspector, .sync], trailing: []))
-    }
-
-    func testOneGroupBeforeMacOS26() {
-        var rows = sample.listRows(oneGroup: true)
-        XCTAssertFalse(rows.contains(.flexibleSpace))
-        rows.move(fromOffsets: [2], toOffset: 0) // Einstellungen first
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [.settings, .transfer, .sync], trailing: []))
-    }
-
-    func testStepUpAndDownStopsAtTheEdges() {
-        var rows = sample.listRows(oneGroup: false)
-        XCTAssertFalse(rows.canMove(.item(.transfer), by: -1))
-        XCTAssertTrue(rows.canMove(.item(.transfer), by: 1))
-        XCTAssertFalse(rows.canMove(.item(.lock), by: 1))
-        let before = rows
-        rows.move(.item(.transfer), by: -1)
-        rows.move(.item(.lock), by: 1)
-        XCTAssertEqual(rows, before, "nothing moves past the first or last row")
-        rows.move(.item(.transfer), by: 1)
-        XCTAssertEqual(layout(rows).leading, [.sync, .transfer])
-    }
-
-    func testSteppingAcrossTheSpaceSwitchesTheGroup() {
-        var rows = sample.listRows(oneGroup: false)
-        rows.move(.item(.sync), by: 1) // below the space
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [.transfer], trailing: [.sync, .settings]))
-        rows.move(.flexibleSpace, by: -1) // the space up: Überweisen goes next to the search
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [], trailing: [.transfer, .sync, .settings]))
-    }
-
-    func testSwitchSidePlacesTheButtonRightAcrossTheSpace() {
-        var rows = sample.listRows(oneGroup: false)
-        XCTAssertFalse(rows.isNextToSearch(.transfer))
-        rows.switchSide(.transfer)
-        XCTAssertTrue(rows.isNextToSearch(.transfer))
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [.sync], trailing: [.transfer, .settings]))
-        rows.switchSide(.settings)
-        XCTAssertEqual(layout(rows), ToolbarLayout(showsScope: true, leading: [.sync, .settings], trailing: [.transfer]))
-        XCTAssertEqual(Array(rows.prefix(4)), [.item(.sync), .item(.settings), .flexibleSpace, .item(.transfer)])
-    }
-
-    func testWithoutSpaceThereIsNoSideToSwitch() {
-        var rows = sample.listRows(oneGroup: true)
-        let before = rows
-        rows.switchSide(.transfer)
-        XCTAssertEqual(rows, before)
-        XCTAssertFalse(rows.isNextToSearch(.settings))
-    }
-
     @MainActor
-    func testStoreKeepsEditsResetAndScope() {
-        let store = ToolbarLayoutStore(defaults: defaults)
-        store.layout = .from(rows: store.layout.listRows(oneGroup: false), shown: [.lock, .sync], showsScope: false)
-        XCTAssertEqual(ToolbarLayoutStore(defaults: defaults).layout, ToolbarLayout(showsScope: false, leading: [.sync], trailing: [.lock]))
-        store.layout = .standard
-        XCTAssertEqual(ToolbarLayoutStore(defaults: defaults).layout, .standard)
-    }
-
-    /// Ansicht › Symbolleiste ausblenden is stored; the dialog's edits and its reset keep it.
-    @MainActor
-    func testHiddenToolbarIsStoredAndKeptByTheDialog() {
+    func testResetPersistsButKeepsToolbarVisibility() {
         let store = ToolbarLayoutStore(defaults: defaults)
         store.layout.toolbarShown = false
-        XCTAssertFalse(ToolbarLayoutStore(defaults: defaults).layout.toolbarShown, "survives a restart")
-        store.arrange(.from(rows: store.layout.listRows(oneGroup: false), shown: [.sync], showsScope: true))
-        XCTAssertFalse(store.layout.toolbarShown)
-        XCTAssertFalse(store.layout.hasStandardArrangement)
+        store.layout.entries.swapAt(0, 1)
+        XCTAssertFalse(ToolbarLayoutStore(defaults: defaults).layout.hasStandardArrangement)
+
         store.arrange(.standard)
-        XCTAssertFalse(store.layout.toolbarShown)
-        XCTAssertTrue(store.layout.hasStandardArrangement, "a hidden toolbar does not count as a change")
-        store.layout.toolbarShown = true
-        XCTAssertEqual(ToolbarLayoutStore(defaults: defaults).layout, .standard)
+        let reopened = ToolbarLayoutStore(defaults: defaults).layout
+        XCTAssertTrue(reopened.hasStandardArrangement)
+        XCTAssertFalse(reopened.toolbarShown)
+    }
+
+    func testFiltersStayCenteredAsBothSpacesGrow() {
+        let widths: [CGFloat] = [100, 0, 260, 0, 300]
+        XCTAssertEqual(ToolbarSpacing.widths(extra: 240, flexible: [1, 3], widths: widths, centeredFilters: true), [220, 20])
+        XCTAssertEqual(ToolbarSpacing.widths(extra: 440, flexible: [1, 3], widths: widths, centeredFilters: true), [320, 120])
+        XCTAssertEqual(ToolbarSpacing.widths(extra: 20, flexible: [1, 3], widths: widths, centeredFilters: true), [20, 0])
+    }
+
+    func testSeveralFlexibleSpacesShareAvailableWidth() {
+        let widths: [CGFloat] = [100, 0, 12, 0, 200, 0]
+        XCTAssertEqual(ToolbarSpacing.widths(extra: 90, flexible: [1, 3, 5], widths: widths, centeredFilters: false), [30, 30, 30])
+        XCTAssertEqual(ToolbarSpacing.widths(extra: 0, flexible: [1, 3, 5], widths: widths, centeredFilters: false), [0, 0, 0])
     }
 }

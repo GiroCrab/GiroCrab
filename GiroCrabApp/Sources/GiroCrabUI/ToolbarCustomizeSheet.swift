@@ -1,144 +1,95 @@
 #if os(macOS)
 import SwiftUI
 
-/// Ansicht › Symbolleiste anpassen … (#2049): one list that mirrors the toolbar. A checkbox shows or hides an entry,
-/// dragging or the context menu (also VoiceOver actions) reorders; the „Flexibler Zwischenraum“ row splits the buttons into the group after the view filter and the
-/// group next to the search. Edits the stored `ToolbarLayout`, the toolbar follows live.
-/// Design page: `docs/SYMBOLLEISTE_UI.md`.
+/// Ansicht › Symbolleiste anpassen …, see docs/SYMBOLLEISTE_UI.md.
 struct ToolbarCustomizeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
     @Bindable private var store = ToolbarLayoutStore.shared
-    /// The list order, hidden buttons included: kept here so that unchecking a button does not move its row.
-    @State private var rows = ToolbarLayoutStore.shared.layout.listRows(oneGroup: !Self.twoGroups)
-
-    /// Left edge of the texts above and below the list: where the list's own checkboxes start.
-    private static let edge: CGFloat = 16
-
-    /// Before macOS 26 the toolbar has no flexible spacer: one group, no „Flexibler Zwischenraum“ row.
-    private static var twoGroups: Bool {
-        if #available(macOS 26, *) { return true }
-        return false
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Symbolleiste anpassen")
                 .appFont(.headline)
-                .padding(.horizontal, Self.edge)
-                .padding(.top, 16)
-                .padding(.bottom, 6)
-            // fixed in the middle of the bar: not a row of the list
-            Toggle("Ansichtsfilter in der Mitte anzeigen", isOn: $store.layout.showsScope)
-                .appFont(.body)
-                .padding(.horizontal, Self.edge)
-                .padding(.vertical, 6)
-            Toggle("Buchungsart-Filter in der Mitte anzeigen", isOn: $store.layout.showsDirection)
-                .appFont(.body)
-                .padding(.horizontal, Self.edge)
-                .padding(.bottom, 6)
+                .padding(16)
             List {
-                ForEach(rows, id: \.self) { row in
-                    Group {
-                        switch row {
-                        case .item(let item):
-                            let isShown = store.layout.shown.contains(item)
-                            Toggle(isOn: shown(item)) {
-                                // what is not in the bar reads as secondary (Theme.secondary keeps 4.5:1)
-                                ToolbarItemLabel(item: item).foregroundStyle(isShown ? Theme.text : Theme.secondary)
+                ForEach($store.layout.entries) { $entry in
+                    HStack {
+                        if let item = entry.item {
+                            Toggle(isOn: $entry.shown) {
+                                ToolbarItemLabel(item: item)
+                                    .foregroundStyle(entry.shown ? Theme.text : Theme.secondary)
                             }
-                        case .flexibleSpace: FlexibleSpaceRow().listRowSeparator(.hidden)
+                        } else if let space = entry.space {
+                            Label {
+                                if space == .fixed { Text("Fester Zwischenraum") }
+                                else { Text("Flexibler Zwischenraum") }
+                            } icon: {
+                                Image(systemName: space == .fixed ? "line.vertical" : "arrow.left.and.right")
+                            }
+                            .foregroundStyle(Theme.secondary)
+                            Button {
+                                let id = entry.id
+                                store.layout.entries.removeAll { $0.id == id }
+                            } label: {
+                                Label("Zwischenraum entfernen", systemImage: "trash")
+                            }
+                            .labelStyle(.iconOnly)
+                            .toolbarHelp(String(localized: "Zwischenraum entfernen"))
                         }
+                        Spacer()
+                        moveButton(entry.id, step: -1, title: "Nach oben", image: "chevron.up")
+                        moveButton(entry.id, step: 1, title: "Nach unten", image: "chevron.down")
                     }
-                    .contextMenu { moveCommands(row, onlyAvailable: false) }
-                    .accessibilityActions { moveCommands(row, onlyAvailable: true) }
+                    .buttonStyle(.borderless)
                 }
-                .onMove { from, to in
-                    rows.move(fromOffsets: from, toOffset: to)
-                    apply(shown: store.layout.shown)
-                }
+                .onMove { from, to in store.layout.entries.move(fromOffsets: from, toOffset: to) }
             }
+            .appFont(.body)
             .listStyle(.inset)
             .toggleStyle(.checkbox)
-            Text(Self.twoGroups
-                ? "Ziehen oder Kontextmenü zum Sortieren. Was unter „Flexibler Zwischenraum“ steht, erscheint neben der Suche."
-                : "Ziehen oder Kontextmenü zum Sortieren.")
-                .appFont(.caption)
-                .foregroundStyle(Theme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Self.edge)
-                .padding(.vertical, 10)
+            HStack {
+                Menu {
+                    Button("Fester Zwischenraum") { add(.fixed) }
+                    Button("Flexibler Zwischenraum") { add(.flexible) }
+                } label: {
+                    Label("Zwischenraum hinzufügen", systemImage: "plus")
+                }
+                .fixedSize()
+                Spacer()
+            }
+            .padding(16)
             Divider()
             HStack {
-                Button("Standard wiederherstellen") {
-                    store.arrange(.standard)
-                    rows = ToolbarLayout.standard.listRows(oneGroup: !Self.twoGroups)
-                }
-                .disabled(store.layout.hasStandardArrangement)
+                Button("Standard wiederherstellen") { store.arrange(.standard) }
+                    .disabled(store.layout.hasStandardArrangement)
                 Spacer()
                 Button("Fertig") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
             .padding(16)
         }
-        // room for every row at once (13 at most) without scrolling
-        .frame(width: 400 * textScale, height: CGFloat(rows.count + 1) * 25 * textScale + 210)
+        .frame(width: 440 * textScale, height: min(680, 555 * textScale))
     }
 
-    /// „Nach oben“, „Nach unten“ and the side switch: in the context menu (disabled where they do nothing) and as
-    /// VoiceOver actions (only those that apply).
-    @ViewBuilder
-    private func moveCommands(_ row: ToolbarListRow, onlyAvailable: Bool) -> some View {
-        let up = rows.canMove(row, by: -1), down = rows.canMove(row, by: 1)
-        if up || !onlyAvailable {
-            Button("Nach oben") { step(row, by: -1) }.disabled(!up)
+    private func add(_ space: ToolbarLayout.Space) {
+        let index = store.layout.entries.lastIndex(where: \.shown).map { $0 + 1 } ?? 0
+        store.layout.entries.insert(.init(space), at: index)
+    }
+
+    private func moveButton(_ id: String, step: Int, title: LocalizedStringResource, image: String) -> some View {
+        let entries = store.layout.entries
+        let index = entries.firstIndex { $0.id == id }
+        return Button {
+            guard let index = store.layout.entries.firstIndex(where: { $0.id == id }),
+                  store.layout.entries.indices.contains(index + step) else { return }
+            store.layout.entries.swapAt(index, index + step)
+        } label: {
+            Label { Text(title) } icon: { Image(systemName: image) }
         }
-        if down || !onlyAvailable {
-            Button("Nach unten") { step(row, by: 1) }.disabled(!down)
-        }
-        if Self.twoGroups, case .item(let item) = row {
-            Button(rows.isNextToSearch(item) ? "Nach links" : "Neben die Suche") {
-                rows.switchSide(item)
-                apply(shown: store.layout.shown)
-            }
-        }
-    }
-
-    private func step(_ row: ToolbarListRow, by step: Int) {
-        rows.move(row, by: step)
-        apply(shown: store.layout.shown)
-    }
-
-    private func shown(_ item: ToolbarLayout.Item) -> Binding<Bool> {
-        Binding(get: { store.layout.shown.contains(item) }, set: { on in
-            var shown = store.layout.shown
-            if on { shown.insert(item) } else { shown.remove(item) }
-            apply(shown: shown)
-        })
-    }
-
-    private func apply(shown: Set<ToolbarLayout.Item>) {
-        store.arrange(.from(rows: rows, shown: shown, showsScope: store.layout.showsScope, showsDirection: store.layout.showsDirection))
-    }
-}
-
-/// The row that stands for the toolbar's flexible space: drawn as a divider, dragged like the buttons.
-private struct FlexibleSpaceRow: View {
-    var body: some View {
-        HStack(spacing: 8) {
-            line
-            Label("Flexibler Zwischenraum", systemImage: "arrow.left.and.right")
-                .appFont(.caption, weight: .medium)
-                .foregroundStyle(Theme.secondary)
-                .fixedSize()
-            line
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var line: some View {
-        Rectangle().fill(Theme.border).frame(height: 1).frame(maxWidth: .infinity)
+        .labelStyle(.iconOnly)
+        .disabled(index.map { !entries.indices.contains($0 + step) } ?? true)
+        .toolbarHelp(String(localized: title))
     }
 }
 
@@ -148,6 +99,11 @@ private struct ToolbarItemLabel: View {
 
     var body: some View {
         switch item {
+        case .navigation: ToolbarRowLabel(title: "Navigation", systemImage: "arrow.left.and.right")
+        case .header: ToolbarRowLabel(title: "Kopfbereich", systemImage: "rectangle.topthird.inset.filled")
+        case .scope: ToolbarRowLabel(title: "Ansichtsfilter", systemImage: "line.3.horizontal.decrease")
+        case .direction: ToolbarRowLabel(title: "Buchungsart-Filter", systemImage: "arrow.up.arrow.down")
+        case .search: ToolbarRowLabel(title: "Suche", systemImage: "magnifyingglass")
         case .transfer: ToolbarRowLabel(title: "Überweisen", systemImage: "paperplane")
         case .newBooking: ToolbarRowLabel(title: "Neue Buchung", systemImage: "plus")
         case .sync: ToolbarRowLabel(title: "Abrufen", systemImage: "arrow.triangle.2.circlepath")
@@ -183,7 +139,7 @@ struct MainToolbarCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .toolbar) {
             let store = ToolbarLayoutStore.shared
-            // stored with the layout; `MainToolbar` hides the window toolbar from it
+            // Stored independently of the order of the toolbar entries.
             Button(store.layout.toolbarShown ? "Symbolleiste ausblenden" : "Symbolleiste einblenden") {
                 store.layout.toolbarShown.toggle()
             }

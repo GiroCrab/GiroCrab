@@ -29,7 +29,8 @@ mod plan;
 #[cfg(test)]
 mod plan_tests;
 pub use plan::{
-    LoanExtraPayment, LoanSchedule, LoanScheduleInput, LoanSchedulePeriod, loan_schedule_for,
+    LoanExtraPayment, LoanRepaymentChange, LoanSchedule, LoanScheduleInput, LoanSchedulePeriod,
+    loan_schedule_for,
 };
 
 pub(crate) const LOAN_SCHEMA: &str = "

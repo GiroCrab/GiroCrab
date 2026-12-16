@@ -490,6 +490,16 @@ extension AppModel {
         try? vault?.connectionStatus(connectionId: id)
     }
 
+    func exportConnectionCapabilities(_ id: Int64) -> String? {
+        guard exportAllowed, let vault else { return nil }
+        do {
+            return try vault.exportConnectionCapabilities(connectionId: id)
+        } catch {
+            errorMessage = describe(error)
+            return nil
+        }
+    }
+
     func updateConnection(_ id: Int64, name: String, login: String) {
         guard let vault else { return }
         runCore { try vault.updateBankConnection(connectionId: id, displayName: name, loginName: login) }
