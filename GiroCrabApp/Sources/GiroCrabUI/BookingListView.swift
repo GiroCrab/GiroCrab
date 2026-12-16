@@ -188,7 +188,13 @@ struct BookingStreamView: View {
             .dropDestination(for: URL.self) { urls, _ in
                 model.dropAnywhere(urls)
             }
+            #if os(macOS)
+            .backgroundPreferenceValue(OversizedCompactBooking.self) { oversized in
+                SelectionScroller(proxy: proxy, oversized: oversized)
+            }
+            #else
             .background(SelectionScroller(proxy: proxy))
+            #endif
             // another account, group, period or view: back to the newest day; for a sidebar
             // selection or a period once its data is in (`AppModel.requestStreamTop`)
             .onChange(of: model.streamTopRequest) { _, _ in proxy.scrollTo(Self.topID, anchor: .top) }
@@ -991,6 +997,32 @@ struct BookingRow: View {
         CompactBookingColumns(width: compactBookingWidth, scale: textScale, hasBalance: hasRunningBalanceColumn)
     }
 
+    @ViewBuilder private var compactMetadata: some View {
+        let columns = compactColumns
+        if showsCategoryChip && columns.showsCategory {
+            ViewThatFits(in: .horizontal) {
+                BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected)
+                    .fixedSize()
+                BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected, iconOnly: true)
+                    .fixedSize()
+            }
+            .frame(width: columns.categoryWidth, alignment: .leading)
+            .bookingNoteOccupied()
+        }
+        // Keep the category in place when the full purpose moves below the title.
+        if let width = columns.purposeWidth(includesCategory: showsCategoryChip) {
+            Group {
+                if isSingleLine, !visiblePurpose.isEmpty {
+                    BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
+                        .bookingNoteOccupied()
+                } else {
+                    Color.clear.frame(height: 0)
+                }
+            }
+            .frame(width: width, alignment: .leading)
+        }
+    }
+
     private var compactBalanceHelp: String? {
         density == .compact && !compactColumns.showsBalance ? balanceHelp : nil
     }
@@ -1195,7 +1227,7 @@ struct BookingRow: View {
             }
             pendingSlot
             BookingNoteIndicator(booking: booking)
-            checkedMark(sel: sel)
+            if isLedger { checkedMark(sel: sel) }
         }
         .fixedSize()
         .bookingNoteOccupied()
@@ -1241,7 +1273,9 @@ struct BookingRow: View {
         RefundLinkMarker(booking: booking)
     }
 
-    /// Checked: a green check in a circle; unchecked: a faint empty ring. A click toggles the
+    @State private var hoveringCheck = false
+
+    /// Compact uses one slot for both the new dot and the check. A click toggles the
     /// stored state without selecting the row (a row just checked in a list of new bookings keeps
     /// its ring until it leaves, #470; a click there marks it as new again).
     private func checkedMark(sel: Bool) -> some View {
@@ -1252,6 +1286,15 @@ struct BookingRow: View {
                 Image(systemName: "checkmark.circle")
                     .appFont(.caption, weight: .semibold)
                     .foregroundStyle(sel ? .white : Theme.inflow)
+            } else if density == .compact && !booking.checked {
+                if hoveringCheck {
+                    Image(systemName: "checkmark.circle")
+                        .appFont(.body)
+                        .foregroundStyle(sel ? .white : Theme.accent)
+                } else {
+                    Circle().fill(sel ? Color.white : Theme.accent)
+                        .frame(width: 8 * textScale, height: 8 * textScale)
+                }
             } else {
                 Circle()
                     .strokeBorder(sel ? Color.white : Theme.secondary, lineWidth: 1)
@@ -1259,12 +1302,14 @@ struct BookingRow: View {
                     .frame(width: 11 * textScale, height: 11 * textScale)
             }
         }
-        .frame(width: 14 * textScale, height: 16 * textScale)
+        .frame(width: (isLedger ? 14 : CompactBookingColumns.statusWidth) * textScale,
+               height: (isLedger ? 16 : 24) * textScale)
         .contentShape(Rectangle())
+        .onHover { if !isLedger { hoveringCheck = $0 } }
         .onTapGesture { model.toggleChecked(booking) }
         .help(booking.checked ? "Als ungeprüft markieren" : "Als geprüft markieren")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(shown ? "Geprüft" : "Nicht geprüft")
+        .accessibilityLabel(booking.checked ? "Geprüft" : "Nicht geprüft")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.toggleChecked(booking) }
         .bookingRowControl()
@@ -1281,15 +1326,30 @@ struct BookingRow: View {
             (striped ? Theme.surfaces(surfaceStyle).rowAlternate : Theme.surfaces(surfaceStyle).row).color
             #endif
             // not booked yet: diagonal hatching under the whole row
-            if booking.isPending { PendingHatch() }
+            if booking.isPending {
+                PendingHatch()
+                    #if os(macOS)
+                    .opacity(isLedger ? 1 : 0.35)
+                    #endif
+            }
             RowSelectionBackground(id: booking.id)
         }
     }
 
     private var fullBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: isSingleLine ? .center : .top, spacing: density == .compact ? 8 : 12) {
+        #if os(macOS)
+        let centered = density == .compact
+        let showNewDot = isLedger && !booking.checked
+        #else
+        let centered = isSingleLine
+        let showNewDot = !booking.checked
+        #endif
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: centered ? .center : .top, spacing: density == .compact ? 8 : 12) {
             if density == .compact {
+                #if os(macOS)
+                checkedMark(sel: isSelected)
+                #endif
                 Text(DateText.medium(booking.bookingDate))
                     .appFont(.callout, monospacedDigit: true)
                     .foregroundStyle(RowText.secondary)
@@ -1298,7 +1358,7 @@ struct BookingRow: View {
                     .bookingNoteOccupied()
                     .frame(width: 80 * textScale, alignment: .leading)
             }
-            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: rowSignetSize, showNewDot: !booking.checked)
+            MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: rowSignetSize, showNewDot: showNewDot)
                 .opacity(booking.isPending ? 0.7 : 1)
                 .overlay {
                     // not booked yet: dashed outline instead of a solid tile
@@ -1308,11 +1368,6 @@ struct BookingRow: View {
                     }
                 }
                 .bookingNoteOccupied()
-                #if os(macOS)
-                // The expanded compact row reserves room for the signet as a whole.
-                // Keep it beside the purpose without making the title line as tall as the signet.
-                .frame(height: density == .compact && showsDetails ? 0 : nil, alignment: .top)
-                #endif
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     BookingRowText(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name,
@@ -1358,11 +1413,12 @@ struct BookingRow: View {
                         }
                         .layoutPriority(-1)
                     }
+                    #if !os(macOS)
                     if isSingleLine, !visiblePurpose.isEmpty {
                         BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
                             .layoutPriority(-2)
                     }
-                    #if os(macOS)
+                    #else
                     if density == .compact, booking.shownCents != nil {
                         wholeAmountLabel(tint: RowText.tertiary)
                     }
@@ -1393,21 +1449,8 @@ struct BookingRow: View {
             .layoutPriority(0)
             #if os(macOS)
             if density != .compact { Spacer(minLength: 8) }
-            if density == .compact, showsCategoryChip, compactColumns.showsCategory {
-                // The text column gives way first; the amount and icons keep their slots.
-                ViewThatFits(in: .horizontal) {
-                    BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected)
-                        .fixedSize()
-                        .bookingNoteOccupied()
-                    if showsDetails {
-                        BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected, iconOnly: true)
-                            .fixedSize()
-                            .bookingNoteOccupied()
-                    } else {
-                        Color.clear.frame(width: 0, height: 0)
-                    }
-                }
-                .layoutPriority(1)
+            if density == .compact {
+                compactMetadata
             }
             VStack(alignment: .trailing, spacing: 2) {
                 if isLedger, showsCategoryChip {
@@ -1570,6 +1613,17 @@ struct BookingRow: View {
         .padding(.horizontal, ViewLayout.streamRowInset)
         .padding(.vertical, effectiveDensity.verticalPadding * textScale)
         .background { rowBackground }
+        #if os(macOS)
+        .background {
+            if density == .compact && showsDetails {
+                GeometryReader { row in
+                    let height = row.bounds(of: .scrollView)?.height ?? .infinity
+                    Color.clear.preference(key: OversizedCompactBooking.self,
+                                           value: row.size.height > height ? booking.id : nil)
+                }
+            }
+        }
+        #endif
         // the row is reused for another booking (positional identity, `StreamItem`)
         .onChange(of: booking.id) { amazonExpanded = false }
     }
@@ -1812,15 +1866,36 @@ private struct RowSelectionTraits: ViewModifier {
     }
 }
 
+#if os(macOS)
+/// Only the expanded row measures its height. Scrolling alone never changes this preference.
+private struct OversizedCompactBooking: PreferenceKey {
+    static let defaultValue: Booking.ID? = nil
+    static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) {
+        value = value ?? nextValue()
+    }
+}
+#endif
+
 /// Scrolls the stream to the selected booking. A view of its own, so the
 /// selection is not a dependency of the whole list.
 private struct SelectionScroller: View {
     @Environment(\.bookingDensity) private var density
     @Environment(AppModel.self) private var model
     let proxy: ScrollViewProxy
+    #if os(macOS)
+    let oversized: Booking.ID?
+    @State private var keyboardTarget: Booking.ID?
+    #endif
 
     var body: some View {
         Color.clear
+            #if os(macOS)
+            // A distant lazy row may not have been measured at the time of the move.
+            .onChange(of: oversized) { _, id in
+                guard let id, id == keyboardTarget, id == model.selectedBookingID else { return }
+                reveal(id, byKeyboard: true)
+            }
+            #endif
             .onChange(of: model.selectedBookingID) { _, id in
                 guard let id else { return }
                 // the day jump already scrolled to the day: do not override it
@@ -1838,25 +1913,39 @@ private struct SelectionScroller: View {
     private func scroll(to id: Booking.ID) {
         let byKeyboard = model.keyboardSelectedBookingID == id
         model.keyboardSelectedBookingID = nil
+        #if os(macOS)
+        keyboardTarget = byKeyboard && density == .compact ? id : nil
+        #endif
+        reveal(id, byKeyboard: byKeyboard)
+    }
+
+    private func reveal(_ id: Booking.ID, byKeyboard: Bool) {
+        #if os(macOS)
+        let exceedsViewport = oversized == id
+        #else
+        let exceedsViewport = false
+        #endif
         // Both streams expose each booking as a lazy row with a typed ID,
         // so the proxy can find the target before it is on screen.
         guard let slot = model.showsNewBookings ? .newBooking(id) : model.streamSlots.booking[id] else { return }
         // Without animation for the keyboard: while an arrow key is held down each step restarted
         // it, and the list fell behind the selection until the key was released.
         withAnimation(byKeyboard ? nil : Motion.animation(.easeOut(duration: 0.15))) {
-            proxy.scrollTo(slot, anchor: SelectionScrollAnchor.anchor(density: density, byKeyboard: byKeyboard))
+            proxy.scrollTo(slot, anchor: SelectionScrollAnchor.anchor(
+                density: density, byKeyboard: byKeyboard, exceedsViewport: exceedsViewport))
         }
     }
 }
 
 /// Where the stream scrolls a newly selected booking to (#993).
 enum SelectionScrollAnchor {
-    /// Keyboard moves in a dense list pin the row to the top: an expanded row can exceed
-    /// the viewport, and its title must stay visible. A click hits a row that is already
-    /// visible: scroll only as far as needed (usually not at all), so the row expands in
-    /// place instead of the whole list jumping.
-    static func anchor(density: BookingDensity, byKeyboard: Bool) -> UnitPoint? {
-        density != .standard && byKeyboard ? .top : nil
+    /// Reveal only the clipped edge. A compact row taller than the viewport
+    /// needs an explicit anchor so the keyboard user sees its title (#3287).
+    static func anchor(density: BookingDensity, byKeyboard: Bool, exceedsViewport: Bool = false) -> UnitPoint? {
+        #if os(macOS)
+        if density == .compact && !exceedsViewport { return nil }
+        #endif
+        return density != .standard && byKeyboard ? .top : nil
     }
 }
 
@@ -2168,9 +2257,10 @@ extension EnvironmentValues {
 
 /// Shared width budget for the compact list, including its selected row.
 struct CompactBookingColumns {
+    static let statusWidth: CGFloat = 20
     static let signetSize: CGFloat = 26
     static func textInset(scale: CGFloat) -> CGFloat {
-        (80 + signetSize) * scale + 2 * 8
+        (statusWidth + 80 + signetSize) * scale + 3 * 8
     }
 
     static let balanceWidth: CGFloat = 84
@@ -2179,10 +2269,9 @@ struct CompactBookingColumns {
     let hasBalance: Bool
 
     private var fixedWidth: CGFloat {
-        // Date, signet, status slots and booked amount, with the
-        // four column gaps and the two gaps inside the status group.
-        (80 + Self.signetSize + 14 + 18 + 14 + BookingAmountColumn.width) * scale
-            + 2 * ViewLayout.streamRowInset + 4 * 8 + 2 * 4
+        // Left edge through merchant start, then the two indicators and amount.
+        Self.textInset(scale: scale) + (14 + 18 + BookingAmountColumn.width) * scale
+            + 2 * ViewLayout.streamRowInset + 2 * 8 + 4
     }
 
     var merchantMinimum: CGFloat { showsCategory || showsBalance ? 64 * scale : 0 }
@@ -2191,9 +2280,20 @@ struct CompactBookingColumns {
         hasBalance && width >= fixedWidth + (64 + Self.balanceWidth) * scale + 8
     }
 
-    var showsCategory: Bool {
-        let balanceReservation = showsBalance ? Self.balanceWidth * scale + 8 : 0
-        return width >= fixedWidth + (64 + 24) * scale + balanceReservation + 8
+    private var textWidth: CGFloat {
+        width - fixedWidth - (showsBalance ? Self.balanceWidth * scale + 8 : 0)
+    }
+
+    var showsCategory: Bool { textWidth >= (64 + 24) * scale + 8 }
+
+    var categoryWidth: CGFloat {
+        min(136 * scale, max(24 * scale, textWidth - 120 * scale - 8))
+    }
+
+    func purposeWidth(includesCategory: Bool) -> CGFloat? {
+        let available = textWidth - (includesCategory && showsCategory ? categoryWidth + 8 : 0) - 8
+        guard available.isFinite, available >= (120 + 80) * scale else { return nil }
+        return min(available / 2, available - 120 * scale)
     }
 }
 

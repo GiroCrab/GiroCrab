@@ -43,8 +43,8 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 | --- | --- |
 | Buchungsdatum | Im Tageskopf. In Ansichten ohne datierten Tageskopf steht das Datum in der Buchungszeile, etwa in „Kompakt“ oder „Neue Umsätze“. |
 | Betrag | Rechtsbündig. Die Spalte reserviert 136 pt bei Standardschrift, mit `textScale` skaliert. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. |
-| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. Kompakt zeigt die Kategorie links neben den Symbolen, wenn der vollständige Name hineinpasst. |
-| Symbole | Feste Plätze für Vormerkung, Notiz und Geprüft-Status in allen drei Dichten. Beleg, Wiederkehr, Aufteilung und Erstattung stehen beim Händler. |
+| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. In Kompakt folgt die Kategorie auf den Händler. Bei wenig Platz bleibt das Kategoriesymbol, der Verwendungszweck weicht zuerst. |
+| Symbole | In Kompakt steht der Prüfstatus ganz links vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Vormerkung und Notiz stehen beim Betrag. Beleg, Wiederkehr, Aufteilung und Erstattung stehen beim Händler. |
 | Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 
 ### Aufgeklappte Details
@@ -55,13 +55,15 @@ wenn sein Feld breiter als die gesamte Zeile ist. In der aufgeklappten Kompaktze
 unter dem Händlernamen und die Kategorie im Zeilenkopf. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Amazon-Gutschriften zeigen den Block
 „Erstattung zu“ in der Buchungsliste, wenn die zugehörige Bestellung Artikeldaten enthält.
 
+In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist die aufgeklappte Buchung höher als der sichtbare Bereich, bleibt ihr Titel oben.
+
 ### Zeilenfarben
 
 | Fall | Hintergrund |
 | --- | --- |
 | Gerade Zeile | `Theme.row` (fast weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
-| Vorgemerkt (noch nicht gebucht) | Breite Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, dazu Uhr-Symbol, gestricheltes Signet und gestrichelter Betragsrahmen |
+| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in Kompakt mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
 | Ausgewählt | `Theme.selection` darüber |
 
 ### Saldo

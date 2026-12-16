@@ -23,9 +23,13 @@ final class BookingListScrollTests: XCTestCase {
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
+        try await mountStream(density: .spacious)
+    }
+
+    private func mountStream(density: BookingDensity) async throws {
         window.contentView = NSHostingView(rootView: MainSplitView()
             .environment(model)
-            .environment(\.bookingDensity, .spacious) // rows keep their height when selected (#1748)
+            .environment(\.bookingDensity, density)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
                 else { self?.visibleIDs.remove(id) }
@@ -102,6 +106,30 @@ final class BookingListScrollTests: XCTestCase {
     private func list() throws -> NSScrollView { try XCTUnwrap(findList()) }
 
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
+
+    func testCompactArrowKeysLeaveVisibleNeighboursInPlace() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await mountStream(density: .compact)
+        try await show(.newBookings)
+        let ids = model.visibleBookings.prefix(3).map(\.id)
+        guard ids.count == 3 else { return XCTFail("Need three demo bookings") }
+        model.moveSelection(-.max)
+        try await scrollSettles()
+        let start = try offset()
+        for (delta, index) in [(1, 1), (1, 2), (-1, 1)] {
+            model.moveSelection(delta)
+            try await scrollSettles()
+            XCTAssertEqual(model.selectedBookingID, ids[index])
+            XCTAssertTrue(visibleIDs.contains(ids[index]))
+            XCTAssertEqual(try offset(), start, accuracy: 1)
+        }
+        model.moveSelectionToEnd()
+        try await wait(for: "compact selection past the viewport") {
+            (self.findList()?.contentView.bounds.minY ?? 0) > start
+        }
+        try await scrollSettles()
+        XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
+    }
 
     func testNativeScrollbarLeavesRoomAtBothEnds() async throws {
         try await show(.allAccounts)

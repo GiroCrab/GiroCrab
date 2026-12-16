@@ -87,7 +87,7 @@ final class BookingDensityTests: XCTestCase {
     func testCompactDetailsStartAtTheCollapsedMerchantColumn() {
         for size in AppTextSize.allCases {
             let scale = size.scale
-            let merchantStart = 80 * scale + 8 + 26 * scale + 8
+            let merchantStart = (20 + 80 + 26) * scale + 3 * 8
             XCTAssertEqual(CompactBookingColumns.textInset(scale: scale), merchantStart, accuracy: 0.01)
         }
     }
@@ -110,6 +110,24 @@ final class BookingDensityTests: XCTestCase {
         let withoutBalance = CompactBookingColumns(width: 850, scale: scale, hasBalance: false)
         XCTAssertFalse(withoutBalance.showsBalance)
         XCTAssertTrue(withoutBalance.showsCategory)
+    }
+
+    func testCompactCategoryKeepsItsSlotBeforePurposeAndBalance() throws {
+        for size in AppTextSize.allCases {
+            let scale = size.scale
+            let columns = CompactBookingColumns(width: 1080, scale: scale, hasBalance: true)
+            XCTAssertTrue(columns.showsBalance)
+            XCTAssertEqual(columns.categoryWidth, 136 * scale, accuracy: 0.01)
+            let purpose = try XCTUnwrap(columns.purposeWidth(includesCategory: true))
+            XCTAssertGreaterThanOrEqual(purpose, 80 * scale)
+            let hidden = try XCTUnwrap(columns.purposeWidth(includesCategory: false))
+            XCTAssertGreaterThan(hidden, purpose)
+        }
+        let narrow = CompactBookingColumns(width: 650, scale: 1, hasBalance: true)
+        XCTAssertTrue(narrow.showsCategory)
+        XCTAssertNil(narrow.purposeWidth(includesCategory: true))
+        let unknown = CompactBookingColumns(width: .infinity, scale: 1, hasBalance: false)
+        XCTAssertNil(unknown.purposeWidth(includesCategory: true))
     }
 
     func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
