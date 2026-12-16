@@ -43,7 +43,7 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 | --- | --- |
 | Buchungsdatum | Im Tageskopf. In Ansichten ohne datierten Tageskopf steht das Datum in der Buchungszeile, etwa in „Kompakt“ oder „Neue Umsätze“. |
 | Betrag | Rechtsbündig. Die Spalte reserviert 136 pt bei Standardschrift, mit `textScale` skaliert. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. |
-| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. In Kompakt folgt die Kategorie auf den Händler. Bei wenig Platz bleibt das Kategoriesymbol, der Verwendungszweck weicht zuerst. |
+| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. In Kompakt folgen Symbol und Kategoriename einzeilig auf den Händler. Bei wenig Platz weicht zuerst der Verwendungszweck, dann der Kategoriename. Der Chip mit Symbol bleibt gleich hoch. Erst wenn auch dafür der Platz fehlt, entfällt er. |
 | Symbole | In Kompakt steht der Prüfstatus ganz links vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Vormerkung und Notiz stehen beim Betrag. Beleg, Wiederkehr, Aufteilung und Erstattung stehen beim Händler. |
 | Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 

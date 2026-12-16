@@ -1001,9 +1001,11 @@ struct BookingRow: View {
         let columns = compactColumns
         if showsCategoryChip && columns.showsCategory {
             ViewThatFits(in: .horizontal) {
-                BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected)
+                BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected,
+                                     compactScale: textScale)
                     .fixedSize()
-                BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected, iconOnly: true)
+                BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected,
+                                     iconOnly: true, compactScale: textScale)
                     .fixedSize()
             }
             .frame(width: columns.categoryWidth, alignment: .leading)
@@ -2010,6 +2012,8 @@ struct BookingCategoryLabel: View {
     /// The pill on a selected (solid) row: white on a white tint.
     var onSelection = false
     var iconOnly = false
+    /// Compact uses the same badge height for the full label and its symbol fallback.
+    var compactScale: CGFloat? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     #if os(macOS)
@@ -2060,13 +2064,20 @@ struct BookingCategoryLabel: View {
         let hex = booking.categoryColorHex.isEmpty ? "#64748B" : booking.categoryColorHex
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         let ink: Color = onSelection ? .white : none ? Theme.warning : Color.readable(hex: hex)
-        return HStack(spacing: 4) {
-            if iconOnly || (!none && !booking.categorySymbol.isEmpty) {
+        return HStack(alignment: .center, spacing: 4) {
+            if compactScale != nil || iconOnly || (!none && !booking.categorySymbol.isEmpty) {
                 let icon = none ? "questionmark.folder" :
                     (booking.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : booking.categorySymbol)
-                Image(systemName: icon)
-                    .appFont(.caption2, weight: .semibold)
-                    .accessibilityHidden(true)
+                if let compactScale {
+                    Image(systemName: icon)
+                        .resizable().scaledToFit()
+                        .frame(width: 12 * compactScale, height: 12 * compactScale)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: icon)
+                        .appFont(.caption2, weight: .semibold)
+                        .accessibilityHidden(true)
+                }
             }
             if !iconOnly {
                 Text(none ? "\(name) ▾" : name)
@@ -2077,8 +2088,9 @@ struct BookingCategoryLabel: View {
             }
         }
         .foregroundStyle(ink)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 6 * (compactScale ?? 1))
+        .padding(.vertical, compactScale == nil ? 2 : 0)
+        .frame(height: compactScale.map { 20 * $0 })
         .background {
             if none {
                 shape.strokeBorder(onSelection ? Color.white : Theme.warning, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
@@ -2274,20 +2286,29 @@ struct CompactBookingColumns {
             + 2 * ViewLayout.streamRowInset + 2 * 8 + 4
     }
 
-    var merchantMinimum: CGFloat { showsCategory || showsBalance ? 64 * scale : 0 }
+    // Reserve room for a short merchant prefix and the 12 pt symbol with two 6 pt insets.
+    // Adding the optional balance must not displace a category that already fits.
+    private var symbolWidth: CGFloat { 24 * scale }
+    private var minimumTextWidth: CGFloat { 48 * scale + 8 + symbolWidth }
+
+    var merchantMinimum: CGFloat {
+        showsCategory ? min(64 * scale, textWidth - 8 - symbolWidth) : 0
+    }
 
     var showsBalance: Bool {
-        hasBalance && width >= fixedWidth + (64 + Self.balanceWidth) * scale + 8
+        hasBalance && width >= fixedWidth + minimumTextWidth + Self.balanceWidth * scale + 8
     }
 
     private var textWidth: CGFloat {
         width - fixedWidth - (showsBalance ? Self.balanceWidth * scale + 8 : 0)
     }
 
-    var showsCategory: Bool { textWidth >= (64 + 24) * scale + 8 }
+    var showsCategory: Bool { textWidth >= minimumTextWidth }
 
     var categoryWidth: CGFloat {
-        min(136 * scale, max(24 * scale, textWidth - 120 * scale - 8))
+        let available = textWidth - 120 * scale - 8
+        // At narrow widths keep one symbol column across all rows, even for short names.
+        return available < 80 * scale ? symbolWidth : min(136 * scale, available)
     }
 
     func purposeWidth(includesCategory: Bool) -> CGFloat? {

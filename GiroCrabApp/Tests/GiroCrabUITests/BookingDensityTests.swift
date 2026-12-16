@@ -94,15 +94,18 @@ final class BookingDensityTests: XCTestCase {
 
     func testCompactColumnsGiveUpOptionalWidthsBeforeTheAmount() {
         let scale = AppTextSize.larger.scale
-        let narrow = CompactBookingColumns(width: 560, scale: scale, hasBalance: true)
-        XCTAssertFalse(narrow.showsBalance)
-        XCTAssertFalse(narrow.showsCategory)
-        XCTAssertEqual(narrow.merchantMinimum, 0)
+        let tiny = CompactBookingColumns(width: 520, scale: scale, hasBalance: true)
+        XCTAssertFalse(tiny.showsBalance)
+        XCTAssertFalse(tiny.showsCategory)
+        XCTAssertEqual(tiny.merchantMinimum, 0)
 
-        let medium = CompactBookingColumns(width: 670, scale: scale, hasBalance: true)
-        XCTAssertTrue(medium.showsBalance)
-        XCTAssertFalse(medium.showsCategory)
-        XCTAssertGreaterThan(medium.merchantMinimum, 0)
+        for width in [560, 670, 700] {
+            let columns = CompactBookingColumns(width: CGFloat(width), scale: scale, hasBalance: true)
+            XCTAssertTrue(columns.showsCategory)
+            XCTAssertEqual(columns.categoryWidth, 24 * scale, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(columns.merchantMinimum, 48 * scale)
+            XCTAssertEqual(columns.showsBalance, width == 700)
+        }
 
         let wide = CompactBookingColumns(width: 850, scale: scale, hasBalance: true)
         XCTAssertTrue(wide.showsBalance)
@@ -110,6 +113,29 @@ final class BookingDensityTests: XCTestCase {
         let withoutBalance = CompactBookingColumns(width: 850, scale: scale, hasBalance: false)
         XCTAssertFalse(withoutBalance.showsBalance)
         XCTAssertTrue(withoutBalance.showsCategory)
+    }
+
+    func testCompactCategoryChipsKeepOneHeightWithAndWithoutText() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first)
+        for size in AppTextSize.allCases {
+            for (name, symbol) in [("Wohnen", "house"), ("Lebensmittel und Getränke", "cart"), ("", "")] {
+                booking.categoryName = name
+                booking.categorySymbol = symbol
+                for iconOnly in [true, false] {
+                    let chip = BookingCategoryLabel(booking: booking, asTag: true, onSelection: iconOnly,
+                                                    iconOnly: iconOnly, compactScale: size.scale)
+                        .environment(model).appTextSize(size).fixedSize()
+                    let measured = NSHostingView(rootView: chip).fittingSize
+                    XCTAssertEqual(measured.height, 20 * size.scale, accuracy: 1)
+                    if iconOnly {
+                        XCTAssertEqual(measured.width, 24 * size.scale, accuracy: 1)
+                    } else {
+                        XCTAssertGreaterThan(measured.width, 24 * size.scale)
+                    }
+                }
+            }
+        }
     }
 
     func testCompactCategoryKeepsItsSlotBeforePurposeAndBalance() throws {
