@@ -6105,7 +6105,7 @@ QtObject {
         if (account) {
             sidebarSelection = "account:" + account.id
             selectedBookingID = null
-            // --depot-tab activities|distributions: a securities depot on that tab (#564, #3070)
+            // --depot-tab activities|distributions|plans: a securities depot on that tab (#564, #3070, #3019)
             const tab = launchValue("--depot-tab")
             if (DepotState.depotTabs.some(t => t.id === tab)) DepotState.depotTab = tab
         }

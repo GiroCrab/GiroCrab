@@ -22,10 +22,10 @@ QtObject {
     readonly property var selectedSecuritiesDepot: presentation === "securities" ? AppModel.selectedAccount : null
     readonly property var selectedTangibleAccount: presentation === "tangible" ? AppModel.selectedAccount : null
 
-    /// AppModel.depotTab: inventory, activities or distributions (toolbar).
+    /// AppModel.depotTab: inventory, activities, distributions or savings plans (toolbar).
     property string depotTab: "positions"
     readonly property var depotTabs: [{ id: "positions", title: qsTr("Positionen") }, { id: "activities", title: qsTr("Aktivitäten") },
-                                      { id: "distributions", title: qsTr("Ausschüttungen") }]
+                                      { id: "distributions", title: qsTr("Ausschüttungen") }, { id: "plans", title: qsTr("Sparpläne") }]
 
     /// `.searchable` of AssetAccountFrame: the holdings views have their own search, never the booking search.
     /// One per view (DepotDetailView / TangibleAccountDetailView keep `@State query`): cleared on every new account.
@@ -41,7 +41,7 @@ QtObject {
                                               return AppModel.period === "sinceSalary" ? [null, null] : AppModel.periodRange() }
     readonly property string depotPeriodTitle: AppModel.period === "sinceSalary" ? AppModel.periodTitleOf("all") : AppModel.periodTitle
 
-    /// AccountPresentation.menuTitle(index:scope:): the Strg+1…3 entries.
+    /// AccountPresentation.menuTitle(index:scope:): the Strg+1…4 entries.
     function menuTitle(index, scopeTitle) {
         if (presentation === "securities") return index < depotTabs.length ? depotTabs[index].title : "–"
         if (presentation === "tangible") return "–"

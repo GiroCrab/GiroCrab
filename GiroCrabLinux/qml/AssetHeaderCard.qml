@@ -28,6 +28,8 @@ Card {
     /// AssetValueChart footnote / excludedNote.
     property string chartFootnote: ""
     property string chartExcludedNote: ""
+    /// In place of the value chart (Depot › Sparpläne: what was paid in, #3019); null: the chart.
+    property Component accessory: null
     /// Kind-specific actions at the end of the footer.
     property alias actions: actionsRow.data
 
@@ -106,9 +108,10 @@ Card {
         // iPhone width / large text: the value below the name, left-aligned
         ValueBlock { visible: hc.stacked; Layout.fillWidth: true }
         // the chart over the full width under name and value (735f8de)
-        AssetValueChart { visible: !hc.compact && !hc.plain; Layout.fillWidth: true; content: hc.chartContent; currency: hc.currency
+        AssetValueChart { visible: !hc.compact && !hc.plain && hc.accessory === null; Layout.fillWidth: true; content: hc.chartContent; currency: hc.currency
                           footnote: hc.chartFootnote; excludedNote: hc.chartExcludedNote
                           periodControl: hc.periodForDepot ? "depot" : "general" }
+        Loader { active: hc.accessory !== null; visible: active && !hc.compact; Layout.fillWidth: true; sourceComponent: hc.accessory }
         // Period and documents stay at hand; the kind-specific actions follow, on a second line
         // if the card is too narrow for one (ViewThatFits).
         GridLayout {
