@@ -42436,6 +42436,17 @@
         }
       }
     },
+    "Während eines Abrufs lässt sich der Abrufweg nicht umstellen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The access method can't be switched while a fetch is running."
+          }
+        }
+      }
+    },
     "Währung" : {
       "extractionState" : "manual",
       "localizations" : {

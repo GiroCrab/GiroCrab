@@ -555,6 +555,7 @@ Sheet {
                     SettingsFormRow { label: qsTr("Abrufweg")
                                       value: sheet.kind === "Comdirect" ? qsTr("Schnittstelle der Bank") : qsTr("Online-Banking (FinTS)") }
                     Button { text: sheet.kind === "Comdirect" ? qsTr("Auf FinTS umstellen …") : qsTr("Auf die Schnittstelle der Bank umstellen …")
+                             enabled: AppModel.syncingConnectionID === null
                              onClicked: confirmSwitch.open() }
                 }
                 SettingsFormSection {

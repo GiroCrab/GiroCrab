@@ -550,6 +550,7 @@ struct ConnectionEditSheet: View {
                         Button(connection.connector == .comdirect ? "Auf FinTS umstellen …" : "Auf die Schnittstelle der Bank umstellen …") {
                             confirmSwitch = true
                         }
+                        .disabled(model.syncingConnectionID != nil)
                     } header: {
                         Text("Abrufweg").appSectionHeader()
                     } footer: {

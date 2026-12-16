@@ -2574,7 +2574,8 @@ struct Twin {
 /// The candidate to adopt: the only one, else the unique closest in date, else the
 /// first of equally close candidates that are interchangeable ([`same_twin`]).
 /// Candidates that differ, e.g. two payments of the same amount to one party on
-/// one day, are told apart by the bank booking's own text (`purpose`, folded, #3155).
+/// one day, are told apart by the bank booking's own text (`purpose`, folded, #3155),
+/// also without the references the MoneyMoney import appends to theirs.
 /// Candidates come ordered by id.
 fn pick_twin(hits: &[Twin], purpose: &str) -> TwinSearch {
     let Some(closest) = hits.iter().map(|t| t.days).min() else {
@@ -2583,7 +2584,9 @@ fn pick_twin(hits: &[Twin], purpose: &str) -> TwinSearch {
     let mut best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
     let interchangeable = |set: &[&Twin]| set.iter().all(|t| same_twin(set[0], t));
     if !interchangeable(&best) && !purpose.is_empty() {
-        best.retain(|t| fold(&t.purpose) == purpose);
+        best.retain(|t| {
+            fold(&t.purpose) == purpose || fold(&purpose_without_refs(&t.purpose)) == purpose
+        });
     }
     match best.first() {
         Some(first) if interchangeable(&best) => TwinSearch::Found(first.id),
@@ -4372,6 +4375,68 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         }
     }
 
+    /// Two imported rents of one day, told apart only by their text, each with the
+    /// end-to-end reference the import appends. The bank sends the text without it
+    /// and writes the landlord a little differently: each booking takes its own row
+    /// (#3252). Both used to stay ambiguous, and the full fetch added both again.
+    #[test]
+    fn imported_twins_of_one_day_are_told_apart_without_their_references() {
+        let (_dir, v) = vault();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie;Notiz;End-to-End-Referenz\n\
+                   05.11.2026;Hausverwaltung Muster;Miete Wohnung A;-900,00;;Wohnung A;R-1\n\
+                   05.11.2026;Hausverwaltung Muster;Miete Wohnung B;-900,00;;Wohnung B;R-2\n";
+        let acc = v
+            .import_moneymoney_data(csv.as_bytes().to_vec(), "t.csv".into(), None, true, true)
+            .unwrap()
+            .account_id;
+        let db = v.db().unwrap();
+        let imported: String = db
+            .query_row(
+                "SELECT purpose FROM transactions WHERE account_id = ?1 AND note = 'Wohnung A'",
+                [acc],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported, "Miete Wohnung A EREF: R-1");
+        let bank = |ext: &str, purpose: &str| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, ?2, '2026-11-05', -90000, 'HAUSVERWALTUNG MUSTER GMBH', ?3)",
+                params![acc, ext, purpose],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let (b, a) = (bank("b2", "Miete Wohnung B"), bank("b1", "Miete Wohnung A"));
+        for (id, purpose) in [(b, "Miete Wohnung B"), (a, "Miete Wohnung A")] {
+            let merged = merge_synced_twin(
+                &db,
+                id,
+                "2026-11-05",
+                -90000,
+                "",
+                "HAUSVERWALTUNG MUSTER GMBH",
+                purpose,
+            )
+            .unwrap();
+            assert!(merged, "{purpose} found no imported row");
+        }
+        let rows: Vec<(String, String)> = db
+            .prepare("SELECT external_id, note FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY external_id")
+            .unwrap()
+            .query_map([acc], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("b1".to_string(), "Wohnung A".to_string()),
+                ("b2".to_string(), "Wohnung B".to_string())
+            ]
+        );
+    }
+
     #[test]
     fn pick_twin_tells_no_candidate_from_ambiguous() {
         let twin = |id: i64, purpose: &str| Twin {
@@ -4399,6 +4464,12 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert!(matches!(
             pick_twin(&bakery, &fold("Torte")),
             TwinSearch::Ambiguous
+        ));
+        // the references the import appends do not count (#3252)
+        let imported = [twin(1, "Brötchen EREF: R-1"), twin(2, "Kuchen EREF: R-2")];
+        assert!(matches!(
+            pick_twin(&imported, &fold("Kuchen")),
+            TwinSearch::Found(2)
         ));
     }
 

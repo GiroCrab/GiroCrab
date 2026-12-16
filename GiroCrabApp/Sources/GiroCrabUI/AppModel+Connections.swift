@@ -510,6 +510,12 @@ extension AppModel {
     /// keeping accounts, categories and notes (see `Vault.switchComdirectAccess`).
     func switchComdirectAccess(_ id: Int64) {
         guard let vault else { return }
+        // A fetch still running the old way would store its result after the switch and
+        // could clear the full fetch the switch asks for (#3252).
+        guard syncingConnectionID == nil else {
+            errorMessage = String(localized: "Während eines Abrufs lässt sich der Abrufweg nicht umstellen.")
+            return
+        }
         runCore { _ = try vault.switchComdirectAccess(connectionId: id) }
         reloadAll()
     }
