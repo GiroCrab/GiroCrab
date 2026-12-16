@@ -1784,12 +1784,62 @@ impl Vault {
             (ConnectorKind::TradeRepublic, "demo-depot"),
             (ConnectorKind::AmericanExpress, "demo-visa"),
         ];
+        let demo_fints_state = serde_json::json!({
+            "demo": true,
+            "system_id": "0",
+            "sec_func": "946",
+            "tan_method_name": "SecureGo plus",
+            "tan_medium": "",
+            "bpd_version": "42",
+            "versions": {
+                "HKSAL": [7],
+                "HKCAZ": [1],
+                "HKKAZ": [7],
+                "HKWPD": [6],
+                "HKCCS": [1],
+                "HKIPZ": [1],
+                "HKCCM": [1],
+                "HKCDB": [1],
+                "HKCDE": [1],
+                "HKCDN": [1],
+                "HKCDL": [1],
+                "HKEKA": [5],
+                "HKVPP": [1]
+            },
+            "hkeka_formats": { "5": ["3"] },
+            "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"],
+            "pain_formats": {
+                "HKCCS": ["urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"],
+                "HKIPZ": ["urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"]
+            },
+            "tan_functions": [["946", "SecureGo plus"]],
+            "tan_methods": {
+                "946": {
+                    "dk_method": "Decoupled",
+                    "max_polls": 60,
+                    "first_wait": 2,
+                    "next_wait": 2,
+                    "single_process": false
+                }
+            },
+            "tan_function_versions": { "946": 7 },
+            "tan_required": { "HKSAL": false, "HKCAZ": false, "HKCCS": true, "HKIPZ": true },
+            "vop_orders": ["HKCCS", "HKIPZ"],
+            "caz_storage_days": 400,
+            "kaz_storage_days": 400
+        })
+        .to_string();
         for (kind, login) in logins {
             let d = descriptor(kind);
+            let state = if kind == ConnectorKind::VolksbankKasselGoettingen {
+                demo_fints_state.as_str()
+            } else {
+                "{}"
+            };
             tx.execute(
-                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, last_sync_unix, sync_key, sync_origins)
-                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now') - 3600, ?6, json_array(lower(hex(randomblob(16)))))",
-                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol, crate::sync_merge::key_of_connection(kind.as_str(), login, &d.bank_code)],
+                "INSERT INTO bank_connections(connector, display_name, login_name, bank_code, sf_symbol, state_json, last_sync_unix, sync_key, sync_origins)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%s','now') - 3600, ?7, json_array(lower(hex(randomblob(16)))))",
+                params![kind.as_str(), d.name, login, d.bank_code, d.sf_symbol, state, crate::sync_merge::key_of_connection(kind.as_str(), login, &d.bank_code)],
             )?;
             conn_ids.insert(kind, tx.last_insert_rowid());
         }

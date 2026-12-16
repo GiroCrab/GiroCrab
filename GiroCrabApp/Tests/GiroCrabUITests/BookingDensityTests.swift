@@ -8,6 +8,29 @@ import AppKit
 
 @MainActor
 final class BookingDensityTests: XCTestCase {
+    #if os(macOS)
+    func testNewBookingsHeadingStartsAfterSignetWithoutDateColumn() {
+        for size in AppTextSize.allCases {
+            let scale = size.scale
+            let standard = NewBookingsHeaderLayout(density: .standard, scale: scale)
+            let spacious = NewBookingsHeaderLayout(density: .spacious, scale: scale)
+            let compact = NewBookingsHeaderLayout(density: .compact, scale: scale)
+            XCTAssertEqual(standard.textStart, 16 + 32 * scale + 12, accuracy: 0.01)
+            XCTAssertEqual(spacious.textStart, 16 + 36 * scale + 12, accuracy: 0.01)
+            XCTAssertEqual(compact.textStart, 16 + 26 * scale + 8, accuracy: 0.01)
+            XCTAssertEqual(standard.amountTextInset, 0)
+            XCTAssertEqual(compact.amountTextInset, 8)
+            XCTAssertEqual(spacious.amountTextInset, 8)
+            let widthWithoutAmountInset = compact.textStart + ViewLayout.streamRowInset + 320 * scale
+            XCTAssertTrue(compact.stacksSummary(width: widthWithoutAmountInset + 4))
+            XCTAssertFalse(compact.stacksSummary(width: widthWithoutAmountInset + 12))
+            XCTAssertFalse(compact.stacksSummary(width: 420 * scale))
+            XCTAssertTrue(compact.stacksSummary(width: 360))
+            XCTAssertFalse(compact.stacksSummary(width: 850))
+        }
+    }
+    #endif
+
     func testPreferenceDefaultsAndPersistsAcrossReaders() throws {
         let domain = testDefaultsSuite("BookingDensityTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -61,6 +84,14 @@ final class BookingDensityTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testCompactDetailsStartAtTheCollapsedMerchantColumn() {
+        for size in AppTextSize.allCases {
+            let scale = size.scale
+            let merchantStart = 80 * scale + 8 + 26 * scale + 8
+            XCTAssertEqual(CompactBookingColumns.textInset(scale: scale), merchantStart, accuracy: 0.01)
+        }
+    }
+
     func testCompactColumnsGiveUpOptionalWidthsBeforeTheAmount() {
         let scale = AppTextSize.larger.scale
         let narrow = CompactBookingColumns(width: 560, scale: scale, hasBalance: true)
@@ -68,7 +99,7 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertFalse(narrow.showsCategory)
         XCTAssertEqual(narrow.merchantMinimum, 0)
 
-        let medium = CompactBookingColumns(width: 690, scale: scale, hasBalance: true)
+        let medium = CompactBookingColumns(width: 670, scale: scale, hasBalance: true)
         XCTAssertTrue(medium.showsBalance)
         XCTAssertFalse(medium.showsCategory)
         XCTAssertGreaterThan(medium.merchantMinimum, 0)
@@ -108,6 +139,18 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertNotEqual(try trailingPixels(width: 850, showsBalance: true), try trailingPixels(width: 850, showsBalance: false))
         booking.amountCents = 0
         XCTAssertNotEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
+    }
+
+    func testBookingRowReservesTheSameTextInsetsWithAndWithoutPendingOutline() {
+        for cents: Int64 in [-12345, 0, 12345] {
+            let label = AmountLabel(cents: cents)
+            let raw = NSHostingView(rootView: label.fixedSize()).fittingSize.width
+            for pending in [false, true] {
+                let row = label.bookingRowInsets(pending: pending).fixedSize()
+                let width = NSHostingView(rootView: row).fittingSize.width
+                XCTAssertEqual(width - raw, cents > 0 ? 0 : 16, accuracy: 0.5)
+            }
+        }
     }
 
     func testSixDigitAmountsShareAColumnAndExceptionalAmountsStayWhole() {

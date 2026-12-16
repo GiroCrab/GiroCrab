@@ -12,7 +12,10 @@ import AppKit
 /// whenever the background's frame or the split view changes. Both pieces are AppKit internals
 /// found by shape; if AppKit draws them differently, nothing is changed.
 private struct ToolbarBackgroundTrim: NSViewRepresentable {
+    let minimumSidebarWidth: CGFloat?
+
     final class Probe: NSView {
+        var minimumSidebarWidth: CGFloat?
         private weak var splitView: NSSplitView?
         private weak var background: NSView?
         private var observers: [NSObjectProtocol] = []
@@ -41,12 +44,21 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
             }
             guard let splitView, let sidebar = splitView.arrangedSubviews.first,
                   !sidebar.isHidden, !splitView.isSubviewCollapsed(sidebar) else { return }
+            applying = true
+            defer { applying = false }
+            if let minimumSidebarWidth,
+               let item = (splitView.delegate as? NSSplitViewController)?.splitViewItems.first {
+                // AppKit can restore its own narrower sidebar after attaching a title-bar accessory.
+                if item.minimumThickness != minimumSidebarWidth { item.minimumThickness = minimumSidebarWidth }
+                if sidebar.frame.width + 0.5 < minimumSidebarWidth,
+                   splitView.maxPossiblePositionOfDivider(at: 0) >= minimumSidebarWidth {
+                    splitView.setPosition(minimumSidebarWidth, ofDividerAt: 0)
+                }
+            }
             if #available(macOS 26.0, *) { Self.hideSidebarGlassDecoration(in: sidebar) }
             // Window coordinates: the title bar sits in its own window in full screen.
             let edge = sidebar.convert(NSPoint(x: sidebar.bounds.maxX, y: 0), to: nil).x
             let start = titlebar.convert(NSPoint(x: edge, y: 0), from: nil).x + splitView.dividerThickness
-            applying = true
-            defer { applying = false }
             if let background, let frame = Self.trimmed(background.frame, to: start) {
                 background.frame = frame
             }
@@ -200,17 +212,21 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Probe { Probe() }
-    func updateNSView(_ nsView: Probe, context: Context) { nsView.apply() }
+    func updateNSView(_ nsView: Probe, context: Context) {
+        nsView.minimumSidebarWidth = minimumSidebarWidth
+        nsView.apply()
+    }
 }
 
 extension View {
     /// Lets the sidebar divider run up through the toolbar to the window's top edge. No-op on iOS.
-    func sidebarDividerToTop() -> some View {
-        background(ToolbarBackgroundTrim().frame(width: 0, height: 0).accessibilityHidden(true))
+    func sidebarDividerToTop(minimumSidebarWidth: CGFloat? = nil) -> some View {
+        background(ToolbarBackgroundTrim(minimumSidebarWidth: minimumSidebarWidth)
+            .frame(width: 0, height: 0).accessibilityHidden(true))
     }
 }
 #else
 extension View {
-    func sidebarDividerToTop() -> some View { self }
+    func sidebarDividerToTop(minimumSidebarWidth: CGFloat? = nil) -> some View { self }
 }
 #endif
