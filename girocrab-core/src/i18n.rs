@@ -2277,6 +2277,25 @@ fn english(de: &str) -> Option<&'static str> {
         "An einem Tag ist nur ein Tilgungswechsel möglich." => {
             "Only one repayment change is possible on a day."
         }
+        "Die Zinsbindung muss an einem Ratentag enden." => {
+            "The fixed rate must end on a payment day."
+        }
+        "Ungültiger Beginn eines Anschlussvertrags." => "Invalid start of a follow-up contract.",
+        "Ein Anschlussvertrag nach einem variablen Zins braucht einen Beginn." => {
+            "A follow-up contract after a variable rate needs a start day."
+        }
+        "Ein Anschlussvertrag muss nach dem Beginn des vorherigen Vertrags und darf nicht vor dem Ende seiner Zinsbindung beginnen." => {
+            "A follow-up contract must start after the previous contract's start and not before its fixed rate ends."
+        }
+        "Die Zinsbindung eines Anschlussvertrags muss nach seinem Beginn enden." => {
+            "The fixed rate of a follow-up contract must end after its start."
+        }
+        "Ein Anschlussvertrag braucht eine Rate oder einen Tilgungssatz bis 30 %." => {
+            "A follow-up contract needs a payment or a repayment rate up to 30 %."
+        }
+        "Eine Aufstockung nach vollständiger Tilgung ist nicht möglich." => {
+            "An increase after the loan is fully repaid is not possible."
+        }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
         }
