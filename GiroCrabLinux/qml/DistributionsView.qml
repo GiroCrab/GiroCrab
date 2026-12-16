@@ -34,14 +34,20 @@ ColumnLayout {
 
     /// The view's own period: a calendar year (default: the running one) or null for every year.
     property var year: new Date().getFullYear()
-    /// The reference day; renewed when the view is shown again and at midnight, so a view left open
-    /// overnight counts the new day's payments and compares the right spans.
-    property var today: new Date()
+    /// The Stichtag (ISO) the page shows, "" for today (#3009): nothing booked after it counts, the running
+    /// year ends there and the rhythm is left out (the core reads it from every payment). The caller passes
+    /// the activities and positions of that day.
+    property string until: ""
+    /// Today; renewed when the view is shown again and at midnight, so a view left open overnight counts
+    /// the new day's payments and compares the right spans.
+    property var liveToday: new Date()
+    /// The reference day: the Stichtag, else today.
+    readonly property var today: until !== "" ? new Date(Number(until.slice(0, 4)), Number(until.slice(5, 7)) - 1, Number(until.slice(8, 10))) : liveToday
     readonly property string todayKey: DistributionMetrics.iso(today)
     function refreshToday() {
         const now = new Date()
-        if (DistributionMetrics.iso(now) !== todayKey)
-            today = now
+        if (DistributionMetrics.iso(now) !== DistributionMetrics.iso(liveToday))
+            liveToday = now
     }
     Timer { interval: 60000; repeat: true; running: dv.active; onTriggered: dv.refreshToday() }
     readonly property int currentYear: today.getFullYear()
@@ -55,6 +61,7 @@ ColumnLayout {
     onYearChanged: if (pickedMonth !== null && !(year !== null && pickedMonth.indexOf(String(year) + "-") === 0)) pickedMonth = null
     // another depot: its month of the same name may hold nothing
     onIdsChanged: pickedMonth = null
+    onUntilChanged: pickedMonth = null
     /// The activities that match the search (all without one): the months list only these.
     readonly property var found: searching ? transactions.filter(t => DepotMetrics.matches(query, [t.name || "", t.isin || "", t.wkn || ""])) : transactions
     /// The year of the tiles: the chosen one; with every year that of the picked month, else the newest with payments.
@@ -262,6 +269,7 @@ ColumnLayout {
                 mode: dv.chartMode
                 wide: dv.wide
                 pickedMonth: dv.pickedMonth
+                toDateLabel: dv.until === "" ? qsTr("bis heute") : qsTr("bis Stichtag")
                 onChooseYear: y => dv.year = y
                 onPickMonth: m => dv.pick(m)
                 onChooseMode: m => dv.prefs.chartMode = m
@@ -468,8 +476,8 @@ ColumnLayout {
                                     Layout.fillWidth: true; wrapMode: Text.WordWrap
                                     font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary
                                     text: {
-                                        const parts = [DistributionMetrics.paymentsLine(secRow.modelData.amounts.count, secRow.modelData.rhythm,
-                                                                                       dv.year === null || dv.year === dv.currentYear)]
+                                        const parts = [DistributionMetrics.paymentsLine(secRow.modelData.amounts.count, dv.until === "" ? secRow.modelData.rhythm : null,
+                                                                                       dv.until === "" && (dv.year === null || dv.year === dv.currentYear))]
                                         const t = secRow.newest
                                         if (t) {
                                             let last = qsTr("Zuletzt %1: %2").arg(Fmt.medium(t.booking_date))

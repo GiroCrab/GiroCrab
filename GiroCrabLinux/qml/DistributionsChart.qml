@@ -21,6 +21,8 @@ ColumnLayout {
     property var shownPick: null
     /// `YYYY-MM` of the month listed below, or null: its month stands out at the axis.
     property var pickedMonth: null
+    /// "bis heute", or "bis Stichtag" on a past day: behind the running year.
+    property string toDateLabel: qsTr("bis heute")
     signal chooseYear(var year)
     signal pickMonth(string month)
     signal chooseMode(string mode)
@@ -106,7 +108,7 @@ ColumnLayout {
                            font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: yearChip.on ? Theme.text : Theme.tertiary
                            Sensitive { amounts: true } }
                     Text { visible: yearChip.modelData === ch.currentYear; anchors.verticalCenter: parent.verticalCenter
-                           text: qsTr("bis heute"); font.pixelSize: Theme.caption2; color: yearChip.on ? Theme.text : Theme.tertiary }
+                           text: ch.toDateLabel; font.pixelSize: Theme.caption2; color: yearChip.on ? Theme.text : Theme.tertiary }
                 }
                 MouseArea { id: chipArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                             onClicked: ch.toggleYear(yearChip.modelData) }
@@ -199,7 +201,7 @@ ColumnLayout {
                            font.pixelSize: Theme.caption; font.weight: ch.year === yearSlot.modelData.year ? Font.DemiBold : Font.Normal
                            color: ch.year === yearSlot.modelData.year ? Theme.text : Theme.secondary }
                     Text { visible: yearSlot.modelData.year === ch.currentYear; anchors.horizontalCenter: parent.horizontalCenter
-                           text: qsTr("bis heute"); font.pixelSize: Theme.caption2; color: Theme.tertiary }
+                           text: ch.toDateLabel; font.pixelSize: Theme.caption2; color: Theme.tertiary }
                 }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: { ch.chooseYear(yearSlot.modelData.year); ch.chooseMode("months") } }

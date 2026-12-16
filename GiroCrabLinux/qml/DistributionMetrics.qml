@@ -304,4 +304,19 @@ QtObject {
         }
         return yieldOf(grossCents, value, cost === null ? 0 : cost)
     }
+    /// DistributionYield.positionsCover: whether the positions stand for every depot whose payments count;
+    /// a yield on the value of only some of them would be too high. A depot without positions passes only
+    /// when it holds nothing; at a Stichtag it also must not have paid in the twelve months before, its
+    /// value then being unknown. Depots whose positions do not add up to their total (`incomplete`) never pass.
+    /// depots: [{ id, balance_cents }], positions: { id: [asset] }
+    function positionsCover(depots, positions, transactions, stichtag, incomplete) {
+        if (depots.some(d => incomplete[d.id])) return false
+        const window = stichtag !== "" ? lastTwelveMonths(new Date(Number(stichtag.slice(0, 4)), Number(stichtag.slice(5, 7)) - 1, Number(stichtag.slice(8, 10)))) : null
+        return depots.every(d => {
+            if ((positions[d.id] || []).length) return true
+            if (d.balance_cents !== 0) return false
+            if (!window) return true
+            return !transactions.some(t => t.account_id === d.id && t.direction === "Dividend" && t.booking_date >= window.from && t.booking_date <= window.to)
+        })
+    }
 }

@@ -3498,6 +3498,8 @@ QtObject {
     // MARK: - Vermögen (WealthView.swift) and Sachwerte (AppModel+Assets.swift)
     /// WealthScope: segmented control of the wealth view, in the toolbar instead of the booking scope.
     property string wealthScope: "all"
+    /// `wealthShowsDistributions` (#3070): Vermögen › Wertpapiere shows „Ausschüttungen“ instead of „Bestand“.
+    property bool wealthShowsDistributions: false
     readonly property var wealthScopes: [
         { id: "all", title: qsTr("Alles") }, { id: "cash", title: qsTr("Cash") },
         { id: "securities", title: qsTr("Wertpapiere") }, { id: "tangibles", title: qsTr("Sachwerte") }
@@ -6091,6 +6093,7 @@ QtObject {
         case "vermoegen": case "vermögen": case "wealth": sidebarSelection = "wealth"; break
         case "vermoegen-cash": sidebarSelection = "wealth"; wealthScope = "cash"; break
         case "vermoegen-wertpapiere": sidebarSelection = "wealth"; wealthScope = "securities"; break
+        case "vermoegen-ausschuettungen": sidebarSelection = "wealth"; wealthScope = "securities"; wealthShowsDistributions = true; break
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break

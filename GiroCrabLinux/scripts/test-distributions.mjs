@@ -196,3 +196,16 @@ test("the yields: gross of twelve months on value and on cost, the cost only whe
     assert.equal(a.onCost, 2.5);
     assert.deepEqual(JSON.parse(JSON.stringify(M.yieldOf(0, 15000, 12000))), { current: null, onCost: null });
 });
+
+test("the yields need positions for every depot whose payments count", () => {
+    const depots = [{ id: 1, balance_cents: 5000 }, { id: 2, balance_cents: 0 }];
+    const held = { 1: [{}] };
+    const paid = [{ account_id: 2, direction: "Dividend", booking_date: "2026-03-01" }];
+    assert.equal(M.positionsCover(depots, held, paid, "", {}), true);
+    // a depot with a value but no positions
+    assert.equal(M.positionsCover(depots, {}, paid, "", {}), false);
+    // at a Stichtag an empty depot that paid in the twelve months before has an unknown value
+    assert.equal(M.positionsCover(depots, held, paid, "2026-06-30", {}), false);
+    assert.equal(M.positionsCover(depots, held, paid, "2027-06-30", {}), true);
+    assert.equal(M.positionsCover(depots, held, [], "", { 1: true }), false);
+});

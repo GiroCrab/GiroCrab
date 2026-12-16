@@ -207,7 +207,9 @@ Rectangle {
     readonly property var ownerOptions: {
         const s = allSummary
         const names = {}
-        for (const a of [].concat(s.cash, s.securities, s.tangibles, s.liabilities)) names[ownerName(a)] = true
+        // the distributions page also counts the depots in another currency
+        const foreign = showsDistributions ? AppModel.allAccounts.filter(a => foreignDepotIds.indexOf(a.id) >= 0) : []
+        for (const a of [].concat(s.cash, s.securities, s.tangibles, s.liabilities, foreign)) names[ownerName(a)] = true
         const owners = Object.keys(names).filter(n => n !== "").sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()))
         if (owners.length <= 1) return []
         return ["all"].concat(owners.map(o => "owner:" + o)).concat(names[""] ? ["unassigned"] : [])
@@ -223,6 +225,30 @@ Rectangle {
     /// Currencies of the depots makeSummary leaves out (not EUR): the value chart names them.
     readonly property var foreignDepotCurrencies: { void AppModel.tangibleAccountIDs
         return accountsOf(activeOwner).filter(a => a.archived_unix === null && a.in_total && a.currency !== "EUR" && bucket(a) === "securities").map(a => a.currency) }
+
+    // MARK: distributions (#3070): „Bestand | Ausschüttungen“ in the securities tab, like the tabs of a depot
+    readonly property bool showsDistributions: scope === "securities" && AppModel.wealthShowsDistributions
+    /// Counted open depots in another currency (makeSummary leaves them out).
+    readonly property var foreignDepotIds: { void AppModel.tangibleAccountIDs
+        return AppModel.allAccounts.filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.archived_unix === null
+                                                && a.in_total && a.currency !== "EUR").map(a => a.id) }
+    onForeignDepotIdsChanged: Qt.callLater(loadPositions)
+    /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
+    readonly property var distributionDepots: { void AppModel.tangibleAccountIDs
+        const accounts = activeSnapshot ? activeSnapshot.accounts.concat(activeSnapshot.missingAccounts) : AppModel.allAccounts.filter(a => a.archived_unix === null)
+        return accounts.filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.in_total && ownerKeeps(activeOwner, a)) }
+    readonly property string distributionsUntil: activeSnapshot ? activeSnapshot.date : ""
+    /// Nothing booked after the Stichtag counts, also not in the lists.
+    readonly property var distributionTransactions: distributionsUntil === "" ? securityTransactions
+                                                     : securityTransactions.filter(t => t.booking_date <= distributionsUntil)
+    /// The positions for the yields: only when they stand for every depot of the page.
+    readonly property var distributionAssets: {
+        const depots = distributionDepots
+        const incomplete = {}
+        for (const d of activeSnapshot ? activeSnapshot.partiallyItemizedDepots : []) incomplete[d.id] = true
+        if (!DistributionMetrics.positionsCover(depots, effectiveClassified, distributionTransactions, distributionsUntil, incomplete)) return []
+        return [].concat(...depots.map(d => effectiveClassified[d.id] || []))
+    }
 
     // MARK: WealthAssetSelection
     /// One view-level selection, shared by totals, charts and both position presentations.
@@ -545,7 +571,8 @@ Rectangle {
         }, () => {})
     }
     function loadPositions() {
-        const depots = allSummary.securities.map(a => a.id)
+        // with the depots in another currency: in no total, but the distributions page needs their activities and positions
+        const depots = allSummary.securities.map(a => a.id).concat(foreignDepotIds)
         const all = depots.concat(allSummary.tangibles.map(a => a.id))
         const gen = ++positionsGeneration
         const y = new Date(); y.setDate(y.getDate() - 1)
@@ -827,7 +854,19 @@ Rectangle {
             width: flick.width - 40
             spacing: 16
 
-            Text { text: qsTr("Vermögen"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: qsTr("Vermögen"); font.pixelSize: Theme.title2; font.weight: Font.DemiBold; color: Theme.text }
+                Item { Layout.fillWidth: true }
+                // „Bestand“ or „Ausschüttungen“ in the securities tab, like the tabs of a depot
+                Segmented {
+                    visible: wv.scope === "securities"
+                    options: [{ id: "holdings", title: qsTr("Bestand") }, { id: "distributions", title: qsTr("Ausschüttungen") }]
+                    current: AppModel.wealthShowsDistributions ? "distributions" : "holdings"
+                    Accessible.name: qsTr("Seite")
+                    onActivated: id => AppModel.wealthShowsDistributions = id === "distributions"
+                }
+            }
             OwnerChips { visible: wv.ownerOptions.length > 0 && wv.showMainContent; Layout.fillWidth: true }
             SnapshotBanner { visible: wv.activeSnapshot !== null; Layout.fillWidth: true }
             SnapshotPendingBanner { visible: wv.pendingSnapshotDate !== ""; Layout.fillWidth: true }
@@ -863,15 +902,27 @@ Rectangle {
 
             // Keep SummaryCard (when securities chart is present) and CashHistoryCard mounted as single
             // instances so clicking a point updates figures smoothly in place without unmounting charts.
+            // MARK: Vermögen › Wertpapiere › Ausschüttungen: the depots of the selected owner
+            DistributionsView {
+                visible: wv.showsDistributions && wv.showMainContent
+                active: visible
+                Layout.fillWidth: true
+                depots: wv.distributionDepots.map(a => ({ id: a.id, name: a.name, currency: a.currency || "EUR" }))
+                transactions: wv.distributionTransactions
+                assets: wv.distributionAssets
+                until: wv.distributionsUntil
+                wide: wv.wide
+            }
+
             SummaryCard {
-                visible: wv.showMainContent || (wv.scope === "securities" && wv.depotHistoryAccounts.length > 0)
+                visible: !wv.showsDistributions && (wv.showMainContent || (wv.scope === "securities" && wv.depotHistoryAccounts.length > 0))
                 opacity: wv.showMainContent && wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
                 Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
             }
 
             ColumnLayout {
-                visible: wv.showMainContent
+                visible: wv.showMainContent && !wv.showsDistributions
                 opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
                 Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
@@ -922,7 +973,7 @@ Rectangle {
             }
 
             ColumnLayout {
-                visible: wv.showMainContent
+                visible: wv.showMainContent && !wv.showsDistributions
                 opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
                 Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
