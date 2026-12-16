@@ -41,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -1017,7 +1018,20 @@ fun SettingsScreen(
                 if (!state.privacyMode) {
                     SettingsSection("Letzter Abruf") {
                         if (state.syncBusy) {
-                            Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    if (state.syncRetrying) {
+                                        "Verbindung gestört – neuer Versuch läuft …"
+                                    } else {
+                                        "Abruf läuft …"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                         state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         state.syncWarnings.forEach { warning ->
@@ -1394,6 +1408,7 @@ private fun SyncChallengeDialog(
     challenge: SyncChallenge,
     fetching: Boolean,
     busy: Boolean,
+    retrying: Boolean,
     onCode: (String) -> Unit,
     onSkip: () -> Unit,
     onCancel: () -> Unit,
@@ -1464,6 +1479,20 @@ private fun SyncChallengeDialog(
                         "Anmeldung bei der Bank — dieser Schritt lässt sich nur abbrechen.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                if (retrying) {
+                    // Der Poll ist am Netz gescheitert; der Lauf lebt weiter und fragt im nächsten
+                    // Takt erneut — sichtbar, statt still zu warten.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Verbindung gestört – neuer Versuch läuft …",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
                 if (needsCode) {
                     OutlinedTextField(
@@ -1558,6 +1587,7 @@ internal fun SyncInteractionHost(
                 challenge = challenge,
                 fetching = state.syncFetching,
                 busy = state.syncBusy,
+                retrying = state.syncRetrying,
                 onCode = onSyncCode,
                 onSkip = onSkipSyncOrder,
                 onCancel = onCancelSync,

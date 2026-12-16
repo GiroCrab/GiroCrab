@@ -25,6 +25,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import uniffi.girocrab_core.CoreException
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
@@ -89,6 +90,11 @@ data class AppUiState(
     val syncChallenge: SyncChallenge? = null,
     /** Die Anmeldung ist durch: eine Frage gilt jetzt einem Auftrag, den man auslassen darf. */
     val syncFetching: Boolean = false,
+    /**
+     * Der letzte Poll scheiterte am Netz: der Lauf wartet weiter und fragt im nächsten Takt
+     * erneut, statt die Freigabe abzubrechen ([CoreException.Network]).
+     */
+    val syncRetrying: Boolean = false,
     /** Eine Zeile zum letzten Abruf, aus den Zahlen des Kerns ([SyncSummary.notice]). */
     val syncNotice: String? = null,
     /** Teile des Abrufs, die nicht gelaufen sind — sichtbar, nicht nur im Log. */
@@ -2172,6 +2178,7 @@ class AppViewModel(
                 error = null,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 syncNotice = null,
                 syncWarnings = emptyList(),
             )
@@ -2225,7 +2232,7 @@ class AppViewModel(
                         closeSync()
                         // Auch die zwischengespeicherte Frage des Laufs weg: ein STILL wartender
                         // Code gehört zur Bank, nicht zum nächsten Zugang (#2809 review).
-                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
                         // Der Lauf hat geschrieben: Speicherabzug und Bankliste je Zugang neu,
                         // damit die Zahlen sichtbar ankommen, bevor der nächste Zugang drankommt.
                         runBankWrite("Abruf laden", vault) { }
@@ -2235,7 +2242,7 @@ class AppViewModel(
                         // Der Lauf dieses Zugangs ist zu Ende, sein Handle nicht: schließen, bevor
                         // der nächste Zugang übernimmt — sonst bliebe eine Banksitzung offen.
                         closeSync()
-                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
                         // Auch ein Fehler kann nach dem Speichern kommen (persist.rs store_fetch):
                         // die gespeicherten Zahlen trotzdem neu lesen (#2809 review).
                         runBankWrite("Abruf laden", vault) { }
@@ -2253,6 +2260,7 @@ class AppViewModel(
                     syncBusy = false,
                     syncChallenge = null,
                     syncFetching = false,
+                    syncRetrying = false,
                     syncNotice = lines.joinToString("\n").ifBlank {
                         "Stillabgleich beendet, ohne dass sich etwas geändert hat."
                     },
@@ -2314,6 +2322,7 @@ class AppViewModel(
                 syncPinFor = null,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 syncNotice = null,
                 syncWarnings = emptyList(),
             )
@@ -2406,6 +2415,7 @@ class AppViewModel(
                         syncBusy = false,
                         syncChallenge = null,
                         syncFetching = false,
+                        syncRetrying = false,
                         syncNotice = "Abruf abgebrochen — gespeichert ist nur, was die Bank bereits geliefert hat.",
                     )
                 }
@@ -2476,7 +2486,18 @@ class AppViewModel(
             delay(interval)
             // Erst fragen, dann auf die Uhr sehen: die letzte Antwort des Kerns entscheidet, ob die
             // Freigabe kam. Ein Ablaufen davor hieße „neu starten", obwohl der Abruf schon lief.
-            val step = withContext(Dispatchers.IO) { run.poll() }
+            val step = try {
+                withContext(Dispatchers.IO) { run.poll() }
+            } catch (e: CoreException.Network) {
+                // Die Bank wartet weiter, nur der Weg zu ihr ist gerade gestört (Funkloch, U-Bahn).
+                // Kein Abbruch: die Frist entscheidet, nicht der erste Fehler; der nächste Takt
+                // fragt erneut, und die Oberfläche zeigt so lange [AppUiState.syncRetrying].
+                if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
+                    throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
+                }
+                _state.update { it.copy(syncRetrying = true) }
+                continue
+            }
             if (step !is SyncStep.StillWaiting) return step
             // Eine Antwort kann die Anmeldefreigabe abschließen und im selben Aufruf schon die
             // nächste (Abruf-)Freigabe melden. Deren Frist gilt, nicht die der vorigen
@@ -2490,7 +2511,7 @@ class AppViewModel(
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
             }
-            _state.update { it.copy(syncChallenge = next, syncFetching = run.isFetching()) }
+            _state.update { it.copy(syncChallenge = next, syncFetching = run.isFetching(), syncRetrying = false) }
         }
     }
 
@@ -2501,6 +2522,7 @@ class AppViewModel(
                 syncBusy = false,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 // Die Meldung ist die Meldung des Kerns, nicht eine eigene Zählung.
                 syncNotice = summary.notice(),
                 syncWarnings = summary.warnings + summary.hints,
@@ -2527,6 +2549,7 @@ class AppViewModel(
                 syncBusy = false,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 error = reason,
             )
         }
