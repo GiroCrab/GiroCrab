@@ -9,6 +9,7 @@ struct BookingInlineDetails: View {
     var categoryInSummary = false
     var typeInSummary = false
     var onTextSingleClick: (() -> Void)?
+    @Environment(\.onSelectedBookingRow) private var onSelection
     @Environment(\.textScale) private var textScale
 
     struct Field: Identifiable {
@@ -143,12 +144,13 @@ struct BookingInlineDetails: View {
             ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary,
                                 typeInSummary: typeInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
-                    BookingCategoryLabel(booking: booking, showsPath: true)
+                    BookingCategoryLabel(booking: booking, showsPath: true, onSelection: onSelection)
                         .bookingNoteOccupied()
                 } else if field.id == "counterparty" {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("\(field.title):")
                             .appFont(.callout, weight: .bold)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(RowText.secondary)
                         BookingRowText(field.value, wraps: true, onSingleClick: onTextSingleClick)
                             .fixedSize(horizontal: false, vertical: true)

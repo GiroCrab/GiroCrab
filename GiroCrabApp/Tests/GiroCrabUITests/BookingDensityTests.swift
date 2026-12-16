@@ -146,11 +146,12 @@ final class BookingDensityTests: XCTestCase {
         let tiny = CompactBookingColumns(width: 520, scale: scale, hasBalance: true)
         XCTAssertFalse(tiny.showsBalance)
         XCTAssertFalse(tiny.showsCategory)
-        XCTAssertEqual(tiny.merchantMinimum, 0)
+        XCTAssertTrue(tiny.packsTrailingColumns)
 
         for width in [560, 670, 700] {
             let columns = CompactBookingColumns(width: CGFloat(width), scale: scale, hasBalance: true)
             XCTAssertTrue(columns.showsCategory)
+            XCTAssertFalse(columns.packsTrailingColumns)
             XCTAssertEqual(columns.categoryWidth, 24 * scale, accuracy: 0.01)
             XCTAssertGreaterThanOrEqual(columns.merchantMinimum, 48 * scale)
             XCTAssertEqual(columns.showsBalance, width == 700)
@@ -203,6 +204,34 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertNil(narrow.purposeWidth(includesCategory: true))
         let unknown = CompactBookingColumns(width: .infinity, scale: 1, hasBalance: false)
         XCTAssertNil(unknown.purposeWidth(includesCategory: true))
+    }
+
+    func testCompactMerchantRemainsReadableWithReceiptAtMinimumWindowWidth() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        booking.amountCents = -4_782
+        booking.shownCents = nil
+        booking.documentCount = 1
+        booking.note = ""
+        booking.tags = []
+        model.selectedBookingID = nil
+
+        // Crop after the signet. Changing only the last letter must change the name,
+        // even in the narrower account card in New Bookings with the inspector open.
+        func namePixels(_ name: String, width: CGFloat) throws -> Data {
+            booking.merchant.name = name
+            let row = BookingRow(booking: booking)
+                .environment(model).environment(\.bookingDensity, .compact)
+                .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width)
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            let start = ViewLayout.streamRowInset + CompactBookingColumns.textInset(scale: AppTextSize.larger.scale)
+            let crop = try XCTUnwrap(image.cropping(to: CGRect(x: start, y: 0, width: 65, height: CGFloat(image.height))))
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+        }
+
+        for width: CGFloat in [452, 484] {
+            XCTAssertNotEqual(try namePixels("REWE", width: width), try namePixels("REWX", width: width))
+        }
     }
 
     func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {

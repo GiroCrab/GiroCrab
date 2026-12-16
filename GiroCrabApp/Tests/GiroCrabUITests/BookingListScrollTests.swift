@@ -130,6 +130,20 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
     }
 
+    func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(arguments: ["--select", "girokonto", "--pick", "REWE"], density: .compact)
+        guard case .account(let id) = model.shownSelection else { return XCTFail("Expected a single account") }
+        let first = try XCTUnwrap(model.visibleBookings.first?.id)
+        let picked = try XCTUnwrap(model.selectedBooking)
+        XCTAssertEqual(picked.accountId, id)
+        XCTAssertTrue(AppModel.pickMatches(picked, "rewe"))
+        try await wait(for: "first compact account row on direct launch") { self.visibleIDs.contains(first) }
+        try await scrollSettles()
+        XCTAssertTrue(visibleIDs.contains(first))
+        XCTAssertEqual(model.selectedBookingIDs, [picked.id])
+    }
+
     // Mount the stream with the same initial selection as the demo screenshot (#3271).
     // Switching the sidebar after the window opens does not exercise the first lazy layout.
     func testNewBookingsDirectLaunchShowsRowsAndInspectorSelection() async throws {

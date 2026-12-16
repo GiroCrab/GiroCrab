@@ -59,9 +59,9 @@ struct BookingStreamView: View {
                     // rows; dividers provide the structure, everything above is one block.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         #if !os(iOS)
-                        // With a zero-height first target, a direct launch into New Bookings
-                        // can leave the lazy account cards blank (#3271). Keep day lists flush (#3256).
-                        Color.clear.frame(height: isNewBookings ? 1 : 0).id(Self.topID)
+                        // Without day headers the first lazy row can stay blank on direct
+                        // launch (#3271, #3287). Keep dated day lists flush (#3256).
+                        Color.clear.frame(height: isNewBookings || density == .compact ? 1 : 0).id(Self.topID)
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)
@@ -1261,10 +1261,12 @@ struct BookingRow: View {
         .padding(.trailing, 8)
     }
 
-    private func rowIndicators(sel: Bool) -> some View {
+    private func rowIndicators(sel: Bool, reserveEmptySlots: Bool = true) -> some View {
         HStack(spacing: 4) {
-            BookingNoteIndicator(booking: booking)
-            pendingSlot
+            if reserveEmptySlots || !booking.note.isEmpty {
+                BookingNoteIndicator(booking: booking)
+            }
+            if reserveEmptySlots || booking.isPending { pendingSlot }
             if density.showsDatedDayHeaders && !hasDatedDayHeader {
                 Text(DateText.medium(booking.bookingDate))
                     .appFont(.caption2, monospacedDigit: true)
@@ -1506,7 +1508,7 @@ struct BookingRow: View {
             #if os(macOS)
             if density == .compact {
                 compactMetadata
-                rowIndicators(sel: isSelected)
+                rowIndicators(sel: isSelected, reserveEmptySlots: !compactColumns.packsTrailingColumns)
             }
             #else
             Spacer(minLength: isSingleLine ? 0 : 8)
@@ -1600,7 +1602,7 @@ struct BookingRow: View {
                 #endif
             }
             #if os(macOS)
-            .modifier(BookingAmountColumn())
+            .modifier(BookingAmountColumn(reservesWidth: isLedger || !compactColumns.packsTrailingColumns))
             #endif
             .bookingNoteOccupied()
             #if os(macOS)
@@ -2413,6 +2415,11 @@ struct CompactBookingColumns {
 
     var showsCategory: Bool { textWidth >= minimumTextWidth }
 
+    // At minimum window width with the inspector and 130% text, the fixed slots
+    // alone can fill the row. Keep both text axes, but pay only for actual amounts
+    // and indicators. Don't spend the recovered space on optional metadata.
+    var packsTrailingColumns: Bool { width < fixedWidth + minimumTextWidth }
+
     var categoryWidth: CGFloat {
         let available = textWidth - 120 * scale - 8
         // At narrow widths keep one symbol column across all rows, even for short names.
@@ -2439,13 +2446,14 @@ extension AmountLabel {
 /// Keep the ideal width when a bigger amount needs more room in this row.
 struct BookingAmountColumn: ViewModifier {
     static let width: CGFloat = 136
+    var reservesWidth = true
     @Environment(\.textScale) private var textScale
 
     func body(content: Content) -> some View {
         content
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: Self.width * textScale, alignment: .trailing)
+            .frame(minWidth: reservesWidth ? Self.width * textScale : 0, alignment: .trailing)
             .fixedSize(horizontal: true, vertical: false)
     }
 }
