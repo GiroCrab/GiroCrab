@@ -1,6 +1,40 @@
 import XCTest
+import PDFKit
 import GiroCrabCore
 @testable import GiroCrabUI
+
+/// The PDF preview replaces its document only for another file (#3257).
+@MainActor
+final class PDFPreviewCoordinatorTests: XCTestCase {
+    private func pdf(pages: Int) throws -> Data {
+        let doc = PDFDocument()
+        for i in 0..<pages { doc.insert(PDFPage(), at: i) }
+        return try XCTUnwrap(doc.dataRepresentation())
+    }
+
+    func testKeepsDocumentOnUpdateAndSwitchesToNextStatement() throws {
+        let first = try pdf(pages: 1)
+        let second = try pdf(pages: 2)
+        let view = PDFView()
+        let coordinator = PDFPreviewCoordinator()
+
+        coordinator.show(first, in: view)
+        let shown = try XCTUnwrap(view.document)
+        XCTAssertEqual(shown.pageCount, 1)
+
+        // a view update without another document
+        coordinator.show(first, in: view)
+        XCTAssertTrue(view.document === shown)
+
+        // the next statement in the same view
+        coordinator.show(second, in: view)
+        XCTAssertEqual(view.document?.pageCount, 2)
+
+        // and back again
+        coordinator.show(first, in: view)
+        XCTAssertEqual(view.document?.pageCount, 1)
+    }
+}
 
 final class DocumentFiltersTests: XCTestCase {
     private func doc(_ id: Int64, _ type: String, _ date: String, seen: Bool = true) -> DocumentInfo {

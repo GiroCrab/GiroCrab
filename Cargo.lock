@@ -828,11 +828,11 @@ dependencies = [
 
 [[package]]
 name = "gen-bic-directory"
-version = "0.9.3"
+version = "0.9.4"
 
 [[package]]
 name = "gen-fints-directory"
-version = "0.9.3"
+version = "0.9.4"
 
 [[package]]
 name = "getrandom"
@@ -875,11 +875,11 @@ dependencies = [
 
 [[package]]
 name = "girocrab"
-version = "0.9.3"
+version = "0.9.4"
 
 [[package]]
 name = "girocrab-core"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "aes",
  "async-trait",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-mcp"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "girocrab-core",
  "serde_json",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "uniffi",
 ]
