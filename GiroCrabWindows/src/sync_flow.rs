@@ -455,7 +455,13 @@ fn wait_and_poll<S: Stepper, U: Ui>(
         trace(secs);
         match session.poll() {
             // A poll can enter fetch and fail there. Only the login survives Network.
-            Err(CoreError::Network { .. }) if !session.is_fetching() => retrying = true,
+            Err(e @ CoreError::Network { .. }) if !session.is_fetching() => {
+                if challenge.kind != ChallengeKind::DecoupledPush {
+                    session.cancel();
+                    return Err(e.to_string());
+                }
+                retrying = true;
+            }
             // A different approval in the same response gets its own deadline (#2660).
             Ok(SyncStep::StillWaiting { challenge: next })
                 if fetching == session.is_fetching()
@@ -585,7 +591,8 @@ mod tests {
     struct FakeSession {
         steps: RefCell<VecDeque<Result<SyncStep, CoreError>>>,
         log: RefCell<Vec<String>>,
-        fetching: bool,
+        fetching: Cell<bool>,
+        fetch_on_poll: bool,
     }
     impl FakeSession {
         fn with(steps: Vec<Result<SyncStep, CoreError>>) -> Self {
@@ -610,10 +617,13 @@ mod tests {
             self.next(format!("code:{code}"))
         }
         fn poll(&self) -> Result<SyncStep, CoreError> {
+            if self.fetch_on_poll {
+                self.fetching.set(true);
+            }
             self.next("poll".into())
         }
         fn is_fetching(&self) -> bool {
-            self.fetching
+            self.fetching.get()
         }
         fn cancel(&self) {
             self.log.borrow_mut().push("cancel".into());
@@ -812,17 +822,25 @@ mod tests {
         assert_eq!(*session.log.borrow(), ["start", "poll", "poll"]);
     }
 
-    #[test]
-    fn network_retries_only_until_the_next_answer() {
-        let ui = FakeUi {
+    fn waiting_ui() -> FakeUi {
+        FakeUi {
             push_ok: true,
             ..Default::default()
-        };
+        }
+    }
+
+    fn offline() -> CoreError {
+        CoreError::Network {
+            message: "offline".into(),
+        }
+    }
+
+    #[test]
+    fn network_retries_only_until_the_next_answer() {
+        let ui = waiting_ui();
         let session = FakeSession::with(vec![
             need(ChallengeKind::DecoupledPush, None),
-            Err(CoreError::Network {
-                message: "offline".into(),
-            }),
+            Err(offline()),
             Ok(SyncStep::StillWaiting {
                 challenge: challenge(ChallengeKind::DecoupledPush, None),
             }),
@@ -836,10 +854,7 @@ mod tests {
 
     #[test]
     fn neither_waiting_nor_network_extends_approval() {
-        let ui = FakeUi {
-            push_ok: true,
-            ..Default::default()
-        };
+        let ui = waiting_ui();
         let mut push = challenge(ChallengeKind::DecoupledPush, None);
         push.expires_in_seconds = Some(5);
         let session = FakeSession::with(vec![
@@ -847,9 +862,7 @@ mod tests {
                 challenge: push.clone(),
             }),
             Ok(SyncStep::StillWaiting { challenge: push }),
-            Err(CoreError::Network {
-                message: "offline".into(),
-            }),
+            Err(offline()),
         ]);
         assert_eq!(
             drive(&session, &ui).unwrap_err(),
@@ -862,10 +875,7 @@ mod tests {
 
     #[test]
     fn another_approval_in_still_waiting_gets_its_own_deadline() {
-        let ui = FakeUi {
-            push_ok: true,
-            ..Default::default()
-        };
+        let ui = waiting_ui();
         let mut push = challenge(ChallengeKind::DecoupledPush, None);
         push.expires_in_seconds = Some(3);
         let mut next = push.clone();
@@ -880,31 +890,31 @@ mod tests {
     }
 
     #[test]
-    fn closed_session_or_failed_fetch_never_retries() {
-        for (error, fetching) in [
-            (CoreError::SessionClosed, false),
-            (
-                CoreError::Network {
-                    message: "offline".into(),
-                },
-                true,
-            ),
+    fn only_a_pending_login_approval_can_retry() {
+        use ChallengeKind::{DecoupledPush, Progress};
+        for (kind, error, fetching, fetch_on_poll) in [
+            (DecoupledPush, CoreError::SessionClosed, false, false),
+            (DecoupledPush, offline(), true, false),
+            (DecoupledPush, offline(), false, true),
+            (Progress, offline(), false, false),
         ] {
-            let ui = FakeUi {
-                push_ok: true,
-                ..Default::default()
-            };
+            let ui = waiting_ui();
             let message = error.to_string();
-            let mut push = challenge(ChallengeKind::DecoupledPush, None);
+            let mut push = challenge(kind, None);
             push.expires_in_seconds = fetching.then_some(0); // Fetch retains the existing dialog timeout.
             let mut session = FakeSession::with(vec![
                 Ok(SyncStep::StillWaiting { challenge: push }),
                 Err(error),
             ]);
-            session.fetching = fetching;
+            session.fetching.set(fetching);
+            session.fetch_on_poll = fetch_on_poll;
             assert_eq!(drive(&session, &ui).unwrap_err(), message);
             assert_eq!(*ui.retrying.borrow(), [false]);
-            assert_eq!(*session.log.borrow(), ["start", "poll"]);
+            let mut expected = vec!["start", "poll"];
+            if kind == Progress {
+                expected.push("cancel");
+            }
+            assert_eq!(*session.log.borrow(), expected);
         }
     }
 
