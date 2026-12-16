@@ -598,6 +598,11 @@ struct ActiveChallenge: Identifiable {
     /// One clock for the same login approval, including all retries and StillWaiting replies.
     var pollDeadline: ContinuousClock.Instant?
     var retrying = false
+    /// With no bank TTL, cap network retries from the first prompt, never healthy polling.
+    var retryLimit = ContinuousClock.now + .seconds(600)
+    var effectivePollDeadline: ContinuousClock.Instant? {
+        pollDeadline ?? (retrying ? retryLimit : nil)
+    }
     static var retryNotice: String { String(localized: "Verbindung gestört – neuer Versuch läuft …") }
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).

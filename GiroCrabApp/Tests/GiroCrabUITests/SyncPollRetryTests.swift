@@ -10,11 +10,13 @@ import SwiftUI
 private final class FakePollSession: SyncSessionDriving {
     var replies: [Result<SyncStep, CoreError>] = []
     var fetching = false
+    var entersFetchOnPoll = false
     var cancelled = false
     var polls = 0
 
     func poll() async throws -> SyncStep {
         polls += 1
+        if entersFetchOnPoll { fetching = true }
         guard !replies.isEmpty else { XCTFail("Unexpected poll"); throw CoreError.SessionClosed }
         return try replies.removeFirst().get()
     }
@@ -32,12 +34,12 @@ final class SyncPollRetryTests: XCTestCase {
                                       methodName: "App (Demo)", redirectUrl: nil, image: nil,
                                       expiresInSeconds: 300, pollIntervalSeconds: 1)
 
-    private func start(_ session: FakePollSession) throws -> AppModel {
+    private func start(_ session: FakePollSession, with initial: Challenge? = nil) throws -> AppModel {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let connection = try XCTUnwrap(model.connections.first)
         model.syncingConnectionID = connection.id
         model.activeSession = session
-        model.handle(.needsChallenge(challenge: challenge), connection: connection)
+        model.handle(.needsChallenge(challenge: initial ?? challenge), connection: connection)
         return model
     }
 
@@ -49,6 +51,7 @@ final class SyncPollRetryTests: XCTestCase {
         session.replies = [.failure(network), .success(.stillWaiting(challenge: challenge)), .success(.finished(summary: summary))]
         let model = try start(session)
         let deadline = try XCTUnwrap(model.activeChallenge?.pollDeadline)
+        model.activeChallenge?.retryLimit = ContinuousClock.now // a bank TTL takes precedence
         try snapshot(model, "pending")
         await model.pollTask?.value
         XCTAssertEqual(model.activeChallenge?.retrying, true)
@@ -93,13 +96,44 @@ final class SyncPollRetryTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, String(localized: "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten."))
     }
 
-    func testOtherErrorsAndNetworkDuringFetchAreTerminal() async throws {
-        for (error, fetching) in [(CoreError.SessionClosed, false), (network, true)] {
+    func testMissingBankExpiryOnlyLimitsRetries() async throws {
+        var push = challenge
+        push.expiresInSeconds = nil
+        for pending in [true, false] {
+            let session = FakePollSession()
+            if pending { session.replies.append(.success(.stillWaiting(challenge: push))) }
+            session.replies.append(.failure(network))
+            let before = ContinuousClock.now
+            let model = try start(session, with: push)
+            let limit = try XCTUnwrap(model.activeChallenge?.retryLimit)
+            XCTAssertGreaterThanOrEqual(limit, before + .seconds(600))
+            XCTAssertLessThanOrEqual(limit, ContinuousClock.now + .seconds(600))
+            // Either the network fails after a long healthy wait, or the scheduled retry expires.
+            if pending { model.activeChallenge?.retryLimit = ContinuousClock.now }
+            await model.pollTask?.value
+            XCTAssertEqual(model.activeChallenge?.retrying, !pending)
+            if !pending { model.activeChallenge?.retryLimit = ContinuousClock.now }
+            await model.pollTask?.value
+            XCTAssertEqual(session.polls, pending ? 2 : 1)
+            XCTAssertTrue(session.cancelled)
+            XCTAssertNil(model.activeSession)
+            XCTAssertEqual(model.errorMessage, describe(CoreError.Network(message: String(localized: "Zeitüberschreitung"))))
+        }
+    }
+
+    func testOtherErrorsAndNetworkDuringFetchOrProgressAreTerminal() async throws {
+        let cases: [(CoreError, Bool, ChallengeKind)] = [
+            (.SessionClosed, false, .decoupledPush), (network, true, .decoupledPush), (network, false, .progress)
+        ]
+        for (error, fetching, kind) in cases {
             let session = FakePollSession()
             session.replies = [.failure(error)]
-            let model = try start(session)
-            session.fetching = fetching // the login poll itself may enter the fetch
+            var initial = challenge
+            initial.kind = kind
+            let model = try start(session, with: initial)
+            session.entersFetchOnPoll = fetching
             await model.pollTask?.value
+            XCTAssertEqual(session.cancelled, kind == .progress)
             XCTAssertEqual(model.errorMessage, describe(error))
             XCTAssertNil(model.activeChallenge)
             XCTAssertNil(model.activeSession)

@@ -958,25 +958,34 @@ extension AppModel {
     }
 
     private func expireApprovalIfNeeded(_ session: any SyncSessionDriving) async -> Bool {
-        guard let deadline = activeChallenge?.pollDeadline, ContinuousClock.now >= deadline else { return false }
+        guard let deadline = activeChallenge?.effectivePollDeadline, ContinuousClock.now >= deadline else { return false }
+        let error: Error = activeChallenge?.pollDeadline == nil
+            ? CoreError.Network(message: String(localized: "Zeitüberschreitung"))
+            : ApprovalExpired()
+        await closeApproval(session, error: error)
+        return true
+    }
+
+    private func closeApproval(_ session: any SyncSessionDriving, error: Error) async {
         // A failed login poll leaves the bank dialog open (#3308). Close it before
         // offering a fresh login, unless the user skipped/cancelled in the meantime.
         activeChallenge?.busy = true
         activeChallenge?.retrying = false
         await session.cancel()
-        guard activeSession === session, !Task.isCancelled else { return true }
-        finishSync(error: ApprovalExpired())
-        return true
+        guard activeSession === session, !Task.isCancelled else { return }
+        finishSync(error: error)
     }
 
     func schedulePoll(connection: BankConnection, interval: UInt32) {
         pollTask?.cancel()
         let login = activeTransfer == nil && activeChallenge?.canSkipOrder == false
+            && activeChallenge?.challenge.kind == .decoupledPush
         if login, activeChallenge?.pollDeadline == nil, let seconds = activeChallenge?.challenge.expiresInSeconds {
             activeChallenge?.pollDeadline = ContinuousClock.now + .seconds(Int(seconds))
         }
-        let wake = ContinuousClock.now + .seconds(Int(min(max(1, interval), 30)))
-        let deadline = activeChallenge?.pollDeadline
+        // Keep longer device-login intervals requested via slow_down (Scalable).
+        let wake = ContinuousClock.now + .seconds(Int(max(1, interval)))
+        let deadline = activeChallenge?.effectivePollDeadline
         pollTask = Task { [weak self] in
             if login {
                 try? await Task.sleep(until: min(wake, deadline ?? wake), clock: .continuous)
@@ -1011,8 +1020,13 @@ extension AppModel {
                 // A poll can enter the fetch and fail there in the same call. Only a
                 // login network failure keeps the session alive.
                 if case .Network? = error as? CoreError, !session.isFetching() {
-                    if await self.expireApprovalIfNeeded(session) { return }
+                    guard login else {
+                        // A progress step can already be downloading documents.
+                        await self.closeApproval(session, error: error)
+                        return
+                    }
                     self.activeChallenge?.retrying = true
+                    if await self.expireApprovalIfNeeded(session) { return }
                     self.schedulePoll(connection: connection, interval: interval)
                     return
                 }
