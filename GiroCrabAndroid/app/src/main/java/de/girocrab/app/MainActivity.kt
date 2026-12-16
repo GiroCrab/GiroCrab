@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -208,11 +209,19 @@ class MainActivity : FragmentActivity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
+        // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
+        vm.appCameToForeground(SystemClock.elapsedRealtime())
+    }
+
     override fun onStop() {
         super.onStop()
         // #1428 (2.5): leaving the foreground locks the window, not the vault. The snapshot stays
         // loaded, so coming back costs one prompt instead of a full re-read of the vault.
-        if (!isChangingConfigurations) vm.lockForBackground()
+        // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
+        if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
 }
 

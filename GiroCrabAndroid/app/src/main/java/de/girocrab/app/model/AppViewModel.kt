@@ -654,6 +654,29 @@ class AppViewModel(
         }
     }
 
+    /** Merkt den Zeitpunkt des Hintergrund-Wechsels; gesperrt wird erst beim Zurückkommen. */
+    private var backgroundedAtMs: Long? = null
+
+    /** Frist wie im Apple-Client (`AutoLockOnBackground`, 60 s): danach sperrt die Rückkehr. */
+    private val backgroundLockGraceMs = 60_000L
+
+    /**
+     * #1428: Die Oberfläche sperrt erst, wenn die App länger als [backgroundLockGraceMs] im
+     * Hintergrund war — wie im Apple-Client (`AutoLockOnBackground`, 60 s). Der kurze Wechsel in
+     * die Bank-App und zurück (Freigabe einer pushTAN) lässt das Fenster damit offen; der Tresor
+     * bleibt ohnehin offen, gesperrt wird nur die Oberfläche.
+     */
+    fun appWentToBackground(nowMs: Long) {
+        backgroundedAtMs = nowMs
+    }
+
+    /** Rückkehr in den Vordergrund: nur nach abgelaufener Frist sperrt [lockForBackground]. */
+    fun appCameToForeground(nowMs: Long) {
+        val since = backgroundedAtMs ?: return
+        backgroundedAtMs = null
+        if (nowMs - since >= backgroundLockGraceMs) lockForBackground()
+    }
+
     /**
      * #1428 (2.5): leaving the foreground locks the window, not the vault. Dropping the snapshot
      * here would mean reading the whole vault again on every app switch for nothing.
@@ -670,6 +693,7 @@ class AppViewModel(
 
     fun clearBackgroundLock() {
         pendingBackgroundLock = false
+        backgroundedAtMs = null
         _state.update { it.copy(backgroundLocked = false) }
     }
 
@@ -688,6 +712,7 @@ class AppViewModel(
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
+            backgroundedAtMs = null
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
