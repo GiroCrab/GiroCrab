@@ -473,6 +473,52 @@ fn the_first_sync_takes_over_a_depot_and_its_cash_account_sharing_one_iban() {
     }
 }
 
+/// The cash account imported as a depot (#2283), with its IBAN and the digits
+/// of the depot, and no other imported depot: a fetched depot listed first does
+/// not take it, the cash account still finds it by its IBAN (#3304 review).
+#[test]
+fn a_cash_account_imported_as_depot_stays_with_the_cash_account() {
+    let (v, path) = vault("girocrab-takeover-cash-as-depot");
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let cash = imported(&v, Some(conn), "moneymoney-db:1", SAVINGS_IBAN, "brokerage");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET account_number = '0200000001' WHERE id = ?1",
+            [cash],
+        )
+        .unwrap();
+    let mut fetched_depot = remote("200000001-Depot", "", AccountKind::Brokerage);
+    fetched_depot.account_number = "200000001".into();
+    let mut fetched_cash = remote(SAVINGS_IBAN, SAVINGS_IBAN, AccountKind::Checking);
+    fetched_cash.account_number = "0200000001".into();
+    let fetch = FetchResult {
+        accounts: vec![fetched_depot, fetched_cash],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch).unwrap();
+    let db = v.db().unwrap();
+    let cash_ref: String = db
+        .query_row(
+            "SELECT external_ref FROM accounts WHERE id = ?1",
+            [cash],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cash_ref, SAVINGS_IBAN);
+    drop(db);
+    drop(v);
+    std::fs::remove_file(path).ok();
+}
+
 /// The fallback for unlinked accounts never takes one in another currency.
 #[test]
 fn an_unlinked_account_in_another_currency_is_not_taken_over() {

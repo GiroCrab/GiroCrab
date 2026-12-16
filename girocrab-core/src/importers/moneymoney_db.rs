@@ -3290,11 +3290,28 @@ pub(crate) fn adopt_account_checked(
                 )
             } else if depot {
                 // depots without an IBAN first; one with an IBAN (#3304) only when
-                // none of those has the number: a cash account imported as a depot
-                // carries the same digits (#2283)
+                // none of those has the number, and only when another account that
+                // is no depot carries the same IBAN (the import copied it onto the
+                // depot; that account may already be taken over by this fetch). A
+                // cash account imported as a depot carries the same digits (#2283)
+                // and its IBAN alone: it stays for the IBAN lookup.
+                let mut copied = conn.prepare(
+                    "SELECT EXISTS(SELECT 1 FROM accounts d JOIN accounts c
+                        ON upper(replace(c.iban, ' ', '')) = upper(replace(d.iban, ' ', ''))
+                      WHERE d.id = ?1 AND c.id <> d.id AND c.kind <> ?2
+                        AND c.deleted_ms IS NULL)",
+                )?;
+                let mut iban_copied = Vec::new();
+                for (id, _, has_iban, _) in &rows {
+                    if *has_iban && copied.query_row(params![id, kind.as_str()], |r| r.get(0))? {
+                        iban_copied.push(*id);
+                    }
+                }
                 let by = |with_iban: bool| {
-                    let mut hits = rows.iter().filter(|(_, number, has_iban, _)| {
-                        *has_iban == with_iban && same_depot_number(number, account_number)
+                    let mut hits = rows.iter().filter(|(id, number, has_iban, _)| {
+                        *has_iban == with_iban
+                            && (!with_iban || iban_copied.contains(id))
+                            && same_depot_number(number, account_number)
                     });
                     match (hits.next(), hits.next()) {
                         (None, _) => CardMatch::None,
