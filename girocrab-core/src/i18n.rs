@@ -1712,6 +1712,40 @@ fn english(de: &str) -> Option<&'static str> {
         "Monefit SmartSaver: Saldo und alle Umsätze des Sparkontos. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich. Eine Anmeldung mit zweitem Faktor wird noch nicht unterstützt." => {
             "Monefit SmartSaver: balance and all bookings of the savings account. Unofficial: uses the web app's interface, changes are possible. A login with a second factor is not supported yet."
         }
+        // ------------------------------------------------------------ connectors/bitpanda.rs
+        "Bitpanda: Unerwartete Antwort der API (HTTP {0})." => {
+            "Bitpanda: Unexpected API response (HTTP {0})."
+        }
+        "Bitpanda: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen." => {
+            "Bitpanda: Incomplete data in the response. No data was taken over."
+        }
+        "Bitpanda: API-Schlüssel ungültig, abgelaufen oder ohne die Bereiche „balance“, „transaction“ und „trading“. Bitte bei Bitpanda unter Kontoeinstellungen → API-Schlüssel prüfen oder neu anlegen." => {
+            "Bitpanda: API key invalid, expired or without the scopes “balance”, “transaction” and “trading”. Please check it at Bitpanda under Account settings → API keys or create a new one."
+        }
+        "Bitpanda: Die API antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "Bitpanda: The API does not respond (HTTP {0}). Please try again later."
+        }
+        "Bitpanda: Die Liste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "Bitpanda: The list was not delivered completely. Please start the sync again."
+        }
+        "Bitpanda: API-Schlüssel erforderlich." => "Bitpanda: API key required.",
+        "Bitpanda: Das Guthaben {0} konnte nicht abgerufen werden ({1}). Der gespeicherte Stand bleibt." => {
+            "Bitpanda: The {0} balance could not be fetched ({1}). The stored state stays."
+        }
+        "Bitpanda: Zu einer Depotposition fehlen die Stammdaten. Der gespeicherte Stand des Depots bleibt." => {
+            "Bitpanda: The master data of a depot position is missing. The stored state of the depot stays."
+        }
+        "Bitpanda Public API (eigener API-Schlüssel)" => "Bitpanda Public API (own API key)",
+        "Name (nur Anzeige)" => "Name (display only)",
+        "Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr." => {
+            "Bitpanda: depot with all positions (crypto, stocks, ETFs, metals) and the fiat balance with all bookings. Create the API key at Bitpanda under Account settings → API keys, with the reading scopes “balance”, “transaction” and “trading” only (no “-write” scopes). A key is valid for one year at most."
+        }
+        "Kauf (Fusion)" => "Buy (Fusion)",
+        "Verkauf (Fusion)" => "Sell (Fusion)",
+        "Trading-Prämie" => "Trading premium",
+        "{0} zu {1} {2}" => "{0} at {1} {2}",
+        "{0}, Gebühr {1} {2}" => "{0}, fee {1} {2}",
+        "{0} (Gebühr {1} {2})" => "{0} (fee {1} {2})",
         // ------------------------------------------------------------ connectors/goandgrow.rs
         "Go & Grow: Anmeldeseite nicht erkannt (Seite geändert?)." => {
             "Go & Grow: Login page not recognised (page changed?)."
@@ -2266,6 +2300,16 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Eine Sondertilgung muss größer als 0 sein." => {
             "An extra repayment must be greater than 0."
+        }
+        "Ungültiges Datum eines Tilgungswechsels." => "Invalid date of a repayment change.",
+        "Ein Tilgungswechsel muss nach dem Start liegen." => {
+            "A repayment change must fall after the start."
+        }
+        "Ein Tilgungswechsel braucht eine Rate oder einen Tilgungssatz bis 30 %." => {
+            "A repayment change needs a payment or a repayment rate up to 30 %."
+        }
+        "An einem Tag ist nur ein Tilgungswechsel möglich." => {
+            "Only one repayment change is possible on a day."
         }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."

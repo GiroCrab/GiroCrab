@@ -37,33 +37,48 @@ enum ReceiptText {
 
 // MARK: - PDFKit preview
 
+/// Remembers what a `PDFView` shows. Asking PDFKit (`dataRepresentation()`) rewrites the whole
+/// PDF on the main thread and need not return the original bytes (#3257).
+@MainActor
+final class PDFPreviewCoordinator {
+    private var shown: Data?
+
+    func show(_ data: Data, in view: PDFView) {
+        guard shown != data else { return }
+        shown = data
+        view.document = PDFDocument(data: data)
+    }
+}
+
 #if os(macOS)
 struct PDFPreview: NSViewRepresentable {
     let data: Data
+    func makeCoordinator() -> PDFPreviewCoordinator { PDFPreviewCoordinator() }
     func makeNSView(context: Context) -> PDFView {
         let v = PDFView()
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         v.backgroundColor = .windowBackgroundColor
-        v.document = PDFDocument(data: data)
+        context.coordinator.show(data, in: v)
         return v
     }
     func updateNSView(_ v: PDFView, context: Context) {
-        if v.document?.dataRepresentation() != data { v.document = PDFDocument(data: data) }
+        context.coordinator.show(data, in: v)
     }
 }
 #else
 struct PDFPreview: UIViewRepresentable {
     let data: Data
+    func makeCoordinator() -> PDFPreviewCoordinator { PDFPreviewCoordinator() }
     func makeUIView(context: Context) -> PDFView {
         let v = PDFView()
         v.autoScales = true
         v.displayMode = .singlePageContinuous
-        v.document = PDFDocument(data: data)
+        context.coordinator.show(data, in: v)
         return v
     }
     func updateUIView(_ v: PDFView, context: Context) {
-        if v.document?.dataRepresentation() != data { v.document = PDFDocument(data: data) }
+        context.coordinator.show(data, in: v)
     }
 }
 #endif

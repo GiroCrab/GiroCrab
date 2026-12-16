@@ -1,4 +1,4 @@
-//! Scalable positions carry the day change from the quote's `ONE_DAY` performance (#2927).
+//! Scalable positions carry the day change from the quote's `INTRADAY` performance (#2927).
 //! Its own file, so the fix-proof can run it against the code before the fix.
 
 use serde_json::{Value, json};
@@ -16,13 +16,13 @@ fn item(quantity: Value, valuation: &str, quote: Value) -> Value {
     })
 }
 
-fn quote(mid: Value, currency: &str, one_day: Value) -> Value {
+fn quote(mid: Value, currency: &str, intraday: Value) -> Value {
     json!({
         "midPrice": mid, "currency": currency, "isOutdated": false,
         "performanceDate": {"date": "2026-12-11"},
         "performancesByTimeframe": [
             {"timeframe": "ONE_WEEK", "performance": 0.5, "simpleAbsoluteReturn": 30},
-            one_day,
+            intraday,
         ],
     })
 }
@@ -42,7 +42,7 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
         quote(
             json!("100.00"),
             "EUR",
-            json!({"timeframe": "ONE_DAY", "performance": 0.020408, "simpleAbsoluteReturn": "2.00"}),
+            json!({"timeframe": "INTRADAY", "performance": 0.020408, "simpleAbsoluteReturn": "2.00"}),
         ),
     ));
     assert_eq!(up.prev_day_price_cents, Some(98_00));
@@ -57,7 +57,7 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
         quote(
             json!(98),
             "EUR",
-            json!({"timeframe": "ONE_DAY", "performance": "-0.02", "simpleAbsoluteReturn": -2}),
+            json!({"timeframe": "INTRADAY", "performance": "-0.02", "simpleAbsoluteReturn": -2}),
         ),
     ));
     assert_eq!(down.prev_day_value_cents, Some(1000_00));
@@ -71,7 +71,7 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
         quote(
             json!(100),
             "",
-            json!({"timeframe": "ONE_DAY", "performance": 0, "simpleAbsoluteReturn": 0}),
+            json!({"timeframe": "INTRADAY", "performance": 0, "simpleAbsoluteReturn": 0}),
         ),
     ));
     assert_eq!(flat.prev_day_value_cents, Some(1000_00));
@@ -84,7 +84,7 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
         quote(
             json!("98.76"),
             "EUR",
-            json!({"timeframe": "ONE_DAY", "performance": 0.018144, "simpleAbsoluteReturn": 1.76}),
+            json!({"timeframe": "INTRADAY", "performance": 0.018144, "simpleAbsoluteReturn": 1.76}),
         ),
     ));
     assert_eq!(fractional.prev_day_price_cents, Some(97_00));
@@ -98,7 +98,7 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
         quote(
             json!("1.234,00"),
             "EUR",
-            json!({"timeframe": "ONE_DAY", "performance": "0,0283333", "simpleAbsoluteReturn": "34,00"}),
+            json!({"timeframe": "INTRADAY", "performance": "0,0283333", "simpleAbsoluteReturn": "34,00"}),
         ),
     ));
     assert_eq!(text.current_price_cents, 1234_00);
@@ -107,9 +107,44 @@ fn scalable_positions_report_the_day_change_from_the_quote() {
     assert_eq!(text.profit_loss_prev_day_cents, Some(340_00));
 }
 
+/// Figures of a real quote (2026-09-17) with all its timeframes: the close of the day before was
+/// 1.260, the first price of the day 1.266.
+#[test]
+fn scalable_day_change_is_measured_against_the_previous_close() {
+    let performances: Vec<Value> = [
+        ("INTRADAY", 0.0452, 0.057),
+        ("MAX", 4.2262, 1.065),
+        ("ONE_MONTH", 0.1067, 0.127),
+        ("ONE_WEEK", 0.0419, 0.053),
+        ("ONE_YEAR", 2.6994, 0.961),
+        ("SINCE_BUY", 0.0638, 0.79),
+        ("SIX_MONTHS", 0.7702, 0.573),
+        ("THREE_MONTHS", 0.3634, 0.351),
+        ("TWO_DAYS", 0.0452, 0.057),
+    ]
+    .into_iter()
+    .map(|(timeframe, performance, abs)| {
+        json!({"timeframe": timeframe, "performance": performance, "simpleAbsoluteReturn": abs})
+    })
+    .collect();
+    let h = one(item(
+        json!(1000),
+        "1317.00",
+        json!({
+            "midPrice": 1.317, "currency": "EUR", "isOutdated": false,
+            "performanceDate": {"date": "2026-09-17"},
+            "performancesByTimeframe": performances,
+        }),
+    ));
+    assert_eq!(h.prev_day_price_cents, Some(1_26));
+    assert_eq!(h.prev_day_value_cents, Some(1260_00));
+    assert_eq!(h.profit_loss_prev_day_cents, Some(57_00));
+    assert!((h.profit_loss_prev_day_rel.unwrap() - 4.5238).abs() < 0.001);
+}
+
 #[test]
 fn scalable_day_change_stays_empty_without_reliable_figures() {
-    let day = |performance: Value, abs: Value| json!({"timeframe": "ONE_DAY", "performance": performance, "simpleAbsoluteReturn": abs});
+    let day = |performance: Value, abs: Value| json!({"timeframe": "INTRADAY", "performance": performance, "simpleAbsoluteReturn": abs});
     let cases = [
         // the plain query (fallback) has no performances at all
         (
@@ -121,7 +156,7 @@ fn scalable_day_change_stays_empty_without_reliable_figures() {
             ),
         ),
         (
-            "no ONE_DAY",
+            "no INTRADAY",
             item(
                 json!(10),
                 "1000.00",
