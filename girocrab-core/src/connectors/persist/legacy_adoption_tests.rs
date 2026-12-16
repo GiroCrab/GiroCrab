@@ -143,6 +143,7 @@ fn ibanless_redelivery_adopts_the_imported_row_by_the_original_name() {
             "fints-1",
             "2025-01-03",
             -999,
+            "EUR",
             "",
             "Shop am Markt",
             original,

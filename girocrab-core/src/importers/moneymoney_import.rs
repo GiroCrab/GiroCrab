@@ -2421,13 +2421,14 @@ fn find_twin(
     exclude_id: Option<i64>,
     date: &str,
     cents: i64,
+    currency: &str,
     iban: &str,
     name: &str,
     purpose: &str,
 ) -> CoreResult<TwinSearch> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
-        params![account_id, cents, exclude_id.unwrap_or(-1), date],
+        params![account_id, cents, exclude_id.unwrap_or(-1), date, currency],
         |r| {
             Ok(Twin {
                 id: r.get(0)?,
@@ -2477,7 +2478,9 @@ fn find_twin(
     // booking to the wrong day.
     if let TwinSearch::Found(id) = found
         && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
-        && bank_booking_closer(conn, account_id, exclude_id, &twin.date, twin.days, cents)?
+        && bank_booking_closer(
+            conn, account_id, exclude_id, &twin.date, twin.days, cents, currency,
+        )?
     {
         return Ok(TwinSearch::NoCandidate);
     }
@@ -2485,7 +2488,8 @@ fn find_twin(
 }
 
 /// Another live bank booking (no imported row, adopted or not, and no hold) of amount
-/// `cents` in the account, `exclude_id` aside, less than `days` days away from `twin_date`.
+/// `cents` and `currency` in the account, `exclude_id` aside, less than `days` days away
+/// from `twin_date`.
 fn bank_booking_closer(
     conn: &Connection,
     account_id: i64,
@@ -2493,6 +2497,7 @@ fn bank_booking_closer(
     twin_date: &str,
     days: i64,
     cents: i64,
+    currency: &str,
 ) -> CoreResult<bool> {
     Ok(conn
         .prepare_cached(
@@ -2502,14 +2507,16 @@ fn bank_booking_closer(
                 AND external_id NOT LIKE 'advanzia-hold-%'
                 AND import_fp = ''
                 AND booking_date BETWEEN date(?4, '-2 days') AND date(?4, '+2 days')
-                AND abs(julianday(booking_date) - julianday(?4)) < ?5",
+                AND abs(julianday(booking_date) - julianday(?4)) < ?5
+                AND (?6 = '' OR currency = '' OR upper(currency) = upper(?6))",
         )?
         .exists(params![
             account_id,
             cents,
             exclude_id.unwrap_or(-1),
             twin_date,
-            days
+            days,
+            currency
         ])?)
 }
 
@@ -2517,7 +2524,9 @@ fn bank_booking_closer(
 /// day wider than the window, let `tx_amount_date` find the candidates; the
 /// julianday test still decides. Card holds an older „Abrufweg umstellen“
 /// marked (`mm-switch-pending-hold-…`) are never twins: the booking taking one over
-/// would keep the hold's date and text (#1134).
+/// would keep the hold's date and text (#1134). Nor is a row in another currency
+/// than `?5`: the same number is another amount there ([`IMPORTED_BY_FP_SQL`] too,
+/// the fingerprint leaves the currency out). An empty currency does not decide.
 const TWIN_CANDIDATES_SQL: &str =
     "SELECT id, counterparty, counterparty_iban, purpose, booking_date,
         IFNULL(category_id, 0), trim(IFNULL(note, '')),
@@ -2528,6 +2537,7 @@ const TWIN_CANDIDATES_SQL: &str =
     AND deleted_ms IS NULL AND id != ?3
     AND booking_date BETWEEN date(?4, '-3 days') AND date(?4, '+3 days')
     AND abs(julianday(booking_date) - julianday(?4)) <= 2
+    AND (?5 = '' OR currency = '' OR upper(currency) = upper(?5))
   ORDER BY id";
 
 /// A MoneyMoney row that may be the twin of a bank booking.
@@ -2639,6 +2649,7 @@ fn same_tax_line(bank_purpose: &str, mm_name: &str, mm_purpose: &str) -> bool {
 const IMPORTED_BY_FP_SQL: &str = "SELECT id FROM transactions
      WHERE account_id = ?1 AND import_fp = ?2 AND import_fp != ''
        AND external_id LIKE 'mm-%' AND external_id NOT LIKE 'mm-switch-pending-hold-%'
+       AND (?3 = '' OR currency = '' OR upper(currency) = upper(?3))
        AND deleted_ms IS NULL LIMIT 1";
 
 /// A FinTS/API booking arrives that was already imported from MoneyMoney:
@@ -2663,6 +2674,7 @@ pub(crate) fn adopt_import(
         external_id,
         date,
         cents,
+        "",
         iban,
         name,
         purpose,
@@ -2677,6 +2689,7 @@ fn adopt_import_outcome(
     external_id: &str,
     date: &str,
     cents: i64,
+    currency: &str,
     iban: &str,
     name: &str,
     purpose: &str,
@@ -2696,11 +2709,13 @@ fn adopt_import_outcome(
     let fp = fingerprint(date, cents, iban, name, purpose);
     let by_fp: Option<i64> = conn
         .prepare_cached(IMPORTED_BY_FP_SQL)?
-        .query_row(params![account_id, fp], |r| r.get(0))
+        .query_row(params![account_id, fp, currency], |r| r.get(0))
         .optional()?;
     let id = match by_fp {
         Some(id) => id,
-        None => match find_twin(conn, account_id, None, date, cents, iban, name, purpose)? {
+        None => match find_twin(
+            conn, account_id, None, date, cents, currency, iban, name, purpose,
+        )? {
             TwinSearch::Found(id) => id,
             TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
             TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
@@ -2728,6 +2743,7 @@ pub(crate) fn adopt_import_or_original(
     external_id: &str,
     date: &str,
     cents: i64,
+    currency: &str,
     iban: &str,
     name: &str,
     original: &str,
@@ -2742,6 +2758,7 @@ pub(crate) fn adopt_import_or_original(
             external_id,
             date,
             cents,
+            currency,
             iban,
             n,
             purpose,
@@ -2804,7 +2821,7 @@ fn take_over(
 /// them like an edit (`tag_by_rules`), so they go over to the row that stays. A loan link the loan's match
 /// rule made is no edit; the user's own (`manual`, `excluded`) is.
 const UNTOUCHED_BANK_ROW_SQL: &str =
-    "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
+    "SELECT account_id, external_id, counterparty_iban, booking_text, currency FROM transactions
       WHERE id = ?1
         AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
         AND NOT EXISTS (SELECT 1 FROM loan_links k
@@ -2843,13 +2860,13 @@ fn merge_synced_twin_outcome(
     name: &str,
     purpose: &str,
 ) -> CoreResult<TwinOutcome> {
-    let bank: Option<(i64, String, String, String)> = conn
+    let bank: Option<(i64, String, String, String, String)> = conn
         .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
         .query_row([bank_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .optional()?;
-    let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
+    let Some((account_id, external_id, bank_iban, bank_text, currency)) = bank else {
         return Ok(TwinOutcome::NoCandidate);
     };
     let mm_id = match find_twin(
@@ -2858,6 +2875,7 @@ fn merge_synced_twin_outcome(
         Some(bank_id),
         date,
         cents,
+        &currency,
         iban,
         name,
         purpose,
@@ -4101,8 +4119,11 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
     #[test]
     fn fingerprint_lookup_uses_the_partial_index() {
         let (_dir, v) = vault();
-        let p =
-            crate::test_support::query_plan(&v.db().unwrap(), IMPORTED_BY_FP_SQL, params![1, "x"]);
+        let p = crate::test_support::query_plan(
+            &v.db().unwrap(),
+            IMPORTED_BY_FP_SQL,
+            params![1, "x", "EUR"],
+        );
         assert!(
             p.contains("INDEX tx_import_fp (account_id=? AND import_fp=?)"),
             "{p}"
@@ -4115,7 +4136,7 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         let p = crate::test_support::query_plan(
             &v.db().unwrap(),
             TWIN_CANDIDATES_SQL,
-            params![1, -1250, -1, "2026-05-10"],
+            params![1, -1250, -1, "2026-05-10", "EUR"],
         );
         assert!(
             p.contains(

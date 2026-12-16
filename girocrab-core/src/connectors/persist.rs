@@ -2021,6 +2021,7 @@ pub(crate) fn store_fetch(
                                     &t.external_id,
                                     date,
                                     t.amount_cents,
+                                    &t.currency,
                                     &t.counterparty_iban,
                                     &t.counterparty,
                                     &t.original_counterparty,
