@@ -206,6 +206,37 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertNil(unknown.purposeWidth(includesCategory: true))
     }
 
+    func testCompactLongCategoryUsesPurposeSpaceBeforeFallingBackToSymbol() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        booking.categorySymbol = "house"
+        model.selectedBookingID = nil
+
+        // Compare the rendered row with only one field changed. This exercises the
+        // actual chip and its fallback, including padding, rather than a width estimate.
+        func pixels(_ category: String, _ purpose: String) throws -> Data {
+            booking.categoryName = category
+            booking.cleanPurpose = purpose
+            let row = BookingRow(booking: booking, hasRunningBalanceColumn: true)
+                .environment(model).environment(\.bookingDensity, .compact)
+                .environment(\.compactBookingWidth, 1080).appTextSize(.standard).frame(width: 1080)
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+
+        // At 1080 pt the category starts with 136 pt and shares 377 pt with the purpose.
+        let medium = "Wohnen, Energie und Versicherungen"
+        let long = String(repeating: "W", count: 30)
+        let oversized = long + long
+        let first = "Gartenarbeiten auf dem Grundstück"
+        let second = "Rechnung für die neue Heizung"
+        XCTAssertNotEqual(try pixels(medium, first), try pixels(medium + " A", first))
+        XCTAssertNotEqual(try pixels(medium, first), try pixels(medium, second))
+        XCTAssertNotEqual(try pixels(long, first), try pixels(long + " A", first))
+        XCTAssertEqual(try pixels(long, first), try pixels(long, second))
+        XCTAssertEqual(try pixels(oversized, first), try pixels(oversized + " A", first))
+    }
+
     func testCompactMerchantRemainsReadableWithReceiptAtMinimumWindowWidth() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })

@@ -1002,38 +1002,50 @@ struct BookingRow: View {
         CompactBookingColumns(width: compactBookingWidth, scale: textScale, hasBalance: hasRunningBalanceColumn)
     }
 
+    @ViewBuilder private func compactCategory(iconOnly: Bool) -> some View {
+        if booking.splitCount > 0 {
+            if iconOnly { splitMarker } else { ledgerCategory }
+        } else {
+            BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected,
+                                 iconOnly: iconOnly, compactScale: textScale)
+        }
+    }
+
     @ViewBuilder private var compactMetadata: some View {
         let columns = compactColumns
+        let purposeWidth = columns.purposeWidth(includesCategory: showsCategoryChip)
+        let purpose = purposeWidth != nil && isSingleLine ? visiblePurpose : ""
         if showsCategoryChip && columns.showsCategory {
-            Group {
-                if booking.splitCount > 0 {
-                    ViewThatFits(in: .horizontal) {
-                        ledgerCategory.fixedSize()
-                        splitMarker
-                    }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected,
-                                             compactScale: textScale).fixedSize()
-                        BookingCategoryLabel(booking: booking, asTag: true, onSelection: isSelected,
-                                             iconOnly: true, compactScale: textScale).fixedSize()
+            // Share one fixed slot so a long chip can borrow from the purpose without
+            // moving the merchant, the category start or the amount on expansion.
+            let slot = columns.categoryWidth + (purposeWidth.map { 8 + $0 } ?? 0)
+            ViewThatFits(in: .horizontal) {
+                if !purpose.isEmpty {
+                    HStack(spacing: 8) {
+                        compactCategory(iconOnly: false).fixedSize()
+                            .bookingNoteOccupied()
+                            .frame(minWidth: columns.categoryWidth, alignment: .leading)
+                            .layoutPriority(1)
+                        BookingRowText(purpose, onSingleClick: onTextSingleClick)
+                            .bookingNoteOccupied()
+                            .frame(minWidth: columns.minimumPurposeWidth, idealWidth: columns.minimumPurposeWidth,
+                                   maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                compactCategory(iconOnly: false).fixedSize().bookingNoteOccupied()
+                compactCategory(iconOnly: true).fixedSize().bookingNoteOccupied()
             }
-            .frame(width: columns.categoryWidth, alignment: .leading)
-            .bookingNoteOccupied()
-        }
-        // Keep the category in place when the full purpose moves below the title.
-        if let width = columns.purposeWidth(includesCategory: showsCategoryChip) {
+            .frame(width: slot, alignment: .leading)
+        } else if let purposeWidth {
             Group {
-                if isSingleLine, !visiblePurpose.isEmpty {
-                    BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
+                if !purpose.isEmpty {
+                    BookingRowText(purpose, onSingleClick: onTextSingleClick)
                         .bookingNoteOccupied()
                 } else {
                     Color.clear.frame(height: 0)
                 }
             }
-            .frame(width: width, alignment: .leading)
+            .frame(width: purposeWidth, alignment: .leading)
         }
     }
 
@@ -2426,9 +2438,11 @@ struct CompactBookingColumns {
         return available < 80 * scale ? symbolWidth : min(136 * scale, available)
     }
 
+    var minimumPurposeWidth: CGFloat { 80 * scale }
+
     func purposeWidth(includesCategory: Bool) -> CGFloat? {
         let available = textWidth - (includesCategory && showsCategory ? categoryWidth + 8 : 0) - 8
-        guard available.isFinite, available >= (120 + 80) * scale else { return nil }
+        guard available.isFinite, available >= 120 * scale + minimumPurposeWidth else { return nil }
         return min(available / 2, available - 120 * scale)
     }
 }
