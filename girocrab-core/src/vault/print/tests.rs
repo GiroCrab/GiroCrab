@@ -561,3 +561,34 @@ fn a_later_start_balance_adds_nothing_before_its_day() {
     let statement = v.print_booking_report(req).unwrap();
     assert_eq!(period_balances(&statement.html), ["100,00 €", "1.130,00 €"]);
 }
+
+/// #3098 review: start balances dated on the first booking day count in the opening balance
+/// of several accounts too, so opening plus bookings gives the closing balance.
+#[test]
+fn start_balances_on_the_first_day_open_a_statement_of_several_accounts() {
+    let (_dir, v) = empty_vault("print-shared-start");
+    let cash = account(&v, "Kasse", "EUR", 0);
+    let savings = account(&v, "Sparen", "EUR", 0);
+    for (id, cents) in [(cash, 10_000), (savings, 20_000)] {
+        v.set_account_opening_balance(id, Some(cents), "2025-03-01".into())
+            .unwrap();
+    }
+    // USD starts earlier: each currency opens on its own first day
+    let usd = account(&v, "Dollar", "USD", 1_000);
+    book(&v, usd, "2025-02-20", 500);
+    book(&v, cash, "2025-03-01", 5_000);
+    book(&v, savings, "2025-03-02", -2_000);
+    let mut req = request(of_accounts(&[cash, savings, usd]), None);
+    req.options.show_daily_balance = true;
+    let report = v.print_booking_report(req.clone()).unwrap();
+    assert_eq!(
+        daily_column(&report.html),
+        ["330,00 €", "350,00 €", "15,00 $"]
+    );
+    req.options.statement_style = true;
+    let statement = v.print_booking_report(req).unwrap();
+    assert_eq!(
+        period_balances(&statement.html),
+        ["300,00 €", "330,00 €", "10,00 $", "15,00 $"]
+    );
+}

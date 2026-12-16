@@ -107,6 +107,8 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
+    Bitpanda,
 }
 
 impl ConnectorKind {
@@ -155,6 +157,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::Bitpanda => "bitpanda",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -232,6 +235,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::Bitpanda,
         ]
     }
 }

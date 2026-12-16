@@ -17,6 +17,9 @@ ColumnLayout {
     property string periodTitle: ""
     property bool wide: true
     property var expanded: ({})
+    /// ActivitySort (#3096): newest first until a column header or the menu says otherwise
+    property var sort: ({ key: "date", ascending: false })
+    readonly property var rows: DepotMetrics.sortedActivities(shown, sort)
     spacing: 10
 
     readonly property string firstRecorded: all.map(t => t.booking_date).filter(d => d !== "").sort()[0] || ""
@@ -33,7 +36,7 @@ ColumnLayout {
         if (expandedOnce || shown.length === 0 || AppModel.launchArgs.indexOf("--expand-rows") < 0) return
         expandedOnce = true
         const e = {}
-        for (const t of shown.slice(0, 2)) e[t.id] = true
+        for (const t of rows.slice(0, 2)) e[t.id] = true
         expanded = e
     }
 
@@ -118,22 +121,57 @@ ColumnLayout {
                 visible: av.wide
                 Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 8; Layout.bottomMargin: 8
                 spacing: 10
-                Head { title: qsTr("Datum"); Layout.preferredWidth: av.dateW; horizontalAlignment: Text.AlignLeft }
-                Head { title: qsTr("Wertpapier"); Layout.fillWidth: true; Layout.preferredWidth: 1; horizontalAlignment: Text.AlignLeft }
-                Head { title: qsTr("Art"); Layout.preferredWidth: av.kindW; horizontalAlignment: Text.AlignLeft }
+                SortHead { key: "date"; Layout.preferredWidth: av.dateW }
+                SortHead { key: "security"; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+                SortHead { key: "kind"; Layout.preferredWidth: av.kindW }
                 Head { title: qsTr("Menge"); Layout.preferredWidth: av.qtyW }
-                Head { title: qsTr("Bruttobetrag"); Layout.preferredWidth: av.valueW
-                       HoverHandler { id: grossHover }
-                       ToolTip.visible: grossHover.hovered; ToolTip.delay: 600
-                       ToolTip.text: qsTr("Bruttobetrag der Aktivität ohne Gebühren und Steuern, bei Ausschüttungen vor Quellensteuer. Gebühren und Steuern stehen in eigenen Spalten; der tatsächliche Geldbetrag steht in der verknüpften Buchung des Verrechnungskontos.") }
-                Head { title: qsTr("Gebühren"); Layout.preferredWidth: av.costW }
-                Head { title: qsTr("Steuern"); Layout.preferredWidth: av.costW }
+                SortHead { key: "value"; trailing: true; Layout.preferredWidth: av.valueW
+                           tip: qsTr("Bruttobetrag der Aktivität ohne Gebühren und Steuern, bei Ausschüttungen vor Quellensteuer. Gebühren und Steuern stehen in eigenen Spalten; der tatsächliche Geldbetrag steht in der verknüpften Buchung des Verrechnungskontos.") }
+                SortHead { key: "fees"; trailing: true; Layout.preferredWidth: av.costW }
+                SortHead { key: "taxes"; trailing: true; Layout.preferredWidth: av.costW }
                 Item { Layout.preferredWidth: av.linkW }
+            }
+            // narrow: the sort menu above the rows (sortMenu)
+            RowLayout {
+                visible: !av.wide
+                Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 8; Layout.bottomMargin: 8
+                spacing: 6
+                Text { text: qsTr("Sortierung"); font.pixelSize: Theme.caption; color: Theme.secondary }
+                Item {
+                    id: sortButton
+                    implicitWidth: sortRow.implicitWidth; implicitHeight: sortRow.implicitHeight
+                    activeFocusOnTab: true
+                    Keys.onSpacePressed: sortMenu.popup()
+                    Keys.onReturnPressed: sortMenu.popup()
+                    Keys.onEnterPressed: sortMenu.popup()
+                    Rectangle { visible: sortButton.activeFocus; anchors.fill: parent; anchors.margins: -2
+                                radius: 4; color: "transparent"; border.width: 2; border.color: Theme.accent }
+                    Accessible.role: Accessible.ButtonMenu
+                    Accessible.name: qsTr("Sortieren nach")
+                    Accessible.onPressAction: sortMenu.popup()
+                    RowLayout { id: sortRow; spacing: 4
+                        SFIcon { symbol: "chevron.down"; rotation: av.sort.ascending ? 180 : 0; size: 9; color: Theme.text }
+                        Text { text: DepotMetrics.activitySortTitle(av.sort.key); font.pixelSize: Theme.caption; font.weight: Font.Medium; color: Theme.text } }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sortMenu.popup() }
+                    AppMenu {
+                        id: sortMenu
+                        AppMenuSeparator { contentItem: Text { text: qsTr("Sortieren nach"); font.pixelSize: Theme.caption; color: Theme.secondary; leftPadding: 8 } }
+                        Repeater {
+                            model: DepotMetrics.activitySortKeys
+                            AppMenuItem { required property var modelData; text: modelData.title; checkable: true; checked: av.sort.key === modelData.id
+                                          onTriggered: av.sort = { key: modelData.id, ascending: DepotMetrics.activityStartsAscending(modelData.id) } }
+                        }
+                        AppMenuSeparator {}
+                        AppMenuItem { text: qsTr("Aufsteigend"); checkable: true; checked: av.sort.ascending
+                                      onTriggered: av.sort = { key: av.sort.key, ascending: !av.sort.ascending } }
+                    }
+                }
+                Item { Layout.fillWidth: true }
             }
             Rectangle { id: activitiesHead; visible: av.wide; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             Repeater {
                 id: activityRows
-                model: av.shown
+                model: av.rows
                 ColumnLayout {
                     id: row
                     required property var modelData
@@ -142,6 +180,9 @@ ColumnLayout {
                     readonly property bool open: !!av.expanded[t.id]
                     Layout.fillWidth: true
                     spacing: 0
+                    // .contextMenu { IsinCopyMenuItem(isin: t.isin) } (#3096)
+                    TapHandler { acceptedButtons: Qt.RightButton; enabled: row.t.isin !== ""
+                                 onTapped: { isinMenu.isin = row.t.isin; isinMenu.popup() } }
                     // wide: the columns
                     RowLayout {
                         visible: av.wide
@@ -210,7 +251,7 @@ ColumnLayout {
                         Line { visible: !av.isCostLine(row.t); title: qsTr("Bruttobetrag"); value: av.valueText(row.t) }
                         Line { visible: av.feeText(row.t) !== "–"; title: qsTr("Gebühren"); value: av.feeText(row.t) }
                         Line { visible: av.taxText(row.t) !== "–"; title: qsTr("Steuern"); value: av.taxText(row.t) }
-                        Line { visible: av.idText(row.t) !== ""; title: qsTr("ISIN / WKN"); value: av.idText(row.t); personal: true }
+                        Line { visible: av.idText(row.t) !== ""; title: row.t.isin !== "" ? qsTr("ISIN") : qsTr("WKN"); value: av.idText(row.t); personal: true }
                         Line { visible: av.showsBankText(row.t); title: qsTr("Bankhinweis"); value: row.t.booking_text; personal: true }
                     }
                 }
@@ -218,10 +259,48 @@ ColumnLayout {
         }
     }
 
+    AppMenu {
+        id: isinMenu
+        property string isin: ""
+        AppMenuItem { text: qsTr("ISIN kopieren"); icon.name: SF.icon("number"); enabled: AppModel.exportAllowed
+                      onTriggered: AppModel.copyHoldings(isinMenu.isin) }
+    }
+
     component Head: Text {
         property string title
         text: title; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
         font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary
+    }
+    /// SortHeaderButton: the active column shows the arrow of its direction.
+    component SortHead: Item {
+        id: sh
+        property string key
+        property bool trailing: false
+        property string tip: ""
+        readonly property bool active: av.sort.key === key
+        implicitHeight: shRow.implicitHeight; implicitWidth: shRow.implicitWidth
+        function toggle() { av.sort = DepotMetrics.toggledActivitySort(av.sort, sh.key) }
+        RowLayout {
+            id: shRow
+            width: Math.min(implicitWidth, sh.width)
+            anchors.right: sh.trailing ? parent.right : undefined
+            anchors.left: sh.trailing ? undefined : parent.left
+            spacing: 3
+            Text { Layout.fillWidth: true; text: DepotMetrics.activitySortTitle(sh.key); elide: Text.ElideRight
+                   font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: sh.active ? Theme.text : Theme.secondary }
+            SFIcon { symbol: "chevron.down"; rotation: av.sort.ascending ? 180 : 0; size: 8; color: Theme.text; opacity: sh.active ? 1 : 0 }
+        }
+        MouseArea { id: shArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sh.toggle() }
+        ToolTip.visible: shArea.containsMouse; ToolTip.delay: 600; ToolTip.text: sh.tip !== "" ? sh.tip : qsTr("Nach dieser Spalte sortieren")
+        activeFocusOnTab: true
+        Keys.onSpacePressed: sh.toggle()
+        Keys.onReturnPressed: sh.toggle()
+        Keys.onEnterPressed: sh.toggle()
+        Rectangle { visible: sh.activeFocus; anchors.fill: shRow; anchors.margins: -2
+                    radius: 4; color: "transparent"; border.width: 2; border.color: Theme.accent }
+        Accessible.role: Accessible.Button
+        Accessible.name: DepotMetrics.activitySortTitle(sh.key)
+        Accessible.onPressAction: sh.toggle()
     }
     component Cell: Text {
         Layout.minimumWidth: Layout.preferredWidth; Layout.maximumWidth: Layout.preferredWidth
