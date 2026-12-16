@@ -17,6 +17,14 @@ QtObject {
         return (signed && value > 0 ? "+" : "") + f.replace("-", "−") + " %"
     }
     function tint(cents) { return cents > 0 ? Theme.inflow : cents < 0 ? Theme.negative : Theme.text }
+    /// IsinSearch.url(isin:) (#3096): a web search for one ISIN, opened in the browser only on a
+    /// click; "" unless `isin` has the form of an ISIN, so nothing else ever goes into the address.
+    function isinSearchUrl(isin) { return /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin || "") ? "https://duckduckgo.com/?q=" + isin : "" }
+    /// IsinSearchButton: like every way a position leaves the app, off while privacy mode hides it.
+    function searchIsin(isin) {
+        const url = isinSearchUrl(isin)
+        if (url !== "" && AppModel.exportAllowed) Qt.openUrlExternally(url)
+    }
     function coverage(f) { return f.covered < f.total ? qsTr("für %1 von %2 Positionen").arg(f.covered).arg(f.total) : null }
     /// Money.signed(_:currency:)
     function signedMoney(cents, code) { return cents > 0 ? "+" + Fmt.money(cents, code) : Fmt.money(cents, code) }
