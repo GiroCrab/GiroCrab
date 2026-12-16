@@ -16,11 +16,24 @@ ColumnLayout {
     property bool wide: true
     /// Loads only while shown (a hidden depot tab asks the core nothing).
     property bool active: true
+    /// The depot's search (security, ISIN, WKN): narrows the list by security; the figures and the
+    /// table count every payment.
+    property string query: ""
+    readonly property bool searching: query.trim() !== ""
     spacing: 14
 
     /// The view's own period: a calendar year (default: the running one) or null for every year.
     property var year: new Date().getFullYear()
-    readonly property var today: new Date()
+    /// The reference day; renewed when the view is shown again and at midnight, so a view left open
+    /// overnight counts the new day's payments and compares the right spans.
+    property var today: new Date()
+    readonly property string todayKey: DistributionMetrics.iso(today)
+    function refreshToday() {
+        const now = new Date()
+        if (DistributionMetrics.iso(now) !== todayKey)
+            today = now
+    }
+    Timer { interval: 60000; repeat: true; running: dv.active; onTriggered: dv.refreshToday() }
     readonly property int currentYear: today.getFullYear()
     readonly property string periodTitle: year === null ? qsTr("Alle Jahre") : String(year)
 
@@ -29,10 +42,13 @@ ColumnLayout {
     property string loadedKey: ""
     property string failure: ""
     readonly property var ids: depots.map(d => d.id)
-    readonly property string loadKey: ids.join(",") + "|" + (year === null ? "all" : year) + "|" + transactions.length
+    /// Changes when a payment is added, removed or corrected (a sync updates a booked dividend in place).
+    readonly property string paymentsRevision: transactions.filter(t => t.direction === "Dividend")
+        .map(t => [t.booking_date, t.currency, t.value_cents, t.taxes_cents, t.fees_cents, t.quantity, t.isin || t.wkn || t.name].join("/")).join(";")
+    readonly property string loadKey: ids.join(",") + "|" + (year === null ? "all" : year) + "|" + todayKey + "|" + Qt.md5(paymentsRevision)
     onLoadKeyChanged: Qt.callLater(load)
     Component.onCompleted: load()
-    onActiveChanged: if (active) Qt.callLater(load)
+    onActiveChanged: if (active) { refreshToday(); Qt.callLater(load) }
     function load() {
         if (!active || !ids.length) return
         const key = loadKey, M = DistributionMetrics
@@ -244,7 +260,9 @@ ColumnLayout {
                                      : modelData.kind === "other" || (modelData.kind === "month" && !cents) ? Theme.tertiary : Theme.text
                                 // the colour strength follows the amount
                                 Rectangle {
+                                    // hidden with the amounts: the tint would show which months paid more
                                     visible: parent.modelData.kind === "month" && !!parent.cents
+                                             && (AppModel.effectiveRedaction & AppModel.redactAmounts) === 0
                                     anchors.fill: parent; z: -1; radius: 4
                                     color: Theme.withAlpha(Theme.accent, 0.08 + 0.32 * Math.min(1, (parent.cents || 0) / tableCard.maxCell))
                                 }
@@ -259,7 +277,27 @@ ColumnLayout {
         }
     }
 
+    /// The search narrows the list by security, never the figures.
+    Text {
+        visible: dv.loaded && dv.searching && dv.all.length > 0
+        Layout.fillWidth: true; wrapMode: Text.WordWrap
+        text: qsTr("Die Suche filtert die Zahlungen der Monate und die Liste je Wertpapier. Kennzahlen, Diagramm und Tabelle zählen alle.")
+        font.pixelSize: Theme.caption; color: Theme.secondary
+    }
+
     // MARK: by security
+    /// The period's securities by currency, narrowed to the search: [{ currency, shown }].
+    readonly property var shownGroups: {
+        if (!loaded) return []
+        const found = {}
+        if (searching)
+            for (const t of transactions)
+                if (t.direction === "Dividend" && DepotMetrics.matches(query, [t.name || "", t.isin || "", t.wkn || ""]))
+                    found[t.currency + "|" + DistributionMetrics.securityKey(t.isin, t.wkn, t.name)] = true
+        return result.period.map(c => ({ currency: c.currency,
+                                          shown: searching ? c.securities.filter(x => found[c.currency + "|" + x.key]) : c.securities }))
+                            .filter(g => g.shown.length > 0)
+    }
     Card {
         visible: dv.loaded && dv.all.length > 0
         Layout.fillWidth: true
@@ -275,8 +313,10 @@ ColumnLayout {
             Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
             Text { visible: dv.loaded && dv.result.period.length === 0
                    text: qsTr("Für diesen Zeitraum sind keine Ausschüttungen gespeichert."); font.pixelSize: Theme.callout; color: Theme.secondary }
+            Text { visible: dv.loaded && dv.searching && dv.result.period.length > 0 && dv.shownGroups.length === 0
+                   text: qsTr("Kein Wertpapier passt zur Suche."); font.pixelSize: Theme.callout; color: Theme.secondary }
             Repeater {
-                model: dv.loaded ? dv.result.period : []
+                model: dv.shownGroups
                 ColumnLayout {
                     id: group
                     required property var modelData
@@ -286,7 +326,7 @@ ColumnLayout {
                            text: group.modelData.currency === dv.currency ? qsTr("In %1").arg(dv.currency) : qsTr("Zusätzlich in %1").arg(group.modelData.currency)
                            font.pixelSize: Theme.subheadline; font.weight: Font.DemiBold; color: Theme.secondary }
                     Repeater {
-                        model: group.modelData.securities
+                        model: group.modelData.shown
                         Rectangle {
                             id: secRow
                             required property var modelData

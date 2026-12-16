@@ -2306,9 +2306,9 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    export_connection_capabilities(connection_id)
     // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
     distribution_summary(account_ids, from, to)
-    export_connection_capabilities(connection_id)
     // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
     account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)

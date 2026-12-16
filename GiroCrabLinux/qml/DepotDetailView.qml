@@ -94,6 +94,7 @@ AssetAccountFrame {
 
     readonly property var value: DepotMetrics.resolveValue(account ? account.balance_cents : 0, holdings)
     readonly property var periodRange: DepotState.depotPeriodRange
+    readonly property bool distributionsTab: DepotState.depotTab === "distributions"
 
     // MARK: header
     AssetHeaderCard {
@@ -104,7 +105,8 @@ AssetAccountFrame {
         valueCents: dv.value.cents
         valueLabel: dv.value.source === "positionSum" ? qsTr("Summe der Positionen") : qsTr("Depotwert")
         periodForDepot: true
-        plain: DepotState.depotTab === "distributions"
+        // the distributions tab has its own period and figures: name, bank and value only
+        plain: dv.distributionsTab
         valueHelp: qsTr("Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.")
         valueNote: dv.value.differenceCents !== null
                    ? qsTr("Positionen: %1 (%2 Differenz)").arg(Fmt.money(dv.value.positionSumCents, dv.currency)).arg(DepotMetrics.signedMoney(dv.value.differenceCents, dv.currency)) : ""
@@ -119,15 +121,16 @@ AssetAccountFrame {
                    font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight },
             // "Bewertung vom 14.11.2026 · Abruf vor 2 Stunden"; each part only when the data has it
             Text {
+                visible: !dv.distributionsTab
                 readonly property var parts: [dv.account && dv.account.balance_date ? qsTr("Bewertung vom %1").arg(Fmt.medium(dv.account.balance_date)) : null,
                                               dv.syncStamp > 0 ? qsTr("Abruf %1").arg(Fmt.relative(dv.syncStamp)) : null].filter(x => x)
                 text: parts.length ? parts.join(" · ") : qsTr("Noch kein Abruf")
                 font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; maximumLineCount: 2
                 Layout.fillWidth: true
             },
-            Text { visible: dv.loaded; text: qsTr("%1 Positionen").arg(dv.assets.length); font.pixelSize: Theme.caption; color: Theme.secondary },
+            Text { visible: dv.loaded && !dv.distributionsTab; text: qsTr("%1 Positionen").arg(dv.assets.length); font.pixelSize: Theme.caption; color: Theme.secondary },
             // coverageButton (#2725)
-            IconButton { visible: !!dv.account; symbol: "calendar.badge.checkmark"; symbolSize: 13
+            IconButton { visible: !!dv.account && !dv.distributionsTab; symbol: "calendar.badge.checkmark"; symbolSize: 13
                          text: qsTr("Datenlage …"); font.pixelSize: Theme.caption
                          ToolTip.text: qsTr("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind"); ToolTip.visible: hovered; ToolTip.delay: 600
                          onClicked: AppModel.coverageAccountIds = [dv.account.id] }
@@ -280,6 +283,7 @@ AssetAccountFrame {
         Layout.fillWidth: true
         depots: dv.account ? [{ id: dv.account.id, name: dv.account.name }] : []
         transactions: dv.loaded ? dv.transactions : []
+        query: DepotState.query
         wide: dv.wide
     }
 
