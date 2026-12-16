@@ -233,7 +233,7 @@ fun AddBankDialog(
     val canNext = when (step) {
         0 -> bank != null
         1 -> bank != null && access in bank.ways
-        // Die PIN wird hier nur gesammelt, nicht gespeichert; der erste Abruf fragt sie erneut
+        // Die PIN ist freiwillig: der erste Abruf nimmt sie mit, gespeichert wird sie nicht
         // (Stufe 3, Schritt 2). Verbindlich ist der Anmeldename.
         else -> userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
     }
@@ -336,7 +336,7 @@ fun AddBankDialog(
                             pin, { pin = it }, label = { Text("PIN (wird nicht gespeichert)") }, singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            supportingText = { Text("GiroCrab speichert keine Bank-PIN; der erste Abruf fragt sie erneut.") },
+                            supportingText = { Text("Wird nicht gespeichert — der erste Abruf nutzt sie einmal.") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (needsProductId) {

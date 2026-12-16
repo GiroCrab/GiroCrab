@@ -1755,8 +1755,9 @@ class AppViewModel(
     fun setLanguage(lang: String) = _state.update { it.copy(language = lang) }
 
     /**
-     * Legt einen Bankzugang an (`add_bank_connection`). Die PIN des Dialogs wird bewusst nicht
-     * gespeichert: der Kern nimmt sie erst beim Abruf entgegen (Stufe 3, Schritt 2).
+     * Legt einen Bankzugang an (`add_bank_connection`). Die PIN aus dem Dialog wird nicht
+     * gespeichert, aber für den ersten Abruf benutzt: der Kern nimmt sie beim `begin_sync`
+     * entgegen (Stufe 3, Schritt 2). Eine leere PIN lässt die PIN-Abfrage wie bisher stehen.
      *
      * **Ohne** [bankCode] legt der Kern FinTS und PSD2 unter einem Schlüssel je Zugangsart an und
      * unterscheidet sie nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`).
@@ -1773,6 +1774,7 @@ class AppViewModel(
         displayName: String,
         loginName: String,
         bankCode: String = "",
+        pin: String = "",
     ) {
         val vault = bankVault()
         if (vault == null) {
@@ -1807,8 +1809,9 @@ class AppViewModel(
         }
         lastWrite = viewModelScope.launch {
             // iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
-            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier;
-            // die PIN wird wie bei jedem Abruf frisch gefragt, nie gespeichert.
+            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier.
+            // Die im Dialog eingegebene PIN nimmt der erste Abruf direkt mit — der Kern bekommt
+            // sie nur mit diesem einen Lauf, gespeichert wird sie nicht.
             var newId: Long? = null
             val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
@@ -1822,9 +1825,12 @@ class AppViewModel(
             }
             if (outcome == WriteOutcome.Written && isCurrent(vault)) {
                 newId?.let { id ->
-                    requestSync(
-                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
-                    )
+                    val connection = _state.value.bankConnections.firstOrNull { it.id == id }
+                        ?: return@launch
+                    // Die PIN aus dem Anlege-Dialog gilt dem ersten Abruf: sie wird hier einmal
+                    // benutzt, statt sie gleich noch einmal abzufragen. Sie bleibt im Speicher
+                    // dieses Laufs und geht nicht in den Tresor.
+                    if (pin.isNotBlank()) startSync(id, pin) else requestSync(connection)
                 }
             }
         }

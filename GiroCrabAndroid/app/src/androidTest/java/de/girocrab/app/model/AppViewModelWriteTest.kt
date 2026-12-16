@@ -658,6 +658,29 @@ class AppViewModelWriteTest {
         assertNull(vm.state.value.error)
     }
 
+    /**
+     * Die im Anlege-Dialog eingegebene PIN geht an den ersten Abruf: sie wird nicht weggeworfen
+     * und nicht gleich noch einmal abgefragt. Gespeichert wird sie nicht — der Kern bekommt sie
+     * nur mit diesem einen `beginSync`.
+     */
+    @Test
+    fun aPinFromTheAddDialogStartsTheFirstSyncWithoutAskingAgain() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.addBankConnection(ConnectorKind.FinTS, "Testbank", "demo", pin = "12345")
+        await(vm)
+        runBlocking { vm.lastSync?.join() }
+
+        assertNull("keine zweite PIN-Abfrage", vm.state.value.syncPinFor)
+        assertTrue(
+            "der Abruf bekommt die PIN aus dem Dialog: ${vault.calls}",
+            vault.calls.contains("beginSync(1, 12345, false)"),
+        )
+        assertNull(vm.state.value.error)
+    }
+
     @Test
     fun aSecondBankWithTheSameLoginIsRefused() {
         val vm = AppViewModel()
