@@ -122,12 +122,18 @@ Umbuchung auf beiden Konten erkennen, wenn alle folgenden Punkte passen.
   und +50 €. Die Buchungstage liegen höchstens drei Tage auseinander.
 - Bei der Bank steht „PayPal“ **oder** beim Zahlungsdienst zum Beispiel
   „Bankeinzug“, „Aufladung“ oder „Auszahlung“ in Gegenpartei oder Verwendungszweck.
-- Für jede Seite gibt es genau eine passende Gegenbuchung. Auf dem PayPal-Konto
-  selbst gibt es im selben Zeitfenster keine gegenläufige Buchung über denselben Betrag.
+- Für jede Seite kommt nach Betrag und Datum genau eine Gegenbuchung infrage.
+  Siehst du zur Gutschrift von 50 € zwei Abbuchungen über je 50 € ohne Kategorie
+  auf dem Bankkonto, bildet GiroCrab kein Paar. Das gilt auch, wenn nur bei
+  einer der beiden „PayPal“ steht.
+- Auf dem PayPal-Konto selbst gibt es innerhalb von drei Tagen vor oder nach
+  der Buchung keine Gegenbuchung über denselben Betrag.
 
 Bei einem **Einkauf** stehen auf dem PayPal-Konto oft +50 € vom Bankkonto und
-−50 € für den Händler. Deshalb bildet GiroCrab hier kein Umbuchungspaar.
-Der Einkauf bleibt als Ausgabe sichtbar.
+−50 € für den Händler. Liegen diese Buchungen höchstens drei Tage auseinander,
+bildet GiroCrab für die Aufladung kein Umbuchungspaar. Bucht der Händler erst
+vier Tage später ab, kann die Aufladung als Umbuchung zählen. Der Einkauf
+bleibt als Ausgabe sichtbar.
 
 **Kreditkartenabrechnung.** Für den Ausgleich der Karte kann GiroCrab eine
 eindeutige Belastung auf dem zahlenden Konto mit der gleich hohen Gutschrift
