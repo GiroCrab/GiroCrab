@@ -89,29 +89,21 @@ pub(super) fn share_out(tx: &Connection, connection_id: i64, data: &FetchResult)
             continue;
         };
         if has_holdings {
-            // per position the row with a purchase price stays, the depot's if both have one;
-            // the positions of this fetch replace them next and keep that price
-            const SAME: &str = "(h.isin = holdings.isin AND h.isin <> '')
-                OR ((h.isin = '' OR holdings.isin = '') AND h.wkn = holdings.wkn AND h.wkn <> '')";
-            tx.execute(
-                &format!(
-                    "DELETE FROM holdings WHERE account_id = ?2 AND purchase_price_cents = 0
-                        AND EXISTS (SELECT 1 FROM holdings h WHERE h.account_id = ?1
-                                       AND h.purchase_price_cents <> 0 AND ({SAME}))"
-                ),
-                params![cash, depot],
+            let depot_holds: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
+                [depot],
+                |r| r.get(0),
             )?;
-            tx.execute(
-                &format!(
-                    "DELETE FROM holdings WHERE account_id = ?1
-                        AND EXISTS (SELECT 1 FROM holdings h WHERE h.account_id = ?2 AND ({SAME}))"
-                ),
-                params![cash, depot],
-            )?;
-            tx.execute(
-                "UPDATE holdings SET account_id = ?2 WHERE account_id = ?1",
-                params![cash, depot],
-            )?;
+            if depot_holds {
+                // read alone since: its positions are the newer ones, they take only the prices
+                super::persist::take_purchase_prices(tx, cash, depot)?;
+                tx.execute("DELETE FROM holdings WHERE account_id = ?1", [cash])?;
+            } else {
+                tx.execute(
+                    "UPDATE holdings SET account_id = ?2 WHERE account_id = ?1",
+                    params![cash, depot],
+                )?;
+            }
         }
         crate::depot_values::move_account(tx, cash, depot)?;
         if is_depot {
@@ -356,6 +348,27 @@ mod tests {
         let held = v.list_holdings(stored(&v)[1].id).unwrap();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].purchase_price_cents, 800);
+    }
+
+    #[test]
+    fn a_depot_read_first_keeps_its_positions_when_the_next_read_fails() {
+        let (_d, v, id) = open("girocrab-split-unread-depot");
+        let mut one = as_one();
+        one.holdings[0].holding.purchase_price_cents = 800;
+        store_fetch(&v, KIND, id, one).unwrap();
+        let mut alone = as_two();
+        alone.holdings[0].holding.quantity = 7.0;
+        alone.keep_only(NUMBER);
+        store_fetch(&v, KIND, id, alone).unwrap();
+        // no positions this time (HKWPD failed)
+        let mut two = as_two();
+        two.holdings.clear();
+
+        store_fetch(&v, KIND, id, two).unwrap();
+        assert!(v.list_holdings(stored(&v)[0].id).unwrap().is_empty());
+        let held = v.list_holdings(stored(&v)[1].id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].quantity, held[0].purchase_price_cents), (7.0, 800));
     }
 
     #[test]
