@@ -983,12 +983,10 @@ extension AppModel {
         if login, activeChallenge?.pollDeadline == nil, let seconds = activeChallenge?.challenge.expiresInSeconds {
             activeChallenge?.pollDeadline = ContinuousClock.now + .seconds(Int(seconds))
         }
-        // Keep longer device-login intervals requested via slow_down (Scalable).
-        let wake = ContinuousClock.now + .seconds(Int(max(1, interval)))
-        let deadline = activeChallenge?.effectivePollDeadline
+        let wake = login ? activeChallenge?.nextPoll(at: ContinuousClock.now) : nil
         pollTask = Task { [weak self] in
-            if login {
-                try? await Task.sleep(until: min(wake, deadline ?? wake), clock: .continuous)
+            if let wake {
+                try? await Task.sleep(until: wake, clock: .continuous)
             } else {
                 try? await Task.sleep(nanoseconds: UInt64(max(interval, 1)) * 1_000_000_000)
             }

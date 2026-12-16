@@ -603,6 +603,11 @@ struct ActiveChallenge: Identifiable {
     var effectivePollDeadline: ContinuousClock.Instant? {
         pollDeadline ?? (retrying ? retryLimit : nil)
     }
+    /// Device logins can request a longer interval via slow_down (Scalable).
+    func nextPoll(at now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let wake = now + .seconds(Int(max(1, challenge.pollIntervalSeconds)))
+        return min(wake, effectivePollDeadline ?? wake)
+    }
     static var retryNotice: String { String(localized: "Verbindung gestört – neuer Versuch läuft …") }
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).

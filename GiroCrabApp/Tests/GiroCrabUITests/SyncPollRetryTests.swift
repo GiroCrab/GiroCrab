@@ -67,6 +67,18 @@ final class SyncPollRetryTests: XCTestCase {
         XCTAssertNil(model.activeChallenge)
     }
 
+    func testRetryRespectsBankSlowDownButStopsAtDeadline() throws {
+        let model = try start(FakePollSession())
+        defer { model.cancelSync() }
+        var active = try XCTUnwrap(model.activeChallenge)
+        let now = ContinuousClock.now
+        active.pollDeadline = now + .seconds(60)
+        active.challenge.pollIntervalSeconds = 31
+        active.retrying = true
+        XCTAssertEqual(active.nextPoll(at: now), now + .seconds(31))
+        XCTAssertEqual(active.nextPoll(at: now + .seconds(30)), now + .seconds(60))
+    }
+
     func testNewApprovalAndFetchDoNotInheritTheLoginDeadline() throws {
         let session = FakePollSession()
         let model = try start(session)
