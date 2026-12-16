@@ -106,12 +106,13 @@ QtObject {
     }
     /// The core's key of a security: ISIN, else WKN, else name.
     function securityKey(isin, wkn, name) { return isin || wkn || name || "" }
-    /// The newest payment of a security in `cur` among the activities, for "Zuletzt …".
-    function newestPayment(transactions, key, cur) {
+    /// The newest payment of a security in `cur` among the activities up to `until` (ISO day), for
+    /// "Zuletzt …"; a payment booked ahead of that day is not in the summary either.
+    function newestPayment(transactions, key, cur, until) {
         let newest = null
         for (const t of transactions)
             if (t.direction === "Dividend" && t.currency === cur && securityKey(t.isin, t.wkn, t.name) === key
-                && (!newest || t.booking_date > newest.booking_date)) newest = t
+                && t.booking_date <= until && (!newest || t.booking_date > newest.booking_date)) newest = t
         return newest
     }
     /// DistributionPayment.perShare: gross by quantity first, else the stored price.

@@ -44,7 +44,7 @@ ColumnLayout {
     readonly property var ids: depots.map(d => d.id)
     /// Changes when a payment is added, removed or corrected (a sync updates a booked dividend in place).
     readonly property string paymentsRevision: transactions.filter(t => t.direction === "Dividend")
-        .map(t => [t.booking_date, t.currency, t.value_cents, t.taxes_cents, t.fees_cents, t.quantity, t.isin || t.wkn || t.name].join("/")).join(";")
+        .map(t => [t.booking_date, t.currency, t.value_cents, t.taxes_cents, t.fees_cents, t.quantity, t.isin || t.wkn || t.name, t.name].join("/")).join(";")
     readonly property string loadKey: ids.join(",") + "|" + (year === null ? "all" : year) + "|" + todayKey + "|" + Qt.md5(paymentsRevision)
     onLoadKeyChanged: Qt.callLater(load)
     Component.onCompleted: load()
@@ -332,7 +332,7 @@ ColumnLayout {
                             required property var modelData
                             required property int index
                             readonly property string cur: group.modelData.currency
-                            readonly property var newest: DistributionMetrics.newestPayment(dv.transactions, modelData.key, cur)
+                            readonly property var newest: DistributionMetrics.newestPayment(dv.transactions, modelData.key, cur, dv.todayKey)
                             readonly property var share: newest ? DistributionMetrics.perShare(newest) : null
                             Layout.fillWidth: true
                             implicitHeight: Math.max(44, secText.implicitHeight + 12)

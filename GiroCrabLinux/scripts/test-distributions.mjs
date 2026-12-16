@@ -87,10 +87,12 @@ test("payments line: count, „Bisher“ while the period runs, rhythm in bracke
 test("the newest payment of a security and its amount per share", () => {
     const t = [{ direction: "Dividend", currency: "EUR", isin: "DE1", wkn: "", name: "A", booking_date: "2026-05-11", quantity: 10, value_cents: 2500, price_cents: 0 },
                { direction: "Dividend", currency: "EUR", isin: "DE1", wkn: "", name: "A", booking_date: "2025-05-11", quantity: 10, value_cents: 2000, price_cents: 0 },
-               { direction: "Buy", currency: "EUR", isin: "DE1", wkn: "", name: "A", booking_date: "2026-06-01", quantity: 1, value_cents: 9000, price_cents: 9000 }];
-    const newest = M.newestPayment(t, "DE1", "EUR");
+               { direction: "Buy", currency: "EUR", isin: "DE1", wkn: "", name: "A", booking_date: "2026-06-01", quantity: 1, value_cents: 9000, price_cents: 9000 },
+               { direction: "Dividend", currency: "EUR", isin: "DE1", wkn: "", name: "A", booking_date: "2026-12-20", quantity: 10, value_cents: 2600, price_cents: 0 }];
+    const newest = M.newestPayment(t, "DE1", "EUR", "2026-12-16");
     assert.equal(newest.booking_date, "2026-05-11");
     assert.equal(M.perShare(newest), 250);
     assert.equal(M.perShare({ quantity: 0, value_cents: 100, price_cents: 0 }), null);
-    assert.equal(M.newestPayment(t, "DE1", "USD"), null);
+    assert.equal(M.newestPayment(t, "DE1", "USD", "2026-12-16"), null);
+    assert.equal(M.newestPayment(t, "DE1", "EUR", "2026-12-20").booking_date, "2026-12-20");
 });
