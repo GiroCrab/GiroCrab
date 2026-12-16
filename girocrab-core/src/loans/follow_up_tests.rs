@@ -304,6 +304,7 @@ fn a_repayment_change_on_the_day_a_follow_up_starts_wins() {
     );
     i.repayment_changes = vec![change("2027-04-15")];
     let p = compute_schedule(&i).unwrap();
+    assert_eq!(row(&p, "2027-04").payment_cents, 500_00);
     assert_eq!(row(&p, "2027-05").payment_cents, 250_00);
     check_sums(&p);
 }

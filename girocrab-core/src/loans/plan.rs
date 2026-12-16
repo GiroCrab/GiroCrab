@@ -31,7 +31,10 @@
 //! the calculated one). In a gap between the end and the start the old rate and
 //! payment go on. A follow-up without an end is variable and runs until the
 //! payoff or the next follow-up. Changes and follow-ups apply in the order of
-//! their days; on the same day the repayment change wins. A given balance
+//! their days; on the same day the repayment change wins. So a repayment
+//! change on the start day of a follow-up applies only from the first rate
+//! after that day (without an own start that is the day the fixed rate ends;
+//! the rate on that day stays unchanged). A given balance
 //! differs from the calculated one by `adjustment_cents` (negative: extra
 //! repayment, positive: increase): start balance + adjustments = principal. An
 //! increase that would only apply after the payoff is rejected.
