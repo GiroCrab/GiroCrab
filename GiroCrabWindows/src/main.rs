@@ -1434,13 +1434,14 @@ impl sync_flow::Ui for DialogBridge {
         }
     }
 
-    fn wait_push(&self, c: &Challenge, interval: Duration) -> bool {
+    fn wait_push(&self, c: &Challenge, interval: Duration, retrying: bool) -> bool {
         let title = if c.title.is_empty() {
             "Freigabe in der Bank-App".to_string()
         } else {
             c.title.clone()
         };
-        self.show("push", title, challenge_text(c), None);
+        let mode = if retrying { "push-retry" } else { "push" };
+        self.show(mode, title, challenge_text(c), None);
         // #949: the order's push approval shows the comparison as well; login push stays without
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
@@ -1492,20 +1493,17 @@ struct CoreStepper {
 }
 
 impl sync_flow::Stepper for CoreStepper {
-    fn start(&self) -> Result<SyncStep, String> {
-        self.rt
-            .block_on(self.session.start())
-            .map_err(|e| e.to_string())
+    fn start(&self) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.start())
     }
-    fn submit_code(&self, code: String) -> Result<SyncStep, String> {
-        self.rt
-            .block_on(self.session.submit_code(code))
-            .map_err(|e| e.to_string())
+    fn submit_code(&self, code: String) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.submit_code(code))
     }
-    fn poll(&self) -> Result<SyncStep, String> {
-        self.rt
-            .block_on(self.session.poll())
-            .map_err(|e| e.to_string())
+    fn poll(&self) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.poll())
+    }
+    fn is_fetching(&self) -> bool {
+        self.session.is_fetching()
     }
     fn cancel(&self) {
         self.rt.block_on(self.session.cancel());
@@ -1575,6 +1573,8 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
                 rt: tokio_runtime()?,
             })
         });
+        // Do not leave an approval or retry visible during the next connection's sync.
+        ui.hide();
         match result {
             Ok(s) => {
                 done += 1;
