@@ -14,7 +14,8 @@ also auch gespeicherte PINs.
 
 **Noch nicht abgeglichen** werden gespeicherte Dokumente (Kontoauszüge, Postfach-Dokumente, angehängte Belege): Sie
 bleiben auf dem Gerät, auf dem sie abgerufen oder hinzugefügt wurden
-([#2124](https://github.com/GiroCrab/GiroCrab/issues/2124)). Verlinkte Belege werden abgeglichen.
+([#2124](https://github.com/GiroCrab/GiroCrab/issues/2124)). Wer ein Dokument löscht, das auf mehreren Geräten
+liegt, löscht es auf allen. Verlinkte Belege werden abgeglichen.
 
 ## Zwei Orte, ein Weg
 

@@ -22,6 +22,7 @@ use crate::models::Booking;
 use crate::money::format_cents;
 use crate::vault::{Vault, sql_int_list};
 
+pub(crate) mod merge;
 pub(crate) mod sync;
 
 pub const DOC_SCHEMA: &str = r#"
@@ -191,6 +192,42 @@ pub(crate) const UNSEEN_DAYS: i64 = 45;
 fn seen_on_arrival(date: Option<jiff::civil::Date>) -> Option<i64> {
     let old = crate::dates::days_between(date?, crate::dates::today()) > UNSEEN_DAYS;
     old.then(|| jiff::Timestamp::now().as_second())
+}
+
+/// Deletes stored documents and what belongs to them, keeping the record the merge
+/// between devices needs (#2124).
+fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
+    let (mut volkswagen, mut sparkasse) = (false, false);
+    for &doc_id in ids {
+        let source: Option<String> = conn
+            .query_row(
+                "SELECT source_url FROM booking_documents WHERE id = ?1",
+                [doc_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        sync::record_deletion(conn, doc_id)?;
+        conn.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
+        conn.execute(
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            params![
+                format!("doc.unlinked.{doc_id}"),
+                format!("doc.match_days.{doc_id}")
+            ],
+        )?;
+        if let Some(source) = source {
+            volkswagen |= source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX);
+            sparkasse |= source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX);
+        }
+    }
+    // a login remembers the statements it fetched: these must come again
+    if volkswagen {
+        crate::connectors::volkswagen_bank::forget_missing_for_logins(conn)?;
+    }
+    if sparkasse {
+        crate::connectors::sparkasse_postfach::forget_missing_for_logins(conn)?;
+    }
+    Ok(())
 }
 
 /// Marks documents read (`seen` true) or unread; returns how many changed.
@@ -1254,30 +1291,7 @@ impl Vault {
             return crate::document_links::delete(&db, row);
         }
         let tx = db.transaction()?;
-        let source: Option<String> = tx
-            .query_row(
-                "SELECT source_url FROM booking_documents WHERE id = ?1",
-                [doc_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        sync::record_deletion(&tx, doc_id)?;
-        tx.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
-        tx.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2)",
-            rusqlite::params![
-                format!("doc.unlinked.{doc_id}"),
-                format!("doc.match_days.{doc_id}")
-            ],
-        )?;
-        // the login remembers the statements it fetched: this one must come again
-        if let Some(source) = source {
-            if source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX) {
-                crate::connectors::volkswagen_bank::forget_missing_for_logins(&tx)?;
-            } else if source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX) {
-                crate::connectors::sparkasse_postfach::forget_missing_for_logins(&tx)?;
-            }
-        }
+        remove_stored(&tx, &[doc_id])?;
         tx.commit()?;
         Ok(())
     }
