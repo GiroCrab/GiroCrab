@@ -11,6 +11,7 @@ use crate::vault::Vault;
 struct Sync {
     v: Arc<Vault>,
     conn: i64,
+    hold_prefix: &'static str,
     _dir: crate::test_support::TempDir,
 }
 
@@ -23,7 +24,12 @@ impl Sync {
         let conn = v
             .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
             .unwrap();
-        Self { v, conn, _dir: dir }
+        Self {
+            v,
+            conn,
+            hold_prefix: "pending-hold-comdirect-",
+            _dir: dir,
+        }
     }
 
     fn fetch(&self, transactions: Vec<RemoteTransaction>) {
@@ -40,7 +46,7 @@ impl Sync {
                 balance_date: "2026-05-20".into(),
             }],
             transactions,
-            hold_prefix: Some("pending-hold-comdirect-".into()),
+            hold_prefix: Some(self.hold_prefix.into()),
             ..Default::default()
         };
         store_fetch(&self.v, ConnectorKind::Comdirect, self.conn, data).unwrap();
@@ -151,4 +157,48 @@ fn another_amount_or_a_late_or_earlier_booking_takes_nothing() {
         s.fetch(vec![other]);
         assert_eq!(s.entries("REF-1"), (None, String::new()));
     }
+}
+
+/// Open securities orders are holds too, though their ids do not start with `pending-`.
+#[test]
+fn another_open_hold_takes_nothing_over() {
+    let mut s = Sync::new();
+    s.hold_prefix = "fnz:order:";
+    let order = |id: &str| RemoteTransaction {
+        external_id: format!("fnz:order:{id}"),
+        ..hold(id, -26_44)
+    };
+    s.fetch(vec![order("a")]);
+    s.categorise("fnz:order:a", "Geschenk");
+    // the order was changed and is listed under another id
+    s.fetch(vec![order("b")]);
+    assert_eq!(s.entries("fnz:order:b"), (None, String::new()));
+}
+
+#[test]
+fn a_cleared_note_keeps_its_time_when_only_the_category_is_taken() {
+    let s = Sync::new();
+    s.fetch(vec![hold("a", -26_44)]);
+    let id = s.id("pending-hold-comdirect-a");
+    s.v.set_transaction_category(id, Some(s.chosen())).unwrap();
+    // the booking arrives with a note the user cleared, as an adopted import does
+    s.v.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER cleared_note AFTER INSERT ON transactions
+             BEGIN UPDATE transactions SET note_ms = 5 WHERE id = new.id; END",
+        )
+        .unwrap();
+    s.fetch(vec![booking("REF-1", "2026-05-19", -26_44)]);
+    assert_eq!(s.entries("REF-1"), (Some(s.chosen()), String::new()));
+    let note_ms: i64 =
+        s.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT note_ms FROM transactions WHERE external_id = 'REF-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(note_ms, 5);
 }

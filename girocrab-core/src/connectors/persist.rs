@@ -2248,7 +2248,7 @@ pub(crate) fn store_fetch(
                         }
                     }
                 }
-                take_over_hold_entries(&tx, &vanished, &inserted_ids)?;
+                take_over_hold_entries(&tx, &vanished, &inserted_ids, &like)?;
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -4192,6 +4192,8 @@ fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
     inserted: &HashSet<i64>,
+    // LIKE pattern of the connector's open holds: never the booking
+    open_like: &str,
 ) -> CoreResult<()> {
     let mut read = tx.prepare_cached(
         "SELECT account_id, amount_cents, currency, booking_date,
@@ -4221,9 +4223,12 @@ fn take_over_hold_entries(
                 "SELECT id FROM transactions
                   WHERE account_id = ?1 AND amount_cents = ?2 AND currency = ?3 AND deleted_ms IS NULL
                     AND external_id NOT LIKE 'pending-%' AND external_id NOT LIKE 'advanzia-hold-%'
+                    AND external_id NOT LIKE ?5 ESCAPE '\\'
                     AND booking_date BETWEEN ?4 AND date(?4, '+7 days')",
             )?
-            .query_map(params![account, amount.0, amount.1, date], |r| r.get(0))?
+            .query_map(params![account, amount.0, amount.1, date, open_like], |r| {
+                r.get(0)
+            })?
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
@@ -4233,7 +4238,7 @@ fn take_over_hold_entries(
             &format!(
                 "UPDATE transactions SET
                     note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
-                    note_ms = CASE WHEN transactions.note = '' THEN h.note_ms ELSE transactions.note_ms END,
+                    note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
                     category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
                     category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
                     rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
