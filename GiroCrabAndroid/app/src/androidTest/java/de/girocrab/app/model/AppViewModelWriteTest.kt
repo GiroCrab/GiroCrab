@@ -208,6 +208,10 @@ class AppViewModelWriteTest {
             private set
         var syncCancelled = false
             private set
+        /** Wie im UniFFI-Binding: ein Aufruf nach `close()` wirft. */
+        var throwAfterClose = false
+        /** `cancel`/`close` in der Reihenfolge, in der der Fake sie gesehen hat. */
+        val syncRunCalls = mutableListOf<String>()
 
         /** The Looper every fake bridge step ran on — the dispatcher rule is part of the contract (#3075). */
         var stepLoopers = mutableListOf<Looper?>()
@@ -261,10 +265,15 @@ class AppViewModelWriteTest {
                 }
 
                 override suspend fun cancel() {
+                    if (throwAfterClose && syncClosed) {
+                        throw IllegalStateException("SyncSession object has already been destroyed")
+                    }
+                    syncRunCalls += "cancel"
                     syncCancelled = true
                 }
 
                 override fun close() {
+                    syncRunCalls += "close"
                     syncClosed = true
                 }
             }
@@ -1354,6 +1363,39 @@ class AppViewModelWriteTest {
         val notice = vm.state.value.syncNotice.orEmpty()
         assertTrue("die Meldung sagt, was gespeichert ist: $notice", notice.contains("Abruf abgebrochen"))
         assertNull(vm.state.value.syncChallenge)
+    }
+
+    /**
+     * Abbruch während der Warteschleife (Freigabe in der Bank-App): der Kern bekommt `cancel()`,
+     * bevor die Sitzung geschlossen wird. Vorher schloss der beendete Treiber sie zuerst, und
+     * `run.cancel()` lief in „SyncSession object has already been destroyed".
+     */
+    @Test
+    fun cancellingWhileWaitingForTheBankCancelsTheRunBeforeItCloses() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(12, "demo", "Testbank"))
+            syncSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.PUSH))
+            syncSteps += SyncStep.StillWaiting(syncChallenge(ChallengeKind.PUSH))
+            throwAfterClose = true
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(12, "")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vm.state.value.syncChallenge == null && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertNotNull("der Lauf wartet auf die Freigabe", vm.state.value.syncChallenge)
+
+        vm.cancelSync()
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue("der Kern hat den Abbruch bekommen", vault.syncCancelled)
+        assertTrue("der Handle ist zu", vault.syncClosed)
+        assertEquals("erst cancel(), dann close()", listOf("cancel", "close"), vault.syncRunCalls)
+        val notice = vm.state.value.syncNotice.orEmpty()
+        assertTrue("die Meldung sagt, was gespeichert ist: $notice", notice.contains("Abruf abgebrochen"))
+        assertNull("kein Fehler beim Abbruch: ${vm.state.value.error}", vm.state.value.error)
     }
 
     /** Solange ein Lauf offen ist, startet kein zweiter — sonst wäre der erste unerreichbar. */

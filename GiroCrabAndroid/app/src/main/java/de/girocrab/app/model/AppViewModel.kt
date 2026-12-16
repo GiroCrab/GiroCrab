@@ -33,6 +33,7 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -2334,7 +2335,11 @@ class AppViewModel(
                 // Only the bridge call leaves the main thread (see launchSync).
                 driveSync(opened, withContext(Dispatchers.IO) { opened.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                runCatching { opened?.close() }
+                // Nur schließen, solange der Lauf noch uns gehört: hat `cancelSync()` ihn
+                // übernommen, schließt der Abbruchweg ihn erst nach `run.cancel()` — sonst wäre
+                // die Sitzung zu, bevor der Abbruch sie erreicht („SyncSession object has already
+                // been destroyed").
+                if (opened != null && activeSync === opened) closeSync()
                 throw e
             } catch (e: Exception) {
                 if (generation == syncGeneration) failSync(e)
@@ -2395,11 +2400,19 @@ class AppViewModel(
         // (#2660 review). Der Lauf selbst wird unten geschlossen, nicht hier.
         syncGeneration++
         val generation = syncGeneration
+        // Die Sitzung geht an den Abbruchweg über: der gleich beendete Treiber darf sie nicht mehr
+        // in seinem CancellationException-Pfad schließen, sonst ist sie zu, bevor `run.cancel()`
+        // sie erreicht („SyncSession object has already been destroyed").
+        activeSync = null
         lastSync?.cancel()
         lastSync = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { run.cancel() }
-                closeSync()
+                // `NonCancellable`: `cancel()` und `close()` gehören zusammen und in diese
+                // Reihenfolge — auch wenn dieser Job (Sperre, onCleared) mittendrin abgebrochen wird.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    run.cancel()
+                    runCatching { run.close() }
+                }
                 if (generation != syncGeneration) return@launch
                 _state.update {
                     it.copy(
