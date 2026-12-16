@@ -1,67 +1,132 @@
 import Foundation
 import Observation
 
-/// The macOS main toolbar as GiroCrab stores it (#2049): which buttons it shows in which order, in a leading
-/// and a trailing group, whether the scope control is shown, and whether the toolbar is shown at all. SwiftUI's own customizable toolbar
-/// (`toolbar(id:)`) loses AppKit's silent reorders and moves items back or crashes (#1832, #2010, #2037), so
-/// `MainToolbar` builds a plain, non-customizable toolbar from this layout.
+/// An ordered macOS toolbar. Hidden controls retain their positions, and each spacer has its own identity.
 struct ToolbarLayout: Codable, Equatable {
-    /// The buttons; the raw values are the item IDs of the former customizable toolbar.
     enum Item: String, Codable, CaseIterable {
-        case transfer, newBooking, sync, inspector, privacy, palette, export, print, rules, lock, settings
+        case navigation, header, scope, direction, transfer, newBooking, sync, inspector, privacy
+        case palette, export, print, rules, lock, settings, search
     }
 
-    var showsScope: Bool
-    /// The direction filter („Alle Umsätze | Eingänge | Ausgänge“) next to the scope control (#2558).
-    var showsDirection = true
-    var leading: [Item]
-    var trailing: [Item]
-    /// Ansicht › Symbolleiste ausblenden: AppKit kept this in its own configuration, which the takeover deletes.
+    enum Space: String, Codable {
+        case fixed, flexible
+    }
+
+    struct Entry: Codable, Equatable, Identifiable {
+        var item: Item? { Item(rawValue: kind) }
+        var space: Space? { Space(rawValue: kind) }
+
+        let kind: String
+        let id: String
+        var shown = true
+
+        init(_ item: Item, shown: Bool = true) {
+            kind = item.rawValue
+            id = kind
+            self.shown = shown
+        }
+
+        init(_ space: Space, id: String = UUID().uuidString) {
+            kind = space.rawValue
+            self.id = id
+        }
+    }
+
+    var entries: [Entry]
     var toolbarShown = true
 
-    /// The former default toolbar: scope, five buttons, then (flexible space and) the search field.
-    static let standard = ToolbarLayout(showsScope: true, leading: [.transfer, .newBooking, .sync, .inspector, .privacy], trailing: [])
+    static let standard = ToolbarLayout(
+        showsScope: true, showsDirection: true, leading: [.transfer, .newBooking, .sync, .inspector, .privacy], trailing: [])
 
     static let defaultsKey = "toolbar.main.layout"
-    /// AppKit's saved layout of the former customizable toolbar `girocrab.main`.
     static let legacyDefaultsKey = "NSToolbar Configuration girocrab.main"
 
-    init(showsScope: Bool, showsDirection: Bool = true, leading: [Item], trailing: [Item]) {
-        self.showsScope = showsScope
-        self.showsDirection = showsDirection
-        self.leading = leading
-        self.trailing = trailing
+    private enum CodingKeys: String, CodingKey {
+        case entries, toolbarShown, showsScope, showsDirection, leading, trailing
     }
 
-    /// Unknown IDs (from a newer or older version) are dropped, and each button is shown at most once.
+    private init(entries: [Entry]) {
+        self.entries = entries
+    }
+
+    private init(showsScope: Bool, showsDirection: Bool, leading: [Item], trailing: [Item]) {
+        entries = [
+            Entry(.navigation), Entry(.header), Entry(.flexible, id: "beforeFilters"),
+            Entry(.scope, shown: showsScope), Entry(.direction, shown: showsDirection),
+            Entry(.flexible, id: "afterFilters"),
+        ] + (leading + trailing).map { Entry($0) } + [Entry(.search)]
+        appendMissingItems()
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        var seen = Set<Item>()
-        func items(_ key: CodingKeys) throws -> [Item] {
-            try c.decode([String].self, forKey: key).compactMap(Item.init).filter { seen.insert($0).inserted }
+        if let stored = try c.decodeIfPresent([Entry].self, forKey: .entries) {
+            var ids = Set<String>()
+            var items = Set<Item>()
+            self.init(entries: stored.filter { entry in
+                guard ids.insert(entry.id).inserted else { return false }
+                if let item = entry.item { return items.insert(item).inserted }
+                return entry.space != nil
+            })
+            appendMissingItems()
+        } else {
+            var seen = Set<Item>()
+            func items(_ key: CodingKeys) throws -> [Item] {
+                try c.decode([String].self, forKey: key).compactMap(Item.init)
+                    .filter { Self.isLegacyAction($0) && seen.insert($0).inserted }
+            }
+            let leading = try items(.leading)
+            let trailing = try items(.trailing)
+            self.init(showsScope: try c.decode(Bool.self, forKey: .showsScope),
+                      showsDirection: try c.decodeIfPresent(Bool.self, forKey: .showsDirection) ?? true,
+                      leading: leading, trailing: trailing)
+            // The old groups sat to the left and right of a single space after the filters.
+            restoreGroupBreak(before: trailing.map(\.rawValue))
         }
-        showsScope = try c.decode(Bool.self, forKey: .showsScope)
-        showsDirection = try c.decodeIfPresent(Bool.self, forKey: .showsDirection) ?? true // absent before #2558
-        leading = try items(.leading)
-        trailing = try items(.trailing)
-        toolbarShown = try c.decodeIfPresent(Bool.self, forKey: .toolbarShown) ?? true // absent in the first version
+        toolbarShown = try c.decodeIfPresent(Bool.self, forKey: .toolbarShown) ?? true
     }
 
-    /// Converts the `TB Item Identifiers` of the former customizable toolbar: buttons before the first
-    /// flexible space go to the leading group, those after it to the trailing group. SwiftUI's own items
-    /// (sidebar toggle, separator, search), other spaces and unknown IDs are ignored.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(entries, forKey: .entries)
+        try c.encode(toolbarShown, forKey: .toolbarShown)
+    }
+
+    private static func isLegacyAction(_ item: Item) -> Bool {
+        ![.navigation, .header, .scope, .direction, .search].contains(item)
+    }
+
+    private mutating func appendMissingItems() {
+        let existing = Set(entries.compactMap(\.item))
+        entries += Item.allCases.filter { !existing.contains($0) }.map { Entry($0, shown: false) }
+    }
+
+    /// Retain the old group break in customized layouts. The old default adopts the new centered default.
+    private mutating func restoreGroupBreak(before trailing: [String]) {
+        guard entries != Self.standard.entries || !trailing.isEmpty else { return }
+        guard let space = entries.firstIndex(where: { $0.id == "afterFilters" }) else { return }
+        let groupSpace = entries.remove(at: space)
+        entries.removeAll { $0.id == "beforeFilters" }
+        let trailingIDs = Set(trailing)
+        let index = entries.firstIndex { $0.item == .search || trailingIDs.contains($0.id) } ?? entries.endIndex
+        entries.insert(groupSpace, at: index)
+    }
+
     static func converting(legacyItems: [String]) -> ToolbarLayout {
-        var layout = ToolbarLayout(showsScope: legacyItems.contains("scope"), leading: [], trailing: [])
-        var afterFlexibleSpace = false
-        for id in legacyItems {
-            if id == "NSToolbarFlexibleSpaceItem" {
-                afterFlexibleSpace = true
-            } else if let item = Item(rawValue: id), !layout.leading.contains(item), !layout.trailing.contains(item) {
-                if afterFlexibleSpace { layout.trailing.append(item) } else { layout.leading.append(item) }
-            }
+        var seen = Set<Item>()
+        let groups = legacyItems.split(separator: "NSToolbarFlexibleSpaceItem", maxSplits: 1, omittingEmptySubsequences: false)
+        func actions(_ group: ArraySlice<String>) -> [Item] {
+            group.compactMap(Item.init).filter { isLegacyAction($0) && seen.insert($0).inserted }
         }
+        let leading = groups.first.map(actions) ?? []
+        let trailing = groups.dropFirst().first.map(actions) ?? []
+        var layout = ToolbarLayout(showsScope: legacyItems.contains("scope"), showsDirection: true,
+                                   leading: leading, trailing: trailing)
+        layout.restoreGroupBreak(before: trailing.map(\.rawValue))
         return layout
     }
+
+    var hasStandardArrangement: Bool { entries == Self.standard.entries }
 
     /// One-time takeover: when GiroCrab has no layout of its own yet, converts AppKit's saved layout of the former
     /// customizable toolbar (`TB Item Identifiers`, and `TB Is Shown` = 0 for a hidden toolbar) and deletes it
@@ -87,75 +152,18 @@ struct ToolbarLayout: Codable, Equatable {
     }
 }
 
-/// The list of the dialog „Symbolleiste anpassen“ (`ToolbarCustomizeSheet`): every button in one order, with
-/// the flexible space as a row of its own. Checked buttons above it form the leading group, those below it the
-/// trailing group (next to the search); before macOS 26 there is no such row and all checked buttons are leading.
-enum ToolbarListRow: Hashable {
-    case item(ToolbarLayout.Item)
-    case flexibleSpace
-}
-
-extension ToolbarLayout {
-    /// Buttons in neither group.
-    var hidden: [Item] { Item.allCases.filter { !leading.contains($0) && !trailing.contains($0) } }
-
-    /// The dialog's rows for this layout: leading, flexible space, trailing, then the hidden buttons.
-    func listRows(oneGroup: Bool) -> [ToolbarListRow] {
-        let space: [ToolbarListRow] = oneGroup ? [] : [.flexibleSpace]
-        return leading.map(ToolbarListRow.item) + space + trailing.map(ToolbarListRow.item) + hidden.map(ToolbarListRow.item)
-    }
-
-    /// The layout the dialog's rows describe; `shown` are the checked buttons.
-    static func from(rows: [ToolbarListRow], shown: Set<Item>, showsScope: Bool, showsDirection: Bool = true) -> ToolbarLayout {
-        var layout = ToolbarLayout(showsScope: showsScope, showsDirection: showsDirection, leading: [], trailing: [])
-        var afterSpace = false
-        for row in rows {
-            switch row {
-            case .flexibleSpace: afterSpace = true
-            case .item(let item) where shown.contains(item):
-                if afterSpace { layout.trailing.append(item) } else { layout.leading.append(item) }
-            case .item: break
-            }
+/// Extra width for the flexible spaces. With one space on each side of the filter block, keep
+/// the midpoint centered as long as both sides fit. Near the minimum width, clamp to the available space.
+enum ToolbarSpacing {
+    static func widths(extra: CGFloat, flexible: [Int], widths: [CGFloat], centeredFilters: Bool) -> [CGFloat] {
+        guard !flexible.isEmpty else { return [] }
+        if centeredFilters, flexible.count == 2, let first = flexible.first, let last = flexible.last {
+            let leading = widths.prefix(first).reduce(0, +)
+            let trailing = widths.suffix(from: last + 1).reduce(0, +)
+            let left = min(extra, max(0, (extra + trailing - leading) / 2))
+            return [left, extra - left]
         }
-        return layout
-    }
-
-    var shown: Set<Item> { Set(leading + trailing) }
-
-    /// The standard buttons and scope control, whether or not the toolbar is shown („Standard wiederherstellen“).
-    var hasStandardArrangement: Bool {
-        var shownToolbar = self
-        shownToolbar.toolbarShown = true
-        return shownToolbar == .standard
-    }
-}
-
-/// Moving without dragging (context menu and VoiceOver actions of the dialog).
-extension [ToolbarListRow] {
-    /// Whether `row` can move one step up (`step` -1) or down (+1).
-    func canMove(_ row: ToolbarListRow, by step: Int) -> Bool {
-        guard let i = firstIndex(of: row) else { return false }
-        return indices.contains(i + step)
-    }
-
-    /// Swaps `row` with its neighbour above (`step` -1) or below (+1); does nothing at the edge.
-    mutating func move(_ row: ToolbarListRow, by step: Int) {
-        guard canMove(row, by: step), let i = firstIndex(of: row) else { return }
-        swapAt(i, i + step)
-    }
-
-    /// The button stands below the flexible space, i.e. next to the search.
-    func isNextToSearch(_ item: ToolbarLayout.Item) -> Bool {
-        guard let space = firstIndex(of: .flexibleSpace), let i = firstIndex(of: .item(item)) else { return false }
-        return i > space
-    }
-
-    /// Moves the button across the flexible space, to the row right next to it.
-    mutating func switchSide(_ item: ToolbarLayout.Item) {
-        guard let i = firstIndex(of: .item(item)), let space = firstIndex(of: .flexibleSpace) else { return }
-        remove(at: i)
-        // above: the space moved up by one, so `space` is the row below it; below: `space` is the row above it
-        insert(.item(item), at: space)
+        return Array(repeating: extra / CGFloat(flexible.count), count: flexible.count)
     }
 }
 
@@ -179,7 +187,7 @@ final class ToolbarLayoutStore {
         layout = ToolbarLayout.load(from: defaults)
     }
 
-    /// An edit from the dialog: takes the buttons and the scope control, keeps whether the toolbar is shown.
+    /// An edit from the dialog: takes the entry order and visibility, keeps whether the toolbar is shown.
     func arrange(_ arrangement: ToolbarLayout) {
         var new = arrangement
         new.toolbarShown = layout.toolbarShown

@@ -2172,7 +2172,30 @@ fn intern(shared: &mut HashSet<Arc<str>>, value: &str) -> Arc<str> {
     s
 }
 
+/// Reuse only recognition, never decisions. Length framing distinguishes field
+/// boundaries even for imported text containing NULs. A digest avoids retaining
+/// another copy of raw bank text. Reading the inputs on every scan covers sync,
+/// restores, row-id reuse and updates made through another connection too.
+type TextMap = HashMap<[u8; 32], ClassText>;
+
+fn text_key(counterparty: &str, purpose: &str, booking_text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for field in [counterparty, purpose, booking_text] {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    hash.finalize().into()
+}
+
+struct TextCache {
+    rules: Arc<MerchantRules>,
+    language: crate::i18n::Lang,
+    entries: TextMap,
+}
+
 struct ClassText {
+    used: bool,
     signals: TextSignals,
     kind: MerchantKind,
     merchant: Arc<str>,
@@ -2189,6 +2212,7 @@ impl ClassText {
     ) -> Self {
         let (info, kind) = rules.for_classification(counterparty, purpose);
         Self {
+            used: false,
             signals: text_signals(counterparty, purpose, booking_text),
             kind,
             merchant: intern(shared, &info.key),
@@ -2210,15 +2234,18 @@ struct ListCacheState {
     stamp: DataStamp,
     finisher: Option<Arc<BookingFinisher>>,
     classes: Option<BookingClasses>,
+    // Unlike the decisions, text recognition can survive a write.
+    texts: Option<TextCache>,
 }
 
 impl ListCache {
-    /// The entries built at `stamp`; emptied first when the data changed since.
+    /// Discard decisions on every write. Text hits require an exact input digest.
     fn at(&self, stamp: DataStamp) -> MutexGuard<'_, ListCacheState> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if state.stamp != stamp {
             *state = ListCacheState {
                 stamp,
+                texts: state.texts.take(),
                 ..Default::default()
             };
         }
@@ -2291,6 +2318,16 @@ impl Vault {
         let split = Self::split_parts(db, &f)?;
         let mut classes = HashMap::new();
         let mut shared = HashSet::new();
+        let mut texts = self
+            .list_cache
+            .at(stamp)
+            .texts
+            .take()
+            .filter(|t| {
+                t.language == finisher.language && Arc::ptr_eq(&t.rules, &finisher.merchants)
+            })
+            .map(|t| t.entries)
+            .unwrap_or_default();
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let amount: i64 = row.get(1)?;
@@ -2306,13 +2343,17 @@ impl Vault {
                 booking_text: field(10)?,
             };
             let counterparty = field(8)?;
-            let text = ClassText::read(
-                &finisher.merchants,
-                counterparty,
-                salary.purpose,
-                salary.booking_text,
-                &mut shared,
-            );
+            let key = text_key(counterparty, salary.purpose, salary.booking_text);
+            let text = texts.entry(key).or_insert_with(|| {
+                ClassText::read(
+                    &finisher.merchants,
+                    counterparty,
+                    salary.purpose,
+                    salary.booking_text,
+                    &mut shared,
+                )
+            });
+            text.used = true;
             let classify = |amount, category: Option<i64>, uuid: &str, salary_part| {
                 let role = category
                     .and_then(|c| finisher.category_roles.get(&c))
@@ -2379,9 +2420,17 @@ impl Vault {
                 },
             );
         }
+        // Keep only inputs seen in this scan, without a second full map.
+        texts.retain(|_, text| std::mem::take(&mut text.used));
         let classes = Arc::new(classes);
-        self.list_cache
-            .keep(db, stamp, |s| s.classes = Some(classes.clone()));
+        self.list_cache.keep(db, stamp, |s| {
+            s.classes = Some(classes.clone());
+            s.texts = Some(TextCache {
+                language: finisher.language,
+                rules: finisher.merchants.clone(),
+                entries: texts,
+            });
+        });
         Ok(classes)
     }
 
@@ -2414,7 +2463,13 @@ impl Vault {
         &self,
         db: &rusqlite::Connection,
     ) -> Option<BookingClasses> {
-        self.list_cache.at(self.data_stamp(db)).classes.clone()
+        let state = self.list_cache.at(self.data_stamp(db));
+        state.classes.clone().filter(|_| {
+            state
+                .texts
+                .as_ref()
+                .is_some_and(|t| t.language == crate::i18n::current())
+        })
     }
 
     /// `list_transactions`; `with_rows: false` returns the sums and counts without rows
@@ -6316,6 +6371,47 @@ mod list_cache_tests {
             assert_eq!(&*class.merchant, b.merchant.key);
             assert_eq!(&*class.name, b.merchant.name.to_lowercase());
         }
+    }
+
+    #[test]
+    fn recognition_survives_note_writes_but_tracks_each_text_field() {
+        let (v, _dir) = demo("class-text");
+        let db = v.db().unwrap();
+        let id: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute("UPDATE transactions SET category_id=NULL, counterparty='Demo', purpose='', booking_text='',
+                    salary_flag=0, counterparty_iban='', amount_cents=-123 WHERE id=?1", [id]).unwrap();
+        let before = v.booking_classes(&db).unwrap();
+        db.execute("UPDATE transactions SET note='Test' WHERE id=?1", [id])
+            .unwrap();
+        let after = v.booking_classes(&db).unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(Arc::ptr_eq(&before[&id].merchant, &after[&id].merchant));
+        for (column, value, flow) in [
+            ("booking_text", "Darlehen", FlowKind::Loan),
+            ("purpose", "Sparplan", FlowKind::Investment),
+            ("counterparty", "Saveback", FlowKind::Perk),
+        ] {
+            db.execute(
+                &format!("UPDATE transactions SET {column}=?1 WHERE id=?2"),
+                params![value, id],
+            )
+            .unwrap();
+            assert_eq!(v.booking_classes(&db).unwrap()[&id].flow, flow);
+        }
+        assert_ne!(text_key("a", "bc", ""), text_key("ab", "c", ""));
+        crate::i18n::with_language(crate::i18n::Lang::En, || {
+            let en = v.booking_classes(&db).unwrap();
+            crate::i18n::with_language(crate::i18n::Lang::De, || {
+                assert!(v.cached_booking_classes(&db).is_none());
+                assert!(!Arc::ptr_eq(&en, &v.booking_classes(&db).unwrap()));
+            });
+        });
     }
 
     #[test]

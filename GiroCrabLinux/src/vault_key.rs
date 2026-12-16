@@ -60,21 +60,56 @@ pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
         });
     }
     let e = entry()?;
-    match e.get_secret() {
-        Ok(k) if k.len() == 32 => Ok(Unlocked { key: zeroize::Zeroizing::new(k), created: false }),
-        Ok(_) => Err(crate::i18n::tr(
-            "Der Tresor-Schlüssel im Schlüsselbund ist beschädigt (erwartet 32 Byte).",
-        )),
-        Err(KeyringError::NoEntry) if allow_create => {
+    match e.get_secret().map(decode_stored) {
+        Ok(Some(key)) => Ok(Unlocked { key, created: false }),
+        // No vault file yet (`allow_create`): a damaged entry belongs to no vault (#3114).
+        Ok(None) | Err(KeyringError::NoEntry) if allow_create => {
             let key = zeroize::Zeroizing::new(girocrab_core::generate_master_key());
-            e.set_secret(&key).map_err(describe)?;
+            store_in(&e, &key)?;
             Ok(Unlocked { key, created: true })
         }
+        Ok(None) => Err(crate::i18n::tr(
+            "Der Tresor-Schlüssel im Schlüsselbund ist beschädigt (erwartet 32 Byte).",
+        )),
         Err(KeyringError::NoEntry) => Err(
             "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
              Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex)."
                 .into(),
         ),
+        Err(e) => Err(describe(e)),
+    }
+}
+
+/// The keyring crate stores every secret as `text/plain`; KWallet's Secret Service keeps it
+/// as text and returns raw key bytes altered (#3114). So the key is stored as Base64.
+fn encode_stored(key: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(key)
+}
+
+/// Base64 (since #3114) or 32 raw bytes (entries written before); anything else is damaged.
+/// Takes the buffer from the keyring so it is zeroized on every path.
+fn decode_stored(secret: Vec<u8>) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let secret = zeroize::Zeroizing::new(secret);
+    if secret.len() == 32 {
+        return Some(secret);
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(&*secret)
+        .ok()
+        .map(zeroize::Zeroizing::new)
+        .filter(|k| k.len() == 32)
+}
+
+/// Writes the key and reads it back: a vault is never encrypted with a key the keyring
+/// cannot return unchanged.
+fn store_in(e: &Entry, key: &[u8]) -> Result<(), String> {
+    let text = zeroize::Zeroizing::new(encode_stored(key));
+    e.set_secret(text.as_bytes()).map_err(describe)?;
+    match e.get_secret().map(decode_stored) {
+        Ok(Some(back)) if *back == key => Ok(()),
+        Ok(_) => Err(crate::i18n::tr(
+            "Der Schlüsselbund hat den Tresor-Schlüssel verändert zurückgegeben.",
+        )),
         Err(e) => Err(describe(e)),
     }
 }
@@ -109,7 +144,7 @@ pub fn store(key: &[u8]) -> Result<(), String> {
     if keychain_bypassed() {
         return Ok(());
     }
-    entry()?.set_secret(key).map_err(describe)
+    store_in(&entry()?, key)
 }
 
 /// „App zurücksetzen“ (`VaultKeyManager.destroyKey`): removes the key from the Secret
@@ -122,6 +157,21 @@ pub fn destroy() -> Result<(), String> {
         Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
         Err(e) => Err(describe(e)),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stored_key_encoding() {
+    let key = [0xffu8, 0x00, 0x80, 0xc3].repeat(8); // not valid UTF-8
+    let text = encode_stored(&key);
+    assert!(text.is_ascii());
+    assert_eq!(decode_stored(text.into_bytes()).as_deref(), Some(&key));
+    // entries written before #3114 hold the raw bytes
+    assert_eq!(decode_stored(key.clone()).as_deref(), Some(&key));
+    // what KWallet returned for raw bytes: lossy UTF-8, longer than 32 bytes
+    let mangled = String::from_utf8_lossy(&key).into_owned();
+    assert_eq!(decode_stored(mangled.into_bytes()), None);
+    assert_eq!(decode_stored(encode_stored(&[1u8; 16]).into_bytes()), None);
 }
 
 /// Round trip through the real Secret Service with a throw-away entry

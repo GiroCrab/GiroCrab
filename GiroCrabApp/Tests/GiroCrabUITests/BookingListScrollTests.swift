@@ -31,7 +31,7 @@ final class BookingListScrollTests: XCTestCase {
                 else { self?.visibleIDs.remove(id) }
             }))
         window.orderFront(nil)
-        try await wait(for: "list") { (try? self.list()) != nil }
+        try await wait(for: "list") { self.findList() != nil }
     }
 
     override func tearDown() async throws {
@@ -48,7 +48,7 @@ final class BookingListScrollTests: XCTestCase {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        let scroll = try? list()
+        let scroll = findList()
         let bookings = model.visibleBookings
         let visibleRows = bookings.enumerated().compactMap { index, booking in
             visibleIDs.contains(booking.id) ? index : nil
@@ -63,7 +63,7 @@ final class BookingListScrollTests: XCTestCase {
     private func show(_ item: SidebarItem, file: StaticString = #filePath, line: UInt = #line) async throws {
         model.sidebarSelection = item
         try await wait(for: "list of \(item)", file: file, line: line) {
-            guard self.model.selectionSettled, let list = try? self.list(), let document = list.documentView else { return false }
+            guard self.model.selectionSettled, let list = self.findList(), let document = list.documentView else { return false }
             return self.model.shownSelection == item && document.frame.height > list.contentView.bounds.height
         }
         try await scrollSettles()
@@ -84,18 +84,22 @@ final class BookingListScrollTests: XCTestCase {
     /// The main column's list is the leftmost one that scrolls vertically, whatever the window and
     /// text size: the inspector is to its right, and the filter row of the header only scrolls
     /// sideways. Not a minimum height: a tall header once left the list below it (#2269).
-    private func list() throws -> NSScrollView {
+    private func findList() -> NSScrollView? {
+        guard let content = window.contentView else { return nil }
         func scrollViews(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
         }
         func left(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).minX }
-        let candidates = scrollViews(try XCTUnwrap(window.contentView))
+        let candidates = scrollViews(content)
             .filter { view in
                 guard let document = view.documentView, !(document is NSTableView) else { return false }
                 return document.frame.height > view.contentView.bounds.height
             }
-        return try XCTUnwrap(candidates.min { left($0) < left($1) })
+        return candidates.min { left($0) < left($1) }
     }
+
+    // Polling uses findList() because XCTUnwrap records a failure even inside try?.
+    private func list() throws -> NSScrollView { try XCTUnwrap(findList()) }
 
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
 
