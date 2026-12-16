@@ -115,11 +115,18 @@ final class BookingListScrollTests: XCTestCase {
         let first = try XCTUnwrap(model.visibleBookings.first?.id)
         let picked = try XCTUnwrap(model.selectedBooking)
         XCTAssertTrue(AppModel.pickMatches(picked, "rewe"))
-        try await wait(for: "first and selected rows after launch") {
-            self.visibleIDs.contains(first) && self.visibleIDs.contains(picked.id)
-        }
+        try await wait(for: "first booking on direct launch") { self.visibleIDs.contains(first) }
         try await scrollSettles()
         XCTAssertEqual(try offset(), 0, accuracy: 1)
+        XCTAssertTrue(visibleIDs.contains(first))
+        XCTAssertEqual(model.selectedBookingIDs, [picked.id])
+
+        // The runner may fit only three rows. Reveal the existing selection without
+        // changing it, after checking the initial viewport independently.
+        model.moveSelection(0)
+        try await wait(for: "selected booking in viewport") { self.visibleIDs.contains(picked.id) }
+        try await scrollSettles()
+        XCTAssertEqual(model.selectedBooking?.id, picked.id)
         XCTAssertTrue(visibleIDs.contains(picked.id))
     }
 
