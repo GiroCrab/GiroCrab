@@ -73,6 +73,8 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "   ", hasSaved: false))
         XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: true, entered: "new-password", hasSaved: false))
         XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: true, entered: "", hasSaved: true))
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "   ", hasSaved: true))
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "\t\n", hasSaved: true))
         XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: false, entered: "", hasSaved: false))
     }
 
