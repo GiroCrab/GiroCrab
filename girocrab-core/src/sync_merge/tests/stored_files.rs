@@ -107,6 +107,23 @@ fn a_deletion_travels_and_stays() {
 }
 
 #[test]
+fn a_merge_keeps_the_time_of_a_deletion() {
+    let (a, b, _dir) = pair();
+    let id = on_both(&a, &b, "T1", "statement", "bank:1");
+    a.delete_document(id).unwrap();
+    exec(
+        &a,
+        "UPDATE document_tombstones SET deleted_ms = 1700000000000",
+    );
+    // fetched again after the deletion, before the other device has merged it
+    add(&a, Some("T1"), "statement", "bank:1");
+    exec(&a, "UPDATE booking_documents SET created_at = 1750000000");
+    merge(&b, &a);
+    merge(&a, &b);
+    assert_eq!(files(&a), ["statement/T1"]);
+}
+
+#[test]
 fn a_deletion_reaches_a_copy_the_other_device_fetched_itself_but_not_a_new_one() {
     let (a, b, _dir) = pair();
     let id = add(&a, Some("T1"), "statement", "bank:1");

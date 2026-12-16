@@ -194,8 +194,8 @@ fn seen_on_arrival(date: Option<jiff::civil::Date>) -> Option<i64> {
     old.then(|| jiff::Timestamp::now().as_second())
 }
 
-/// Deletes stored documents and what belongs to them, keeping the record the merge
-/// between devices needs (#2124).
+/// Deletes stored documents and what belongs to them. Records no deletion (#2124): the
+/// user's delete does that itself, a merge brings the record with its original time.
 fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     let (mut volkswagen, mut sparkasse) = (false, false);
     for &doc_id in ids {
@@ -206,7 +206,6 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
                 |r| r.get(0),
             )
             .optional()?;
-        sync::record_deletion(conn, doc_id)?;
         conn.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         conn.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2)",
@@ -1291,6 +1290,7 @@ impl Vault {
             return crate::document_links::delete(&db, row);
         }
         let tx = db.transaction()?;
+        sync::record_deletion(&tx, doc_id)?;
         remove_stored(&tx, &[doc_id])?;
         tx.commit()?;
         Ok(())
