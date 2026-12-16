@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -42,5 +43,68 @@ final class SelectionSummaryTests: XCTestCase {
         model.selectedBookingIDs.remove(bookings[0].id)
         let fewer = model.selectionTotals.reduce(Int64(0)) { $0 + $1.cents }
         XCTAssertEqual(all - fewer, bookings[0].amountCents)
+    }
+
+    func testCoreFlowsAndBalanceStaySeparateByCurrency() throws {
+        let row = try XCTUnwrap(model.visibleBookings.first)
+        func booking(_ id: Int64, _ amount: Int64, _ currency: String) -> Booking {
+            var b = row
+            b.id = id; b.amountCents = amount; b.currency = currency
+            return b
+        }
+        let rows = [booking(1, 900, ""), booking(2, 100, "eur"), booking(3, -300, "USD")]
+        // A transfer, an expense refund and a split with both income and expenses.
+        let shares: [Int64: BookingKpiShare] = [
+            1: BookingKpiShare(bookingId: 1, currency: "EUR", incomeCents: 0, expenseCents: 0),
+            2: BookingKpiShare(bookingId: 2, currency: "EUR", incomeCents: 0, expenseCents: 100),
+            3: BookingKpiShare(bookingId: 3, currency: "USD", incomeCents: 200, expenseCents: -500)
+        ]
+        XCTAssertEqual(SelectionTotal.grouped(rows, shares: shares), [
+            SelectionTotal(currency: "EUR", cents: 1000, flow: .init(income: 0, expense: 100)),
+            SelectionTotal(currency: "USD", cents: -300, flow: .init(income: 200, expense: -500))
+        ])
+        var partial = shares
+        partial[2] = nil
+        partial[3]?.currency = "EUR"
+        XCTAssertEqual(SelectionTotal.grouped(rows, shares: partial), [
+            SelectionTotal(currency: "EUR", cents: 1000, flow: nil),
+            SelectionTotal(currency: "USD", cents: -300, flow: nil)
+        ])
+    }
+
+    func testSelectionChangesDiscardOldSharesAndReloadAfterEdits() async throws {
+        let ids = model.visibleBookings.prefix(3).map(\.id)
+        XCTAssertEqual(ids.count, 3)
+        model.selectedBookingIDs = Set(ids)
+        let first = try XCTUnwrap(model.selectionKpiTask)
+        model.selectedBookingIDs = Set(ids.prefix(2))
+        XCTAssertTrue(first.isCancelled)
+        await model.selectionKpiTask?.value
+        XCTAssertEqual(Set(model.selectionShares.keys), model.selectedBookingIDs)
+        XCTAssertTrue(model.selectionTotals.allSatisfy { $0.flow != nil })
+
+        let index = try XCTUnwrap(model.bookings.firstIndex { $0.id == ids.first })
+        model.bookings[index].amountCents += 1
+        XCTAssertTrue(model.selectionShares.isEmpty)
+        let reload = try XCTUnwrap(model.selectionKpiTask)
+        model.selectedBookingIDs = []
+        await reload.value
+        XCTAssertTrue(reload.isCancelled)
+        XCTAssertTrue(model.selectionShares.isEmpty)
+    }
+
+    func testAmountsAreHiddenAtNarrowAndWideWidths() throws {
+        func picture(_ cents: Int64, _ width: CGFloat, _ redaction: ReportRedaction) throws -> Data {
+            let total = SelectionTotal(currency: "EUR", cents: cents, flow: .init(income: cents, expense: -cents))
+            let renderer = ImageRenderer(content: SelectionSummaryContent(count: 2, totals: [total])
+                .frame(width: width).environment(\.reportRedaction, redaction))
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            return try XCTUnwrap(image.dataProvider?.data as Data?)
+        }
+        for width: CGFloat in [280, 1000] {
+            XCTAssertNotEqual(try picture(123_456, width, []), try picture(987_654, width, []))
+            XCTAssertEqual(try picture(123_456, width, .amounts), try picture(987_654, width, .amounts))
+        }
     }
 }

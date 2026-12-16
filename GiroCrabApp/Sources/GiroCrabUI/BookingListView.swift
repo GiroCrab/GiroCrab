@@ -1832,30 +1832,58 @@ private struct SelectionSummaryBar: View {
             .background(.bar)
             .overlay(alignment: .top) { Divider() }
         } else if model.isMultiSelection {
-            let totals = model.selectionTotals
+            SelectionSummaryContent(count: model.selectedBookingIDs.count, totals: model.selectionTotals)
+                .padding(.horizontal, 20).padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// The same per-currency summary at desktop and phone widths (#3150).
+struct SelectionSummaryContent: View {
+    let count: Int
+    let totals: [SelectionTotal]
+
+    var body: some View {
+        let title = Text("\(count) Buchungen ausgewählt")
+            .appFont(.callout, weight: .medium, monospacedDigit: true)
+        ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("\(model.selectedBookingIDs.count) Buchungen ausgewählt")
-                    .appFont(.callout, weight: .medium, monospacedDigit: true)
-                Spacer(minLength: 12)
-                VStack(alignment: .trailing, spacing: 2) {
+                title
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 4) {
                     ForEach(totals, id: \.currency) { total in
-                        LabeledContent("Summe") {
-                            Text(Money.format(total.cents, currency: total.currency))
-                                .sensitive(.amounts)
-                                .appFont(.callout, weight: .semibold, monospacedDigit: true)
-                                .foregroundStyle(Theme.outflow)
-                        }
-                        .labeledContentStyle(.inlineSum)
+                        HStack(spacing: 16) { amounts(total) }
                     }
                 }
-                .fixedSize()
             }
-            .padding(.horizontal, 20).padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-            .background(.bar)
-            .overlay(alignment: .top) { Divider() }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            // Narrow list or large text: wrap whole label/value pairs.
+            VStack(alignment: .leading, spacing: 6) {
+                title
+                ForEach(totals, id: \.currency) { total in
+                    TagFlow(spacing: 8) { amounts(total) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    @ViewBuilder private func amounts(_ total: SelectionTotal) -> some View {
+        if let flow = total.flow {
+            amount("Einnahmen", flow.income, total.currency)
+            amount("Ausgaben", flow.expense, total.currency)
+        }
+        amount("Summe", total.cents, total.currency)
+    }
+
+    private func amount(_ label: LocalizedStringKey, _ cents: Int64, _ currency: String) -> some View {
+        LabeledContent(label) {
+            AmountLabel(cents: cents, currency: currency, badge: false)
+        }
+        .labeledContentStyle(.inlineSum)
     }
 }
 

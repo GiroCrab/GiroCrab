@@ -1053,47 +1053,33 @@ struct RawDataCard: View {
 struct MultiSelectionCard: View {
     @Environment(AppModel.self) private var model
 
-    private static func code(_ b: Booking) -> String { b.currency.isEmpty ? "EUR" : b.currency.uppercased() }
-
-    /// A selected booking together with what changes its KPI share (`loadKpiShares`, ADR 0003:
-    /// the role of the category, not the sign of the amount).
-    private struct ShareKey: Hashable {
-        let id: Int64
-        let categoryId: Int64?
-        let amountCents: Int64
-
-        init(_ b: Booking) {
-            self.id = b.id; self.categoryId = b.categoryId; self.amountCents = b.amountCents
-        }
-    }
-
-    /// The KPI share of each selected booking, under the key it was read for: a booking that
-    /// was re-categorized meanwhile finds nothing until its new share is in.
-    @State private var kpi: [ShareKey: BookingKpiShare] = [:]
-
     var body: some View {
         let many = model.selectedBookings
-        let sum = many.reduce(Int64(0)) { $0 + $1.amountCents }
-        let income = many.reduce(Int64(0)) { $0 + (kpi[ShareKey($1)]?.incomeCents ?? 0) }
-        let expense = many.reduce(Int64(0)) { $0 + (kpi[ShareKey($1)]?.expenseCents ?? 0) }
-        let currencies = Array(Set(many.map(Self.code))).sorted()
-        let currency = currencies.first ?? "EUR"
+        let totals = SelectionTotal.grouped(many, shares: model.selectionShares)
         VStack(alignment: .leading, spacing: 8) {
             Label("\(many.count) Buchungen ausgewählt", systemImage: "checkmark.circle")
                 .appFont(.headline)
             VStack(alignment: .leading, spacing: 4) {
-                if currencies.count > 1 {
-                    // Never one number over several currencies (#569): one sum per currency.
-                    ForEach(currencies, id: \.self) { code in
-                        LabeledContent("Summe \(code)") {
-                            Text(Money.format(many.filter { Self.code($0) == code }.reduce(Int64(0)) { $0 + $1.amountCents }, currency: code))
-                                .sensitive(.amounts)
+                if totals.count > 1 {
+                    ForEach(totals, id: \.currency) { total in
+                        LabeledContent("Summe \(total.currency)") {
+                            Text(Money.format(total.cents, currency: total.currency)).sensitive(.amounts)
                         }
                     }
-                } else {
-                    LabeledContent("Summe") { Text(Money.format(sum, currency: currency)).sensitive(.amounts) }
-                    if income != 0 { LabeledContent("Einnahmen") { Text(Money.format(income, currency: currency)).sensitive(.amounts) } }
-                    if expense != 0 { LabeledContent("Ausgaben") { Text(Money.format(expense, currency: currency)).sensitive(.amounts) } }
+                } else if let total = totals.first {
+                    LabeledContent("Summe") { Text(Money.format(total.cents, currency: total.currency)).sensitive(.amounts) }
+                    if let flow = total.flow {
+                        if flow.income != 0 {
+                            LabeledContent("Einnahmen") {
+                                Text(Money.format(flow.income, currency: total.currency)).sensitive(.amounts)
+                            }
+                        }
+                        if flow.expense != 0 {
+                            LabeledContent("Ausgaben") {
+                                Text(Money.format(flow.expense, currency: total.currency)).sensitive(.amounts)
+                            }
+                        }
+                    }
                 }
             }
             .appFont(.callout, monospacedDigit: true)
@@ -1125,15 +1111,6 @@ struct MultiSelectionCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .flatSection()
-        .task(id: many.map(ShareKey.init)) {
-            let keys = many.map(ShareKey.init)
-            kpi = [:]
-            guard !keys.isEmpty, keys == model.selectedBookings.map(ShareKey.init) else { return }
-            guard let shares = (try? await model.loadKpiShares(keys.map(\.id))) ?? nil,
-                  !Task.isCancelled, keys == model.selectedBookings.map(ShareKey.init) else { return }
-            kpi = Dictionary(keys.compactMap { k in shares[k.id].map { (k, $0) } },
-                             uniquingKeysWith: { _, last in last })
-        }
     }
 }
 
