@@ -177,8 +177,9 @@ pub(super) fn drop_accountless_entry(
             | ConnectorKind::VolksbankKasselGoettingen
             | ConnectorKind::Direkt1822
     );
-    // without another account the login would be left with none
-    if !fints || !data.accounts.iter().any(|a| !a.external_ref.is_empty()) {
+    // a sync of one account leaves the others alone (`FetchResult::keep_only`); without
+    // another account the login would be left with none
+    if !fints || data.single_account || !data.accounts.iter().any(|a| !a.external_ref.is_empty()) {
         return Ok(());
     }
     let stored: Option<(i64, bool)> = db

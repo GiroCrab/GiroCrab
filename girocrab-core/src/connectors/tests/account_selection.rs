@@ -476,6 +476,12 @@ fn a_stored_fints_entry_without_an_account_goes_with_the_next_fetch() {
     store_fetch(&v, kind, id, fetch(vec![giro.clone(), acc("", "", "")])).unwrap();
     assert_eq!((count(&v), refs().len()), (2, 2));
 
+    // a sync of the other account alone leaves it
+    let mut single = fetch(vec![giro.clone()]);
+    single.keep_only(&giro.external_ref);
+    store_fetch(&v, kind, id, single).unwrap();
+    assert_eq!((count(&v), refs().len()), (2, 2));
+
     store_fetch(&v, kind, id, fetch(vec![giro.clone()])).unwrap();
     assert_eq!(count(&v), 1);
     assert_eq!(refs(), [giro.external_ref]);
@@ -491,15 +497,14 @@ fn a_fints_entry_without_an_account_stays_while_it_holds_a_booking() {
         "DE89370400440532013000",
         "0532013000",
     );
-    store_fetch(&v, kind, id, fetch(vec![giro.clone(), acc("", "", "")])).unwrap();
-    v.db()
-        .unwrap()
-        .execute(
-            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
-             SELECT id, 'x', '2026-11-10', 100 FROM accounts WHERE external_ref = ''",
-            [],
-        )
-        .unwrap();
+    let mut first = fetch(vec![giro.clone(), acc("", "", "")]);
+    first.transactions.push(RemoteTransaction {
+        external_id: "b1".into(),
+        booking_date: "2026-11-10".into(),
+        currency: "EUR".into(),
+        ..Default::default()
+    });
+    store_fetch(&v, kind, id, first).unwrap();
 
     store_fetch(&v, kind, id, fetch(vec![giro])).unwrap();
     assert_eq!(count(&v), 2);
