@@ -1722,18 +1722,20 @@ struct PortalWebSheet: View {
 
     static func storedLoginStep(autofillDisabled: Bool, vaultAnswered: Bool,
                                 storedUser: String, password: String,
-                                connectionLogin: String, connectionIsAmazonVisa: Bool,
+                                connectionIsAmazonVisa: Bool,
                                 tryCount: Int = 0) -> StoredLoginStep {
         if autofillDisabled { return .done }
         // an unanswered vault is retried (a restart catches it while opening) —
         // but a vault that stays closed (e.g. a real read error) ends the poll,
         // or every poll would read again and log for the whole session
         guard vaultAnswered else { return tryCount < 20 ? .retry : .done }
-        // Amazon Visa already stores the email as the connection login; use it as the
-        // user name only when a password is stored — opting out clears the stored
-        // values but not the autofill flag, so a bare email may never be filled in.
-        let user = storedUser.isEmpty && connectionIsAmazonVisa && !password.isEmpty
-            ? connectionLogin : storedUser
+        // A card label is never a portal login. Legacy labels stored in the
+        // secret are ignored; Amazon Visa needs an explicit email and access code.
+        if connectionIsAmazonVisa {
+            guard let email = AppModel.amazonVisaPortalEmail(storedUser), !password.isEmpty else { return .done }
+            return .fill(user: email, password: password)
+        }
+        let user = storedUser
         // nothing stored (or only a user name that was never given): stop polling
         guard !user.isEmpty else { return .done }
         return .fill(user: user, password: password)
@@ -1789,7 +1791,7 @@ struct PortalWebSheet: View {
         let step = storedLoginStep(
             autofillDisabled: AppDefaults.store.bool(forKey: AppModel.portalLoginAutofillDisabledKey(id)),
             vaultAnswered: answered, storedUser: storedUser, password: password,
-            connectionLogin: connection.loginName, connectionIsAmazonVisa: connection.connector == .amazonVisa,
+            connectionIsAmazonVisa: connection.connector == .amazonVisa,
             tryCount: missingTries.wrappedValue)
         switch step {
         case .done:

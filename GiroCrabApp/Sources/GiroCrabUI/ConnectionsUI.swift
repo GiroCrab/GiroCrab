@@ -470,7 +470,9 @@ struct ConnectionEditSheet: View {
                 }
                 if isPortal {
                     Section {
-                        Text("Melden Sie sich im Browser-Fenster mit Ihrem normalen Benutzernamen, Passwort und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten.")
+                        Text(connection.connector == .amazonVisa
+                             ? "Melden Sie sich im Browser-Fenster mit Ihrer E-Mail, Ihrem Zugangscode und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten."
+                             : "Melden Sie sich im Browser-Fenster mit Ihrem normalen Benutzernamen, Passwort und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
@@ -490,14 +492,20 @@ struct ConnectionEditSheet: View {
                         if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {
-                                if connection.connector == .americanExpress {
-                                    TextField("Benutzername", text: $portalUser)
+                                if connection.connector == .americanExpress || connection.connector == .amazonVisa {
+                                    TextField(connection.connector == .amazonVisa ? "E-Mail" : "Benutzername", text: $portalUser)
                                         .autocorrectionDisabled()
                                         .textContentType(.username)
                                         .sensitive()
                                 }
-                                SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
-                                    .textContentType(.password)
+                                if connection.connector == .amazonVisa {
+                                    SecureField(status?.hasPin == true ? "Gespeicherter Zugangscode (leer = unverändert)" : "Zugangscode", text: $pin)
+                                        .textContentType(.password)
+                                        .sensitive()
+                                } else {
+                                    SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
+                                        .textContentType(.password)
+                                }
                                 Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")
                                     .appFont(.caption).foregroundStyle(Theme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -1030,7 +1038,7 @@ struct ConnectionEditSheet: View {
         }
         if savesPortalLogin {
             let storedUser = model.revealSetting(AppModel.portalLoginKey(connection.id))
-            portalUser = connection.connector == .amazonVisa ? login : storedUser
+            portalUser = connection.connector == .amazonVisa ? (AppModel.amazonVisaPortalEmail(storedUser) ?? "") : storedUser
             storePortalLogin = !AppDefaults.store.bool(forKey: AppModel.portalLoginAutofillDisabledKey(connection.id))
                 && (status?.hasPin == true || !storedUser.isEmpty)
             initialPortalUser = portalUser
@@ -1083,10 +1091,17 @@ struct ConnectionEditSheet: View {
     }
 
     private func save() -> Bool {
+        let portalEmail = AppModel.amazonVisaPortalEmail(portalUser)
+        if connection.connector == .amazonVisa, storePortalLogin, portalEmail == nil {
+            model.errorMessage = String(localized: "Bitte die E-Mail für die Anmeldung eingeben.")
+            return false
+        }
         if savesPortalLogin, !Self.portalPasswordReady(
             store: storePortalLogin, entered: pin, hasSaved: model.connectionStatus(connection.id)?.hasPin == true
         ) {
-            model.errorMessage = String(localized: "Bitte das zu speichernde Passwort eingeben.")
+            model.errorMessage = connection.connector == .amazonVisa
+                ? String(localized: "Bitte den zu speichernden Zugangscode eingeben.")
+                : String(localized: "Bitte das zu speichernde Passwort eingeben.")
             return false
         }
         guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
@@ -1110,23 +1125,25 @@ struct ConnectionEditSheet: View {
         if savesPortalLogin {
             let key = AppModel.portalLoginKey(connection.id)
             let user = connection.connector == .amazonVisa
-                ? l : portalUser.trimmingCharacters(in: .whitespaces)
+                ? (portalEmail ?? "") : portalUser.trimmingCharacters(in: .whitespaces)
             let disabledKey = AppModel.portalLoginAutofillDisabledKey(connection.id)
             if !storePortalLogin {
-                guard savePortalPin(nil) else {
+                guard savePortalPin(nil), model.setPortalLoginUser(connection.id, "") else {
                     // Keep the draft and disable autofill until clearing succeeds.
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
                 }
-                model.saveSetting(key, "")
                 AppDefaults.store.removeObject(forKey: disabledKey)
             } else {
                 guard pin.isEmpty || savePortalPin(pin) else {
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
                 }
+                if user != model.revealSetting(key), !model.setPortalLoginUser(connection.id, user) {
+                    AppDefaults.store.set(true, forKey: disabledKey)
+                    return false
+                }
                 AppDefaults.store.removeObject(forKey: disabledKey)
-                if user != model.revealSetting(key) { model.saveSetting(key, user) }
             }
         }
         saveSettings(keys + advancedKeys + postboxKeys)
@@ -1149,7 +1166,7 @@ struct ConnectionEditSheet: View {
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
-        if connection.connector == .amazonVisa { portalUser = l }
+        if connection.connector == .amazonVisa { portalUser = storePortalLogin ? (portalEmail ?? "") : "" }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin
         return true
