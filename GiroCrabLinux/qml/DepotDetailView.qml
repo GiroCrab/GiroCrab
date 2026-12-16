@@ -65,6 +65,11 @@ AssetAccountFrame {
             assets = r[0]; transactions = r[1]; valuePoints = r[2]; heldHistory = byId
             soldPositions = r[3].filter(v => !v.held).sort((a, b) => a.last_date < b.last_date ? 1 : a.last_date > b.last_date ? -1 : 0)
             dataAccount = id; loadState = "loaded"
+            // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
+            if (["datenlage", "datenlage-nachgeladen"].indexOf(AppModel.demoSheet) >= 0 && !demoSheetShown) {
+                demoSheetShown = true
+                AppModel.coverageAccountIds = [id]
+            }
             // (developer) `--demo-sheet position-history`: once, the first position that has a history
             if (AppModel.demoSheet === "position-history" && !demoSheetShown) {
                 const first = DepotMetrics.makePositions(r[0]).find(p => byId[p.id])
@@ -119,7 +124,12 @@ AssetAccountFrame {
                 font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; maximumLineCount: 2
                 Layout.fillWidth: true
             },
-            Text { visible: dv.loaded; text: qsTr("%1 Positionen").arg(dv.assets.length); font.pixelSize: Theme.caption; color: Theme.secondary }
+            Text { visible: dv.loaded; text: qsTr("%1 Positionen").arg(dv.assets.length); font.pixelSize: Theme.caption; color: Theme.secondary },
+            // coverageButton (#2725)
+            IconButton { visible: !!dv.account; symbol: "calendar.badge.checkmark"; symbolSize: 13
+                         text: qsTr("Datenlage …"); font.pixelSize: Theme.caption
+                         ToolTip.text: qsTr("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind"); ToolTip.visible: hovered; ToolTip.delay: 600
+                         onClicked: AppModel.coverageAccountIds = [dv.account.id] }
         ]
     }
 

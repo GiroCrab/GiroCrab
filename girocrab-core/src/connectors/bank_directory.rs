@@ -344,6 +344,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "bitcoin btc bitcoin core knoten node wallet krypto crypto",
         ),
         (
+            ConnectorKind::Bitpanda,
+            "Bitpanda",
+            "bitpanda",
+            "krypto crypto bitcoin aktien etf depot broker",
+        ),
+        (
             ConnectorKind::Monefit,
             "Monefit SmartSaver",
             "monefit",

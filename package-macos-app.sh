@@ -41,8 +41,23 @@ else
 fi
 
 echo "==> Building Swift app (release)"
-(cd GiroCrabApp && swift build -c release --product GiroCrabMac)
-BIN_DIR="$(cd GiroCrabApp && swift build -c release --product GiroCrabMac --show-bin-path)"
+MACOS_MIN_VERSION=15.0 # Keep in sync with GiroCrabApp/Package.swift.
+MACOS_SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+# Swift Build can record the deployment target as the SDK version. macOS
+# uses the linked SDK version to choose the native toolbar appearance.
+SWIFT_APP_ARGS=(-c release --product GiroCrabMac
+  -Xlinker -platform_version -Xlinker macos -Xlinker "$MACOS_MIN_VERSION" -Xlinker "$MACOS_SDK_VERSION")
+(cd GiroCrabApp && swift build "${SWIFT_APP_ARGS[@]}")
+BIN_DIR="$(cd GiroCrabApp && swift build "${SWIFT_APP_ARGS[@]}" --show-bin-path)"
+LINKED_SDK_VERSION="$(xcrun vtool -show-build "$BIN_DIR/GiroCrabMac" | awk '$1 == "sdk" { print $2 }')"
+if ! awk -v linked="$LINKED_SDK_VERSION" -v expected="$MACOS_SDK_VERSION" 'BEGIN {
+  split(linked, l, "."); split(expected, e, ".");
+  exit !(linked != "" && l[1]+0 == e[1]+0 && l[2]+0 == e[2]+0 && l[3]+0 == e[3]+0);
+}'; then
+  echo "error: GiroCrabMac linked SDK ${LINKED_SDK_VERSION:-unknown}; expected $MACOS_SDK_VERSION" >&2
+  exit 1
+fi
+echo "==> Linked macOS SDK: $LINKED_SDK_VERSION (minimum: $MACOS_MIN_VERSION)"
 
 # MCP adapter for AI assistants (#136): a small stdio helper the user's MCP client
 # starts. Shipped in Contents/Helpers, signed by sign-app.sh like any nested Mach-O.
@@ -119,7 +134,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>app.girocrab.link</string>
       <key>CFBundleURLSchemes</key><array><string>girocrab</string></array>
     </dict></array>
-    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSMinimumSystemVersion</key><string>${MACOS_MIN_VERSION}</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSFaceIDUsageDescription</key><string>GiroCrab nutzt Face ID / Touch ID, um Ihren verschlüsselten Tresor zu entsperren.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>

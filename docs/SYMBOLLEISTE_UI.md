@@ -1,31 +1,20 @@
 # Symbolleiste anpassen (macOS)
 
-Die Symbolleiste des Hauptfensters zeigt den Ansichtsfilter und den Buchungsart-Filter in der Mitte und darum eine linke und eine rechte Gruppe von Symbolen. Die rechte Gruppe steht neben der Suche. GiroCrab speichert die Anordnung selbst (`ToolbarLayout`, #2049). Die Systemanpassung von macOS wird nicht verwendet.
+Die Symbolleiste des macOS-Hauptfensters lässt sich unter Ansicht › **Symbolleiste anpassen …** neu anordnen. Das erste eingeblendete Element steht ganz links. Änderungen sind sofort sichtbar und bleiben beim Ansichtswechsel und nach einem Neustart gespeichert.
 
 ## Aufbau
 
-Ansicht › „Symbolleiste anpassen …“ öffnet ein Sheet über dem Hauptfenster. Es zeigt eine Liste, die der Symbolleiste entspricht. Jede Änderung gilt sofort und wird gespeichert.
+- Navigation, Kopfbereich, Ansichtsfilter, Buchungsart-Filter, Aktionssymbole und Suche haben jeweils eine Zeile. Mit dem Häkchen lässt sich ein Eintrag ein- oder ausblenden. Ziehen oder die Pfeile verschieben ihn. Ausgeblendete Einträge behalten ihre Position.
+- **Zwischenraum hinzufügen** fügt einen festen oder flexiblen Zwischenraum ein. Jeder Zwischenraum lässt sich einzeln verschieben und entfernen.
+- **Standard wiederherstellen** setzt Reihenfolge und Sichtbarkeit zurück. Ansicht › **Symbolleiste ausblenden/einblenden** (⌥⌘T) steuert die Sichtbarkeit der gesamten Leiste unabhängig davon.
 
-Über der Liste stehen die Häkchen „Ansichtsfilter in der Mitte anzeigen“ und „Buchungsart-Filter in der Mitte anzeigen“ (Alle Umsätze | Eingänge | Ausgänge, #2558). Beide Filter stehen in der Leiste immer in der Mitte und sind deshalb keine Zeilen der Liste. Standardmäßig sind beide sichtbar. Der Buchungsart-Filter steht auch in der Kopfleiste der Buchungsliste.
+Der Seitenleisten-Schalter sitzt fest neben den Fenstertasten, in derselben Zeile wie die übrigen Elemente.
 
-| Zeile | Inhalt und Aktionen |
-|---|---|
-| Symbole | Häkchen, Symbol und Name wie in der Leiste. Ein Symbol ohne Häkchen bleibt an seiner Stelle in der Liste, erscheint aber nicht in der Leiste. Symbol und Name sind dann in der sekundären Textfarbe gesetzt (mindestens 4,5:1). |
-| Flexibler Zwischenraum | Trennzeile ohne Häkchen. Symbole darüber stehen nach den Filtern in der Mitte, Symbole darunter neben der Suche. Sind beide Filter ausgeblendet, beginnen die Symbole am linken Rand. |
-
-Jede Zeile lässt sich ziehen. Ohne Ziehen geht es über das Kontextmenü der Zeile: „Nach oben“, „Nach unten“ und bei Symbolen „Neben die Suche“ oder „Nach links“, je nach Seite. Was nichts bewirkt, ist deaktiviert. VoiceOver bietet dieselben Befehle als Aktionen der Zeile an.
-
-Unter der Liste stehen ein Hinweis zum Sortieren, „Standard wiederherstellen“ (nur wenn etwas geändert ist) und „Fertig“ (Return). Die Höhe reicht für alle Zeilen ohne Scrollen.
-
-Ausgeblendete Symbole stehen beim nächsten Öffnen am Ende der Liste.
-
-Vor macOS 26 gibt es keinen flexiblen Zwischenraum in der Leiste. Die Liste zeigt dort keine Trennzeile und keinen Seitenwechsel, alle Symbole mit Häkchen bilden eine Gruppe.
-
-Ansicht › „Symbolleiste ausblenden/einblenden“ (⌥⌘T) blendet die Leiste aus und ein. Der Zustand wird mit der Anordnung gespeichert und gilt auch nach einem Neustart. Bearbeiten im Sheet und „Standard wiederherstellen“ ändern ihn nicht.
+Im Standard stehen flexible Zwischenräume auf beiden Seiten der Filter. Bei ausreichend Platz liegt die Mitte des Filterblocks in der Mitte der Symbolleiste. Sobald die Bedienelemente ihre Mindestbreite benötigen, lässt sich die Leiste horizontal scrollen. ⌘F bringt die Suche in der Buchungsliste in den sichtbaren Bereich oder öffnet sie unter der Symbolleiste, wenn der Such-Eintrag ausgeblendet ist.
 
 ## Vor, Zurück und Kopfbereich
 
-Links in der Symbolleiste stehen ‹ › und daneben der Schalter „Kopfbereich“. Beide gehören nicht zur anpassbaren Anordnung: Sie haben feste Plätze und erscheinen nicht im Sheet. Mit „Symbolleiste ausblenden“ verschwinden sie mit der Leiste; Menü und Kurzbefehle bleiben.
+Beim Überfahren der Symbole mit der Maus erscheint der Funktionshinweis auch bei deaktivierten Schaltflächen.
 
 **‹ ›** (Ansicht › „Zurück“ ⌘[ und „Vor“ ⌘], auf deutscher Tastatur setzt macOS die passenden Tasten ein) wechseln zwischen besuchten Ansichten: Einträge der Seitenleiste (Konten, Gruppen, Kategorien, „Neue Umsätze“, Geplant, Lastschriften, Abos, Belege, Vermögen), dazu die Reiter eines Depots und von „Vermögen“. Filter, Suche, Zeitraum und Scrollposition werden nicht gemerkt. Ohne Ziel ist der Knopf deaktiviert. Ansichten, die es nicht mehr gibt (gelöschtes Konto, Kategorie oder Gruppe), werden übersprungen. Der Verlauf liegt nur im Speicher (höchstens 100 Schritte) und beginnt nach Sperren oder Tresorwechsel neu.
 
@@ -35,7 +24,7 @@ Auf dem iPad stehen dieselben Knöpfe links in der Leiste der Hauptspalte, wenn 
 
 ## Darstellung und Prüfung
 
-- Symbole und Namen sind dieselben wie in der Symbolleiste. Das Sheet zeigt keine persönlichen Daten.
+- Symbole und Namen sind dieselben wie in der Symbolleiste. Der Dialog zeigt keine persönlichen Daten.
 - Prüfen: `--demo-seed --demo-sheet toolbar --screenshot <png>`, auch mit `--text-size larger`.
 
 Gestaltungsregeln stehen in [DESIGN.md](../DESIGN.md).
