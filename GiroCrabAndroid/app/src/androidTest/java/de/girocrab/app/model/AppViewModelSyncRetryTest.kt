@@ -35,11 +35,12 @@ class AppViewModelSyncRetryTest {
     private class ScriptedRun(
         private val steps: List<Any>,
         private val onPoll: (Int) -> Unit = {},
+        private val fetching: Boolean = false,
     ) : SyncRun {
         private var index = 0
         private var polls = 0
 
-        override fun isFetching(): Boolean = false
+        override fun isFetching(): Boolean = fetching
 
         override suspend fun start(): SyncStep = next()
         override suspend fun submitCode(code: String): SyncStep = next()
@@ -130,6 +131,39 @@ class AppViewModelSyncRetryTest {
             true,
             error!!.contains("Die Freigabe ist abgelaufen"),
         )
+        assertEquals("kein Retry-Zustand nach dem Abbruch", false, vm.state.value.syncRetrying)
+    }
+
+    /**
+     * Der Kern hält die Sitzung nur beim Warten auf die Freigabe offen. Scheitert der Abruf
+     * selbst am Netz, ist sie zu: der Lauf endet mit dem Netzfehler, statt auf einer
+     * geschlossenen Sitzung weiterzupollen (#3308 Review).
+     */
+    @Test
+    fun aNetworkErrorDuringTheFetchEndsTheRunInsteadOfRetryingAClosedSession() {
+        val vm = AppViewModel()
+        val polls = mutableListOf<Int>()
+        val run = ScriptedRun(
+            steps = listOf(
+                SyncStep.StillWaiting(challenge()),
+                CoreException.Network("error sending request: tcp connect error: deadline has elapsed"),
+            ),
+            onPoll = { polls += it },
+            fetching = true,
+        )
+        vm.adoptOwnVault(VaultSnapshot(), SyncVault(run))
+
+        vm.startSync(1, "1234")
+        awaitSync(vm)
+
+        val error = vm.state.value.error
+        assertNotNull("ein Netzfehler im Abruf beendet den Lauf", error)
+        assertEquals(
+            "unerwartete Meldung: $error",
+            true,
+            error!!.contains("deadline has elapsed"),
+        )
+        assertEquals("kein zweiter Poll auf einer geschlossenen Sitzung", 1, polls.size)
         assertEquals("kein Retry-Zustand nach dem Abbruch", false, vm.state.value.syncRetrying)
     }
 

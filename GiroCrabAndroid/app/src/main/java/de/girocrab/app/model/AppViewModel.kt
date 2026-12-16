@@ -2489,6 +2489,11 @@ class AppViewModel(
             val step = try {
                 withContext(Dispatchers.IO) { run.poll() }
             } catch (e: CoreException.Network) {
+                // Der Kern hält die Sitzung nur offen, solange sie auf die Freigabe wartet
+                // (poll → login_step mit keep_on_network). Scheitert der Abruf selbst am Netz,
+                // ist die Sitzung zu — ein weiterer Poll brächte nur „Sitzung geschlossen"
+                // statt des eigentlichen Fehlers (#3308 Review).
+                if (run.isFetching()) throw e
                 // Die Bank wartet weiter, nur der Weg zu ihr ist gerade gestört (Funkloch, U-Bahn).
                 // Kein Abbruch: die Frist entscheidet, nicht der erste Fehler; der nächste Takt
                 // fragt erneut, und die Oberfläche zeigt so lange [AppUiState.syncRetrying].
