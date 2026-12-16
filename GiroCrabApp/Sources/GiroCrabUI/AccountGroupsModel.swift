@@ -153,9 +153,11 @@ extension AppModel {
             let accounts = buckets[key] ?? []
             // like the other group sums: effectively included accounts count, and
             // order accounts with their evidence value even outside the totals —
-            // unless archived (#337, like the core's sums)
+            // unless archived, and only in a group of nothing but order accounts
+            // (#337, like the core's sums)
+            let evidence = !accounts.isEmpty && accounts.allSatisfy { $0.kind == .order }
             let balance = accounts
-                .filter { $0.currency == "EUR" && ($0.inTotal || ($0.kind == .order && !$0.isArchived)) }
+                .filter { $0.currency == "EUR" && ($0.inTotal || (evidence && $0.kind == .order && !$0.isArchived)) }
                 .reduce(Int64(0)) { $0 + $1.balanceCents }
             let symbol: String = {
                 if let cid = accounts.first?.connectionId,

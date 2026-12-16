@@ -1,5 +1,8 @@
 # Erstattungen zuordnen
 
+[Wann senkt eine Gutschrift die Ausgaben?](KATEGORIEROLLEN.md)
+Das Beispiel einer Teilretoure zeigt, wie die Kategorie und der Buchungsmonat die Summen beeinflussen.
+
 Gemeinsames Verhalten der Oberflächen unter macOS, Linux und Windows.
 
 Die Kernregeln und ihre Begründung stehen in

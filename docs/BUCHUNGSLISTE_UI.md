@@ -43,8 +43,8 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 | --- | --- |
 | Buchungsdatum | Im Tageskopf. In Ansichten ohne datierten Tageskopf steht das Datum in der Buchungszeile, etwa in „Kompakt“ oder „Neue Umsätze“. |
 | Betrag | Rechtsbündig. Die Spalte reserviert 136 pt bei Standardschrift, mit `textScale` skaliert. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. |
-| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. In Kompakt folgen Symbol und Kategoriename einzeilig auf den Händler. Bei wenig Platz weicht zuerst der Verwendungszweck, dann der Kategoriename. Der Chip mit Symbol bleibt gleich hoch. Erst wenn auch dafür der Platz fehlt, entfällt er. |
-| Symbole | In Kompakt steht der Prüfstatus ganz links vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Vormerkung und Notiz stehen beim Betrag. Beleg, Wiederkehr, Aufteilung und Erstattung stehen beim Händler. |
+| Kategorie | In Standard und Großzügig unter dem Händler. Bei Aufteilungen steht „Aufgeteilt“ mit der Anzahl der Teile im Kategoriefeld. In Kompakt folgen Symbol und Kategoriename einzeilig auf den Händler. Bei wenig Platz weicht zuerst der Verwendungszweck, dann der Kategoriename. Der Chip mit Symbol bleibt gleich hoch. Erst wenn auch dafür der Platz fehlt, entfällt er. |
+| Symbole | Der Prüfstatus steht ganz links, in Kompakt vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Notiz und Vormerkung stehen beim Betrag. Bei ausgeblendeter Kategoriespalte steht das Aufteilungssymbol beim Händler. |
 | Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 
 ### Aufgeklappte Details
@@ -52,7 +52,7 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 Auf dem Mac stehen die Detailfelder in ihrer Reihenfolge nebeneinander und nutzen die verfügbare Breite.
 Passt das nächste Feld nicht mehr daneben, beginnt es in einer neuen Zeile. Ein Wert kann umbrechen,
 wenn sein Feld breiter als die gesamte Zeile ist. In der aufgeklappten Kompaktzeile steht der Verwendungszweck
-unter dem Händlernamen und die Kategorie im Zeilenkopf. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Amazon-Gutschriften zeigen den Block
+unter dem Händlernamen und die Kategorie im Zeilenkopf. Eine bereits im Titel oder am Anfang des Verwendungszwecks sichtbare Umsatzart entfällt im Detailbereich. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Amazon-Gutschriften zeigen den Block
 „Erstattung zu“ in der Buchungsliste, wenn die zugehörige Bestellung Artikeldaten enthält.
 
 In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist die aufgeklappte Buchung höher als der sichtbare Bereich, bleibt ihr Titel oben.
@@ -63,14 +63,14 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | --- | --- |
 | Gerade Zeile | `Theme.row` (fast weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
-| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in Kompakt mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
+| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in allen drei Dichten mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
 | Ausgewählt | `Theme.selection` darüber |
 
 ### Saldo
 
 Der Saldo steht einmal pro Tag in der Tagesüberschrift. Den Zwischensaldo nach einer einzelnen Buchung nennt der Tooltip
 des Betrags („Saldo nach dieser Buchung: …“). Die Dichte Kompakt hat keine Tagesüberschriften und zeigt den Zwischensaldo
-deshalb weiter neben dem Betrag. Bei schmaler Buchungsspalte liest man den Zwischensaldo im Tooltip des Betrags.
+deshalb auch nach dem Aufklappen neben dem Betrag. Bei schmaler Buchungsspalte liest man den Zwischensaldo im Tooltip des Betrags.
 Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips und zeigt den Saldo in allen Dichten unter dem Betrag.
 
 ## Problem melden (Redaktion)

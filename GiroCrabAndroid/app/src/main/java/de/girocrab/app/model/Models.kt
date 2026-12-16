@@ -185,6 +185,32 @@ data class Category(
     val role: CategoryRole? = null,
     /** Die Rolle, die diese Kategorie beim Erben bekommt — der Kern löst sie auf (#931). */
     val inheritedRole: CategoryRole = CategoryRole.Consumption,
+    /** Hierarchiepfad („Reisen › Essen"); gleich wie `name` für Kategorien der obersten Ebene. */
+    val path: String = "",
+)
+
+/**
+ * Ein Periodenschnitt der Zahlungsströmung über den Kern (planning.rs, `cashflow_by_period`): eine
+ * Zeile pro Periode, [key] im Format `JJJJ-MM`. [incomeCents] und [expenseCents] sind beide
+ * positiv — das Vorzeichen der Buchungen trägt der Kern.
+ */
+data class PeriodCashflow(
+    val key: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
+ * Ein Kategoriebetrag über den Kern (`list_categories_filtered_amount`): die Summe einer Kategorie
+ * über den gewählten Zeitraum. [amountCents] ist positiv (der Kern liefert Ausgaben negativ).
+ * `id == ""` steht für die unkategorisierten Ausgaben (Drill-down wie `null`).
+ */
+data class CategoryAmount(
+    val id: String,
+    val name: String,
+    val colorHex: Long,
+    val monthlyBudgetCents: Long?,
+    val amountCents: Long,
 )
 
 /**

@@ -84,6 +84,55 @@ final class BookingDensityTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testLedgerDoesNotRepeatTypeOrLosePurpose() {
+        let details = BookingInlineDetails.ledgerDetails
+        let plan = details("Sparplan", "sparplan")
+        XCTAssertEqual(plan.type, "Sparplan")
+        XCTAssertTrue(plan.purpose.isEmpty)
+        let card = details("Kartenzahlung", "Kartenzahlung girocard")
+        XCTAssertEqual(card.type, "Kartenzahlung girocard")
+        XCTAssertTrue(card.purpose.isEmpty)
+        let narrative = details("Lastschrift", "Lastschrift Rechnung 4711")
+        XCTAssertTrue(narrative.type.isEmpty)
+        XCTAssertEqual(narrative.purpose, "Lastschrift Rechnung 4711")
+        let distinct = details("Karte", "Kartenzahlung")
+        XCTAssertEqual(distinct.type, "Karte")
+        XCTAssertEqual(distinct.purpose, "Kartenzahlung")
+        XCTAssertEqual(details("", "Einkauf").purpose, "Einkauf")
+    }
+
+    func testLedgerColumnsAdaptToTheViewportAndScaledText() {
+        let normal = BookingLedgerColumns(width: 472, scale: 1)
+        XCTAssertFalse(normal.stacksCategory)
+        XCTAssertTrue(BookingLedgerColumns(width: 471, scale: 1).stacksCategory)
+        XCTAssertEqual(normal.detailInset, 20 + 4 + 36 + 12)
+        XCTAssertEqual(normal.standardCategoryWidth, normal.categoryWidth)
+        let large = BookingLedgerColumns(width: 460, scale: AppTextSize.larger.scale)
+        XCTAssertTrue(large.stacksCategory)
+        XCTAssertNil(large.standardCategoryWidth)
+
+        for size in AppTextSize.allCases {
+            let wide = BookingLedgerColumns(width: 850, scale: size.scale)
+            XCTAssertFalse(wide.stacksCategory)
+            XCTAssertEqual(wide.standardCategoryWidth, wide.categoryWidth)
+            XCTAssertEqual(wide.detailInset, (20 + 36) * size.scale + 16, accuracy: 0.01)
+        }
+    }
+
+    func testCompactDoesNotRepeatTypeFromVisiblePurposeOrTitle() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first)
+        booking.merchant.name = "Fiktive Gärtnerei"
+        booking.paymentMethod = "Karte"
+        XCTAssertTrue(BookingInlineDetails.compactShowsType(for: booking, purpose: "KARTE girocard"))
+        XCTAssertFalse(BookingInlineDetails.compactShowsType(for: booking, purpose: "Kartenzahlung"))
+        XCTAssertFalse(BookingInlineDetails.compactShowsType(for: booking, purpose: ""))
+        booking.merchant.name = ""
+        booking.paymentMethod = ""
+        booking.bookingText = "Lastschrift"
+        XCTAssertTrue(BookingInlineDetails.compactShowsType(for: booking, purpose: "Rechnung"))
+    }
+
     func testCompactDetailsStartAtTheCollapsedMerchantColumn() {
         for size in AppTextSize.allCases {
             let scale = size.scale
@@ -166,9 +215,8 @@ final class BookingDensityTests: XCTestCase {
         booking.shownCents = nil
         booking.amountCents = 12_345
         model.selectedBookingID = booking.id
-        let balance = RunningBalance(cents: 23_456, currency: booking.currency)
-
-        func trailingPixels(width: CGFloat, showsBalance: Bool) throws -> Data {
+        func trailingPixels(width: CGFloat, showsBalance: Bool, cents: Int64 = 23_456) throws -> Data {
+            let balance = RunningBalance(cents: cents, currency: booking.currency)
             let row = BookingRow(booking: booking, balance: showsBalance ? balance : nil,
                                  hasRunningBalanceColumn: showsBalance)
                 .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
@@ -180,7 +228,9 @@ final class BookingDensityTests: XCTestCase {
 
         let narrowAmount = try trailingPixels(width: 560, showsBalance: false)
         XCTAssertEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
-        XCTAssertNotEqual(try trailingPixels(width: 850, showsBalance: true), try trailingPixels(width: 850, showsBalance: false))
+        let wide = try trailingPixels(width: 850, showsBalance: true)
+        XCTAssertNotEqual(wide, try trailingPixels(width: 850, showsBalance: false))
+        XCTAssertNotEqual(wide, try trailingPixels(width: 850, showsBalance: true, cents: 98_765))
         booking.amountCents = 0
         XCTAssertNotEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
     }
@@ -243,6 +293,8 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(fields.first { $0.id == "note" }?.value, booking.note)
         XCTAssertNotNil(fields.first { $0.id == "valueDate" }, "Value date is useful even when equal to the booking date")
         XCTAssertNotNil(fields.first { $0.id == "type" })
+        let remaining = BookingInlineDetails.fields(for: booking, typeInSummary: true)
+        XCTAssertEqual(remaining.map(\.id), fields.filter { $0.id != "type" }.map(\.id))
         XCTAssertNil(fields.first { $0.id == "bookingText" })
         XCTAssertNil(fields.first { $0.id == "iban" })
         XCTAssertTrue(fields.allSatisfy { !$0.value.isEmpty })
@@ -333,11 +385,19 @@ final class BookingDensityTests: XCTestCase {
                     defaults.set(density.rawValue, forKey: BookingDensity.defaultsKey)
                     let row = BookingRow(booking: booking)
                         .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
+                        .environment(\.compactBookingWidth, density == .compact ? .infinity : width)
                         .appTextSize(size).frame(width: width)
                     let renderer = ImageRenderer(content: row)
                     let image = try XCTUnwrap(renderer.cgImage)
                     XCTAssertEqual(image.width, Int(width))
                     heights.append(image.height)
+                    if density != .compact {
+                        model.selectedBookingID = booking.id
+                        let selected = ImageRenderer(content: row)
+                        XCTAssertEqual(try XCTUnwrap(selected.cgImage).height, image.height,
+                                       "Selection must not move the following rows")
+                        model.selectedBookingID = nil
+                    }
                     if let directory = ProcessInfo.processInfo.environment["GIROCRAB_DENSITY_SHOTS"] {
                         let bitmap = NSBitmapImageRep(cgImage: image)
                         let url = URL(fileURLWithPath: directory).appendingPathComponent("row-\(density.rawValue)-\(Int(width))-\(size.rawValue).png")

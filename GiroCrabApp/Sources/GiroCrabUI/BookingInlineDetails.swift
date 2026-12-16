@@ -7,6 +7,7 @@ struct BookingInlineDetails: View {
     let booking: Booking
     var showsCategoryDropdown = false
     var categoryInSummary = false
+    var typeInSummary = false
     var onTextSingleClick: (() -> Void)?
     @Environment(\.textScale) private var textScale
 
@@ -17,7 +18,34 @@ struct BookingInlineDetails: View {
         let redaction: ReportRedaction
     }
 
-    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false) -> [Field] {
+    // A compact row keeps the full narrative below the title. Do not repeat its
+    // opening payment method or the fallback title as a separate detail.
+    static func compactShowsType(for booking: Booking, purpose: String) -> Bool {
+        let type = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
+        let title = booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name
+        return type.caseInsensitiveCompare(title) == .orderedSame || typePrefix(type, in: purpose) != nil
+    }
+
+    private static func typePrefix(_ type: String, in purpose: String) -> Range<String.Index>? {
+        guard !type.isEmpty, let prefix = purpose.range(of: type, options: [.anchored, .caseInsensitive]),
+              prefix.upperBound == purpose.endIndex || purpose[prefix.upperBound].isWhitespace else { return nil }
+        return prefix
+    }
+
+    // Keep a short payment qualifier in the type column. Longer narratives retain
+    // their full-width, selectable purpose line and need no repeated type.
+    static func ledgerDetails(type: String, purpose: String) -> (type: String, purpose: String) {
+        guard let prefix = typePrefix(type, in: purpose) else { return (type, purpose) }
+        let rest = purpose[prefix.upperBound...]
+        guard let first = rest.first else { return (type, "") }
+        if first == " ", !rest.dropFirst().contains(where: { $0.isWhitespace }), purpose.count < 25 {
+            return (purpose, "")
+        }
+        return ("", purpose)
+    }
+
+    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false,
+                       typeInSummary: Bool = false) -> [Field] {
         var result: [Field] = []
         func add(_ id: String, _ title: String, _ raw: String, hides: ReportRedaction = .personal) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +65,7 @@ struct BookingInlineDetails: View {
         add("tags", String(localized: "Tags"), booking.tags.map(\.name).joined(separator: ", "))
         add("note", String(localized: "Notiz"), booking.note)
         let transactionType = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
-        add("type", String(localized: "Umsatzart"), transactionType)
+        if !typeInSummary { add("type", String(localized: "Umsatzart"), transactionType) }
         if booking.bookingText != title,
            booking.bookingText.caseInsensitiveCompare(transactionType) != .orderedSame,
            booking.bookingText != booking.cleanPurpose {
@@ -112,7 +140,8 @@ struct BookingInlineDetails: View {
         #endif
         layout {
             #if os(macOS)
-            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary)) { field in
+            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary,
+                                typeInSummary: typeInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
                     BookingCategoryLabel(booking: booking, showsPath: true)
                         .bookingNoteOccupied()

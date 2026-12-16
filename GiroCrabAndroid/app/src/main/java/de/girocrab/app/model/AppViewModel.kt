@@ -22,10 +22,15 @@ import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -108,6 +113,30 @@ data class AppUiState(
      * den Demodaten.
      */
     val knownRecipients: List<KnownRecipient> = emptyList(),
+    /**
+     * Die Periodensummen der Auswertung über den Kern (`cashflow_by_period`), eine Zeile pro
+     * Monat im Format `JJJJ-MM`; leer im Demo-Modus — dort rechnet die Oberfläche selbst aus den
+     * Demodaten.
+     */
+    val analyticsCashflow: List<PeriodCashflow> = emptyList(),
+    /**
+     * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
+     * positiv und über den gewählten Zeitraum; die Zeile mit `id == ""` sind die unkategorisierten
+     * Ausgaben (Drill-down wie bisher mit `null`); leer im Demo-Modus.
+     */
+    val analyticsCategoryAmounts: List<CategoryAmount> = emptyList(),
+    /**
+     * Monatsaggregat für die Budgetnutzung (`list_categories_filtered_amount` über den laufenden
+     * Monat): Schlüssel = Kategorie-Id, Wert = positiver Betrag; leer im Demo-Modus
+     * (# CodeRabbit #3189 review).
+     */
+    val analyticsBudgetUsage: Map<String, Long> = emptyMap(),
+    /** Zuletzt geladener Auswertungszeitraum in Monaten (# CodeRabbit #3189 review). */
+    val analyticsMonths: Int = 6,
+    /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
+    val analyticsLoading: Boolean = false,
+    /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
+    val analyticsEpoch: Int = 0,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /**
@@ -221,6 +250,13 @@ class AppViewModel(
      * Liste), sieht `_state.update` davon nichts.
      */
     private val recipientLock = Any()
+    /**
+     * Zählt die Auswertungs-Reads: ein älterer, langsamer Read darf einen neueren nicht rückwärts
+     * überschreiben (# CodeRabbit #3189 review).
+     */
+    @Volatile private var analyticsGen = 0
+    /** Auswahlrahmen des zuletzt geladenen Analytics-Stands; Abweichung ⇒ Listen leeren. */
+    private var analyticsScopeKey: String? = null
     /** A background lock that arrived before the vault did (import still running). */
     private var pendingBackgroundLock = false
     /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
@@ -294,6 +330,13 @@ class AppViewModel(
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     tanChoice = if (sameHandle) it.tanChoice else null,
+                    // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
+                    // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
+                    // an, auch wenn Modus, Scope und Monate gleich bleiben.
+                    analyticsEpoch = it.analyticsEpoch + 1,
+                    analyticsLoading = false,
+                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsBudgetUsage = emptyMap(),
                 )
             }
         }
@@ -347,6 +390,215 @@ class AppViewModel(
         if (vault != null) reloadBankConnections(vault)
     }
 
+    /**
+     * Lädt die Auswertungsdaten aus dem Kern (`cashflow_by_period` und `list_categories_filtered_amount`).
+     * Ohne eigenen Tresor bleiben beide Listen leer und die Screens behalten ihren lokalen Fallback.
+     */
+    fun reloadAnalytics(months: Int) {
+        val vault = ownVault
+        // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
+            // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
+            // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
+            // publizieren oder wird an der Prüfung abgewiesen — nie danach.
+            synchronized(recipientLock) {
+                ++analyticsGen
+                val demoUsage =
+                    if (_state.value.vaultState == VaultState.Demo) demoBudgetUsage(_state.value)
+                    else emptyMap()
+                analyticsScopeKey = null
+                _state.update {
+                    it.copy(
+                        analyticsMonths = months, analyticsLoading = false,
+                        analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                        // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
+                        // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
+                        analyticsBudgetUsage = demoUsage,
+                    )
+                }
+            }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
+            // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
+            val generation = synchronized(recipientLock) {
+                val g = ++analyticsGen
+                val scopeKey = "$months|${_state.value.scopedAccountIds.joinToString(",")}"
+                val staleScope = scopeKey != analyticsScopeKey
+                analyticsScopeKey = scopeKey
+                _state.update {
+                    if (staleScope) {
+                        it.copy(
+                            analyticsMonths = months, analyticsLoading = true,
+                            analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                            analyticsBudgetUsage = emptyMap(),
+                        )
+                    } else {
+                        it.copy(analyticsMonths = months, analyticsLoading = true)
+                    }
+                }
+                g
+            }
+            val outcome = try {
+                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
+                // (# CodeRabbit #3189 review).
+                val accountIds = _state.value.scopedAccountIds.mapNotNull(String::toLongOrNull)
+                val today = java.time.LocalDate.now()
+                val periodStart = today.minusMonths((months - 1).toLong()).withDayOfMonth(1)
+                // `count` ist ein `Int` auf purpose: ein `u32`-Parameter erzeugt ein `int`, und
+                // Reflection lehne ein boxed `UInt` ab (siehe `previewRule`).
+                val cashflow = vault.cashflowByPeriod(
+                    granularity = CorePeriodGranularity.MONTH,
+                    count = months,
+                    accountIds = accountIds.ifEmpty { null },
+                    respectInTotal = false,
+                )
+                val categories = vault.listCategoriesFilteredAmount(
+                    dateFrom = periodStart.toString(),
+                    // Gleiche Obergrenze wie der Cashflow (Monatsende): sonst erscheint eine
+                    // kategorisierte Ausgabe mit späterem Datum im Monat als „Ohne Kategorie“
+                    // (# CodeRabbit #3189 review).
+                    dateTo = today.withDayOfMonth(today.lengthOfMonth()).toString(),
+                    accountIds = accountIds,
+                    checked = null,
+                    direction = CoreBookingDirection.EXPENSE,
+                    amountMinCents = null,
+                    amountMaxCents = null,
+                    tagIds = emptyList(),
+                    untaggedOnly = false,
+                )
+                // Monatsaggregat für die Budgetnutzung, gleiche Grenze wie der Drill-down
+                // (# CodeRabbit #3189 review).
+                val monthCategories = vault.listCategoriesFilteredAmount(
+                    dateFrom = today.withDayOfMonth(1).toString(),
+                    dateTo = today.toString(),
+                    accountIds = accountIds,
+                    checked = null,
+                    direction = CoreBookingDirection.EXPENSE,
+                    amountMinCents = null,
+                    amountMaxCents = null,
+                    tagIds = emptyList(),
+                    untaggedOnly = false,
+                )
+                val categoryAmounts = categories.map(::categoryAmount).toMutableList()
+                val uncategorizedRow = vault.listCategoriesFilteredAmount(
+                    dateFrom = periodStart.toString(),
+                    // Dieselbe Obergrenze wie die Kategorie-Query (Monatsende).
+                    dateTo = today.withDayOfMonth(today.lengthOfMonth()).toString(),
+                    accountIds = accountIds,
+                    checked = null,
+                    direction = CoreBookingDirection.EXPENSE,
+                    amountMinCents = null,
+                    amountMaxCents = null,
+                    tagIds = emptyList(),
+                    // „Ohne Kategorie" direkt aus dem Kern mit denselben Regeln (Filter,
+                    // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
+                    // Differenz zum Cashflow (# CodeRabbit #3189 review).
+                    untaggedOnly = true,
+                )
+                val uncategorized =
+                    uncategorizedRow.filter { it.id == 0L }
+                        .sumOf { abs(it.ownTotalCents) }
+                if (uncategorized > 0) {
+                    categoryAmounts += CategoryAmount(
+                        id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
+                        monthlyBudgetCents = null, amountCents = uncategorized,
+                    )
+                }
+                Result.success(
+                    AnalyticsResult(
+                        cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
+                        categoryAmounts,
+                        monthCategories.associate { row -> row.id.toString() to abs(row.ownTotalCents) },
+                    ),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    analyticsGen != generation
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { r ->
+                        _state.update {
+                            it.copy(
+                                analyticsCashflow = r.cashflow,
+                                analyticsCategoryAmounts = r.categories,
+                                analyticsBudgetUsage = r.budgetUsage,
+                                analyticsLoading = false,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        // Neuer Scope: alte Werte dürfen nicht unter ihm stehen bleiben
+                        // (# CodeRabbit #3189 review).
+                        _state.update {
+                            it.copy(
+                                analyticsCashflow = emptyList(),
+                                analyticsCategoryAmounts = emptyList(),
+                                analyticsBudgetUsage = emptyMap(),
+                                analyticsLoading = false,
+                                error = errorText("Auswertung", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * Budgetnutzung im Demo-Modus: Monatsausgaben je Kategorie, lokal aus den Demobuchungen
+     * im aktuellen Auswahlrahmen berechnet (inklusive Splits) (# CodeRabbit #3189 review) —
+     * dieselbe Abgrenzung wie der Demo-Kategorien-Block im Screen.
+     */
+    private fun demoBudgetUsage(s: AppUiState): Map<String, Long> {
+        val current = java.time.YearMonth.now()
+        val scoped = filterBookings(s.copy(filter = BookingFilter(), search = ""))
+        val sums = HashMap<String, Long>()
+        for (b in scoped) {
+            if (b.amountCents >= 0) continue
+            if (java.time.YearMonth.from(b.bookingDate) != current) continue
+            if (b.splits.isEmpty()) {
+                b.categoryId?.let { sums.merge(it, -b.amountCents, Long::plus) }
+            } else {
+                for (p in b.splits) p.categoryId?.let { sums.merge(it, abs(p.amountCents), Long::plus) }
+            }
+        }
+        return sums
+    }
+
+    private data class AnalyticsResult(
+        val cashflow: List<PeriodCashflow>,
+        val categories: List<CategoryAmount>,
+        val budgetUsage: Map<String, Long>,
+    )
+
+    private fun categoryAmount(row: CoreCategory): CategoryAmount =
+        CategoryAmount(
+            id = row.id.toString(),
+            name = row.name,
+            colorHex = color(row.colorHex, 0xFF607D8B),
+            monthlyBudgetCents = row.budgetCents,
+            amountCents = abs(row.ownTotalCents),
+        )
+
+    /** Der Kern liefert `#RRGGBB`; die App-Modelle tragen ARGB als Long. */
+    private fun color(hex: String, fallback: Long): Long {
+        val digits = hex.removePrefix("#")
+        if (digits.length != 6) return fallback
+        val rgb = digits.toLongOrNull(16) ?: return fallback
+        return 0xFF000000L or rgb
+    }
+
     fun showDemo() {
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
@@ -372,6 +624,12 @@ class AppViewModel(
                     knownRecipients = emptyList(),
                     // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
                     settings = emptyList(), useOwnFintsId = false,
+                    // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
+                    // (# CodeRabbit #3189 review).
+                    analyticsEpoch = it.analyticsEpoch + 1,
+                    analyticsLoading = false,
+                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsBudgetUsage = emptyMap(),
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -744,6 +1002,11 @@ class AppViewModel(
                         // The demo may have replaced the screen while the write ran (`showDemo`):
                         // own data must not land under the demo banner.
                         _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
+                        // Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und
+                        // muss neu geladen werden (# CodeRabbit #3189 review).
+                        if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
+                            reloadAnalytics(_state.value.analyticsMonths)
+                        }
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -800,6 +1063,24 @@ class AppViewModel(
             )
         },
     ) { v -> v.setTransactionCategory(coreId(bookingId), categoryId?.let(::coreId)) }
+
+    fun setCategoryBudget(categoryId: String, budgetCents: Long?) {
+        writeThrough(
+            "Monatsbudget speichern",
+            local = { d ->
+                d.copy(
+                    categories = d.categories.map {
+                        if (it.id == categoryId) it.copy(monthlyBudgetCents = budgetCents) else it
+                    },
+                )
+            },
+        ) { v -> v.setCategoryBudget(coreId(categoryId), budgetCents) }
+        // Erst nach dem Commit neu lesen, sonst publiziert der Read den alten Budgetstand
+        // (# CodeRabbit #3189 review).
+        lastWrite?.let { w ->
+            viewModelScope.launch { w.join(); reloadAnalytics(_state.value.analyticsMonths) }
+        }
+    }
 
     /**
      * The tag set is replaced as a whole in the core, so it is computed inside the write — under
@@ -1770,7 +2051,12 @@ class AppViewModel(
                     ownSnapshot = lists.snapshot
                     _state.update {
                         if (it.vaultState == VaultState.Own) {
-                            it.copy(data = lists.snapshot, bankConnections = lists.connections)
+                            // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
+                            // `analyticsEpoch` stößt den Screen-Effekt zum Neuladen an.
+                            it.copy(
+                                data = lists.snapshot, bankConnections = lists.connections,
+                                analyticsEpoch = it.analyticsEpoch + 1,
+                            )
                         } else {
                             it
                         }

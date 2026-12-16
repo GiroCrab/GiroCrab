@@ -93,6 +93,10 @@ private struct CategoryMenuItems: View {
 struct BookingCategoryPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    @FocusState private var keyboardFocused: Bool
+    @State private var typeAhead = ""
+    @State private var typeAheadDate = Date.distantPast
+    @State private var keyboardMatch: Int64?
     let booking: Booking
     let dismiss: () -> Void
 
@@ -159,11 +163,44 @@ struct BookingCategoryPicker: View {
                 }
                 .frame(height: min(360 * textScale, 12 + CGFloat(entryCount) * 26 * textScale))
                 .onAppear {
+                    keyboardFocused = true
                     if let id = booking.categoryId { proxy.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: keyboardMatch) { _, id in
+                    if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } }
                 }
             }
         }
         .frame(width: 238 * textScale)
+        .focusable()
+        .focused($keyboardFocused)
+        .onKeyPress(keys: .characters) { press in
+            let characters = press.characters
+            guard characters.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || CharacterSet.whitespaces.contains($0) }) else {
+                return .ignored
+            }
+            let now = Date()
+            typeAhead = now.timeIntervalSince(typeAheadDate) < 1 ? typeAhead + characters : characters
+            typeAheadDate = now
+            if let match = Self.matchingCategoryID(for: typeAhead, rows: rows) {
+                keyboardMatch = match
+            } else if let match = Self.matchingCategoryID(for: characters, rows: rows) {
+                typeAhead = characters
+                keyboardMatch = match
+            }
+            return .handled
+        }
+        .onKeyPress(.return) {
+            guard let keyboardMatch else { return .ignored }
+            choose(keyboardMatch)
+            return .handled
+        }
+    }
+
+    static func matchingCategoryID(for typed: String, rows: [Row]) -> Int64? {
+        let prefix = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty else { return nil }
+        return rows.first { !$0.isGroup && $0.category.name.range(of: prefix, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil }?.id
     }
 
     @ViewBuilder
