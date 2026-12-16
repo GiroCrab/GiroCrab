@@ -218,8 +218,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // #1428 (2.5): leaving the foreground locks the window, not the vault. The snapshot stays
-        // loaded, so coming back costs one prompt instead of a full re-read of the vault.
+        // #1428 (2.5): leaving the foreground only records the time; the vault stays open and the
+        // snapshot stays loaded, so coming back costs one prompt instead of a full re-read.
         // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
         if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
