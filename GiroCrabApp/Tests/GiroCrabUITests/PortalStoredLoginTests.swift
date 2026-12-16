@@ -72,4 +72,19 @@ final class PortalStoredLoginTests: XCTestCase {
             XCTAssertEqual(pw, "x")
         } else { XCTFail("ein beantworteter Tresor füllt trotz früherer Versuche") }
     }
+
+    func testNewLoginResetsAttemptButLoadingDoesNot() {
+        var attempt = PortalWebSheet.StoredLoginAttempt()
+        XCTAssertTrue(attempt.shouldFill(loginPage: true, settled: true))
+        attempt.missingTries = 20
+        attempt.finished = true
+        XCTAssertFalse(attempt.shouldFill(loginPage: true, settled: true))
+        XCTAssertFalse(attempt.shouldFill(loginPage: false, settled: false))
+        XCTAssertTrue(attempt.finished)
+        XCTAssertEqual(attempt.missingTries, 20)
+        XCTAssertFalse(attempt.shouldFill(loginPage: false, settled: true))
+        XCTAssertFalse(attempt.finished)
+        XCTAssertEqual(attempt.missingTries, 0)
+        XCTAssertTrue(attempt.shouldFill(loginPage: true, settled: true))
+    }
 }
