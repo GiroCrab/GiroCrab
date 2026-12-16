@@ -26,7 +26,12 @@ ColumnLayout {
     signal chooseMode(string mode)
     spacing: 10
 
-    readonly property var spanYears: DistributionMetrics.span(DistributionMetrics.years(all), currentYear, year)
+    /// The year the window of five follows: the chosen one, kept while a year chip only clears the choice,
+    /// so the other shown years stay in the window.
+    property var anchorYear: year
+    property var keepAnchor: null
+    onYearChanged: { anchorYear = year !== null ? year : keepAnchor; keepAnchor = null }
+    readonly property var spanYears: DistributionMetrics.span(DistributionMetrics.years(all), currentYear, anchorYear)
     readonly property var byMonth: DistributionMetrics.netByMonth(all, currency)
     readonly property var names: {
         const out = {}
@@ -55,14 +60,21 @@ ColumnLayout {
     function yearColor(y) { return hues[DistributionMetrics.yearHue(y, newest, hues.length)] }
     function toggleYear(y) {
         const next = DistributionMetrics.toggledYears(shownYears, y)
-        if (next.indexOf(y) < 0 && year === y) chooseYear(null)
+        if (next.indexOf(y) < 0 && year === y) { keepAnchor = y; chooseYear(null) }
         shownPick = next
     }
 
+    /// The sum of a bar's parts of one sign: positive parts stack up from zero, negative ones (a fee above
+    /// the payment) down from it, like signed stacking at the Mac.
+    function stackOf(parts, positive) { return parts.reduce((t, p) => (p.cents > 0) === positive ? t + p.cents : t, 0) }
+    function monthCents(y, k) { return byMonth[DistributionMetrics.monthKey(y, k)] || 0 }
     readonly property int maxCents: mode === "years"
-        ? stacked.bars.reduce((m, b) => Math.max(m, b.total), 0)
-        : shownYears.reduce((m, y) => { for (let k = 1; k <= 12; k++) m = Math.max(m, byMonth[DistributionMetrics.monthKey(y, k)] || 0); return m }, 0)
-    readonly property var axis: DistributionMetrics.axisTicks(maxCents)
+        ? stacked.bars.reduce((m, b) => Math.max(m, stackOf(b.parts, true)), 0)
+        : shownYears.reduce((m, y) => { for (let k = 1; k <= 12; k++) m = Math.max(m, monthCents(y, k)); return m }, 0)
+    readonly property int minCents: mode === "years"
+        ? stacked.bars.reduce((m, b) => Math.min(m, stackOf(b.parts, false)), 0)
+        : shownYears.reduce((m, y) => { for (let k = 1; k <= 12; k++) m = Math.min(m, monthCents(y, k)); return m }, 0)
+    readonly property var axis: DistributionMetrics.axisTicks(maxCents, minCents)
     function whole(cents) { return Fmt.money(Math.round(cents / 100) * 100, currency).replace(Fmt.locale.decimalPoint + "00", "") }
 
     // MARK: legend (securities, or the years with their net that switch on and off)
@@ -141,7 +153,7 @@ ColumnLayout {
         readonly property real sumHeight: ch.mode === "years" ? Theme.scaled(18) : 4
         readonly property real plotWidth: Math.max(0, width - axisWidth)
         readonly property real plotHeight: Math.max(0, height - labelHeight - sumHeight)
-        function yOf(cents) { return sumHeight + plotHeight * (1 - cents / ch.axis.top) }
+        function yOf(cents) { return sumHeight + plotHeight * (ch.axis.top - cents) / (ch.axis.top - ch.axis.bottom) }
         FontMetrics { id: axisMetrics; font.pixelSize: Theme.caption2 }
 
         Repeater {
@@ -180,14 +192,16 @@ ColumnLayout {
                         Rectangle {
                             required property var modelData
                             required property int index
-                            readonly property int below: yearSlot.modelData.parts.slice(0, index).reduce((t, p) => t + p.cents, 0)
+                            // the earlier parts of the same sign
+                            readonly property int below: ch.stackOf(yearSlot.modelData.parts.slice(0, index), modelData.cents > 0)
                             width: column.width
-                            y: plot.yOf(below + modelData.cents); height: Math.max(0, plot.yOf(below) - y)
+                            y: plot.yOf(Math.max(below, below + modelData.cents)); height: Math.abs(plot.yOf(below + modelData.cents) - plot.yOf(below))
                             color: ch.seriesColor(modelData.key)
                         }
                     }
-                    Text { visible: yearSlot.modelData.total > 0; anchors.horizontalCenter: parent.horizontalCenter
-                           y: plot.yOf(yearSlot.modelData.total) - height - 2
+                    // the year's net above the upward stack
+                    Text { visible: yearSlot.modelData.total !== 0; anchors.horizontalCenter: parent.horizontalCenter
+                           y: plot.yOf(ch.stackOf(yearSlot.modelData.parts, true)) - height - 2
                            text: ch.whole(yearSlot.modelData.total); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                            color: yearSlot.strong ? Theme.text : Theme.tertiary
                            Sensitive { amounts: true } }
@@ -224,9 +238,9 @@ ColumnLayout {
                         model: ch.shownYears
                         Item {
                             required property int modelData
-                            readonly property int cents: ch.byMonth[DistributionMetrics.monthKey(modelData, monthSlot.index + 1)] || 0
+                            readonly property int cents: ch.monthCents(modelData, monthSlot.index + 1)
                             width: group.barWidth; height: group.height
-                            Rectangle { width: parent.width; y: plot.yOf(parent.cents); height: Math.max(0, plot.yOf(0) - y)
+                            Rectangle { width: parent.width; y: plot.yOf(Math.max(0, parent.cents)); height: Math.abs(plot.yOf(parent.cents) - plot.yOf(0))
                                         radius: 1.5; color: ch.yearColor(parent.modelData)
                                         opacity: (ch.year === null || ch.year === parent.modelData)
                                                  && (ch.pickedMonth === null || Number(ch.pickedMonth.slice(5, 7)) === monthSlot.index + 1) ? 1 : 0.4 }
