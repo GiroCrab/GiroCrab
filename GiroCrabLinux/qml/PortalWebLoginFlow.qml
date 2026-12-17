@@ -243,7 +243,8 @@ return true;`
         else if (kind === "AmazonVisa" && (lower.indexOf("statement") >= 0 || lower.indexOf("abrechnung") >= 0) && !isBookingList(url)) {
             // only a readable statements list replaces the capture (also an empty one): a later
             // response that merely has "statement" in its URL must not shove the list aside
-            if (statementListing(body).listing.readable) statementList = { body: body, url: url, card: key }
+            const parsed = statementListing(body)
+            if (parsed.listing.readable) statementList = { body: body, url: url, card: key, parsed: parsed }
             else console.info("portal: Visa – Kandidat nicht als Liste lesbar (" + maskedPath(url) + ")")
         }
         seenPaths.push(maskedPath(url))
@@ -564,7 +565,9 @@ return true;`
     /// without a usable date.
     function visaEntries() {
         if (statementList === null) return { entries: [], readable: false, rejected: 0 }
-        const p = statementListing(statementList.body)
+        // parsed once per captured list: the wait polls this every 0.5 s
+        if (!statementList.parsed) statementList.parsed = statementListing(statementList.body)
+        const p = statementList.parsed
         return { entries: p.listing.items.map(i => ({ date: i.date, path: i.path, ref: null }))
                               .concat(p.refs.map(r => ({ date: r.date, path: "", ref: r }))),
                  readable: p.listing.readable, rejected: p.listing.rejected }
@@ -616,9 +619,11 @@ return true;`
             const todo = visaWanted(entries, known || [], since, limit)
             const keyHost = (browser.urlParts(browser.currentURL) || {}).host || ""
             if (!todo.length || !browser.onPortal || browser.onLoginPage || !keyHost) { result(card, [], undated); return }
-            // the API host the statements list came from: the document requests go there
+            // the API host the statements list came from: the document requests (with the
+            // portal's access token) go there, only over https to one of the portal's domains
             const listURL = statementList ? browser.urlParts(statementList.url) : null
-            const api = listURL ? listURL.protocol + "//" + listURL.host : ""
+            const api = listURL && listURL.protocol === "https:" && AppModel.domainAllows(domains, listURL.hostname)
+                ? listURL.protocol + "//" + listURL.host : ""
             const out = []
             let failed = undated
             const next = n => {

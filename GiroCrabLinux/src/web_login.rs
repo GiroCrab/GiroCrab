@@ -559,7 +559,7 @@ fn signed_statement_pdf(url: &str) -> Result<String, String> {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "client".to_string())?;
-        let r = client
+        let mut r = client
             .get(url)
             .send()
             .await
@@ -567,9 +567,16 @@ fn signed_statement_pdf(url: &str) -> Result<String, String> {
         if !r.status().is_success() {
             return Err(format!("status={}", r.status().as_u16()));
         }
-        let b = r.bytes().await.map_err(|_| "body".to_string())?;
-        if b.len() > MAX_BYTES {
+        if r.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
             return Err("too large".into());
+        }
+        // read in chunks: a body without (or with a wrong) length stops at the limit
+        let mut b = Vec::new();
+        while let Some(chunk) = r.chunk().await.map_err(|_| "body".to_string())? {
+            if b.len() + chunk.len() > MAX_BYTES {
+                return Err("too large".into());
+            }
+            b.extend_from_slice(&chunk);
         }
         Ok(b)
     })?;
