@@ -41,6 +41,9 @@ Rectangle {
     /// a menu item that emit `historyRequested`. null: no history column.
     property var historyAvailable: null
     signal historyRequested(var position)
+    /// activities(show:) (#3096): the single depot leads from a position to its activities.
+    property bool showsActivities: false
+    signal activitiesRequested(var position)
     function hasHistory(p) { return !!historyAvailable && !!p && historyAvailable(p) }
     /// Which depot(s) hold a position, where the table spans several (Vermögen).
     property var depotLabel: null
@@ -439,6 +442,9 @@ Rectangle {
         AppMenuItem { text: qsTr("ISIN kopieren"); icon.name: SF.icon("number"); enabled: AppModel.exportAllowed
                       visible: !!rowMenu.position && rowMenu.position.holding.isin !== ""; height: visible ? implicitHeight : 0
                       onTriggered: AppModel.copyHoldings(rowMenu.position.holding.isin) }
+        AppMenuItem { text: qsTr("Aktivitäten anzeigen"); icon.name: SF.icon("list.bullet")
+                      visible: table.showsActivities && !!rowMenu.position && rowMenu.position.identifier !== ""; height: visible ? implicitHeight : 0
+                      onTriggered: table.activitiesRequested(rowMenu.position) }
         AppMenuItem { text: qsTr("ISIN bei DuckDuckGo suchen"); icon.name: SF.icon("magnifyingglass"); enabled: AppModel.exportAllowed
                       visible: !!rowMenu.position && DepotMetrics.isinSearchUrl(rowMenu.position.holding.isin) !== ""; height: visible ? implicitHeight : 0
                       onTriggered: DepotMetrics.searchIsin(rowMenu.position.holding.isin) }

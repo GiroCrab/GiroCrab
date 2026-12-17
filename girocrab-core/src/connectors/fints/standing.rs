@@ -107,6 +107,21 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The bank answered 9040 ("Fehlende Berechtigung") for the HKCDB segment itself (#3310): it does
+/// not let this dialog read standing orders. A refused login never gets this far (the dialog init
+/// fails first), so nothing is wrong with the PIN and the next fetch may be allowed again.
+/// Only when that is all the reply says (with the message-level 9050 "teilweise fehlerhaft"):
+/// any other error in it stays a warning. `BankReply::check` joins the codes with " / ".
+pub(super) fn refused_for_this_dialog(e: &CoreError) -> bool {
+    let CoreError::Bank { message, .. } = e else {
+        return false;
+    };
+    message.contains("9040 [HKCDB #")
+        && message
+            .split(" / ")
+            .all(|part| part.starts_with("9040 [HKCDB #") || part.starts_with("9050 [Nachricht]"))
+}
+
 impl FinTsConnector {
     /// HKCDB: the standing orders of an account (all pages) and how many HICDB
     /// the client could not read (no schedule or no payment in the pain.001).
@@ -158,6 +173,33 @@ impl FinTsConnector {
 mod tests {
     use super::*;
     use crate::connectors::fints::syntax::parse_response;
+
+    fn bank_err(message: &str) -> CoreError {
+        CoreError::Bank {
+            code: "9050".into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn a_hkcdb_refusal_alone_is_recognised() {
+        assert!(refused_for_this_dialog(&bank_err(
+            "9050 [Nachricht] Teilweise liegen Fehler vor. / 9040 [HKCDB #3] Fehlende Berechtigung (missing-permission)"
+        )));
+    }
+
+    #[test]
+    fn another_error_in_the_same_reply_keeps_it_a_warning() {
+        // a second error would vanish into the hint
+        assert!(!refused_for_this_dialog(&bank_err(
+            "9050 [Nachricht] Teilweise liegen Fehler vor. / 9040 [HKCDB #3] Fehlende Berechtigung / 9010 [HKCDB #3] Verarbeitung nicht möglich"
+        )));
+        // 9040 on another segment is no refusal of the standing orders
+        assert!(!refused_for_this_dialog(&bank_err(
+            "9040 [HKKAZ #3] Fehlende Berechtigung"
+        )));
+        assert!(!refused_for_this_dialog(&CoreError::SessionClosed));
+    }
 
     const PAIN: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03"><CstmrCdtTrfInitn><GrpHdr><MsgId>X</MsgId></GrpHdr><PmtInf><Dbtr><Nm>Ich</Nm></Dbtr><DbtrAcct><Id><IBAN>DE02120300000000202051</IBAN></Id></DbtrAcct><CdtTrfTxInf><Amt><InstdAmt Ccy="EUR">850.00</InstdAmt></Amt><Cdtr><Nm>Hausverwaltung &amp; Co</Nm></Cdtr><CdtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></CdtrAcct><RmtInf><Ustrd>Miete Dezember</Ustrd></RmtInf></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>"#;
 

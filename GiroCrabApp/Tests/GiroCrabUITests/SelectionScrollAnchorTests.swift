@@ -9,7 +9,13 @@ final class SelectionScrollAnchorTests: XCTestCase {
     }
 
     func testKeyboardInCompactListKeepsExpandedTitleVisible() {
+        #if os(macOS)
+        XCTAssertNil(SelectionScrollAnchor.anchor(density: .compact, byKeyboard: true))
+        XCTAssertEqual(SelectionScrollAnchor.anchor(density: .compact, byKeyboard: true, exceedsViewport: true), .top)
+        XCTAssertNil(SelectionScrollAnchor.anchor(density: .compact, byKeyboard: false, exceedsViewport: true))
+        #else
         XCTAssertEqual(SelectionScrollAnchor.anchor(density: .compact, byKeyboard: true), .top)
+        #endif
     }
 
     #if os(macOS)
