@@ -142,7 +142,7 @@ fn an_account_without_a_listing_day_gets_one_from_90_days() {
 #[test]
 fn an_unreadable_transactions_page_does_not_complete_the_listing() {
     use serde_json::json;
-    let page = enable_banking::transactions_page;
+    let page = |p| enable_banking::transactions_page(p, false);
     // an unreadable body arrives as `Null`
     for bad in [serde_json::Value::Null, json!([]), json!("x")] {
         assert!(page(bad.clone()).is_err(), "{bad}");
@@ -161,6 +161,14 @@ fn an_unreadable_transactions_page_does_not_complete_the_listing() {
     );
     let last = page(json!({"transactions": [], "continuation_key": ""})).unwrap();
     assert_eq!(last, (Some(vec![]), None));
+    // after a continuation key the bank promised more: a page without a list
+    // is a failed one (the listing counts as cut off), a list of its own is fine
+    let later = |p| enable_banking::transactions_page(p, true);
+    assert!(later(json!({})).is_err());
+    assert_eq!(
+        later(json!({"transactions": []})).unwrap(),
+        (Some(vec![]), None)
+    );
 }
 
 #[test]

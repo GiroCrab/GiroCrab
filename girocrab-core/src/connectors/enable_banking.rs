@@ -1022,6 +1022,7 @@ impl EnableBankingConnector {
         let every_list = std::sync::atomic::AtomicBool::new(true);
         let every_list_ref = &every_list;
         let listed = paginate(max_pages, None, |continuation: Option<String>| async move {
+            let later = continuation.is_some();
             let mut path = format!("/accounts/{uid}/transactions?{query}");
             if let Some(c) = continuation {
                 path.push_str("&continuation_key=");
@@ -1029,7 +1030,7 @@ impl EnableBankingConnector {
             }
             let page = self.call(reqwest::Method::GET, &path, None).await?;
             // the cursor is the continuation key, `None` on the first page
-            let (items, next) = transactions_page(page)?;
+            let (items, next) = transactions_page(page, later)?;
             let items = items.unwrap_or_else(|| {
                 every_list_ref.store(false, std::sync::atomic::Ordering::Relaxed);
                 Vec::new()
@@ -1911,15 +1912,21 @@ impl EnableBankingConnector {
 /// Bookings and continuation key of one `/transactions` page (#3342). A body
 /// that is no JSON object (an unreadable one arrives as `Null`,
 /// `read_json_or_null`) is an error, not an empty last page that would complete
-/// the listing. A page without a `transactions` list has no bookings (`None`):
-/// read as empty, as before, but it does not show that the account has none.
+/// the listing. A first page without a `transactions` list has no bookings
+/// (`None`): read as empty, as before, but it does not show that the account has
+/// none. A `later` one (after a continuation key: the bank promised more) is a
+/// failed page, so the listing counts as cut off and is read again.
 pub(super) fn transactions_page(
     mut page: Value,
+    later: bool,
 ) -> CoreResult<(Option<Vec<Value>>, Option<String>)> {
-    if !page.is_object() {
-        return Err(CoreError::protocol(tr(
+    let unexpected = || {
+        CoreError::protocol(tr(
             "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage.",
-        )));
+        ))
+    };
+    if !page.is_object() {
+        return Err(unexpected());
     }
     let next = page["continuation_key"]
         .as_str()
@@ -1929,6 +1936,9 @@ pub(super) fn transactions_page(
         Some(Value::Array(items)) => Some(items),
         _ => None,
     };
+    if items.is_none() && later {
+        return Err(unexpected());
+    }
     Ok((items, next))
 }
 
