@@ -9,20 +9,38 @@ use crate::vault::{MergeStats, Vault};
 
 const KEY: [u8; 32] = [9u8; 32];
 
+const SETUP: &str = "INSERT INTO account_groups(name) VALUES ('G');
+     INSERT INTO accounts(group_id, external_ref, name)
+         VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A1', 'Konto');
+     INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+         SELECT a.id, b.column1, '2026-01-02', -500 FROM accounts a,
+                (VALUES ('T1'), ('T2'), ('T3')) b WHERE a.external_ref = 'A1';";
+
 /// A vault with the account `A1` and the bookings `T1` to `T3`, as every device has them.
 fn device(dir: &TempDir, file: &str) -> Arc<Vault> {
     let v = Vault::open(dir.join(file).to_string_lossy().into(), KEY.to_vec()).unwrap();
-    v.db()
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO account_groups(name) VALUES ('G');
-             INSERT INTO accounts(group_id, external_ref, name)
-                 VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A1', 'Konto');
-             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
-                 SELECT a.id, b.column1, '2026-01-02', -500 FROM accounts a,
-                        (VALUES ('T1'), ('T2'), ('T3')) b WHERE a.external_ref = 'A1';",
-        )
+    v.db().unwrap().execute_batch(SETUP).unwrap();
+    v
+}
+
+/// The same, after an account `A0` and two bookings only this device has: every id of
+/// `A1`, `T1` to `T3` differs from the one on a `device`.
+fn device_with_other_ids(dir: &TempDir, file: &str) -> Arc<Vault> {
+    let v = Vault::open(dir.join(file).to_string_lossy().into(), KEY.to_vec()).unwrap();
+    let db = v.db().unwrap();
+    db.execute_batch(
+        "INSERT INTO account_groups(name) VALUES ('G');
+         INSERT INTO accounts(group_id, external_ref, name)
+             VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A0', 'Anderes');
+         INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+             SELECT a.id, b.column1, '2026-01-01', -100 FROM accounts a,
+                    (VALUES ('X1'), ('X2')) b WHERE a.external_ref = 'A0';",
+    )
+    .unwrap();
+    // the group exists already: the setup must not add it a second time
+    db.execute_batch(&SETUP.replace("INSERT INTO account_groups(name) VALUES ('G');", ""))
         .unwrap();
+    drop(db);
     v
 }
 
@@ -186,6 +204,36 @@ fn a_document_comes_over_with_booking_account_and_file() {
     // nothing left to do
     let again = merge(&b, &a);
     assert_eq!((again.documents_updated, again.changes), (0, 0));
+}
+
+#[test]
+fn a_document_lands_on_its_own_booking_and_account_when_the_ids_differ() {
+    // the ids of bookings and accounts are the ones of each device: only the identity
+    // (account reference, booking id of the bank) says where a document belongs
+    let dir = TempDir::new("girocrab-document-merge-ids");
+    let a = device(&dir, "a.db");
+    let b = device_with_other_ids(&dir, "b.db");
+    assert_ne!(booking(&a, "T2"), booking(&b, "T2"));
+    add(&a, Some("T2"), "statement", "bank:1");
+    add(&b, Some("T3"), "letter", "");
+    merge(&b, &a);
+    merge(&a, &b);
+    let expected = [
+        (
+            "letter".to_string(),
+            "T3".to_string(),
+            "A1".to_string(),
+            false,
+        ),
+        (
+            "statement".to_string(),
+            "T2".to_string(),
+            "A1".to_string(),
+            false,
+        ),
+    ];
+    assert_eq!(documents(&a), expected);
+    assert_eq!(documents(&b), expected);
 }
 
 #[test]
