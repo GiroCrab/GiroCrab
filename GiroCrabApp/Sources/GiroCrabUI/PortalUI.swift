@@ -853,13 +853,19 @@ final class PortalBrowser {
             });
             if (!/^[0-9]{4}$/.test(password) || !codeLabel || !action
                 || /\\b(?:Einmalcode|Einmalpasswort|Bestätigungscode|Sicherheitscode|SMS|TAN|OTP|one-time code|verification code)\\b/i.test(pageText)) return 'code-form-not-verified';
+            // Domain names are case-insensitive. Do not equate different local
+            // parts without evidence from the portal that they identify one account.
+            var sameEmail = function(a, b) {
+              var x = a.split('@'), y = b.split('@');
+              return x.length === 2 && y.length === 2 && x[0] === y[0] && x[1].toLowerCase() === y[1].toLowerCase();
+            };
             if (greetings.length !== 1) return 'code-account-not-recognized';
-            if (greetings[0][1] !== user || fields.some(function(i) { return i.value !== ''; })) return 'code-skipped';
+            if (!sameEmail(greetings[0][1], user) || fields.some(function(i) { return i.value !== ''; })) return 'code-skipped';
             for (var n = 0; n < 4; n++) {
               var current = digits();
               var identity = greeting();
               if (location.hostname.toLowerCase() !== codeHost || location.pathname !== codePath
-                  || identity.length !== 1 || identity[0][1] !== user
+                  || identity.length !== 1 || !sameEmail(identity[0][1], user)
                   || current.length !== 4 || current[n].value !== '') return 'code-form-changed';
               set(current[n], password[n]);
             }

@@ -1090,13 +1090,24 @@ struct ConnectionEditSheet: View {
         model.setConnectionPin(connection.id, value)
     }
 
+    /// Legacy Amazon Visa credentials can be incomplete. An unrelated edit
+    /// must neither validate nor rewrite them (including the opt-out flag).
+    static func shouldSavePortalCredentials(amazonVisa: Bool, store: Bool, initialStore: Bool,
+                                            user: String, initialUser: String, entered: String) -> Bool {
+        !amazonVisa || store != initialStore || !entered.isEmpty
+            || user.trimmingCharacters(in: .whitespacesAndNewlines) != initialUser
+    }
+
     private func save() -> Bool {
+        let saveCredentials = savesPortalLogin && Self.shouldSavePortalCredentials(
+            amazonVisa: connection.connector == .amazonVisa, store: storePortalLogin,
+            initialStore: initialStorePortalLogin, user: portalUser, initialUser: initialPortalUser, entered: pin)
         let portalEmail = AppModel.amazonVisaPortalEmail(portalUser)
-        if connection.connector == .amazonVisa, storePortalLogin, portalEmail == nil {
+        if saveCredentials, connection.connector == .amazonVisa, storePortalLogin, portalEmail == nil {
             model.errorMessage = String(localized: "Bitte die E-Mail für die Anmeldung eingeben.")
             return false
         }
-        if savesPortalLogin, !Self.portalPasswordReady(
+        if saveCredentials, !Self.portalPasswordReady(
             store: storePortalLogin, entered: pin, hasSaved: model.connectionStatus(connection.id)?.hasPin == true
         ) {
             model.errorMessage = connection.connector == .amazonVisa
@@ -1122,7 +1133,7 @@ struct ConnectionEditSheet: View {
                 model.setConnectionPin(connection.id, pin)
             }
         }
-        if savesPortalLogin {
+        if saveCredentials {
             let key = AppModel.portalLoginKey(connection.id)
             let user = connection.connector == .amazonVisa
                 ? (portalEmail ?? "") : portalUser.trimmingCharacters(in: .whitespaces)
