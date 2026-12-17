@@ -3016,6 +3016,28 @@
         }
       }
     },
+    "%u durch eine Regel mit höherer Priorität" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u taken by a rule with higher priority"
+          }
+        }
+      }
+    },
+    "%u gesplittet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u split"
+          }
+        }
+      }
+    },
     "%u geändert, %u neu" : {
       "localizations" : {
         "en" : {
@@ -3037,6 +3059,17 @@
         }
       }
     },
+    "%u in archivierten Konten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u in archived accounts"
+          }
+        }
+      }
+    },
     "%u neue / %u aktualisierte Buchungen, %u Konten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3044,6 +3077,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$u new / %2$u updated transactions, %3$u accounts"
+          }
+        }
+      }
+    },
+    "%u schon durch diese Regel zugeordnet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u already assigned by this rule"
+          }
+        }
+      }
+    },
+    "%u schon kategorisiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u already categorized"
           }
         }
       }
@@ -34028,6 +34083,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rule saved. No transactions changed."
+          }
+        }
+      }
+    },
+    "Regel gespeichert – keine Buchungen geändert. Übersprungen: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rule saved. No transactions changed. Skipped: %@."
           }
         }
       }

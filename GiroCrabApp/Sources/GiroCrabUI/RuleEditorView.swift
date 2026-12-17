@@ -1,6 +1,20 @@
 import SwiftUI
 import GiroCrabCore
 
+extension RuleSkips {
+    /// What applying a rule left alone, as "3 gesplittet, 1 schon kategorisiert" (#2376); nil without any.
+    var summary: String? {
+        let parts = [
+            archivedAccount > 0 ? String(localized: "\(archivedAccount) in archivierten Konten") : nil,
+            split > 0 ? String(localized: "\(split) gesplittet") : nil,
+            alreadyApplied > 0 ? String(localized: "\(alreadyApplied) schon durch diese Regel zugeordnet") : nil,
+            alreadyCategorized > 0 ? String(localized: "\(alreadyCategorized) schon kategorisiert") : nil,
+            higherPriority > 0 ? String(localized: "\(higherPriority) durch eine Regel mit höherer Priorität") : nil,
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+}
+
 /// Wildcard- and token-aware matcher for the rules list filter (#435).
 /// Supports `*` (any sequence of characters) and `?` (single character) as well
 /// as space-separated tokens, matching case-insensitively across rule name,
@@ -373,7 +387,8 @@ struct RuleEditorView: View {
                 }
                 switch saved.application {
                 case .success(0):
-                    model.toast = String(localized: "Regel gespeichert – keine Buchungen geändert")
+                    model.toast = saved.skips.summary.map { String(localized: "Regel gespeichert – keine Buchungen geändert. Übersprungen: \($0).") }
+                        ?? String(localized: "Regel gespeichert – keine Buchungen geändert")
                 case .success(let count):
                     model.toast = String(localized: "Regel gespeichert – geänderte Buchungen: \(count)")
                 case .failure(let error):
