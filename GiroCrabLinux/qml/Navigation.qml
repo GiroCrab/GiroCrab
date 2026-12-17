@@ -70,7 +70,9 @@ QtObject {
     function note() { if (!navigating) Qt.callLater(record) }
     function record() { if (!navigating && AppModel.isUnlocked) history = visited(history, location()) }
     /// Another vault (unlock, lock, demo) or the start view of the launch arguments: the history begins here.
-    function reset() { history = { current: AppModel.isUnlocked ? location() : null, back: [], forward: [] } }
+    /// Cleared at once; the current view is taken later, once a vault switch has reset the selection
+    /// (else the previous vault's view would end up on the back stack).
+    function reset() { history = { current: null, back: [], forward: [] }; Qt.callLater(record) }
 
     // re-read when the history or the accounts, groups and categories change
     readonly property bool canGoBack: { void AppModel.groups; void AppModel.categoryTree; void AppModel.userGroups
