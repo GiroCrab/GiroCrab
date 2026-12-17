@@ -798,33 +798,14 @@ final class PortalBrowser {
                 && !!i.form.querySelector('button[type=submit], input[type=submit], button:not([type])'));
           });
         }
-        // Amazon Visa can reopen directly on the code step with an immutable
-        // account. Never write the account field; verify it in the writing script.
-        // Only a single password in the same form (or explicit autocomplete)
-        // qualifies. Static text needs the stronger current-password signal.
-        var fixedUsers = [];
-        if (usernameFirst && pw && passwords.length === 1 && !/new-password/i.test(pw.autocomplete)
-            && (!pw.form || allPasswords.filter(function(p) { return p.form === pw.form; }).length === 1)) {
-          fixedUsers = Array.from(document.querySelectorAll('input')).filter(function(i) {
-            return vis(i) && !editable(i) && /^(text|email|tel)?$/i.test(i.getAttribute('type') || '')
-              && userLike(i) && ((pw.form && i.form === pw.form)
-                || (!pw.form && !i.form && i.autocomplete === 'username' && pw.autocomplete === 'current-password'));
-          });
-          if (!fixedUsers.length && !loginUser && pw.form && pw.autocomplete === 'current-password') {
-            fixedUsers = Array.from(pw.form.querySelectorAll('span, p, label, strong, div, output')).filter(function(e) {
-              return !e.childElementCount && vis(e) && /^[^@\\s]+@[^@\\s]+$/.test(e.textContent.trim());
-            });
-          }
-        }
         """
 
     /// Session expiry may replace the page contents without changing its URL.
     /// No credentials are passed to this probe, only the portal's allowed domains.
-    func hasLoginForm(onlyHost: String? = nil, usernameFirst: Bool = false) async -> Bool? {
+    func hasLoginForm(onlyHost: String? = nil) async -> Bool? {
         guard onPortal else { return false }
-        return try? await webView.callAsyncJavaScript(Self.loginFieldsJS + "\nreturn !!loginUser || fixedUsers.length > 0;",
-            arguments: ["domains": domains.domains, "onlyHost": onlyHost ?? "", "usernameFirst": usernameFirst],
-            contentWorld: .defaultClient) as? Bool
+        return try? await webView.callAsyncJavaScript(Self.loginFieldsJS + "\nreturn !!loginUser;",
+            arguments: ["domains": domains.domains, "onlyHost": onlyHost ?? ""], contentWorld: .defaultClient) as? Bool
     }
 
     /// Types user name and password into the visible login form, each into an empty field
@@ -835,21 +816,55 @@ final class PortalBrowser {
     /// until the password appears. A DOM-only login must still match in the writing document.
     /// Runs in an isolated script world; does not submit. `onlyHost` is checked there too.
     func fillLogin(user: String, password: String, onlyHost: String? = nil,
-                   usernameFirst: Bool = false, requireLoginForm: Bool = false) async -> Bool {
+                   usernameFirst: Bool = false, requireLoginForm: Bool = false,
+                   codeEntryURL: URL? = nil) async -> Bool {
         guard onPortal else { return false }
         let js = Self.loginFieldsJS + """
 
-        if (requireLoginForm && !loginUser && !fixedUsers.length) return false;
-        if (password && !pw && !usernameFirst) return false;
-        // An immutable account must match exactly, and conflicting or missing
-        // identity on Amazon Visa's code step must never receive the stored code.
-        if (fixedUsers.length) {
-          if (fixedUsers.length !== 1) return true;
-          var account = fixedUsers[0];
-          var accountName = account instanceof HTMLInputElement ? account.value : account.textContent.trim();
-          if (accountName !== user) return true;
+        var set = function(el, v) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+          el.dispatchEvent(new Event('input', {bubbles: true}));
+          el.dispatchEvent(new Event('change', {bubbles: true}));
+        };
+        // Amazon Visa restores the saved account on its exact login route and
+        // uses four telephone inputs for the code, not a password input.
+        // Never treat arbitrary digit fields (e.g. 2FA) as credential fields.
+        if (usernameFirst && codeHost && host === codeHost && location.pathname === codePath && !allPasswords.length) {
+          var digits = function() {
+            var fields = Array.from(document.querySelectorAll('input')).filter(function(i) {
+              return vis(i) && editable(i) && /^(text|email|tel|number|password|search|url)?$/i.test(i.getAttribute('type') || '');
+            });
+            return fields.length === 4 && fields.every(function(i) {
+              return i.type === 'tel' && (i.maxLength === 1 || i.maxLength === -1) && i.form === fields[0].form
+                && !/\\bone-time-code\\b/i.test(i.autocomplete);
+            }) ? fields : [];
+          };
+          var fields = digits();
+          if (fields.length === 4) {
+            var pageText = document.body.innerText;
+            var greeting = function() { return Array.from(document.body.innerText.matchAll(/\\b(?:Hallo|Hello)[,:!]?\\s+([^\\s@,!?]+@[^\\s@,!?]+)/gi)); };
+            var greetings = greeting();
+            var action = Array.from(document.querySelectorAll('button, input[type=submit]')).some(function(b) {
+              return vis(b) && /^(anmelden|weiter|einloggen|log in|sign in|continue)$/i.test((b.innerText || b.getAttribute('aria-label') || b.getAttribute('value') || '').trim());
+            });
+            if (!/^[0-9]{4}$/.test(password) || !/\\b(?:Zugangscode|access code)\\b/i.test(pageText) || !action
+                || /\\b(?:Einmalcode|Einmalpasswort|Bestätigungscode|Sicherheitscode|SMS|TAN|OTP|one-time code|verification code)\\b/i.test(pageText)) return 'code-form-not-verified';
+            if (greetings.length !== 1) return 'code-account-not-recognized';
+            if (greetings[0][1] !== user || fields.some(function(i) { return i.value !== ''; })) return 'code-skipped';
+            for (var n = 0; n < 4; n++) {
+              var current = digits();
+              var identity = greeting();
+              if (location.hostname.toLowerCase() !== codeHost || location.pathname !== codePath
+                  || identity.length !== 1 || identity[0][1] !== user
+                  || current.length !== 4 || current[n].value !== '') return 'code-form-changed';
+              set(current[n], password[n]);
+            }
+            return 'code-filled';
+          }
+          if (texts.filter(function(i) { return i.type === 'tel'; }).length === 4) return 'code-form-not-verified';
         }
-        if (usernameFirst && pw && (!loginUser && !fixedUsers.length)) return false;
+        if (requireLoginForm && !loginUser) return false;
+        if (password && !pw && !usernameFirst) return false;
         // a username-only page (the password comes on the next one) names its
         // field e-mail — or none of it, and the field is just typed `email`.
         // A newsletter box elsewhere on the page must not win: candidates from
@@ -867,19 +882,15 @@ final class PortalBrowser {
           named = named || mails[mails.length - 1] || (anyMails.length === 1 ? anyMails[0] : null);
         }
         var before = pw ? texts.filter(function(i) { return pw.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING; }) : [];
-        var u = (requireLoginForm || (usernameFirst && pw)) ? loginUser : (named || before[before.length - 1]);
+        var u = requireLoginForm ? loginUser : (named || before[before.length - 1]);
         // With a stored password, only start a two-step login on an explicit
         // username field or a form that can be submitted. Do not fill loose text inputs.
         if (password && !pw && !requireLoginForm && (!u || (u.getAttribute('autocomplete') !== 'username'
             && !(u.form && u.form.querySelector('button[type=submit], input[type=submit], button:not([type])'))))) return false;
-        var set = function(el, v) {
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
-          el.dispatchEvent(new Event('input', {bubbles: true}));
-          el.dispatchEvent(new Event('change', {bubbles: true}));
-        };
         // another user name is typed in: someone else signs in, write nothing and end
         // the autofill (false would retry this page on every poll)
         if (u && u.value && u.value !== user) return true;
+        if (usernameFirst && pw && !u) return false;
         if (u && !u.value) set(u, user);
         // The username events can replace the password element in a reactive form.
         if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw))) return false;
@@ -887,12 +898,20 @@ final class PortalBrowser {
         if (pw && password && pw.value === '') set(pw, password);
         return pw ? true : (!password && !!u);
         """
-        return (try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
+        let result = try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
                                                                                "domains": domains.domains,
                                                                                "onlyHost": onlyHost ?? "",
                                                                                 "usernameFirst": usernameFirst,
-                                                                                "requireLoginForm": requireLoginForm],
-                                                        contentWorld: .defaultClient) as? Bool) ?? false
+                                                                                "requireLoginForm": requireLoginForm,
+                                                                                "codeHost": codeEntryURL?.host ?? "",
+                                                                                "codePath": codeEntryURL?.path ?? ""],
+                                                        contentWorld: .defaultClient)
+        if let status = result as? String,
+           ["code-filled", "code-skipped", "code-form-not-verified", "code-account-not-recognized", "code-form-changed"].contains(status) {
+            AppModel.debugLog("portal: stored login code step – \(status)")
+            return status == "code-filled" || status == "code-skipped"
+        }
+        return result as? Bool ?? false
     }
 
     /// Switches the Amex portal to the card with these last digits; its responses get this label.
@@ -1548,21 +1567,13 @@ struct PortalWebSheet: View {
             // Count recognised bookings live; auto-import only when >= 1 booking is
             // recognised, the user is past login/2FA and the count has been stable for 4 s.
             // Never while browsing older periods: the automatic import closes the sheet.
-            var lastLoginProbe: String?
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard !busy, !loadingStatements else { continue }
                 let urlLogin = browser.onLoginPage
                 let domLogin = connection.connector == .amazonVisa && !urlLogin && !browser.loading
-                    ? await browser.hasLoginForm(onlyHost: connection.connector.portalURL?.host, usernameFirst: true) : false
+                    ? await browser.hasLoginForm(onlyHost: connection.connector.portalURL?.host) : false
                 let loginPage = urlLogin || domLogin == true
-                if connection.connector == .amazonVisa, AppModel.debugLogEnabled {
-                    let probe = "url=\(urlLogin), form=\(urlLogin ? "not-probed" : domLogin.map { String($0) } ?? "unanswered"), portal=\(browser.onPortal), loading=\(browser.loading)"
-                    if probe != lastLoginProbe {
-                        AppModel.debugLog("portal: stored login probe – \(probe)")
-                        lastLoginProbe = probe
-                    }
-                }
                 if AppModel.supportsStoredPortalLogin(connection.connector),
                    loginAttempt.shouldFill(loginPage: loginPage, settled: !browser.loading && domLogin != nil),
                    browser.onPortal {
@@ -1844,7 +1855,8 @@ struct PortalWebSheet: View {
                 user: user, password: password,
                 onlyHost: onlyHost,
                 usernameFirst: connection.connector == .amazonVisa,
-                requireLoginForm: requireLoginForm)
+                requireLoginForm: requireLoginForm,
+                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }

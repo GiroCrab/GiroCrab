@@ -68,7 +68,8 @@ final class PortalStoredLoginTests: XCTestCase {
     func testAmazonVisaEmailIsStoredSeparatelyAndPreservesCode() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = try XCTUnwrap(model.vault)
-        let id = try vault.addBankConnection(connector: .amazonVisa, displayName: "Test", loginName: "Meine Karte")
+        let id = try vault.addBankConnection(connector: .amazonVisa, displayName: "Test", loginName: "demo")
+        model.updateConnection(id, name: "Test", login: "Meine Karte")
         XCTAssertTrue(model.setConnectionPin(id, "code"))
         XCTAssertTrue(model.setPortalLoginUser(id, "max@example.com"))
         model.updateConnection(id, name: "Test", login: "Neue Kartenbezeichnung")

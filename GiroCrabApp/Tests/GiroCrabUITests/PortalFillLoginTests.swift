@@ -151,44 +151,49 @@ final class PortalFillLoginTests: XCTestCase {
         }
     }
 
-    func testCodeStepWithFixedEmailAfterSessionExpiry() async throws {
-        for field in [
-            "<input type='email' readonly value='max@example.com'>",
-            "<input type='email' disabled value='max@example.com'>",
-            "<span>max@example.com</span>"
-        ] {
-            try await withBrowser(html: "<form>\(field)<input id='pw' type='password' autocomplete='current-password'></form>",
-                                  path: "/transactions") { browser in
-                let detected = await browser.hasLoginForm(onlyHost: "portal.example", usernameFirst: true)
-                XCTAssertEqual(detected, true)
-                let filled = await browser.fillLogin(user: "max@example.com", password: "fake-code",
-                    onlyHost: "portal.example", usernameFirst: true, requireLoginForm: true)
-                XCTAssertTrue(filled)
-                let code = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
-                XCTAssertEqual(code, "fake-code")
-                let account = try await browser.webView.evaluateJavaScript(
-                    "document.querySelector('input[type=email], span').value || document.querySelector('span').textContent") as? String
-                XCTAssertEqual(account, "max@example.com")
-            }
+    private func segmentedCode(email: String = "max@example.com", label: String = "Zugangscode",
+                               attribute: String = "", preset: String = "") -> String {
+        "<h2>Hallo \(email)</h2><button>Bearbeiten</button><form onsubmit='window.submitted=true; return false'>"
+            + "<label>\(label)</label><input type='tel' maxlength='1' value='\(preset)' \(attribute)>"
+            + String(repeating: "<input type='tel' maxlength='1' \(attribute)>", count: 3)
+            + "<button type='submit'>Anmelden</button></form>"
+    }
+
+    private func fillSegmentedCode(html: String, path: String = "/login",
+                                   entry: String = "https://portal.example/login") async throws -> (Bool, [String], Bool) {
+        try await withBrowser(html: html, path: path) { browser in
+            let filled = await browser.fillLogin(user: "max@example.com", password: "0123",
+                usernameFirst: true, codeEntryURL: URL(string: entry))
+            let values = try await browser.webView.evaluateJavaScript(
+                "Array.from(document.querySelectorAll('input[type=tel]')).map(i => i.value)") as? [String] ?? []
+            let submitted = try await browser.webView.evaluateJavaScript("window.submitted === true") as? Bool ?? false
+            return (filled, values, submitted)
         }
     }
 
-    func testCodeStepNeverFillsAnotherOrUnverifiedAccount() async throws {
-        for field in [
-            "<input type='email' readonly value='other@example.com'>",
-            "<span>other@example.com</span>",
-            "<input type='email' readonly>",
-            "<span>max@example.com</span><span>other@example.com</span>",
-            ""
-        ] {
-            try await withBrowser(html: "<form>\(field)<input id='pw' type='password' autocomplete='current-password'></form>") { browser in
-                // Even a URL suggesting login is not enough to disclose the code.
-                _ = await browser.fillLogin(user: "max@example.com", password: "fake-code",
-                    onlyHost: "portal.example", usernameFirst: true)
-                let code = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
-                XCTAssertEqual(code, "")
-            }
+    func testAmazonVisaSegmentedAccessCodeFillsWithoutSubmitting() async throws {
+        let (filled, digits, submitted) = try await fillSegmentedCode(html: segmentedCode())
+        XCTAssertTrue(filled)
+        XCTAssertEqual(digits, ["0", "1", "2", "3"])
+        XCTAssertFalse(submitted)
+    }
+
+    func testSegmentedAccessCodeNeverFillsUnverifiedAccountOr2FA() async throws {
+        for html in [segmentedCode(email: "other@example.com"),
+                     segmentedCode(label: "Einmalcode"),
+                     segmentedCode(attribute: "autocomplete='one-time-code'"),
+                     segmentedCode(email: "not-an-email"),
+                     segmentedCode() + "<p>SMS-Code</p>"] {
+            let (_, digits, submitted) = try await fillSegmentedCode(html: html)
+            XCTAssertEqual(digits, ["", "", "", ""])
+            XCTAssertFalse(submitted)
         }
+        let (_, wrongPath, _) = try await fillSegmentedCode(html: segmentedCode(), path: "/transactions")
+        XCTAssertEqual(wrongPath, ["", "", "", ""])
+        let (_, wrongHost, _) = try await fillSegmentedCode(html: segmentedCode(), entry: "https://other.example/login")
+        XCTAssertEqual(wrongHost, ["", "", "", ""])
+        let (_, partial, _) = try await fillSegmentedCode(html: segmentedCode(preset: "9"))
+        XCTAssertEqual(partial, ["9", "", "", ""])
     }
 
     func testDOMOnlyLoginDoesNotFillPasswordChangeForm() async throws {
