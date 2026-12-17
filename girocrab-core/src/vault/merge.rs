@@ -65,6 +65,8 @@ impl Vault {
         crate::offline::loan_payments::merge_attached(&tx, &booking_map)?;
         // linked receipts (by uuid, newest edit wins), after the bookings they hang on
         st.documents_updated = crate::document_links::merge_attached(&tx, &acc_map, &booking_map)?;
+        // deleted stored files stay deleted (#2124)
+        crate::documents::merge::merge_attached(&tx)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;

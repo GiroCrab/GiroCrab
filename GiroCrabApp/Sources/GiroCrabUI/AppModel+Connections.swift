@@ -524,6 +524,29 @@ extension AppModel {
     static func portalLoginKey(_ id: Int64) -> String { "pin.conn.\(id).login" }
     static func portalLoginAutofillDisabledKey(_ id: Int64) -> String { "portal.login.autofill.disabled.\(id)" }
 
+    /// Amazon Visa's connection login is a card label, not a portal credential.
+    /// Ignore legacy card labels written to the portal secret by older versions.
+    static func amazonVisaPortalEmail(_ value: String) -> String? {
+        let email = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),
+              !email.contains(where: { $0.isWhitespace }) else { return nil }
+        return email
+    }
+
+    /// Like the PIN write, report failure so autofill stays disabled until saved.
+    func setPortalLoginUser(_ id: Int64, _ user: String) -> Bool {
+        guard let vault else { return false }
+        do {
+            try vault.setSetting(key: Self.portalLoginKey(id), value: user)
+            reloadSettings()
+            return true
+        } catch {
+            errorMessage = describe(error)
+            return false
+        }
+    }
+
     /// Stores or clears a connection PIN and reports whether the vault write succeeded.
     @discardableResult
     func setConnectionPin(_ id: Int64, _ pin: String?) -> Bool {

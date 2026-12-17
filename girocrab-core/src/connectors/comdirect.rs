@@ -465,16 +465,24 @@ impl BankConnector for ComdirectConnector {
                         ));
                     }
                 }
-                self.activate_session(None).await?;
+                // Only the status GET above can be repeated, never the PATCH or token POST.
+                self.activate_session(None)
+                    .await
+                    .map_err(super::after_approval_error)?;
+                self.secondary_token(ctx)
+                    .await
+                    .map_err(super::after_approval_error)?;
             }
-            ChallengeResponse::Code(tan) => self.activate_session(Some(tan.expose())).await?,
+            ChallengeResponse::Code(tan) => {
+                self.activate_session(Some(tan.expose())).await?;
+                self.secondary_token(ctx).await?;
+            }
             ChallengeResponse::ConfirmPayee => {
                 return Err(CoreError::protocol(
                     "comdirect: no payee confirmation pending",
                 ));
             }
         }
-        self.secondary_token(ctx).await?;
         Ok(Phase::Ready)
     }
 

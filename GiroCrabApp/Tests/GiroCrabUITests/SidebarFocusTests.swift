@@ -133,5 +133,66 @@ final class SidebarFocusTests: XCTestCase {
         XCTAssertFalse(sidebarHasFocus)
         XCTAssertFalse(window.firstResponder === before, "\(String(describing: before))")
     }
+
+    private func sendSelectAll(modifiers: NSEvent.ModifierFlags = .command) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                                   timestamp: 0, windowNumber: window.windowNumber,
+                                                   context: nil, characters: "a", charactersIgnoringModifiers: "a",
+                                                   isARepeat: false, keyCode: 0))
+        NSApplication.shared.sendEvent(event)
+    }
+
+    private func selectSidebarItem(_ item: SidebarItem) async throws {
+        model.selectFromSidebar(item)
+        try await wait(for: "selected sidebar item") {
+            self.model.shownSelection == item && self.model.selectionSettled && !self.model.isReloadingList
+        }
+    }
+
+    private func assertSelectAllFromSidebar() async throws {
+        try await focusSidebar()
+        XCTAssertGreaterThan(model.visibleBookings.count, 1)
+        try sendSelectAll()
+        try await wait(for: "all bookings selected") {
+            !self.model.isSelectingAllBookings && !self.model.selectAllAfterReload && !self.model.hasMoreBookings
+                && self.model.selectedBookingIDs == Set(self.model.visibleBookings.map(\.id))
+        }
+        XCTAssertTrue(sidebarHasFocus)
+    }
+
+    func test_select_all_from_account_and_category_sidebar() async throws {
+        model.period = .all
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        try await selectSidebarItem(.account(account.id))
+        try await assertSelectAllFromSidebar()
+
+        var found = false
+        for category in model.categories {
+            try await selectSidebarItem(.category(category.id))
+            if model.visibleBookings.count > 1 {
+                found = true
+                try await assertSelectAllFromSidebar()
+                break
+            }
+        }
+        XCTAssertTrue(found, "demo vault needs a category with multiple bookings")
+    }
+
+    func test_select_all_does_not_override_text_focus_or_other_columns() async throws {
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 30))
+        text.string = "Demo"
+        content.addSubview(text)
+        window.makeFirstResponder(text)
+        try await wait(for: "text focus") { self.window.firstResponder === text }
+        let selected = model.selectedBookingIDs
+        try sendSelectAll()
+        XCTAssertEqual(model.selectedBookingIDs, selected)
+        text.removeFromSuperview()
+
+        try await selectSidebarItem(.planned)
+        try await focusSidebar()
+        try sendSelectAll()
+        XCTAssertTrue(model.selectedBookingIDs.isEmpty)
+    }
 }
 #endif
