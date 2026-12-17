@@ -191,6 +191,19 @@ Regel für plattformübergreifende Änderungen: iOS-Anpassungen dürfen auf macO
 Funktionen verstecken noch Touch-Abstände einführen. Entscheidungen laufen über die **verfügbare Breite**
 (`wide`-Schwellen mal `textScale`), nur Interaktionen (Hover vs. Tippen, Menü vs. Segment) über `#if os(...)`.
 
+## Depot-Ordner: Diagramm im Kopfbereich (`DepotGroupChart`)
+
+Enthält ein Ordner, eine Bank oder eine eigene Gruppe nur Wertpapierdepots, zeigt der Kopfbereich den
+Wertverlauf der Depots (`Vault.depotValueHistory`), nicht den aus Buchungen zurückgerechneten Saldo (der ist
+bei Depots ohne Buchungen flach: ein Balken, ein Punkt). Der Zeitraum des Menüs schneidet die Punkte zu wie in
+der Depotansicht (`depotPeriodRange`).
+
+- **Linie:** die Treppenlinie von `DepotValueChart` (Teilsummen gestrichelt).
+- **Balken:** je Tag gilt der letzte bekannte Wert bis zur nächsten Bewertung (`DepotGroupChart.dailyValues`);
+  ein Balken ist der Durchschnitt seiner Tage, die Balkenbreite wählt das Menü daneben.
+- **Kein Kreis:** Depots haben keine Ausgaben zum Aufteilen; Knopfleiste und Rechtsklick-Menü bieten nur Linie
+  und Balken. Eine gespeicherte Einstellung „Kreis“ zeigt hier die Linie und bleibt für die anderen Ansichten.
+
 ## Datenlage (`DepotHistoryCoverageSheet`)
 
 Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den

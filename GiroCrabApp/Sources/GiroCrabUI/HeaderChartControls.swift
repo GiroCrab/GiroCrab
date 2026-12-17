@@ -9,6 +9,9 @@ import GiroCrabCore
 struct HeaderChartControls<Unit: View>: View {
     @Binding var collapsed: Bool
     @ViewBuilder var unitMenu: Unit
+    /// The types offered here: a folder of only depots has no pie (no expenses to split). A stored
+    /// type that is not offered shows as the line; the setting itself stays for the other views.
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
 
     private enum Choice: Hashable {
@@ -17,7 +20,7 @@ struct HeaderChartControls<Unit: View>: View {
     }
 
     private var selection: Binding<Choice> {
-        Binding(get: { collapsed ? .hidden : .style(style) }, set: { choice in
+        Binding(get: { collapsed ? .hidden : .style(shownStyle) }, set: { choice in
             withAnimation(Motion.animation(.easeInOut(duration: 0.25))) {
                 switch choice {
                 case .hidden: collapsed = true
@@ -27,6 +30,8 @@ struct HeaderChartControls<Unit: View>: View {
         })
     }
 
+    private var shownStyle: BalanceChartStyle { styles.contains(style) ? style : .line }
+
     var body: some View {
         HStack(spacing: 8) {
             Picker("Diagramm", selection: selection) {
@@ -34,7 +39,7 @@ struct HeaderChartControls<Unit: View>: View {
                     .accessibilityLabel("Ausgeblendet")
                     .help("Ausgeblendet")
                     .tag(Choice.hidden)
-                ForEach(BalanceChartStyle.allCases) { s in
+                ForEach(styles) { s in
                     Image(systemName: s.systemImage)
                         .accessibilityLabel(s.title)
                         .help(s.title)
@@ -46,7 +51,7 @@ struct HeaderChartControls<Unit: View>: View {
             .controlSize(.small)
             .fixedSize()
             .help("Diagrammart")
-            if !collapsed && style == .pie { PieValueModeMenu() }
+            if !collapsed && shownStyle == .pie { PieValueModeMenu() }
             if !collapsed { unitMenu }
             Spacer(minLength: 0)
             #if os(macOS)
@@ -90,10 +95,12 @@ struct BarUnitMenu: View {
 /// The chart types as an inline picker (right click on a chart).
 struct ChartStyleInlinePicker: View {
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    /// The types offered (a folder of only depots has no pie, `HeaderChartControls.styles`).
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
 
     var body: some View {
         Picker("Darstellung", selection: $style) {
-            ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }
+            ForEach(styles) { Text($0.title).tag($0) }
         }
         .pickerStyle(.inline)
     }
