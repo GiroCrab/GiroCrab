@@ -241,6 +241,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the tags of split bookings in the Linux app (#2773)
         run: node --test GiroCrabLinux/scripts/test-part-tags.mjs
+      - name: Test that a tag change reads the Linux booking list again
+        run: node --test GiroCrabLinux/scripts/test-tag-rows.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
       - name: Test the category editor of the Linux app (#2596)

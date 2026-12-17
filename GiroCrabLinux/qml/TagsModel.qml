@@ -124,10 +124,10 @@ QtObject {
         if (!AppModel.isUnlocked || !bookingIDs.length) return
         applyTagChange(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID }, adding, historyName)
     }
-    /// One small transaction (core call `method`); the rows show the change at once, the counts
-    /// follow from `reload`. The core leaves split bookings out and names them (#2773), the toast
-    /// says so. Undoable (UndoManager) for exactly the bookings that changed; undo and redo keep
-    /// the name of the original step (`historyName`).
+    /// One small transaction (core call `method`); the list is read again like after any other
+    /// edit of a booking, the counts follow from `reload`. The core leaves split bookings out and
+    /// names them (#2773), the toast says so. Undoable (UndoManager) for exactly the bookings that
+    /// changed; undo and redo keep the name of the original step (`historyName`).
     function applyTagChange(method, args, adding, historyName) {
         // through `run()`: the inspector's booking is read again with the new tags (#2710)
         const res = AppModel.run(() => AppModel.core(method, args))
@@ -138,36 +138,18 @@ QtObject {
         if (res.skipped_split.length) AppModel.toast = splitSkippedNotice(res.skipped_split.length, args.booking_ids.length)
         const changed = res.changed, tagID = res.tag_id
         if (!changed.length) return
-        // a tag the change created is in the list before the rows show it
-        reload()
-        showTag(tagID, changed, adding)
-        if (TagFilter.isActive && AppModel.sidebarSelection !== "newBookings") {
-            if (AppModel.selectedBookingID !== null && changed.indexOf(AppModel.selectedBookingID) >= 0) {
-                const cur = AppModel.bookingByID(AppModel.selectedBookingID)
-                if (cur) AppModel.keepSticky(cur)
-            }
-            AppModel.reloadBookings()
+        // the selected booking stays in the inspector when the tag filter drops it from the list
+        if (TagFilter.isActive && AppModel.sidebarSelection !== "newBookings"
+                && AppModel.selectedBookingID !== null && changed.indexOf(AppModel.selectedBookingID) >= 0) {
+            const cur = AppModel.bookingByID(AppModel.selectedBookingID)
+            if (cur) AppModel.keepSticky(cur)
         }
+        // the rows come from BookingListModel (#2143), which shows a change only with a new list
+        AppModel.reloadBookings()
+        reload()
         const name = historyName || (adding ? qsTr("Tag hinzufügen") : qsTr("Tag entfernen"))
         UndoManager.register(name, () => tm.changeTag(tagID, changed, !adding, name))
     }
-    /// Optimistic update of the loaded rows (the inspector's booking was read again in `run()`).
-    function showTag(tagID, ids, adding) {
-        const t = tags.find(x => x.id === tagID)
-        if (!t) { AppModel.reloadBookings(); return }
-        const tag = { id: t.id, name: t.name, color_hex: t.color_hex }
-        const set = {}
-        for (const id of ids) set[id] = true
-        function patched(b) {
-            const c = Object.assign({}, b)
-            c.tags = (b.tags || []).filter(x => x.id !== tagID)
-            if (adding) { c.tags.push(tag); c.tags.sort((a, b2) => rank(a) - rank(b2)) }
-            return c
-        }
-        AppModel.bookings = AppModel.bookings.map(b => set[b.id] ? patched(b) : b)
-        AppModel.rebuildStream()
-    }
-
     // MARK: split bookings (#2773): a split booking carries its tags on its parts
     /// The toast when a change for whole bookings left `skipped` of `total` split bookings out.
     function splitSkippedNotice(skipped, total) {
