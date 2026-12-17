@@ -292,6 +292,9 @@ AssetAccountFrame {
         onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
+        // „Aktivitäten anzeigen“: the activities tab, searched for the position's ISIN (or WKN), every kind
+        showsActivities: true
+        onActivitiesRequested: p => { DepotState.query = p.identifier; dv.activityFilter = "all"; DepotState.depotTab = "activities" }
         // a crypto holding keeps its positions by hand: the purchase price is part of the position
         ownPositionEdit: dv.crypto ? { edit: p => { Crypto.editor = Crypto.request(dv.account.id, p) },
                                        remove: p => { Crypto.deleting = Crypto.request(dv.account.id, p) } } : null

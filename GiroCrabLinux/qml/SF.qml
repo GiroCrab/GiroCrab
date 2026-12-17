@@ -43,7 +43,7 @@ QtObject {
         "eye.slash": "view-hidden", "eye": "view-visible", "lock.shield": "security-high", "safari": "internet-services",
         "arrow.up.right.square": "internet-services", "arrow.up.forward.square": "internet-services",
         "doc.on.clipboard": "edit-paste", "key": "password-copy", "hand.raised": "security-low",
-        "exclamationmark.bubble": "dialog-warning", "list.bullet.rectangle": "view-list-details",
+        "exclamationmark.bubble": "dialog-warning", "list.bullet.rectangle": "view-list-details", "list.bullet": "view-list-text",
         "arrow.uturn.backward": "edit-undo", "doc.plaintext": "document-new", "doc.richtext": "document-new",
         "paperplane.circle": "mail-send", "checkmark.seal": "emblem-checked", "clock.arrow.circlepath": "view-history", "scope": "crosshairs", "calendar.badge.clock": "view-calendar-day",
         "gauge.with.dots.needle.67percent": "office-chart-pie", "sum": "accessories-calculator", "slider.horizontal.3": "configure", "info.circle": "help-about", "ellipsis.circle": "overflow-menu",
