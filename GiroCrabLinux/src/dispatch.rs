@@ -2422,6 +2422,8 @@ vault_methods! {
     apply_rules(only_uncategorized)
     // „Speichern & anwenden“ with the scope the user chose (RuleEditorView.swift)
     apply_rule(rule_id, only_uncategorized)
+    // why „Speichern & anwenden“ changed nothing although the rule matches (#2376)
+    rule_skipped_matches(rule_id, only_uncategorized)
     update_category(id, name, parent_id, sf_symbol, color_hex) delete_category(id)
     // sidebar drag & drop of categories, „Nach oben“ / „Nach unten“ (#977)
     reorder_categories(parent_id, ids)
@@ -4431,6 +4433,65 @@ mod tests {
             ),
             json!(0)
         );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// „Regel gespeichert – keine Buchungen geändert“ names why (#2376): a second apply of the
+    /// same rule leaves its hits alone because they already carry its category.
+    #[test]
+    fn rule_skipped_matches_names_why_nothing_changed() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-rule-skips-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let cats = call("list_categories", json!({}));
+        let category = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["depth"] == json!(1))
+            .expect("demo category")["id"]
+            .clone();
+        let rule = json!({ "id": 0, "name": "Konzert", "category_id": category, "field": "Purpose",
+            "match_kind": "Keyword", "pattern": "Konzertticket", "case_sensitive": false,
+            "min_amount_cents": null, "max_amount_cents": null, "account_ids": [], "priority": 0,
+            "enabled": true, "match_count": 0, "tag_ids": [] });
+        let rule_id = call("save_rule", json!({ "rule": rule }));
+        let apply = || {
+            call(
+                "apply_rule",
+                json!({ "rule_id": rule_id, "only_uncategorized": false }),
+            )
+        };
+        assert!(apply().as_u64().unwrap() >= 1);
+        assert_eq!(apply(), json!(0), "a second run changes nothing");
+        let skips = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": rule_id, "only_uncategorized": false }),
+        );
+        assert!(skips["already_applied"].as_u64().unwrap() >= 1, "{skips}");
+        for other in [
+            "archived_account",
+            "split",
+            "already_categorized",
+            "higher_priority",
+        ] {
+            assert_eq!(skips[other], json!(0), "{other}: {skips}");
+        }
+        // an unknown rule skips nothing
+        let none = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": 999_999, "only_uncategorized": false }),
+        );
+        assert_eq!(none["already_applied"], json!(0));
         drop(v);
         let _ = std::fs::remove_file(&path);
     }
