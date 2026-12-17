@@ -27,7 +27,11 @@ the default. Unknown fields are rejected. Amounts are cents with a sign
 (outgoing is negative), dates `YYYY-MM-DD`. The structs are at the top of
 `bankdata.rs`.
 
-- **Case:** `connector`, `description`, `fetches` (in the order they run).
+- **Case:** `connector`, `description`, `fetches` (in the order they run), and
+  optionally `start_accounts`: accounts already in the vault before the first
+  fetch, on the case's connection, e.g. from an import (#3304). Each has
+  `external_ref` (as stored, e.g. `moneymoney-db:1`), `name`, `kind`, `iban`,
+  `account_number`, `currency` (empty = `EUR`) and `balance_cents`.
 - **Fetch:**
   - `accounts` and `transactions`.
   - `accounts_complete`: the list holds every account the bank grants access to;
@@ -61,7 +65,8 @@ first case that needs it, and described here.
 - **Vault:** a new vault with the current schema, the starter categories and
   rules (`seed_starter_categories`, as the apps create them when a new vault
   is first opened) and one bank connection of the case's `connector` (empty
-  name, login `login`). No accounts or bookings.
+  name, login `login`). No accounts or bookings, except the case's
+  `start_accounts`.
 - **Built-in defaults:** whatever a new vault brings, e.g. the bundled merchant
   table and default settings. A change to them shows up as a diff in
   `expected.json`; the reviewer checks whether it is intended.
@@ -71,8 +76,9 @@ first case that needs it, and described here.
   the clock. Cases whose result depends on today's date (bookings dated in the
   future, the open balance of a card, holds across the date) cannot be added
   yet.
-- **Not supported yet:** a vault prepared before the first fetch (own rules,
-  settings, bookings from an earlier import).
+- **Not supported yet:** other parts of a vault prepared before the first fetch
+  (own rules, settings, bookings from an earlier import). Only accounts can be
+  given (`start_accounts`).
 
 ## Adding a case
 
