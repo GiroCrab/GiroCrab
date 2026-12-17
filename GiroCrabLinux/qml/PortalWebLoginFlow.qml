@@ -69,6 +69,18 @@ WebLoginFlow {
     /// matched on the blue button, so the automatic import (which closes) stays off.
     property int holdsToCheck: 0
 
+    // MARK: statement PDFs (#1925), PortalBrowser.statementList / AppModel.importPortalStatementPDFs
+    /// Card portals whose statement PDFs are downloaded in the signed-in page.
+    readonly property bool loadsStatements: kind === "AmericanExpress"
+    /// Amex: the latest statement list (`documents/info/statements`) and the card key of its
+    /// request ({ body, url, card }); in memory only, for the download while the session is open.
+    property var statementList: null
+    property bool loadingStatements: false
+    /// „Alle Kontoauszüge laden“ was used: the automatic import keeps the window open.
+    property bool statementsLoadedByHand: false
+    /// Callers waiting for the download that runs (closing never cuts it off).
+    property var statementWaiters: []
+
     // MARK: Amex cards (#243), PortalBrowser.bodyCards / cards / listCard, PortalWebSheet.cardQueue
     /// Card of each body (`cardKey`, "" = unknown), parallel to `bodies`.
     property var bodyCards: []
@@ -223,9 +235,10 @@ return true;`
     /// `key`: the card's short hash from the capture hook (WebLoginSheet.captureHook), "" = unknown.
     function captured(body, url, key) {
         key = key || ""
+        const lower = url.toLowerCase()
+        if (lower.indexOf("documents/info/statements") >= 0) statementList = { body: body, url: url, card: key }
         seenPaths.push(maskedPath(url))
         if (seenPaths.length > 200) seenPaths.splice(0, seenPaths.length - 200)
-        const lower = url.toLowerCase()
         if (!relevantURLWords.some(w => lower.indexOf(w) >= 0) || privateURLWords.some(w => lower.indexOf(w) >= 0)) return
         bodies.push(body)
         bodyCards.push(key)
@@ -298,7 +311,8 @@ return true;`
         onTriggered: flow.tick()
     }
     function tick() {
-        if (ticking || importing || finished) return
+        // the statement download moves the page and drains the captures itself
+        if (ticking || importing || finished || loadingStatements) return
         ticking = true
         browser.drainCaptures(() => {
             const away = browser.onLoginPage || !browser.onPortal
@@ -381,7 +395,7 @@ return true;`
                 // First sync with older history on offer: store what is there, but keep the
                 // sheet open so the user can unlock the rest (SMS code).
                 const firstSync = importedCount === 0 && !portalDefaults.value(historyOfferedKey, false)
-                const keepOpen = p.older && firstSync
+                const keepOpen = p.older && firstSync || statementsLoadedByHand
                 attempt(!keepOpen, false, ok => {
                     if (ok && (keepOpen || openHolds.length)) importedCount = n
                     ticking = false
@@ -416,7 +430,7 @@ return true;`
                     // its posting may be in an older billing period
                     browsingHistory = true
                     if (fromButton) confirmDiscard.open()
-                } else if (closing) close(true)
+                } else if (closing) loadStatements(false, () => close(true))
                 if (done) done(true)
             })
         })
@@ -424,7 +438,139 @@ return true;`
 
     /// Closing with unresolved pending charges asks first: they would be discarded.
     function requestClose() {
-        if (openHolds.length === 0) close(false); else confirmDiscard.open()
+        if (openHolds.length > 0) { confirmDiscard.open(); return }
+        // a running statement download finishes first; after an import the new statements load
+        if (loadingStatements || (importedCount > 0 && loadsStatements)) loadStatements(false, () => close(false))
+        else close(false)
+    }
+
+    /// Amex: the statement PDFs of the card the portal shows, newest first, whose closing date
+    /// the card does not have yet and is on or after `since` (ISO, "" = any), at most `limit`.
+    /// The portal opens a statement as `<url>?account_key=…&client_id=OneAmex`, `account_key`
+    /// being a parameter of its own page; its statements page loads the list.
+    /// `done({ card, number, statements: [{ date, pdf }], failed })`, the PDFs as base64;
+    /// `failed` counts statements not fetched, or 1 when the list could not be read.
+    function amexStatements(since, limit, done) {
+        const result = (card, number, statements, failed) => done({ card: card, number: number, statements: statements, failed: failed })
+        if (!browser.onPortal || browser.onLoginPage) { result("", "", [], 0); return }
+        // a list captured for another card than the one shown is not used (#243)
+        if (statementList && listCard !== "" && statementList.card !== listCard) statementList = null
+        if (statementList === null) {
+            browser.evaluate("location.href = location.origin + '/activity/statements' + location.search", browser.mainWorld)
+            statementWait.begin(() => amexStatementsListed(since, limit, result))
+        } else amexStatementsListed(since, limit, result)
+    }
+    /// The entries of the Amex statement list to download ([{ date, path }]): available, not
+    /// archived, with a PDF and a closing date the card does not have (`known`) on or after
+    /// `since`; newest first, at most `limit`.
+    function amexWanted(items, known, since, limit) {
+        const pdf = i => {
+            const f = (Array.isArray(i.available_formats) ? i.available_formats : []).find(f => f && String(f.format || "").toUpperCase() === "PDF")
+            return f && typeof f.url === "string" ? f.url : ""
+        }
+        return items.filter(i => i && i.available !== false && i.archived !== true && typeof i.end_date === "string"
+                                 && i.end_date.length === 10 && i.end_date >= since && known.indexOf(i.end_date) < 0 && pdf(i) !== "")
+            .map(i => ({ date: i.end_date, path: pdf(i) }))
+            .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
+            .slice(0, limit)
+    }
+    function amexStatementsListed(since, limit, result) {
+        let items = null
+        try { items = JSON.parse(statementList ? statementList.body : "") } catch (e) {}
+        if (!browser.onPortal || !Array.isArray(items)) { result("", "", [], 1); return }
+        const card = statementList.card
+        const named = cards.find(c => c.key === card)
+        const number = named ? named.number : ""
+        AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: number }, known => {
+            const todo = amexWanted(items, known || [], since, limit)
+            if (!todo.length) { result(card, number, [], 0); return }
+            // The key belongs to the portal page it was read from: it is only ever sent from that
+            // page (same host), never from a page the window moved to meanwhile.
+            const keyHost = (browser.urlParts(browser.currentURL) || {}).host || ""
+            browser.runAsync("var k = new URLSearchParams(location.search).get('account_key');"
+                             + " if (!k && window.qsp) k = window.qsp.account_key; return k || '';", {}, browser.mainWorld).then(key => {
+                if (!key || !keyHost) { result(card, number, [], todo.length); return }
+                const out = []
+                let failed = 0
+                const next = n => {
+                    const here = browser.urlParts(browser.currentURL)
+                    if (n >= todo.length) { result(card, number, out, failed); return }
+                    if (!browser.onPortal || browser.onLoginPage || !here || here.host !== keyHost) { result(card, number, out, failed + todo.length - n); return }
+                    browser.runAsync(amexDownloadJS, { path: todo[n].path, key: key, host: keyHost }, browser.mainWorld).then(b64 => {
+                        // "%PDF" in base64
+                        if (typeof b64 === "string" && b64.indexOf("JVBER") === 0) out.push({ date: todo[n].date, pdf: b64 })
+                        else failed++
+                        next(n + 1)
+                    }, () => { failed++; next(n + 1) })
+                }
+                next(0)
+            }, () => result(card, number, [], todo.length))
+        }, () => result(card, number, [], 1))
+    }
+    /// The PDF as base64; "" when the portal answers with something else or the page is no
+    /// longer the one the key came from.
+    readonly property string amexDownloadJS: `try {
+  if (location.protocol !== 'https:' || location.host !== host) return '';
+  var u = new URL(path, location.origin);
+  if (u.host !== host) return '';
+  u.searchParams.set('account_key', key); u.searchParams.set('client_id', 'OneAmex');
+  var r = await fetch(u.toString(), {credentials: 'include'});
+  if (!r.ok) return '';
+  var blob = await r.blob();
+  return await new Promise(function(done) {
+    var f = new FileReader();
+    f.onload = function() { done(String(f.result).split(',')[1] || ''); };
+    f.onerror = function() { done(''); };
+    f.readAsDataURL(blob);
+  });
+} catch (e) { return ''; }`
+    /// Waits for the statements page's list: the captures are drained every 0.5 s, at most 20 s.
+    Timer {
+        id: statementWait
+        interval: 500; repeat: true
+        property int left: 0
+        property var then: null
+        function begin(f) { then = f; left = 40; start() }
+        onTriggered: browser.drainCaptures(() => {
+            if (!running) return
+            if (flow.statementList === null && --left > 0) return
+            stop()
+            const f = then
+            then = null
+            if (f) f()
+        })
+    }
+
+    /// Amex: downloads the new statement PDFs while the portal session is open; `all` without
+    /// the two-year limit (button), else at most 24 of the last two years before closing. A
+    /// download already running is waited for. Then `done()`.
+    function loadStatements(all, done) {
+        if (!loadsStatements || finished) { done(); return }
+        if (loadingStatements) { statementWaiters = statementWaiters.concat([done]); return }
+        loadingStatements = true
+        const from = new Date()
+        from.setMonth(from.getMonth() - 24)
+        const since = all ? "" : Qt.formatDate(from, "yyyy-MM-dd")
+        const finish = (added, failed) => {
+            loadingStatements = false
+            if (added > 0) AppModel.documentsVersion++
+            const notes = []
+            if (added > 0) notes.push(qsTr("%1 neue Kontoauszüge").arg(added))
+            if (failed > 0) notes.push(qsTr("%1 Kontoauszüge konnten nicht geladen werden – beim nächsten Abruf erneut versuchen.").arg(failed))
+            if (!notes.length && all) notes.push(qsTr("Keine neuen Kontoauszüge"))
+            if (notes.length) AppModel.toast = all || !AppModel.toast ? notes.join(" · ") : AppModel.toast + " · " + notes.join(" · ")
+            const waiting = statementWaiters
+            statementWaiters = []
+            done()
+            waiting.forEach(f => f())
+        }
+        amexStatements(since, all ? 1000000 : 24, r => {
+            console.info("portal statements: new=" + r.statements.length + " failed=" + r.failed)
+            if (!r.statements.length) { finish(0, r.failed); return }
+            AppModel.coreAsync("import_portal_statements", { connection_id: connection.id, card_key: r.card, card_number: r.number,
+                                                             statements: r.statements },
+                               added => finish(added || 0, r.failed), () => finish(0, r.failed + r.statements.length))
+        })
     }
     /// discardMessage (an alert on the Mac, never part of a bug report picture)
     readonly property string discardMessage: qsTr("Zu diesen Vormerkungen wurde weder ein offener noch ein gebuchter Umsatz gefunden:")
@@ -478,6 +624,13 @@ return true;`
         ToolTip.text: qsTr("Lässt dieses Fenster offen, damit Sie im Portal frühere Abrechnungszeiträume öffnen können.")
     }
     IconButton { symbol: "doc.badge.plus"; text: qsTr("CSV- oder PDF-Kontoauszug importieren …"); tint: Theme.accent; onClicked: statementDialog.open() }
+    IconButton {
+        visible: flow.loadsStatements && browser.onPortal && !browser.onLoginPage
+        enabled: !flow.importing && !flow.loadingStatements
+        symbol: "doc.on.doc"; text: qsTr("Alle Kontoauszüge laden"); tint: Theme.accent
+        onClicked: { flow.statementsLoadedByHand = true; flow.loadStatements(true, () => {}) }
+        ToolTip.text: qsTr("Lädt alle Kontoauszüge, die das Portal anbietet und die noch nicht im Tresor sind.")
+    }
     Item { Layout.fillWidth: true }
     Button {
         text: qsTr("Umsätze übernehmen (%1 erkannt)").arg(flow.recognized)

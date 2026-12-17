@@ -259,6 +259,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)
         run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
+      - name: Test the statement downloads of the Linux card portals (#1925)
+        run: node --test GiroCrabLinux/scripts/test-portal-statements.mjs
       - name: Test the savings plans tab of the Linux depot (#3019)
         run: node --test GiroCrabLinux/scripts/test-depot-plans.mjs
       - name: Test the ISIN search of the Linux depot (#3096)
