@@ -76,3 +76,9 @@ test("positions: bond prices in percent, own currency, hidden prices and gains s
     assert.equal(out[3], "US-Aktie;DE0001;;10;Stück;;110,00;USD;1000,00;-5,00;;Aktien;ETF;EUR");
     assert.equal(out[4], "Ohne Kurs;DE0001;;10;Stück;;;;1000,00;100,00;11,11;Aktien;ETF;EUR");
 });
+
+test("ISIN and WKN come from the bank: they get the formula guard too", () => {
+    const out = lines(ctx.activities([{ booking_date: "2026-01-02", name: "X", isin: "=1+1", wkn: "@A", direction: "Buy", quantity: 1, price_cents: 100,
+                                        currency: "EUR", value_cents: 100, fees_cents: 0, taxes_cents: 0, booking_text: "" }], "EUR"));
+    assert.equal(out[1], "2026-01-02;X;'=1+1;'@A;Kauf;1;1,00;1,00;0,00;0,00;EUR;");
+});
