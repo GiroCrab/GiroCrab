@@ -33,6 +33,10 @@ AssetAccountFrame {
 
     property var sort: ({ key: "value", ascending: false })
     property string activityFilter: "all"
+    /// Calendar year of the activities (null: all years); a new depot or period shows all years again.
+    property var activityYear: null
+    readonly property string activityYearScope: (account ? account.id : "") + "|" + DepotState.depotPeriodTitle
+    onActivityYearScopeChanged: activityYear = null
     property string compositionMode: "position"
     /// Positions behind the slice clicked in the composition card (null: all).
     property var compositionFilter: null
@@ -279,7 +283,7 @@ AssetAccountFrame {
     DepotCSVButton {
         visible: dv.loaded && DepotState.depotTab === "positions" && dv.assets.length > 0
         Layout.alignment: Qt.AlignRight
-        fileName: DepotCSV.filename(dv.account ? dv.account.name : "", "Positionen")
+        fileName: DepotCSV.filename(dv.account ? dv.account.name : "", "Positionen", null)
         csv: () => DepotCSV.positions(dv.shownPositions, dv.currency)
     }
     Unavailable {
@@ -337,14 +341,17 @@ AssetAccountFrame {
         visible: dv.loaded && DepotState.depotTab === "activities"
         Layout.fillWidth: true
         all: dv.loaded ? dv.transactions : []
-        shown: dv.loaded && DepotState.depotTab === "activities" ? DepotMetrics.filteredActivities(dv.transactions, dv.account.id, dv.activityFilter, DepotState.query, dv.periodRange[0], dv.periodRange[1]) : []
+        shown: dv.loaded && DepotState.depotTab === "activities" ? DepotMetrics.inYear(DepotMetrics.filteredActivities(dv.transactions, dv.account.id, dv.activityFilter, DepotState.query, dv.periodRange[0], dv.periodRange[1]), dv.activityYear) : []
+        years: dv.loaded && DepotState.depotTab === "activities" ? DepotMetrics.activityYears(dv.transactions, dv.account.id, dv.periodRange[0], dv.periodRange[1]) : []
+        year: dv.activityYear
         filter: dv.activityFilter
         query: DepotState.query
         periodTitle: DepotState.depotPeriodTitle
         wide: dv.wide
         currency: dv.currency
-        exportName: DepotCSV.filename(dv.account ? dv.account.name : "", "Aktivitaeten")
+        exportName: DepotCSV.filename(dv.account ? dv.account.name : "", "Aktivitaeten", dv.activityYear)
         onFilterRequested: f => dv.activityFilter = f
+        onYearRequested: y => dv.activityYear = y
     }
 
     // plans: the grid shows as many months of the period as fit (12, 9 or 6), the newest first; the

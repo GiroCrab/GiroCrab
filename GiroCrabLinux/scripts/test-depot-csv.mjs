@@ -46,8 +46,8 @@ test("numbers: decimal comma without grouping, quantities without trailing zeros
 });
 
 test("file name: account cleaned, kind and day", () => {
-    assert.equal(ctx.filename("Welt Depot/ETF", "Positionen", new Date(2026, 11, 7)), "Welt-Depot-ETF_Positionen_2026-12-07");
-    assert.equal(ctx.filename(" / ", "Aktivitaeten", new Date(2026, 0, 31)), "Depot_Aktivitaeten_2026-01-31");
+    assert.equal(ctx.filename("Welt Depot/ETF", "Positionen", null, new Date(2026, 11, 7)), "Welt-Depot-ETF_Positionen_2026-12-07");
+    assert.equal(ctx.filename(" / ", "Aktivitaeten", 2025, new Date(2026, 0, 31)), "Depot_Aktivitaeten_2025_2026-01-31");
 });
 
 test("activities: kind, fee and tax figures, the account currency where the row has none", () => {
