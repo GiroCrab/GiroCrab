@@ -203,11 +203,37 @@ fn file_size(p: &std::path::Path) -> i64 {
     std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(-1)
 }
 
+/// Only a missing or empty vault file may get a new key. Any other error (permissions, I/O)
+/// is no proof that there is no vault, so it stops the unlock instead.
+fn vault_absent_or_empty(p: &std::path::Path) -> Result<bool, String> {
+    match std::fs::metadata(p) {
+        // a FIFO or device also reports length 0, but is no empty vault file
+        Ok(m) => Ok(m.is_file() && m.len() == 0),
+        // a symlink to a missing target (drive not mounted), for the file or its folder,
+        // is no proof of "no vault" either
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && p.parent().is_some_and(std::path::Path::is_dir)
+                && std::fs::symlink_metadata(p)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(true)
+        }
+        Err(e) => Err(format!(
+            "{}\n{}: {e}",
+            crate::i18n::tr(
+                "Die Tresordatei ließ sich nicht prüfen. Es wurde kein neuer Schlüssel angelegt."
+            ),
+            p.display()
+        )),
+    }
+}
+
 /// `AppModel.unlock()` (core part): key from the keyring, open, starter categories.
 fn unlock_own(a: &Value) -> R {
     let path = vault_path();
     let allow_create: bool =
-        arg::<Option<bool>>(a, "allow_create")?.unwrap_or(false) && file_size(&path) <= 0;
+        arg::<Option<bool>>(a, "allow_create")?.unwrap_or(false) && vault_absent_or_empty(&path)?;
     let u = crate::vault_key::unlock(allow_create)?;
     let v = Vault::open(path.display().to_string(), u.key.to_vec()).map_err(|e| e.to_string())?;
     v.seed_starter_categories().map_err(|e| e.to_string())?;
@@ -2527,6 +2553,32 @@ mod tests {
 
     /// The tests share the process-wide vault slots.
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn only_a_missing_or_empty_vault_file_counts_as_absent() {
+        let dir = std::env::temp_dir().join(format!("girocrab-absent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tresor.girocrab");
+        assert_eq!(vault_absent_or_empty(&file), Ok(true));
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(vault_absent_or_empty(&file), Ok(true));
+        std::fs::write(&file, b"vault").unwrap();
+        assert_eq!(vault_absent_or_empty(&file), Ok(false));
+        // not a regular file: no empty vault, whatever length it reports
+        assert_eq!(vault_absent_or_empty(&dir), Ok(false));
+        // a read error is not "no vault" (also for root, unlike missing permissions)
+        assert!(vault_absent_or_empty(&file.join("below-a-file")).is_err());
+        let link = dir.join("link.girocrab");
+        std::os::unix::fs::symlink(dir.join("unmounted/tresor.girocrab"), &link).unwrap();
+        assert!(vault_absent_or_empty(&link).is_err(), "dangling symlink");
+        let folder = dir.join("folder");
+        std::os::unix::fs::symlink(dir.join("unmounted"), &folder).unwrap();
+        assert!(
+            vault_absent_or_empty(&folder.join("tresor.girocrab")).is_err(),
+            "folder is a dangling symlink"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn refund_mutation_rejects_replaced_vault_and_superseded_pin() {
