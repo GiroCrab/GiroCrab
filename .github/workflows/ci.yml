@@ -291,6 +291,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-depot-day-change.mjs
       - name: Test the sorting of depot activities in the Linux app (#3096)
         run: node --test GiroCrabLinux/scripts/test-activity-sort.mjs
+      - name: Test the depot CSV export of the Linux app (#3096)
+        run: node --test GiroCrabLinux/scripts/test-depot-csv.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs

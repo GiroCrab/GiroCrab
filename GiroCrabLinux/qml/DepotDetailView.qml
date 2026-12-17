@@ -275,6 +275,13 @@ AssetAccountFrame {
     readonly property var positions: loaded ? DepotMetrics.makePositions(assets) : []
     readonly property var shownPositions: DepotMetrics.sortedPositions(
         DepotMetrics.filteredByKeys(DepotMetrics.filteredByQuery(positions, DepotState.query), compositionFilter, positions), sort)
+    // DepotDetailView.swift exportButton: the activities carry theirs in their filter row
+    DepotCSVButton {
+        visible: dv.loaded && DepotState.depotTab === "positions" && dv.assets.length > 0
+        Layout.alignment: Qt.AlignRight
+        fileName: DepotCSV.filename(dv.account ? dv.account.name : "", "Positionen")
+        csv: () => DepotCSV.positions(dv.shownPositions, dv.currency)
+    }
     Unavailable {
         visible: dv.loaded && DepotState.depotTab === "positions" && dv.assets.length > 0 && dv.shownPositions.length === 0
         symbol: "magnifyingglass"; title: qsTr("Keine Treffer")
@@ -335,6 +342,8 @@ AssetAccountFrame {
         query: DepotState.query
         periodTitle: DepotState.depotPeriodTitle
         wide: dv.wide
+        currency: dv.currency
+        exportName: DepotCSV.filename(dv.account ? dv.account.name : "", "Aktivitaeten")
         onFilterRequested: f => dv.activityFilter = f
     }
 
