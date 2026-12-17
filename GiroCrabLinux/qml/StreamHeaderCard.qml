@@ -48,6 +48,9 @@ Card {
     readonly property int openFixed: AppModel.recurringMonth ? AppModel.recurringMonth.items.filter(i => !i.booked && i.amount_cents < 0).length : 0
     /// `@AppStorage(ViewLayout.compactHeaderKey)`: title, balance and the filter row only (#358).
     readonly property bool compact: AppModel.compactHeader
+    /// StreamHeaderCard.Part (#3102): false = the figures on the header band, true = only the filter
+    /// row, an area of its own below the band (BookingStreamView), the same with the header minimised.
+    property bool filterPart: false
     readonly property string compactHeaderTitle: compact ? qsTr("Kopfbereich einblenden") : qsTr("Kopfbereich minimieren")
     readonly property bool isCategory: AppModel.sidebarSelection.startsWith("category:")
     readonly property bool showAnalytics: AppModel.uiDefaults.showAccountAnalytics
@@ -77,10 +80,11 @@ Card {
 
     // ViewLayout.cardPadding / cardVerticalPadding(collapsed:) (#603)
     padding: 12
-    verticalPadding: compact ? 4 : 12
+    verticalPadding: filterPart ? 8 : compact ? 4 : 12
 
     ColumnLayout {
-        width: parent.width
+        visible: !card.filterPart
+        width: parent.width; height: visible ? implicitHeight : 0
         spacing: 8   // ViewLayout.cardSpacing
         RowLayout {
             Layout.fillWidth: true
@@ -145,15 +149,7 @@ Card {
                     AppMenuItem { text: qsTr("Kontostand"); onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.account.balance_cents)) }
                 }
             }
-            // Folded: period and status filters share the title row (GitHub #603).
-            Loader {
-                active: card.compact && !card.isDepot
-                visible: active
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
-                sourceComponent: filterRow
-            }
-            Item { visible: !card.compact || card.isDepot; Layout.fillWidth: true; Layout.preferredWidth: 0 }
+            Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
             ColumnLayout {
                 visible: card.balance !== null
                 spacing: 2
@@ -282,13 +278,6 @@ Card {
                   HoverHandler { id: fixedHover } }
         }
 
-        // filterRow: below the KPIs, or in the title row while the header is minimised (#603)
-        Loader {
-            active: !card.isDepot && !card.compact
-            visible: active
-            Layout.fillWidth: true
-            sourceComponent: filterRow
-        }
         Component {
         id: filterRow
         // ViewThatFits { filterContent; ScrollView(.horizontal) { filterContent } }: never let the
@@ -325,7 +314,7 @@ Card {
                 }
             }
             Item { Layout.fillWidth: true }
-            Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+            Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: Theme.secondary }
         }
         }
         }
@@ -397,7 +386,7 @@ Card {
                 MenuLabel {
                     id: tagFilterButton
                     symbol: TagFilter.isActive ? "tag.fill" : "tag"; text: TagFilter.title; chevron: false
-                    tint: TagFilter.isActive ? HeaderBand.accent : HeaderBand.text
+                    tint: TagFilter.isActive ? Theme.accent : Theme.text
                     onClicked: TagFilter.shown = !TagFilter.shown
                     ToolTip.visible: hovered && !TagFilter.shown; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Tags filtern")
                     TagFilterPopover { wanted: TagFilter.shown }
@@ -470,7 +459,7 @@ Card {
                         ToolTip.visible: hovered && !amountPopover.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Betrag filtern")
                         AmountFilterPopover { id: amountPopover }
                     }
-                    IconButton { onBand: true
+                    IconButton {
                         visible: ListFilters.amountActive
                         symbol: "xmark.circle.fill"; symbolSize: 13
                         implicitWidth: 20; implicitHeight: 20
@@ -495,7 +484,7 @@ Card {
         }
         // BalanceHeaderView.swift › refreshAccount (#3116): only the selected account, never its whole login
         Component { id: refreshAccountControl
-            IconButton { onBand: true
+            IconButton {
                 symbol: "arrow.clockwise"; symbolSize: 15
                 enabled: AppModel.selectedAccountForSync !== null
                 ToolTip.text: qsTr("Aktualisieren") + " (" + Fmt.keys("Strg+Umschalt+R") + ")"
@@ -505,11 +494,12 @@ Card {
         }
         // headerSeparator: Divider().frame(height: 20)
         Component { id: separatorControl
-            Rectangle { implicitWidth: 1; implicitHeight: 20; color: HeaderBand.rule; Accessible.ignored: true }
+            Rectangle { implicitWidth: 1; implicitHeight: 20; color: Theme.border; Accessible.ignored: true }
         }
         // analyticsButton: Cashflow and budgets of this account on / off
         Component { id: analyticsControl
-            IconButton { onBand: true
+            // on the band in a depot's row, below it in the filter row
+            IconButton { onBand: !card.filterPart
                 symbol: "chart.bar.xaxis"; symbolSize: 15; checked: card.showAnalytics
                 ToolTip.text: qsTr("Cashflow und Budgets für dieses Konto ein-/ausblenden")
                 Accessible.name: qsTr("Analyse")
@@ -542,12 +532,15 @@ Card {
         }
     }
 
+    // filterRow below the band (#3102); a depot has none, its controls stay in depotRow
+    Loader { active: card.filterPart && !card.isDepot; width: parent.width; sourceComponent: filterRow }
+
     component MenuLabel: Item {
         id: ml
         property string symbol
         property string text
         property bool chevron: true
-        property color tint: HeaderBand.text
+        property color tint: Theme.text
         /// The label shows amounts (the amount pill's range): covered in privacy mode / bug reports.
         property bool sensitiveText: false
         readonly property bool hovered: mlArea.containsMouse
@@ -564,7 +557,7 @@ Card {
         Rectangle {
             visible: ml.activeFocus
             anchors.fill: parent; anchors.margins: -3
-            radius: 5; color: "transparent"; border.width: 2; border.color: HeaderBand.accent
+            radius: 5; color: "transparent"; border.width: 2; border.color: Theme.accent
         }
         RowLayout {
             id: r
