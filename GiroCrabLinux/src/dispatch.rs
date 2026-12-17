@@ -245,8 +245,13 @@ fn unlock_own(a: &Value) -> R {
     )
 }
 
+/// Imports run on threads of their own (`coreAsync`), so a second one could otherwise read the
+/// keyring between the rekey and the store of the first and leave vault and keyring apart.
+static KEY_IMPORT: Mutex<()> = Mutex::new(());
+
 /// Settings › Sicherheit: restore / adopt a key (rekeys the open vault, then stores it).
 fn import_key(a: &Value) -> R {
+    let _one_at_a_time = KEY_IMPORT.lock().unwrap_or_else(|e| e.into_inner());
     let text: String = arg(a, "text")?;
     let key = crate::vault_key::parse_key(&text)?;
     let Some(own) = OWN.lock().unwrap().clone() else {
@@ -2654,6 +2659,40 @@ mod tests {
         let back = json!({ "text": base64::engine::general_purpose::STANDARD.encode(old) });
         assert!(import_key(&back).is_ok());
         assert!(v.matches_key(&old) && kr.held().as_deref() == Some(&old[..]));
+        set_test_keyring(None);
+        OWN.lock().unwrap().take();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every keyring call of a key import or export happens under `KEY_IMPORT` (#3345 review):
+    /// two of them cannot interleave and leave vault and keyring on different keys.
+    #[test]
+    fn key_operations_hold_the_lock_for_every_keyring_call() {
+        use crate::vault_key::{FakeKeyring, set_test_keyring};
+        use base64::Engine as _;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static UNLOCKED: AtomicUsize = AtomicUsize::new(0);
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("girocrab-keylock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Vault::open(dir.join("v").display().to_string(), vec![1u8; 32]).unwrap();
+        *OWN.lock().unwrap() = Some(v);
+        let kr = FakeKeyring::holding(&[1u8; 32]).on_call(|| {
+            CALLS.fetch_add(1, SeqCst);
+            // held by the caller: nobody else can take it, not even this thread
+            if !matches!(
+                KEY_IMPORT.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ) {
+                UNLOCKED.fetch_add(1, SeqCst);
+            }
+        });
+        set_test_keyring(Some(kr));
+        let key = base64::engine::general_purpose::STANDARD.encode([2u8; 32]);
+        assert!(import_key(&json!({ "text": key })).is_ok());
+        assert!(CALLS.load(SeqCst) >= 3, "read, write, read back");
+        assert_eq!(UNLOCKED.load(SeqCst), 0);
         set_test_keyring(None);
         OWN.lock().unwrap().take();
         std::fs::remove_dir_all(&dir).unwrap();

@@ -218,6 +218,8 @@ fn stored_key_encoding() {
 pub(crate) struct FakeKeyring {
     stored: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     faults: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<bool>>>,
+    /// Runs at the start of every call, e.g. to check what the caller holds.
+    on_call: Option<fn()>,
 }
 
 #[cfg(test)]
@@ -241,7 +243,14 @@ impl FakeKeyring {
     pub(crate) fn fail_next(&self, calls: &[bool]) {
         self.faults.lock().unwrap().extend(calls);
     }
+    pub(crate) fn on_call(mut self, f: fn()) -> Self {
+        self.on_call = Some(f);
+        self
+    }
     fn fault(&self) -> keyring::Result<()> {
+        if let Some(f) = self.on_call {
+            f();
+        }
         match self.faults.lock().unwrap().pop_front() {
             Some(true) => Err(KeyringError::PlatformFailure("fake".into())),
             _ => Ok(()),
@@ -251,6 +260,7 @@ impl FakeKeyring {
         Entry::new_with_credential(Box::new(FakeKeyring {
             stored: self.stored.clone(),
             faults: self.faults.clone(),
+            on_call: self.on_call,
         }))
     }
     pub(crate) fn held(&self) -> Option<Vec<u8>> {
