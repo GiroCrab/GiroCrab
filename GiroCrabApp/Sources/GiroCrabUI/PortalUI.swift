@@ -844,10 +844,14 @@ final class PortalBrowser {
             var pageText = document.body.innerText;
             var greeting = function() { return Array.from(document.body.innerText.matchAll(/\\b(?:Hallo|Hello)[,:!]?\\s+([^\\s@,!?]+@[^\\s@,!?]+)/gi)); };
             var greetings = greeting();
-            var action = Array.from(document.querySelectorAll('button, input[type=submit]')).some(function(b) {
-              return vis(b) && /^(anmelden|weiter|einloggen|log in|sign in|continue)$/i.test((b.innerText || b.getAttribute('aria-label') || b.getAttribute('value') || '').trim());
+            var codeLabel = Array.from(document.querySelectorAll('*')).some(function(e) {
+              return /^(Zugangscode|access code)$/i.test(e.textContent.trim()) && vis(e)
+                && !e.closest('a, button, [role=button]') && /^(Zugangscode|access code)$/i.test((e.innerText || '').trim());
             });
-            if (!/^[0-9]{4}$/.test(password) || !/\\b(?:Zugangscode|access code)\\b/i.test(pageText) || !action
+            var action = Array.from(document.querySelectorAll('button, input[type=submit], [role=button]')).some(function(b) {
+              return vis(b) && /^(anmelden|weiter|einloggen|log ?in|sign in|continue)$/i.test((b.innerText || b.getAttribute('aria-label') || b.getAttribute('value') || '').trim());
+            });
+            if (!/^[0-9]{4}$/.test(password) || !codeLabel || !action
                 || /\\b(?:Einmalcode|Einmalpasswort|Bestätigungscode|Sicherheitscode|SMS|TAN|OTP|one-time code|verification code)\\b/i.test(pageText)) return 'code-form-not-verified';
             if (greetings.length !== 1) return 'code-account-not-recognized';
             if (greetings[0][1] !== user || fields.some(function(i) { return i.value !== ''; })) return 'code-skipped';

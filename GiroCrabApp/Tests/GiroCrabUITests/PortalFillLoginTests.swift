@@ -156,7 +156,7 @@ final class PortalFillLoginTests: XCTestCase {
         "<h2>Hallo \(email)</h2><button>Bearbeiten</button><form onsubmit='window.submitted=true; return false'>"
             + "<label>\(label)</label><input type='tel' maxlength='1' value='\(preset)' \(attribute)>"
             + String(repeating: "<input type='tel' maxlength='1' \(attribute)>", count: 3)
-            + "<button type='submit'>Anmelden</button></form>"
+            + "<a href='#forgot'>Zugangscode vergessen?</a><button type='submit'>Login</button></form>"
     }
 
     private func fillSegmentedCode(html: String, path: String = "/login",
@@ -181,6 +181,7 @@ final class PortalFillLoginTests: XCTestCase {
     func testSegmentedAccessCodeNeverFillsUnverifiedAccountOr2FA() async throws {
         for html in [segmentedCode(email: "other@example.com"),
                      segmentedCode(label: "Einmalcode"),
+                     segmentedCode(label: "Code"),
                      segmentedCode(attribute: "autocomplete='one-time-code'"),
                      segmentedCode(email: "not-an-email"),
                      segmentedCode() + "<p>SMS-Code</p>"] {
