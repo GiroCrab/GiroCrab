@@ -77,11 +77,16 @@ struct BookingStreamView: View {
                             MerchantLogoTipView().macStreamInset()
                         }
                         StreamAnalysisCards(isOverview: isOverview, isNewBookings: isNewBookings, hasAccounts: !model.allAccounts.isEmpty && !model.isOrderSelection)
+                        let depotFolder = DepotFolderOverview.depots(model)
+                        if let depotFolder {
+                            // a folder of only depots: their cards and positions instead of an empty list
+                            DepotFolderOverview(depots: depotFolder).macStreamInset()
+                        }
                         if model.isLoadingSelection {
                             ProgressView().controlSize(.small)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 40)
-                        } else if isNewBookings {
+                        } else if isNewBookings || (depotFolder != nil && model.searchText.isEmpty) {
                             // the cards below bring their own empty state
                         } else if model.dayGroups.isEmpty && !(model.allAccounts.isEmpty && !model.demoActive) {
                             ContentUnavailableView(
