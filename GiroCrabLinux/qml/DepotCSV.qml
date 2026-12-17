@@ -42,7 +42,7 @@ QtObject {
         const header = [qsTr("Datum"), qsTr("Wertpapier"), "ISIN", "WKN", qsTr("Art"), qsTr("Menge"), qsTr("Kurs"),
                         qsTr("Bruttobetrag"), qsTr("Gebühren"), qsTr("Steuern"), qsTr("Währung"), qsTr("Buchungstext")]
         return documentOf(header, items.map(t => [
-            field(t.booking_date, false), field(t.name), field(t.isin, false), field(t.wkn, false),
+            field(t.booking_date, false), field(t.name), field(t.isin), field(t.wkn),
             field(DepotMetrics.kindTitle(t), false), quantity(t.quantity), amount(t.price_cents),
             amount(t.value_cents), amount(DepotMetrics.feeCents(t)), amount(DepotMetrics.taxCents(t)),
             field(t.currency !== "" ? t.currency : currency, false), field(t.booking_text)
@@ -57,7 +57,7 @@ QtObject {
                         qsTr("Instrument"), qsTr("Währung")]
         return documentOf(header, items.map(p => {
             const h = p.holding, price = priceColumns(p, currency), c = p.asset.classification
-            return [field(p.displayName), field(h.isin, false), field(h.wkn, false), quantity(h.quantity),
+            return [field(p.displayName), field(h.isin), field(h.wkn), quantity(h.quantity),
                     field(p.basis === "percentOfNominal" ? qsTr("Nominal") : qsTr("Stück"), false),
                     price.purchase, price.current, field(price.unit, false),
                     amount(h.value_cents), p.gain ? amount(p.gain.cents) : "",
@@ -75,10 +75,10 @@ QtObject {
         if (p.basis === "percentOfNominal")
             return { purchase: h.purchase_price_cents > 0 ? percent(h.purchase_price_cents / 100) : "",
                      current: percent(h.current_price_cents / 100), unit: "%" }
-        const native = DepotMetrics.nativeCurrency(h, accountCurrency)
-        if (native !== null && DepotMetrics.has(h.native_price_cents))
+        const trade = DepotMetrics.nativeCurrency(h, accountCurrency)
+        if (trade !== null && DepotMetrics.has(h.native_price_cents))
             return { purchase: DepotMetrics.has(h.native_purchase_price_cents) ? amount(h.native_purchase_price_cents) : "",
-                     current: amount(h.native_price_cents), unit: native }
+                     current: amount(h.native_price_cents), unit: trade }
         return { purchase: h.purchase_price_cents > 0 ? amount(h.purchase_price_cents) : "",
                  current: amount(h.current_price_cents), unit: accountCurrency }
     }
