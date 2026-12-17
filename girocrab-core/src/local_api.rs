@@ -1282,5 +1282,35 @@ mod permission_guardrail_tests {
                 );
             }
         }
+
+        // `info` must also reflect every `share_*` read toggle on `ShareScope`.
+        let share_keys: Vec<String> = default_json
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with("share_"))
+            .cloned()
+            .collect();
+        assert!(!share_keys.is_empty());
+        for only_on in &share_keys {
+            let mut val = serde_json::to_value(&base).unwrap();
+            let obj = val.as_object_mut().unwrap();
+            for key in &share_keys {
+                obj.insert(key.clone(), json!(key == only_on));
+            }
+            let scope: ShareScope = serde_json::from_value(val).unwrap();
+            v.set_local_api_scope(scope).unwrap();
+            let (info, _) = v
+                .local_api_dispatch(r#"{"v":1,"method":"info"}"#, false)
+                .unwrap();
+            for key in &share_keys {
+                let info_key = format!("shares_{}", key.strip_prefix("share_").unwrap());
+                assert_eq!(
+                    info[&info_key],
+                    key == only_on,
+                    "ApiInfo.{info_key} did not reflect ShareScope.{key}"
+                );
+            }
+        }
     }
 }
