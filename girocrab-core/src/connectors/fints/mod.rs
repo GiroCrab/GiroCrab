@@ -1221,11 +1221,18 @@ impl BankConnector for FinTsConnector {
                         result.standing_orders.extend(orders);
                         result.standing_orders_fetched.push(label.clone());
                     }
-                    // a hint, not a warning (#3310): the stored list stays, the next fetch asks again
-                    Err(e) if standing::refused_for_this_dialog(&e) => not_offered.push(trf(
-                        "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben. Die gespeicherten Daueraufträge bleiben unverändert, der nächste Abruf versucht es erneut.",
-                        &[&label],
-                    )),
+                    // a hint, not a warning (#3310): the stored list stays as it is. The
+                    // bank's own wording is kept, it names the code and the segment.
+                    Err(e) if standing::refused_for_this_dialog(&e) => {
+                        let said = match &e {
+                            CoreError::Bank { message, .. } => message.clone(),
+                            other => other.to_string(),
+                        };
+                        not_offered.push(trf(
+                            "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert.",
+                            &[&label, &said],
+                        ));
+                    }
                     Err(e) => errors.push(trf("{0}: Daueraufträge – {1}", &[&label, &e])),
                 }
             }
