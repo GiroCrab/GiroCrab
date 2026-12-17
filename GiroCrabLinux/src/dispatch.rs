@@ -2307,6 +2307,8 @@ vault_methods! {
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     export_connection_capabilities(connection_id)
+    // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
+    distribution_summary(account_ids, from, to)
     // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
     account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
@@ -2341,6 +2343,8 @@ vault_methods! {
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
+    // Depot › Sparpläne (#3019): the plans of one depot over a window of months
+    depot_savings_plans(account_id, months, end_offset_months)
     // --- Vermögen (WealthView) ---
     list_security_transactions(account_id)
     list_tangible_account_ids() list_all_asset_items()
@@ -2418,6 +2422,8 @@ vault_methods! {
     apply_rules(only_uncategorized)
     // „Speichern & anwenden“ with the scope the user chose (RuleEditorView.swift)
     apply_rule(rule_id, only_uncategorized)
+    // why „Speichern & anwenden“ changed nothing although the rule matches (#2376)
+    rule_skipped_matches(rule_id, only_uncategorized)
     update_category(id, name, parent_id, sf_symbol, color_hex) delete_category(id)
     // sidebar drag & drop of categories, „Nach oben“ / „Nach unten“ (#977)
     reorder_categories(parent_id, ids)
@@ -2480,6 +2486,7 @@ vault_methods! {
     // --- Tags (AppModel+Tags, TagsUI) ---
     list_tags() create_tag(name, color_hex)
     add_tag_to_bookings(booking_ids, tag_id) remove_tag_from_bookings(booking_ids, tag_id)
+    add_tag_named_to_bookings(booking_ids, name, color_hex)
     rename_tag(id, name) set_tag_color(id, color_hex) reorder_tags(ids) delete_tag(id)
     merge_tag_into(source, target) set_booking_tags(booking_id, tag_ids)
     // --- Tag-Filter und Auswertung (AppModel+Tags, TagFilterUI, TagManagerView, #778) ---
@@ -3317,6 +3324,44 @@ mod tests {
         ))
         .unwrap();
         assert!(r.get("err").is_some(), "{r}");
+    }
+
+    /// Ausschüttungen (#3070, DistributionsView.qml): the demo depots' payments come back by
+    /// currency, euro first, and a year is cut to its bounds.
+    #[test]
+    fn distribution_summary_of_the_demo_depots() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let ids: Vec<i64> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect();
+        let all = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "", "to": "" }),
+        );
+        let all = all.as_array().unwrap();
+        assert!(!all.is_empty(), "the demo has distributions");
+        assert_eq!(all[0]["currency"], json!("EUR"));
+        assert!(all[0]["amounts"]["net_cents"].as_i64().unwrap() > 0);
+        let year = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "2025-01-01", "to": "2025-12-31" }),
+        );
+        for c in year.as_array().unwrap() {
+            for m in c["months"].as_array().unwrap() {
+                assert!(m["month"].as_str().unwrap().starts_with("2025-"), "{m}");
+            }
+        }
+        let bad: Value = serde_json::from_str(&call_json(
+            "distribution_summary",
+            &json!({ "account_ids": ids, "from": "2025-13-01", "to": "" }).to_string(),
+        ))
+        .unwrap();
+        assert!(bad.get("err").is_some(), "{bad}");
     }
 
     /// „Aktualisieren“ (#3116, AppModel.qml › requestSelectedAccountSync): an account with a
@@ -4389,6 +4434,65 @@ mod tests {
             ),
             json!(0)
         );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// „Regel gespeichert – keine Buchungen geändert“ names why (#2376): a second apply of the
+    /// same rule leaves its hits alone because they already carry its category.
+    #[test]
+    fn rule_skipped_matches_names_why_nothing_changed() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-rule-skips-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let cats = call("list_categories", json!({}));
+        let category = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["depth"] == json!(1))
+            .expect("demo category")["id"]
+            .clone();
+        let rule = json!({ "id": 0, "name": "Konzert", "category_id": category, "field": "Purpose",
+            "match_kind": "Keyword", "pattern": "Konzertticket", "case_sensitive": false,
+            "min_amount_cents": null, "max_amount_cents": null, "account_ids": [], "priority": 0,
+            "enabled": true, "match_count": 0, "tag_ids": [] });
+        let rule_id = call("save_rule", json!({ "rule": rule }));
+        let apply = || {
+            call(
+                "apply_rule",
+                json!({ "rule_id": rule_id, "only_uncategorized": false }),
+            )
+        };
+        assert!(apply().as_u64().unwrap() >= 1);
+        assert_eq!(apply(), json!(0), "a second run changes nothing");
+        let skips = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": rule_id, "only_uncategorized": false }),
+        );
+        assert!(skips["already_applied"].as_u64().unwrap() >= 1, "{skips}");
+        for other in [
+            "archived_account",
+            "split",
+            "already_categorized",
+            "higher_priority",
+        ] {
+            assert_eq!(skips[other], json!(0), "{other}: {skips}");
+        }
+        // an unknown rule skips nothing
+        let none = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": 999_999, "only_uncategorized": false }),
+        );
+        assert_eq!(none["already_applied"], json!(0));
         drop(v);
         let _ = std::fs::remove_file(&path);
     }
@@ -6120,7 +6224,16 @@ mod tests {
             "add_tag_to_bookings",
             json!({ "booking_ids": [booking], "tag_id": tag["id"] }),
         );
-        assert_eq!(changed, json!([booking]));
+        assert_eq!(changed["changed"], json!([booking]));
+        assert_eq!(changed["skipped_split"], json!([]));
+        let named = call(
+            "add_tag_named_to_bookings",
+            json!({ "booking_ids": [booking], "name": "testlauf", "color_hex": "" }),
+        );
+        assert_eq!(
+            (named["tag_id"].clone(), named["changed"].clone()),
+            (tag["id"].clone(), json!([]))
+        );
         let listed = call("list_tags", json!({}));
         let row = listed
             .as_array()

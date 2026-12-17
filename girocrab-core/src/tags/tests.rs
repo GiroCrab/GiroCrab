@@ -314,7 +314,8 @@ fn multi_selection_reports_what_changed() {
     let t = v.create_tag("Familie".into(), String::new()).unwrap().id;
     v.set_booking_tags(ids[0], vec![t]).unwrap();
     let added = v.add_tag_to_bookings(ids.clone(), t).unwrap();
-    assert_eq!(added, [ids[1], ids[2]]);
+    assert_eq!(added.changed, [ids[1], ids[2]]);
+    assert!(added.skipped_split.is_empty());
     let stamps: i64 = v
         .db()
         .unwrap()
@@ -326,7 +327,7 @@ fn multi_selection_reports_what_changed() {
         .unwrap();
     assert_eq!(stamps, 3);
     let removed = v.remove_tag_from_bookings(vec![ids[1], 999], t).unwrap();
-    assert_eq!(removed, [ids[1]]);
+    assert_eq!(removed.changed, [ids[1]]);
     assert_eq!(v.list_tags().unwrap()[0].booking_count, 2);
 }
 

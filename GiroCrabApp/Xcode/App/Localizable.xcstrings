@@ -3016,6 +3016,28 @@
         }
       }
     },
+    "%u durch eine Regel mit höherer Priorität" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u taken by a rule with higher priority"
+          }
+        }
+      }
+    },
+    "%u gesplittet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u split"
+          }
+        }
+      }
+    },
     "%u geändert, %u neu" : {
       "localizations" : {
         "en" : {
@@ -3037,6 +3059,17 @@
         }
       }
     },
+    "%u in archivierten Konten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u in archived accounts"
+          }
+        }
+      }
+    },
     "%u neue / %u aktualisierte Buchungen, %u Konten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3044,6 +3077,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$u new / %2$u updated transactions, %3$u accounts"
+          }
+        }
+      }
+    },
+    "%u schon durch diese Regel zugeordnet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u already assigned by this rule"
+          }
+        }
+      }
+    },
+    "%u schon kategorisiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u already categorized"
           }
         }
       }
@@ -5334,13 +5389,13 @@
         }
       }
     },
-    "Alle PDFs der Datenbank gefunden" : {
+    "Alle PDFs der übernommenen Konten gefunden" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All PDFs of the database found"
+            "value" : "All PDFs of the imported accounts found"
           }
         }
       }
@@ -10531,6 +10586,17 @@
         }
       }
     },
+    "Bitte das zu speichernde Passwort eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please enter the password to be stored."
+          }
+        }
+      }
+    },
     "Bitte den Advanzia-Benutzernamen eintragen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14124,6 +14190,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The filters belong to this category only and are kept. Click to release: the filters of the main category apply, else those of all categories."
+          }
+        }
+      }
+    },
+    "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The approval has expired. Please restart the sync."
           }
         }
       }
@@ -34021,6 +34098,17 @@
         }
       }
     },
+    "Regel gespeichert – keine Buchungen geändert. Übersprungen: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rule saved. No transactions changed. Skipped: %@."
+          }
+        }
+      }
+    },
     "Regel gespeichert, Anwenden fehlgeschlagen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39708,6 +39796,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Connection for %@"
+          }
+        }
+      }
+    },
+    "Verbindung gestört – neuer Versuch läuft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection interrupted – retrying …"
           }
         }
       }

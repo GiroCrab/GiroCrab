@@ -41,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -233,7 +234,7 @@ fun AddBankDialog(
     val canNext = when (step) {
         0 -> bank != null
         1 -> bank != null && access in bank.ways
-        // Die PIN wird hier nur gesammelt, nicht gespeichert; der erste Abruf fragt sie erneut
+        // Die PIN ist freiwillig: der erste Abruf nimmt sie mit, gespeichert wird sie nicht
         // (Stufe 3, Schritt 2). Verbindlich ist der Anmeldename.
         else -> userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
     }
@@ -264,6 +265,9 @@ fun AddBankDialog(
                                         bankAspsp = ""
                                         bankCountry = ""
                                         access = b.ways.first()
+                                        // Andere Bank, andere PIN: die zuvor getippte bleibt nicht
+                                        // für den ersten Abruf der neuen Bank stehen (#3324 Review).
+                                        pin = ""
                                         // Auch hier: ein Klick reicht — die populären Banken
                                         // landen direkt bei den Anmeldedaten.
                                         step = 2
@@ -305,6 +309,9 @@ fun AddBankDialog(
                                         bankAspsp = hit.aspsp
                                         bankCountry = hit.country
                                         access = if (hit.mode == BankAccessMode.PSD2) BankAccess.Psd2 else BankAccess.FinTS
+                                        // Andere Bank, andere PIN: die zuvor getippte bleibt nicht
+                                        // für den ersten Abruf der neuen Bank stehen (#3324 Review).
+                                        pin = ""
                                         // Ein Treffer Klick genügt: der Weg steht fest, also direkt
                                         // zu den Anmeldedaten. Der Zwischenschritt bleibt über
                                         // „Zurück" erreichbar.
@@ -336,7 +343,7 @@ fun AddBankDialog(
                             pin, { pin = it }, label = { Text("PIN (wird nicht gespeichert)") }, singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            supportingText = { Text("GiroCrab speichert keine Bank-PIN; der erste Abruf fragt sie erneut.") },
+                            supportingText = { Text("Wird nicht gespeichert — der erste Abruf nutzt sie einmal.") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (needsProductId) {
@@ -555,6 +562,7 @@ fun RuleEditorDialog(
                 }
                 // A tag-only rule changes tags but sets no category, so "updated" covers both.
                 state.ruleApplied?.let { Text("$it Buchungen aktualisiert.", style = MaterialTheme.typography.bodySmall) }
+                state.ruleSkipped?.let { Text("Übersprungen: $it.", style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { Button(enabled = valid, onClick = { onSave(rule); onDismiss() }) { Text("Speichern") } },
@@ -1017,7 +1025,20 @@ fun SettingsScreen(
                 if (!state.privacyMode) {
                     SettingsSection("Letzter Abruf") {
                         if (state.syncBusy) {
-                            Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    if (state.syncRetrying) {
+                                        "Verbindung gestört – neuer Versuch läuft …"
+                                    } else {
+                                        "Abruf läuft …"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                         state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         state.syncWarnings.forEach { warning ->
@@ -1394,6 +1415,7 @@ private fun SyncChallengeDialog(
     challenge: SyncChallenge,
     fetching: Boolean,
     busy: Boolean,
+    retrying: Boolean,
     onCode: (String) -> Unit,
     onSkip: () -> Unit,
     onCancel: () -> Unit,
@@ -1464,6 +1486,20 @@ private fun SyncChallengeDialog(
                         "Anmeldung bei der Bank — dieser Schritt lässt sich nur abbrechen.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                if (retrying) {
+                    // Der Poll ist am Netz gescheitert; der Lauf lebt weiter und fragt im nächsten
+                    // Takt erneut — sichtbar, statt still zu warten.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Verbindung gestört – neuer Versuch läuft …",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
                 if (needsCode) {
                     OutlinedTextField(
@@ -1558,6 +1594,7 @@ internal fun SyncInteractionHost(
                 challenge = challenge,
                 fetching = state.syncFetching,
                 busy = state.syncBusy,
+                retrying = state.syncRetrying,
                 onCode = onSyncCode,
                 onSkip = onSkipSyncOrder,
                 onCancel = onCancelSync,

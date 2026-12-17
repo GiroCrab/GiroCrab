@@ -42,11 +42,22 @@ enum ReceiptText {
 @MainActor
 final class PDFPreviewCoordinator {
     private var shown: Data?
+    /// The latest replacement, which runs after the view update (tests await it).
+    private(set) var replacement: Task<Void, Never>?
 
     func show(_ data: Data, in view: PDFView) {
         guard shown != data else { return }
         shown = data
-        view.document = PDFDocument(data: data)
+        guard view.document != nil else {
+            view.document = PDFDocument(data: data)
+            return
+        }
+        // Replacing a document removes the page view, which may hold the focus. UIKit then
+        // calls into SwiftUI, and inside a view update that loops forever (iPad, #2669).
+        replacement = Task { [weak self] in
+            guard self?.shown == data else { return }
+            view.document = PDFDocument(data: data)
+        }
     }
 }
 
@@ -325,6 +336,11 @@ struct DocumentsView: View {
                                     showsUnlinked: unlinkedOnly)
                             .tag(d.id)
                             .contentShape(Rectangle())
+                            #if os(iOS)
+                            // the system's solid accent fill leaves the row's own colours unreadable:
+                            // the soft fill of the booking list instead
+                            .listRowBackground(selected.contains(d.id) ? Theme.selection : nil)
+                            #endif
                     }
                 }
                 // the clicked row, or the whole selection when the click is inside it
@@ -723,9 +739,10 @@ struct DocumentsView: View {
                         unseenToggle
                         unlinkedToggle
                     }
+                    // stacked: a long title wraps instead of running out of the column
                     VStack(alignment: .leading, spacing: 6) {
-                        unseenToggle
-                        unlinkedToggle
+                        Toggle("Nur ungelesene", isOn: $unseenOnly).documentFilterToggle(wraps: true)
+                        Toggle("Nur ohne zugeordneten Umsatz", isOn: $unlinkedOnly).documentFilterToggle(wraps: true)
                     }
                 }
             }
@@ -826,11 +843,11 @@ struct DocumentsView: View {
     }
 
     private var unseenToggle: some View {
-        Toggle("Nur ungelesene", isOn: $unseenOnly).documentFilterToggle(compact: isCompact)
+        Toggle("Nur ungelesene", isOn: $unseenOnly).documentFilterToggle(wraps: isCompact)
     }
 
     private var unlinkedToggle: some View {
-        Toggle("Nur ohne zugeordneten Umsatz", isOn: $unlinkedOnly).documentFilterToggle(compact: isCompact)
+        Toggle("Nur ohne zugeordneten Umsatz", isOn: $unlinkedOnly).documentFilterToggle(wraps: isCompact)
     }
 
 }
@@ -838,13 +855,15 @@ struct DocumentsView: View {
 private extension View {
     /// A list filter, not a setting: a checkbox on the Mac (HIG › Toggles: switches are for settings that
     /// need emphasis), a switch on iOS, which has no checkbox.
-    func documentFilterToggle(compact: Bool) -> some View {
+    func documentFilterToggle(wraps: Bool) -> some View {
         #if os(macOS)
         toggleStyle(.checkbox)
             .fixedSize(horizontal: false, vertical: true)
         #else
         toggleStyle(.switch).controlSize(.small)
-            .lineLimit(compact ? nil : 1).fixedSize(horizontal: !compact, vertical: true)
+            .lineLimit(wraps ? nil : 1).fixedSize(horizontal: !wraps, vertical: true)
+            // on the iPhone the row is only as high as its text, and two switches then touch
+            .frame(minHeight: 31)
         #endif
     }
 }
@@ -862,7 +881,6 @@ private struct TypeAndYearChoices {
 /// styles, which the system lightens there; the theme colours would stay dark and the accent-coloured
 /// symbol would vanish (#1543). The grey highlight of an unfocused list keeps the theme colours.
 private struct DocumentRow: View {
-    @Environment(\.backgroundProminence) private var prominence
     #if os(macOS)
     @Environment(\.controlActiveState) private var controlActiveState
     #elseif os(iOS)
@@ -877,12 +895,12 @@ private struct DocumentRow: View {
     let showsUnlinked: Bool
 
     /// macOS draws the selection in the accent colour while the list has the focus in the key window and
-    /// leaves `backgroundProminence` unset there; iOS marks the accent highlight with it.
+    /// leaves `backgroundProminence` unset there. iOS draws the soft `Theme.selection` fill instead.
     private var onAccentHighlight: Bool {
         #if os(macOS)
         focusedSelection && controlActiveState == .key
         #else
-        prominence == .increased
+        false
         #endif
     }
 
@@ -913,6 +931,9 @@ private struct DocumentRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(doc.title).fontWeight(doc.seen ? .medium : .bold).lineLimit(stacksDate ? nil : 2)
                     .frame(maxWidth: .infinity, alignment: .leading).sensitive()
+                    #if os(iOS)
+                    .foregroundStyle(Theme.text) // iOS turns the primary style of a selected row white
+                    #endif
                 Text("\(doc.originTitle) · \(account)")
                     .appFont(.caption).foregroundStyle(secondary).lineLimit(1).sensitive()
                 if stacksDate { date }

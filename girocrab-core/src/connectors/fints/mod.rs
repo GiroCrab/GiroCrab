@@ -721,7 +721,8 @@ impl BankConnector for FinTsConnector {
         let mut payload = Vec::new();
         // Only with the first step after the name check, not with the
         // following decoupled status polls.
-        if std::mem::take(&mut self.vop_with_tan) {
+        let with_vop = std::mem::take(&mut self.vop_with_tan);
+        if with_vop {
             payload.push(self.hkvpa(3)?);
         }
         let n = 3 + payload.len() as u32;
@@ -729,7 +730,18 @@ impl BankConnector for FinTsConnector {
             ChallengeResponse::ConfirmPayee => unreachable!(),
             ChallengeResponse::Poll => {
                 payload.push(self.hktan_status(n, &task));
-                let reply = self.send(ctx, payload, &sec, None).await?;
+                let reply = match self.send(ctx, payload, &sec, None).await {
+                    Ok(reply) => reply,
+                    Err(e) => {
+                        // Der Status-Poll darf nach einem Netzfehler wiederholt werden
+                        // (sync_session.rs hält den Login dafür offen): das HKVPA gehört zum
+                        // ersten Schritt und muss dann wieder mit.
+                        if with_vop {
+                            self.vop_with_tan = true;
+                        }
+                        return Err(e);
+                    }
+                };
                 if approval_pending(&reply) {
                     let c = self.challenge.clone().ok_or(CoreError::SessionClosed)?;
                     return Ok(Phase::Pending(c));

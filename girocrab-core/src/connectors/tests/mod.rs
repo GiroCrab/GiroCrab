@@ -3949,6 +3949,7 @@ mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
 mod history;
+mod hold_takeover;
 mod import_takeover;
 mod payment_method;
 mod postbox;
@@ -3957,6 +3958,7 @@ mod scalable_activities;
 mod scalable_day_change;
 mod standing_order;
 mod statements_auto;
+mod sync_session_retry;
 mod transfer_cancel;
 mod uberspace_pages;
 

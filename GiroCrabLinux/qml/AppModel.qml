@@ -3499,6 +3499,8 @@ QtObject {
     // MARK: - Vermögen (WealthView.swift) and Sachwerte (AppModel+Assets.swift)
     /// WealthScope: segmented control of the wealth view, in the toolbar instead of the booking scope.
     property string wealthScope: "all"
+    /// `wealthShowsDistributions` (#3070): Vermögen › Wertpapiere shows „Ausschüttungen“ instead of „Bestand“.
+    property bool wealthShowsDistributions: false
     readonly property var wealthScopes: [
         { id: "all", title: qsTr("Alles") }, { id: "cash", title: qsTr("Cash") },
         { id: "securities", title: qsTr("Wertpapiere") }, { id: "tangibles", title: qsTr("Sachwerte") }
@@ -4800,11 +4802,30 @@ QtObject {
             errorTitle = qsTr("Regel gespeichert, Anwenden fehlgeschlagen")
             errorMessage = applyError.message
         } else if (changed === 0) {
-            toast = qsTr("Regel gespeichert – keine Buchungen geändert")
+            const why = ruleSkipSummary(id, onlyUncategorized)
+            toast = why ? qsTr("Regel gespeichert – keine Buchungen geändert. Übersprungen: %1.").arg(why)
+                        : qsTr("Regel gespeichert – keine Buchungen geändert")
         } else {
             toast = qsTr("Regel gespeichert – geänderte Buchungen: %1").arg(changed)
         }
         return id
+    }
+    /// Why a rule that changed nothing left its hits alone (#2376), as "3 gesplittet, 1 schon
+    /// kategorisiert"; "" when it skipped none (or the question failed: the plain message stands).
+    function ruleSkipSummary(id, onlyUncategorized) {
+        let s
+        try {
+            s = core("rule_skipped_matches", { rule_id: id, only_uncategorized: onlyUncategorized })
+        } catch (e) {
+            return ""
+        }
+        const parts = []
+        if (s.archived_account > 0) parts.push(qsTr("%1 in archivierten Konten").arg(s.archived_account))
+        if (s.split > 0) parts.push(qsTr("%1 gesplittet").arg(s.split))
+        if (s.already_applied > 0) parts.push(qsTr("%1 schon durch diese Regel zugeordnet").arg(s.already_applied))
+        if (s.already_categorized > 0) parts.push(qsTr("%1 schon kategorisiert").arg(s.already_categorized))
+        if (s.higher_priority > 0) parts.push(qsTr("%1 durch eine Regel mit höherer Priorität").arg(s.higher_priority))
+        return parts.join(", ")
     }
     function deleteRule(id) {
         run(() => core("delete_rule", { rule_id: id }))
@@ -6092,6 +6113,7 @@ QtObject {
         case "vermoegen": case "vermögen": case "wealth": sidebarSelection = "wealth"; break
         case "vermoegen-cash": sidebarSelection = "wealth"; wealthScope = "cash"; break
         case "vermoegen-wertpapiere": sidebarSelection = "wealth"; wealthScope = "securities"; break
+        case "vermoegen-ausschuettungen": sidebarSelection = "wealth"; wealthScope = "securities"; wealthShowsDistributions = true; break
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break
@@ -6102,8 +6124,9 @@ QtObject {
         if (account) {
             sidebarSelection = "account:" + account.id
             selectedBookingID = null
-            // --depot-tab activities: a securities depot on its activities tab (#564)
-            if (launchValue("--depot-tab") === "activities") DepotState.depotTab = "activities"
+            // --depot-tab activities|distributions|plans: a securities depot on that tab (#564, #3070, #3019)
+            const tab = launchValue("--depot-tab")
+            if (DepotState.depotTabs.some(t => t.id === tab)) DepotState.depotTab = tab
         }
         switch (launchValue("--demo-filter")) {
         case "income": directionFilter = "Income"; break
