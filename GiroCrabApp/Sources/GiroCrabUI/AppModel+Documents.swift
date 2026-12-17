@@ -138,6 +138,44 @@ extension AppModel {
         }
     }
 
+    #if os(macOS)
+    /// Only live accounts of the filtered login can fetch. Imported accounts of the same
+    /// bank may be in the document list too, but cannot start a sync (#3137).
+    var documentStatementAccounts: [Account] {
+        guard isUnlocked, documentsScope != .receipts else { return [] }
+        let logins = Set(connections.map(\.id))
+        return accountMenuSections.flatMap(\.accounts).filter { account in
+            guard let id = account.connectionId, logins.contains(id), !account.isArchived,
+                  documentsConnectionFilter == nil || documentsConnectionFilter == id,
+                  documentsAccountFilter == nil || documentsAccountFilter == account.id else { return false }
+            return canFetchStatements(account)
+        }
+    }
+
+    enum StatementRoute: Equatable, Sendable {
+        case sync
+        case postbox(URL)
+    }
+
+    /// Missing or deleted logins must not fall through to a FinTS sync or block other logins.
+    func statementRoutes(for ids: Set<Int64>) async -> [Int64: StatementRoute] {
+        guard !ids.isEmpty else { return [:] }
+        return (try? await vaultOffMain { vault in
+            var routes: [Int64: StatementRoute] = [:]
+            for id in ids {
+                do {
+                    if let address = try vault.postboxWebUrl(connectionId: id) {
+                        routes[id] = URL(string: address).map(StatementRoute.postbox)
+                    } else {
+                        routes[id] = .sync
+                    }
+                } catch { continue }
+            }
+            return routes
+        }) ?? [:]
+    }
+    #endif
+
     func canFetchStatements(_ account: Account) -> Bool {
         // BHW loans have statements in the mailbox too (annual statement of the loan).
         guard let c = account.connector, account.kind != .loan || c == .bhw else { return false }
