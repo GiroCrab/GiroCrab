@@ -102,7 +102,13 @@ pub(crate) const USER_AGENT: &str = concat!(
 
 pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
-/// Client builder with [`USER_AGENT`], a 15 s connection timeout and a separate
+/// Connection timeout for the shared HTTP clients. A mobile network — a train, a lift,
+/// a crowded cell — can take longer than 15 s to open the TCP connection; the failure then
+/// reads `tcp connect error: deadline has elapsed` and the caller never learns whether the
+/// bank would have answered. The overall request timeout still caps the whole exchange.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Client builder with [`USER_AGENT`], the [`CONNECT_TIMEOUT`] and a separate
 /// timeout for the whole request.
 ///
 /// Use the returned builder for HTTP options such as headers, cookies and
@@ -114,7 +120,7 @@ pub(crate) fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     http::configure_reqwest(
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(timeout),
     )
 }

@@ -59,6 +59,14 @@ struct AccountSettingsView: View {
             && !(advanziaConnection != nil && (advanziaSettings.busy || !advanziaSettings.loaded))
     }
 
+    /// Where "Symbol & Farbe" opens. iPadOS: beside the button, like on a sidebar row; above it the
+    /// sheet leaves too little height and the colours were cut off (#3231).
+    #if os(iOS)
+    private static let iconArrowEdge = IconColorPopover.arrowEdge
+    #else
+    private static let iconArrowEdge = Edge.bottom
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Kontoeinstellungen").appFont(.title3, weight: .bold)
@@ -75,7 +83,7 @@ struct AccountSettingsView: View {
                             .buttonStyle(.bordered)
                             .help("Symbol & Farbe …")
                             .accessibilityLabel(Text("Symbol & Farbe …"))
-                            .capturablePopover(isPresented: $showIcons, arrowEdge: .bottom) {
+                            .capturablePopover(isPresented: $showIcons, arrowEdge: Self.iconArrowEdge) {
                                 IconColorPopover(target: .account(accountID)).environment(model)
                             }
                             TextField("Kontoname", text: $name).labelsHidden().sensitive()

@@ -19,6 +19,7 @@ import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 
 /**
  * The rule editor goes through the core (#1880): `save_rule` → `apply_rule` → reload, `delete_rule`
@@ -38,6 +39,7 @@ class AppViewModelRuleTest {
         private val previewFails: Boolean = false,
         private val failApplyOnCall: Int? = null,
         private val snapshotFails: Boolean = false,
+        private val skips: CoreRuleSkips = CoreRuleSkips(0u, 0u, 0u, 0u, 0u),
     ) : OwnVault {
         val calls = mutableListOf<String>()
         var reloads = 0
@@ -116,6 +118,8 @@ class AppViewModelRuleTest {
             record("applyRule($ruleId, $onlyUncategorized)")
             return appliedCount
         }
+
+        override fun ruleSkippedMatches(ruleId: Long, onlyUncategorized: Boolean): CoreRuleSkips = skips
 
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> {
             record("previewRule(${rule.pattern}, $limit)")
@@ -214,6 +218,32 @@ class AppViewModelRuleTest {
             vault.calls,
         )
         assertEquals("the core's count reaches the editor", 4, vm.state.value.ruleApplied)
+    }
+
+    @Test
+    fun anApplyThatChangedNothingNamesWhyTheHitsWereSkipped() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 0, skips = CoreRuleSkips(0u, 3u, 0u, 0u, 12u))
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "9"))
+        await(vm)
+
+        assertEquals(0, vm.state.value.ruleApplied)
+        assertEquals("3 gesplittet, 12 durch eine Regel mit höherer Priorität", vm.state.value.ruleSkipped)
+    }
+
+    @Test
+    fun anApplyThatChangedSomethingDoesNotAskWhyAndKeepsNoReason() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 2, skips = CoreRuleSkips(0u, 3u, 0u, 0u, 0u))
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "9"))
+        await(vm)
+
+        assertEquals(2, vm.state.value.ruleApplied)
+        assertNull(vm.state.value.ruleSkipped)
     }
 
     @Test

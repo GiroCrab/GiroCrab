@@ -4831,11 +4831,30 @@ QtObject {
             errorTitle = qsTr("Regel gespeichert, Anwenden fehlgeschlagen")
             errorMessage = applyError.message
         } else if (changed === 0) {
-            toast = qsTr("Regel gespeichert – keine Buchungen geändert")
+            const why = ruleSkipSummary(id, onlyUncategorized)
+            toast = why ? qsTr("Regel gespeichert – keine Buchungen geändert. Übersprungen: %1.").arg(why)
+                        : qsTr("Regel gespeichert – keine Buchungen geändert")
         } else {
             toast = qsTr("Regel gespeichert – geänderte Buchungen: %1").arg(changed)
         }
         return id
+    }
+    /// Why a rule that changed nothing left its hits alone (#2376), as "3 gesplittet, 1 schon
+    /// kategorisiert"; "" when it skipped none (or the question failed: the plain message stands).
+    function ruleSkipSummary(id, onlyUncategorized) {
+        let s
+        try {
+            s = core("rule_skipped_matches", { rule_id: id, only_uncategorized: onlyUncategorized })
+        } catch (e) {
+            return ""
+        }
+        const parts = []
+        if (s.archived_account > 0) parts.push(qsTr("%1 in archivierten Konten").arg(s.archived_account))
+        if (s.split > 0) parts.push(qsTr("%1 gesplittet").arg(s.split))
+        if (s.already_applied > 0) parts.push(qsTr("%1 schon durch diese Regel zugeordnet").arg(s.already_applied))
+        if (s.already_categorized > 0) parts.push(qsTr("%1 schon kategorisiert").arg(s.already_categorized))
+        if (s.higher_priority > 0) parts.push(qsTr("%1 durch eine Regel mit höherer Priorität").arg(s.higher_priority))
+        return parts.join(", ")
     }
     function deleteRule(id) {
         run(() => core("delete_rule", { rule_id: id }))

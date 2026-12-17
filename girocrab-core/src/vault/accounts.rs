@@ -630,7 +630,7 @@ impl Vault {
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
                     o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
-                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}
+                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}, a.symbol_ms > 0
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -663,6 +663,10 @@ impl Vault {
                 balance_cents: r.get(11)?,
                 balance_date: r.get(12)?,
                 sf_symbol: r.get(13)?,
+                // "Standardsymbol" is a choice too (it syncs), but not one of its own
+                custom_symbol: r.get::<_, bool>(39)?
+                    && r.get::<_, String>(13)?
+                        != AccountKind::from_str(&r.get::<_, String>(10)?).sf_symbol(),
                 sort_order: r.get(14)?,
                 transaction_count: r.get::<_, i64>(15)? as u32,
                 uncategorized_count: r.get::<_, i64>(16)? as u32,

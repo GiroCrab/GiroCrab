@@ -218,6 +218,9 @@ struct ConnectionEditSheet: View {
     /// Browser-login connections: join "Alle Konten abrufen" with their sign-in window.
     @State private var portalInSyncAll = false
     @State private var initialPortalInSyncAll = false
+    /// Logins without a sign-in window: join "Alle Konten abrufen" (on unless switched off).
+    @State private var inSyncAll = true
+    @State private var initialInSyncAll = true
     /// The values as loaded: "Speichern" is only available once something differs.
     @State private var initialValues: [String: String] = [:]
     @State private var initialTanMedium = ""
@@ -626,6 +629,9 @@ struct ConnectionEditSheet: View {
                                 Text(AutoSync.label(syncSchedule)).tag(syncSchedule)
                             }
                         }
+                        if syncSchedule != AutoSync.never, model.offersSyncAllExclusion(connection) {
+                            Toggle("Bei „Alle Konten abrufen“ einbeziehen", isOn: $inSyncAll)
+                        }
                         if let hint = model.autoSyncHint(connection) {
                             Text(hint)
                                 .appFont(.caption).foregroundStyle(Theme.secondary)
@@ -911,6 +917,7 @@ struct ConnectionEditSheet: View {
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
         if syncSchedule != initialSyncSchedule { return true }
         if portalInSyncAll != initialPortalInSyncAll { return true }
+        if inSyncAll != initialInSyncAll { return true }
         if fullHistory != initialFullHistory { return true }
         // Amex portal login (user name, password, save switch) and Advanzia (password, release method)
         // are not in `values`.
@@ -940,6 +947,10 @@ struct ConnectionEditSheet: View {
         if portalInSyncAll != initialPortalInSyncAll {
             guard model.setSyncAllIncludesPortal(connection.id, portalInSyncAll) else { return false }
             initialPortalInSyncAll = portalInSyncAll
+        }
+        if inSyncAll != initialInSyncAll {
+            guard model.setSyncAllIncludes(connection.id, inSyncAll) else { return false }
+            initialInSyncAll = inSyncAll
         }
         guard syncSchedule != initialSyncSchedule else { return true }
         guard model.setSyncSchedule(connection.id, syncSchedule) else { return false }
@@ -1008,6 +1019,8 @@ struct ConnectionEditSheet: View {
         initialSyncSchedule = syncSchedule
         portalInSyncAll = model.syncAllIncludesPortal(connection.id)
         initialPortalInSyncAll = portalInSyncAll
+        inSyncAll = model.syncAllIncludes(connection.id)
+        initialInSyncAll = inSyncAll
         fullHistory = model.pendingFullHistory(connection.id)
         initialFullHistory = fullHistory
         if isFinTs {

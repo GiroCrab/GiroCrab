@@ -119,11 +119,12 @@ QtObject {
     function changeTag(tagID, bookingIDs, adding, historyName) {
         if (!AppModel.isUnlocked || !bookingIDs.length) return
         // through `run()`: the inspector's booking is read again with the new tags (#2710)
-        const changed = AppModel.run(() => AppModel.core(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID }))
-        if (changed === undefined) {
+        const res = AppModel.run(() => AppModel.core(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID }))
+        if (res === undefined) {
             AppModel.reloadBookings(); reload()
             return
         }
+        const changed = res.changed
         if (!changed.length) return
         showTag(tagID, changed, adding)
         if (TagFilter.isActive && AppModel.sidebarSelection !== "newBookings") {

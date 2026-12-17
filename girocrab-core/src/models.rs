@@ -463,6 +463,11 @@ pub struct Account {
     pub balance_cents: i64,
     pub balance_date: String,
     pub sf_symbol: String,
+    /// The user picked `sf_symbol` in place of the one of the account's kind; it then goes
+    /// before the bank's logo in the sidebar (#3237).
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub custom_symbol: bool,
     pub sort_order: i32,
     pub transaction_count: u32,
     pub uncategorized_count: u32,
@@ -1124,6 +1129,33 @@ pub struct Rule {
 pub struct RuleTagCount {
     pub rule_id: i64,
     pub booking_count: u32,
+}
+
+/// Why applying a rule left bookings alone that it matches (#2376). The rule editor names it
+/// when nothing changed. A booking counts once, under the first reason in field order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RuleSkips {
+    /// The booking's account is archived.
+    pub archived_account: u32,
+    /// The booking is split: its categories are its splits'.
+    pub split: u32,
+    /// The rule gave it this category already.
+    pub already_applied: u32,
+    /// Only uncategorised bookings were asked for, and it has a category.
+    pub already_categorized: u32,
+    /// A rule with higher priority takes it.
+    pub higher_priority: u32,
+}
+
+impl RuleSkips {
+    pub fn total(&self) -> u32 {
+        self.archived_account
+            + self.split
+            + self.already_applied
+            + self.already_categorized
+            + self.higher_priority
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

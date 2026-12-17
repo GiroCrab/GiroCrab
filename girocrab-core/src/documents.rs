@@ -22,6 +22,8 @@ use crate::models::Booking;
 use crate::money::format_cents;
 use crate::vault::{Vault, sql_int_list};
 
+pub(crate) mod sync;
+
 pub const DOC_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS booking_documents (
     id          INTEGER PRIMARY KEY,
@@ -225,9 +227,10 @@ pub(crate) fn insert_doc(
     // document falls back to its booking's date.
     let date = crate::dates::parse_iso(date);
     let n = conn.execute(
-        "INSERT OR IGNORE INTO booking_documents(booking_id, account_id, title, doc_type, mime_type, file_name, pdf_bytes, source_url, doc_date, seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date.map(crate::dates::iso).unwrap_or_default(), seen_on_arrival(date)],
+        "INSERT OR IGNORE INTO booking_documents(booking_id, account_id, title, doc_type, mime_type, file_name, pdf_bytes, source_url, doc_date, seen_at, uuid, content_sha256)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date.map(crate::dates::iso).unwrap_or_default(), seen_on_arrival(date),
+            uuid::Uuid::new_v4().to_string(), sync::content_sha256(bytes)],
     )?;
     Ok(if n > 0 {
         Some(conn.last_insert_rowid())
@@ -1258,6 +1261,7 @@ impl Vault {
                 |r| r.get(0),
             )
             .optional()?;
+        sync::record_deletion(&tx, doc_id)?;
         tx.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         tx.execute(
             "DELETE FROM settings WHERE key IN (?1, ?2)",

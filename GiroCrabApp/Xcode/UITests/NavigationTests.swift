@@ -14,6 +14,19 @@ final class NavigationTests: XCTestCase {
     func testDirectDebitsOpen() { assertTitle("Lastschriften", in: "lastschriften") }
     func testSubscriptionsOpen() { assertTitle("Abos & Verträge", in: "abos") }
 
+    /// iPad: ein zweites Dokument ersetzt die Vorschau, ohne dass die App stehen bleibt (#2669).
+    func testSecondDocumentReplacesThePreview() throws {
+        try XCTSkipUnless(isPad, "Liste und Vorschau stehen nur auf dem iPad nebeneinander")
+        let app = launchApp(view: "belege")
+        for title in ["Musterbank – Kontoauszug", "Visa Gold – Kreditkartenabrechnung", "Musterbank – Kontoauszug"] {
+            let row = app.staticTexts[title].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "kein Dokument „\(title)“")
+            row.tap()
+        }
+        // eine hängende App beantwortet keine Abfrage
+        XCTAssertTrue(app.staticTexts["Belege & Postbox"].waitForExistence(timeout: 10))
+    }
+
     /// iPhone: die Wurzelansicht, zu der „Zurück“ führt. iPad: die Seitenleiste als Overlay.
     func testSidebarOpens() {
         let app = launchApp(view: "alle")
