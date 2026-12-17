@@ -6143,6 +6143,8 @@ QtObject {
         const item = p && account && isTangible(account.id) ? assetItems(account.id).find(i => i.setup.name.toLowerCase().includes(p)) : null
         if (item) selectAssetItem(item.id)
         if (optionDemoSync) Qt.callLater(requestSyncAll)
+        // the start view of the launch arguments is where ‹ › begin (#3102)
+        Qt.callLater(Navigation.reset)
     }
     /// `--demo-sheet` / `--demo-settings`: presented once, shortly after the vault is open.
     property bool demoDialogsPresented: false
