@@ -23,10 +23,12 @@ Sheet {
         width: sheet.availableWidth
         spacing: 18
         RowLayout {
+            Layout.fillWidth: true
             spacing: 10
             SymbolTile { symbol: sheet.active ? sheet.active.connection.sf_symbol : ""; size: 30; tint: Theme.accent }
             ColumnLayout { spacing: 0; Layout.fillWidth: true
-                Text { text: sheet.active ? sheet.active.connection.display_name : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text; Sensitive {} }
+                Text { text: sheet.active ? sheet.active.connection.display_name : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text
+                       Layout.fillWidth: true; wrapMode: Text.Wrap; Sensitive {} }
                 Text { text: sheet.c ? sheet.c.method_name : ""; font.pixelSize: Theme.caption; color: Theme.secondary } }
             SyncBatchProgressLabel {}
         }

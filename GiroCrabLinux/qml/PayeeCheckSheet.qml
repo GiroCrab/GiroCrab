@@ -33,12 +33,14 @@ Sheet {
         width: sheet.availableWidth
         spacing: 16
         RowLayout {
+            Layout.fillWidth: true
             spacing: 12
             SFIcon { symbol: sheet.symbols[sheet.matchResult] || ""; size: 34; color: sheet.tints[sheet.matchResult] || Theme.secondary }
             ColumnLayout { spacing: 2; Layout.fillWidth: true
                 Text { text: sheet.titles[sheet.matchResult] || ""; font.pixelSize: Theme.title3 + 2; font.weight: Font.Bold; color: Theme.text }
                 Text { text: qsTr("Empfängerüberprüfung · %1").arg(sheet.pending ? sheet.pending.connection.display_name : "")
                        font.pixelSize: Theme.caption; color: Theme.secondary
+                       Layout.fillWidth: true; wrapMode: Text.Wrap
                        Sensitive {} } }   // the user's own name for the connection
         }
         Card {
