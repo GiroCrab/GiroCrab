@@ -18,7 +18,7 @@ const body = name => {
 };
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(`${body("amexWanted")}\n${body("visaWanted")}\nthis.amexWanted = amexWanted; this.visaWanted = visaWanted`, ctx);
+vm.runInContext(`${body("amexPdf")}\n${body("amexWanted")}\n${body("amexUndated")}\n${body("listForShownCard")}\n${body("visaWanted")}\nthis.amexWanted = amexWanted; this.amexUndated = amexUndated; this.listForShownCard = listForShownCard; this.visaWanted = visaWanted`, ctx);
 const plain = v => JSON.parse(JSON.stringify(v));
 const wanted = (...a) => plain(ctx.amexWanted(...a));
 
@@ -92,4 +92,23 @@ test("Visa: PDF links take the closing date of their row", () => {
      { href: "https://p.example/s/3.pdf", date: "" },
      { href: "https://p.example/s/4.pdf", date: "2026-08-31" },
      { href: "https://p.example/s/5.pdf", date: "" }]);
+});
+
+test("available statements with a PDF but no usable closing date count as not fetched", () => {
+    const items = [entry("2026-11-25"), entry(""), entry("2026-10"), entry(undefined),
+                   entry("", { archived: true }), entry("", { available: false }), entry("", { available_formats: [] })];
+    assert.equal(ctx.amexUndated(items), 3);
+    assert.equal(ctx.amexUndated([entry("2026-11-25")]), 0);
+});
+
+test("only the shown card's list is taken; a late list of another card is not", () => {
+    ctx.statementList = null; ctx.listCard = "B";
+    assert.equal(ctx.listForShownCard(), false);
+    ctx.statementList = { card: "A" };
+    assert.equal(ctx.listForShownCard(), false);
+    ctx.statementList = { card: "B" };
+    assert.equal(ctx.listForShownCard(), true);
+    ctx.listCard = "";
+    ctx.statementList = { card: "A" };
+    assert.equal(ctx.listForShownCard(), true);
 });
