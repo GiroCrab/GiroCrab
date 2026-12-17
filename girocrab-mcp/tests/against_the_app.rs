@@ -486,5 +486,32 @@ fn every_write_tool_has_its_own_isolated_permission() {
             );
         }
     }
+
+    // Every tool claiming `readOnlyHint: true` must NOT be gated by any write toggle
+    // (catches a write tool accidentally labelled `Access::Read`).
+    let read_tools: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == true)
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    let mut read_only_val = serde_json::to_value(&base_scope).unwrap();
+    for key in &allow_keys {
+        read_only_val
+            .as_object_mut()
+            .unwrap()
+            .insert(key.clone(), json!(false));
+    }
+    let read_only_scope: ShareScope = serde_json::from_value(read_only_val).unwrap();
+    app.vault.set_local_api_scope(read_only_scope).unwrap();
+    for &tool in &read_tools {
+        let r = call(&mut mcp, tool, json!({}));
+        assert!(
+            !text(&r).contains("turned off"),
+            "read-only tool {tool} returned read_only (is it actually a write method?): {}",
+            text(&r)
+        );
+    }
     app.server.stop();
 }

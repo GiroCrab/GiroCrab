@@ -310,6 +310,36 @@ enum MethodAccess {
 }
 
 impl ApiMethod {
+    #[cfg(test)]
+    const ALL: &[Self] = &[
+        Self::Info,
+        Self::Accounts,
+        Self::Categories,
+        Self::Tags,
+        Self::Rules,
+        Self::Transactions,
+        Self::Summary,
+        Self::SetCategory,
+        Self::SetTags,
+        Self::CreateRule,
+    ];
+
+    #[cfg(test)]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Accounts => "accounts",
+            Self::Categories => "categories",
+            Self::Tags => "tags",
+            Self::Rules => "rules",
+            Self::Transactions => "transactions",
+            Self::Summary => "summary",
+            Self::SetCategory => "set_category",
+            Self::SetTags => "set_tags",
+            Self::CreateRule => "create_rule",
+        }
+    }
+
     fn parse(name: &str) -> ApiResult<Self> {
         match name {
             "info" => Ok(Self::Info),
@@ -346,9 +376,8 @@ impl ApiMethod {
 
 impl MethodAccess {
     fn check(self, scope: &ShareScope) -> ApiResult<()> {
-        let area = match self {
-            Self::Read => return Ok(()),
-            Self::Write(area) => area,
+        let Self::Write(area) = self else {
+            return Ok(());
         };
         let (allowed, what) = match area {
             WriteArea::CategoriesAndTags => (scope.allow_edits, "changing categories and tags"),
@@ -361,6 +390,16 @@ impl MethodAccess {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl WriteArea {
+    fn scope_field(self) -> &'static str {
+        match self {
+            Self::CategoriesAndTags => "allow_edits",
+            Self::Rules => "allow_rule_edits",
+        }
     }
 }
 
@@ -1157,5 +1196,79 @@ mod newest_sync_tests {
     fn fetch_without_live_connection_counts() {
         assert_eq!(newest(&[5]), Some(300));
         assert_eq!(newest(&[6]), None);
+    }
+}
+
+#[cfg(test)]
+mod permission_guardrail_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    /// #2886 Decision 2 core guardrail: every `ApiMethod::Write` owns a dedicated `WriteArea`
+    /// (except the legacy `SetCategory`/`SetTags` pair) and returns `ReadOnly` when every *other*
+    /// `ShareScope::allow_*` toggle is on. Catches core-only write methods without an MCP tool.
+    #[test]
+    fn every_core_write_method_has_an_isolated_toggle() {
+        let default_json = serde_json::to_value(ShareScope::default()).unwrap();
+        let allow_keys: Vec<String> = default_json
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with("allow_"))
+            .map(|(k, v)| {
+                assert_eq!(v, false, "ShareScope::default().{k} must be false (#2886)");
+                k.clone()
+            })
+            .collect();
+
+        let mut owners: HashMap<&'static str, Vec<ApiMethod>> = HashMap::new();
+        for &m in ApiMethod::ALL {
+            assert_eq!(ApiMethod::parse(m.as_str()).unwrap(), m);
+            if let MethodAccess::Write(area) = m.access() {
+                let field = area.scope_field();
+                assert!(allow_keys.iter().any(|k| k == field), "missing {field}");
+                owners.entry(field).or_default().push(m);
+            }
+        }
+        for (field, methods) in &owners {
+            let legacy_pair = *field == "allow_edits"
+                && methods.len() == 2
+                && methods.contains(&ApiMethod::SetCategory)
+                && methods.contains(&ApiMethod::SetTags);
+            assert!(
+                methods.len() == 1 || legacy_pair,
+                "toggle {field:?} is shared by {methods:?}; each write area needs its own toggle (#2886)"
+            );
+        }
+
+        let dir = TempDir::new("local-api-perm-guardrail");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let base = ShareScope {
+            enabled: true,
+            ..Default::default()
+        };
+        for (field, methods) in &owners {
+            let mut val = serde_json::to_value(&base).unwrap();
+            let obj = val.as_object_mut().unwrap();
+            for key in &allow_keys {
+                obj.insert(key.clone(), json!(key != field));
+            }
+            let isolated: ShareScope = serde_json::from_value(val).unwrap();
+            v.set_local_api_scope(isolated).unwrap();
+            for &m in methods {
+                let req = json!({ "v": 1, "method": m.as_str(), "params": {} }).to_string();
+                let err = v.local_api_dispatch(&req, false).unwrap_err();
+                assert_eq!(
+                    err.code,
+                    ApiErrorCode::ReadOnly,
+                    "{:?} must fail with ReadOnly when {field} is off",
+                    m
+                );
+            }
+        }
     }
 }
