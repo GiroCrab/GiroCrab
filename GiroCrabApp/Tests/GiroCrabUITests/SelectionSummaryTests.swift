@@ -93,18 +93,30 @@ final class SelectionSummaryTests: XCTestCase {
         XCTAssertTrue(model.selectionShares.isEmpty)
     }
 
-    func testAmountsAreHiddenAtNarrowAndWideWidths() throws {
-        func picture(_ cents: Int64, _ width: CGFloat, _ redaction: ReportRedaction) throws -> Data {
-            let total = SelectionTotal(currency: "EUR", cents: cents, flow: .init(income: cents, expense: -cents))
-            let renderer = ImageRenderer(content: SelectionSummaryContent(count: 2, totals: [total])
+    func testRedactedAmountsKeepTheSameLayoutAtNarrowAndWideWidths() throws {
+        func picture(_ totals: [SelectionTotal], _ width: CGFloat, _ redaction: ReportRedaction) throws -> Data {
+            let renderer = ImageRenderer(content: SelectionSummaryContent(count: 4, totals: totals)
                 .frame(width: width).environment(\.reportRedaction, redaction))
             renderer.scale = 1
             let image = try XCTUnwrap(renderer.cgImage)
             return try XCTUnwrap(image.dataProvider?.data as Data?)
         }
+        // Same net totals in both currencies, very different widths for the subtotals.
+        func mixed(_ cents: Int64) -> [SelectionTotal] {
+            [
+                SelectionTotal(currency: "EUR", cents: 0, flow: .init(income: cents, expense: -cents)),
+                SelectionTotal(currency: "USD", cents: 0, flow: .init(income: cents, expense: -cents))
+            ]
+        }
+        // The balance is already visible while the core shares are still loading.
+        let small = [SelectionTotal(currency: "EUR", cents: 1, flow: nil)]
+        let large = [SelectionTotal(currency: "EUR", cents: -123_456_789, flow: nil)]
         for width: CGFloat in [280, 1000] {
-            XCTAssertNotEqual(try picture(123_456, width, []), try picture(987_654, width, []))
-            XCTAssertEqual(try picture(123_456, width, .amounts), try picture(987_654, width, .amounts))
+            for (a, b) in [(mixed(100), mixed(123_456_789)), (small, large)] {
+                XCTAssertNotEqual(try picture(a, width, []), try picture(b, width, []))
+                XCTAssertEqual(try picture(a, width, .amounts), try picture(b, width, .amounts))
+                XCTAssertEqual(try picture(a, width, .personal), try picture(b, width, .personal))
+            }
         }
     }
 }

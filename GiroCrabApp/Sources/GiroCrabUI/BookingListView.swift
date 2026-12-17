@@ -1846,6 +1846,7 @@ private struct SelectionSummaryBar: View {
 struct SelectionSummaryContent: View {
     let count: Int
     let totals: [SelectionTotal]
+    @Environment(\.reportRedaction) private var redaction
 
     var body: some View {
         let title = Text("\(count) Buchungen ausgewählt")
@@ -1881,7 +1882,9 @@ struct SelectionSummaryContent: View {
 
     private func amount(_ label: LocalizedStringKey, _ cents: Int64, _ currency: String) -> some View {
         LabeledContent(label) {
-            AmountLabel(cents: cents, currency: currency, badge: false)
+            // AmountLabel masks at the measured text width. Keep both the mask and
+            // line breaks independent of the hidden amount, including its sign.
+            AmountLabel(cents: redaction.effective.contains(.amounts) ? 0 : cents, currency: currency, badge: false)
         }
         .labeledContentStyle(.inlineSum)
     }
