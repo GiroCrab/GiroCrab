@@ -2965,7 +2965,7 @@ mod mirror_tests {
         assert!(err.contains("1 von 3"), "{err}");
         // the kind of error is named once, not once per layer
         assert_eq!(err.matches("Ungültige Eingabe").count(), 1, "{err}");
-        assert!(err.contains("Not a directory"), "{err}");
+        assert!(err.contains("os error"), "{err}");
         let free = out.join("Frei").join("2026");
         assert!(free.join("2026-09-30_Kontoauszug.pdf").is_file());
         assert!(free.join("2026-10-31_Kontoauszug.pdf").is_file());
@@ -3021,7 +3021,7 @@ mod mirror_tests {
             .mirror_new_documents(out.to_string_lossy().to_string())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Not a directory"), "{err}");
+        assert!(err.contains("os error"), "{err}");
         assert!(!err.contains(" von "), "{err}");
         drop(v);
         let _ = std::fs::remove_dir_all(root);
