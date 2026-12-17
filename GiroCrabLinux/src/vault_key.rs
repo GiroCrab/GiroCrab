@@ -16,6 +16,10 @@ fn env_flag(name: &str) -> bool {
 /// Developer switch (`GIROCRAB_NO_KEYCHAIN=1`, also with `GIROCRAB_DEMO_SEED`):
 /// fixed throw-away key and a separate vault file, the keyring is never touched.
 pub fn keychain_bypassed() -> bool {
+    #[cfg(test)]
+    if TEST_KEYRING.with(|k| k.borrow().is_some()) {
+        return false;
+    }
     env_flag("GIROCRAB_NO_KEYCHAIN") || env_flag("GIROCRAB_DEMO_SEED")
 }
 
@@ -32,6 +36,10 @@ pub struct Unlocked {
 }
 
 fn entry() -> Result<Entry, String> {
+    #[cfg(test)]
+    if let Some(e) = TEST_KEYRING.with(|k| k.borrow().as_ref().map(FakeKeyring::entry)) {
+        return Ok(e);
+    }
     Entry::new(SERVICE, ACCOUNT).map_err(describe)
 }
 
@@ -61,7 +69,10 @@ pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
     }
     let e = entry()?;
     match e.get_secret().map(decode_stored) {
-        Ok(Some(key)) => Ok(Unlocked { key, created: false }),
+        Ok(Some(key)) => Ok(Unlocked {
+            key,
+            created: false,
+        }),
         // No vault file yet (`allow_create`): a damaged entry belongs to no vault (#3114).
         Ok(None) | Err(KeyringError::NoEntry) if allow_create => {
             let key = zeroize::Zeroizing::new(girocrab_core::generate_master_key());
@@ -71,11 +82,10 @@ pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
         Ok(None) => Err(crate::i18n::tr(
             "Der Tresor-Schlüssel im Schlüsselbund ist beschädigt (erwartet 32 Byte).",
         )),
-        Err(KeyringError::NoEntry) => Err(
+        Err(KeyringError::NoEntry) => Err(crate::i18n::tr(
             "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
-             Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex)."
-                .into(),
-        ),
+             Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex).",
+        )),
         Err(e) => Err(describe(e)),
     }
 }
@@ -201,18 +211,34 @@ fn stored_key_encoding() {
     assert_eq!(decode_stored(encode_stored(&[1u8; 16]).into_bytes()), None);
 }
 
-/// In-memory keyring for the failure paths: each `Fail` in `faults` makes the next call fail
+/// In-memory keyring for the failure paths: each `true` in `faults` makes the next call fail
 /// without changing what is stored.
 #[cfg(test)]
-#[derive(Debug, Default)]
-struct FakeKeyring {
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FakeKeyring {
     stored: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     faults: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<bool>>>,
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Set by a test: `entry()` and `keychain_bypassed()` on this thread use it.
+    static TEST_KEYRING: std::cell::RefCell<Option<FakeKeyring>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_keyring(kr: Option<FakeKeyring>) {
+    TEST_KEYRING.with(|k| *k.borrow_mut() = kr);
+}
+
+#[cfg(test)]
 impl FakeKeyring {
-    fn fail_next(&self, calls: &[bool]) {
+    pub(crate) fn holding(key: &[u8]) -> Self {
+        let kr = Self::default();
+        *kr.stored.lock().unwrap() = Some(encode_stored(key).into_bytes());
+        kr
+    }
+    pub(crate) fn fail_next(&self, calls: &[bool]) {
         self.faults.lock().unwrap().extend(calls);
     }
     fn fault(&self) -> keyring::Result<()> {
@@ -227,7 +253,7 @@ impl FakeKeyring {
             faults: self.faults.clone(),
         }))
     }
-    fn held(&self) -> Option<Vec<u8>> {
+    pub(crate) fn held(&self) -> Option<Vec<u8>> {
         self.stored
             .lock()
             .unwrap()

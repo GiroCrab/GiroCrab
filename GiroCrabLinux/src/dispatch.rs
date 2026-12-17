@@ -252,17 +252,32 @@ fn import_key(a: &Value) -> R {
     let Some(own) = OWN.lock().unwrap().clone() else {
         return restore_key(&key);
     };
-    // Open vault whose key went missing from the keyring meanwhile: without the
-    // previous key there is nothing to roll back to, so no rekey – the pasted
-    // key must match the open vault, and is then just stored.
-    let Ok(previous) = crate::vault_key::unlock(false) else {
+    // The keyring key is a key to roll back to only if it opens the vault: it may be missing,
+    // or an earlier import left the vault on another key. Then no rekey – the pasted key must
+    // match the open vault, and is then just stored.
+    let held = crate::vault_key::unlock(false);
+    let previous = held.as_ref().ok().filter(|p| own.matches_key(&p.key));
+    let Some(previous) = previous else {
+        // the keyring holds the pasted key (e.g. the old one after an unconfirmed import):
+        // the vault goes back to it without writing to the keyring
+        if held.as_ref().is_ok_and(|h| *h.key == *key) {
+            // failed: vault and keyring still differ, so the hint stays
+            own.rekey(key.to_vec())
+                .map_err(|e| format!("{e}\n{}", keyring_lacks_vault_key()))?;
+            return ok(());
+        }
         if !own.matches_key(&key) {
-            return Err(crate::i18n::tr(
-                "Der Schlüssel passt nicht zu diesem Tresor.",
+            // neither key opens the vault (e.g. a mistyped retry after the warning): say so
+            // again; an unreadable keyring is reported as such, not as a wrong key
+            return Err(format!(
+                "{}\n{}",
+                crate::i18n::tr("Der Schlüssel passt nicht zu diesem Tresor."),
+                held.err().unwrap_or_else(keyring_lacks_vault_key)
             ));
         }
-        crate::vault_key::store(&key)?;
-        return ok(());
+        return crate::vault_key::store(&key)
+            .map_err(keep_pasted_key)
+            .and_then(|()| ok(()));
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
@@ -270,21 +285,51 @@ fn import_key(a: &Value) -> R {
         // Unknown: the vault keeps the pasted key, the only one the user surely has.
         return match crate::vault_key::held_after_failed_store(&key, &previous.key) {
             crate::vault_key::Held::New => ok(()),
-            crate::vault_key::Held::Previous => {
-                let _ = own.rekey(previous.key.to_vec());
-                Err(e)
-            }
-            crate::vault_key::Held::Unknown => Err(format!(
-                "{e}\n{}",
-                crate::i18n::tr(
-                    "Der Tresor nutzt jetzt den eingefügten Schlüssel, im Schlüsselbund steht er \
-                     aber nicht sicher. Bewahren Sie ihn auf und fügen Sie ihn unter \
-                     Einstellungen › Sicherheit › „Schlüssel einfügen …“ erneut ein."
-                )
-            )),
+            crate::vault_key::Held::Previous => match own.rekey(previous.key.to_vec()) {
+                Ok(()) => Err(e),
+                Err(_) => Err(keep_pasted_key(e)),
+            },
+            crate::vault_key::Held::Unknown => Err(keep_pasted_key(e)),
         };
     }
     ok(())
+}
+
+/// The keyring was read and its key does not open the vault (e.g. after an unconfirmed import).
+fn keyring_lacks_vault_key() -> String {
+    crate::i18n::tr(
+        "Im Schlüsselbund steht nicht der Schlüssel dieses Tresors. \
+         Fügen Sie den Schlüssel ein, der ihn öffnet.",
+    )
+}
+
+/// `import_key` left the vault on the pasted key, but the keyring may not hold it.
+fn keep_pasted_key(e: String) -> String {
+    format!(
+        "{e}\n{}",
+        crate::i18n::tr(
+            "Der Tresor nutzt jetzt den eingefügten Schlüssel, im Schlüsselbund steht er \
+             aber nicht sicher. Bewahren Sie ihn auf und fügen Sie ihn unter \
+             Einstellungen › Sicherheit › „Schlüssel einfügen …“ erneut ein."
+        )
+    )
+}
+
+/// Settings › Sicherheit: the backup copy of the key. After an unconfirmed import the keyring
+/// may hold a key that does not open the open vault: never offer that one as a backup.
+fn export_key() -> R {
+    let text = crate::vault_key::export_base64()?;
+    let own = OWN.lock().unwrap().clone();
+    if let Some(own) = own
+        && !own.matches_key(&crate::vault_key::parse_key(&text)?)
+    {
+        return Err(crate::i18n::tr(
+            "Der Schlüssel im Schlüsselbund passt nicht zum geöffneten Tresor. \
+             Fügen Sie den gültigen Schlüssel unter Einstellungen › Sicherheit › \
+             „Schlüssel einfügen …“ ein, bevor Sie ihn sichern.",
+        ));
+    }
+    ok(text)
 }
 
 /// Locked vault whose key is missing from (or wrong in) the keyring: the key
@@ -924,7 +969,7 @@ fn call(method: &str, a: &Value) -> R {
             ok(())
         }
         "has_own_vault" => ok(OWN.lock().unwrap().is_some()),
-        "export_key" => ok(crate::vault_key::export_base64()?),
+        "export_key" => export_key(),
         "import_key" => import_key(a),
         "lock" => {
             // endBankDialogsForLock: no bank dialog keeps running or writing into the vault.
@@ -2553,6 +2598,66 @@ mod tests {
 
     /// The tests share the process-wide vault slots.
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// `import_key` on the open own vault with a failing keyring (#3345 review): the vault ends on
+    /// the key the keyring holds, or keeps the pasted key with a warning, also on a retry.
+    #[test]
+    fn import_key_recovers_from_keyring_failures() {
+        use crate::vault_key::{FakeKeyring, set_test_keyring};
+        use base64::Engine as _;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("girocrab-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = ([1u8; 32], [2u8; 32]);
+        let warning = keep_pasted_key(String::new());
+        let pasted = json!({ "text": base64::engine::general_purpose::STANDARD.encode(new) });
+        // keyring calls: read previous, write new, read back, read again, write previous, read back
+        let run = |name: &str, faults: &[bool]| {
+            let v = Vault::open(dir.join(name).display().to_string(), old.to_vec()).unwrap();
+            *OWN.lock().unwrap() = Some(v.clone());
+            let kr = FakeKeyring::holding(&old);
+            set_test_keyring(Some(kr.clone()));
+            kr.fail_next(faults);
+            let r = import_key(&pasted);
+            (v, kr, r)
+        };
+        // the write is rejected: vault and keyring stay on the old key, no warning needed
+        let (v, kr, r) = run("rejected", &[false, true]);
+        assert!(!r.unwrap_err().ends_with(&warning));
+        assert!(v.matches_key(&old) && kr.held().as_deref() == Some(&old[..]));
+        // only the read-back failed: both on the new key
+        let (v, kr, r) = run("read-back", &[false, false, true]);
+        assert!(r.is_ok());
+        assert!(v.matches_key(&new) && kr.held().as_deref() == Some(&new[..]));
+        // nothing confirmed: the vault keeps the pasted key, with the warning
+        let (v, kr, r) = run("unknown", &[false, true, true, true]);
+        assert!(r.unwrap_err().ends_with(&warning));
+        assert!(v.matches_key(&new) && kr.held().as_deref() == Some(&old[..]));
+        // retry as the warning asks while writes still fail: the stale keyring key does not
+        // open the vault, so it is no rollback key and the pasted key keeps working
+        kr.fail_next(&[false, true]);
+        assert!(import_key(&pasted).unwrap_err().ends_with(&warning));
+        assert!(v.matches_key(&new));
+        // the backup copy is not offered while the keyring holds the stale key
+        assert!(export_key().is_err());
+        // a mistyped retry still says that the keyring does not hold the vault's key
+        let typo = json!({ "text": base64::engine::general_purpose::STANDARD.encode([3u8; 32]) });
+        let lacks = keyring_lacks_vault_key();
+        assert!(import_key(&typo).unwrap_err().ends_with(&lacks));
+        // ... but not when the keyring could not be read: then its error is reported
+        kr.fail_next(&[true]);
+        assert!(!import_key(&typo).unwrap_err().ends_with(&lacks));
+        assert!(v.matches_key(&new));
+        // pasting the key the keyring still holds takes the vault back to it: only a read, any
+        // write would fail here
+        kr.fail_next(&[false, true]);
+        let back = json!({ "text": base64::engine::general_purpose::STANDARD.encode(old) });
+        assert!(import_key(&back).is_ok());
+        assert!(v.matches_key(&old) && kr.held().as_deref() == Some(&old[..]));
+        set_test_keyring(None);
+        OWN.lock().unwrap().take();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_a_missing_or_empty_vault_file_counts_as_absent() {
