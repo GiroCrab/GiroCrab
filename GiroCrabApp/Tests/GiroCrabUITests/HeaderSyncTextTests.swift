@@ -1,0 +1,53 @@
+import XCTest
+import GiroCrabCore
+@testable import GiroCrabUI
+
+/// The header of a group shows the last fetch of that group's accounts only, not the newest fetch of all banks.
+@MainActor
+final class HeaderSyncTextTests: XCTestCase {
+    func testSpanTextCoversOnlyGivenFetches() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let t = Int64(now.timeIntervalSince1970)
+        XCTAssertNil(AppModel.syncSpanText([], now: now))
+
+        let never = try XCTUnwrap(AppModel.syncSpanText([("A", nil)], now: now))
+        XCTAssertEqual(never.text, String(localized: "Noch nie aktualisiert"))
+
+        let one = try XCTUnwrap(AppModel.syncSpanText([("A", t - 3 * 86_400)], now: now))
+        let same = try XCTUnwrap(AppModel.syncSpanText([("A", t - 3 * 86_400), ("B", t - 3 * 86_400)], now: now))
+        XCTAssertEqual(one.text, same.text, "equal times show one point in time")
+
+        let span = try XCTUnwrap(AppModel.syncSpanText([("Alt", t - 3 * 86_400), ("Neu", t - 60)], now: now))
+        XCTAssertNotEqual(span.text, one.text, "differing times show the span, not just the newest")
+        let lines = try XCTUnwrap(span.help).split(separator: "\n")
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].hasPrefix("Neu: "), "newest first")
+
+        let partly = try XCTUnwrap(AppModel.syncSpanText([("A", t - 60), ("B", nil)], now: now))
+        XCTAssertEqual(partly.text, String(localized: "Teilweise noch nie aktualisiert"))
+    }
+
+    func testGroupHeaderIgnoresOtherBanks() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let group = try XCTUnwrap(model.groups.first { g in g.accounts.contains { $0.connectionId != nil } })
+        let inGroup = Set(group.accounts.compactMap(\.connectionId))
+        try XCTSkipIf(model.connections.allSatisfy { inGroup.contains($0.id) }, "demo vault needs a bank outside the group")
+        // Only a bank outside the group was just fetched; the group's banks (and accounts) a week ago.
+        let now = Int64(Date().timeIntervalSince1970), weekAgo = now - 7 * 86_400
+        model.connections = model.connections.map { c in
+            var c = c
+            c.lastSyncUnix = inGroup.contains(c.id) ? weekAgo : now
+            return c
+        }
+        model.groups = model.groups.map { g in
+            var g = g
+            g.accounts = g.accounts.map { a in var a = a; a.lastFetchUnix = nil; return a }
+            return g
+        }
+        model.sidebarSelection = .group(group.id)
+        let text = try XCTUnwrap(model.headerSyncText).text
+        XCTAssertEqual(text, AppModel.syncSpanText([("x", weekAgo)])?.text)
+        model.sidebarSelection = .allAccounts
+        XCTAssertNotEqual(try XCTUnwrap(model.headerSyncText).text, text)
+    }
+}

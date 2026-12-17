@@ -1916,6 +1916,57 @@ extension AppModel {
         return String(localized: "Aktualisiert \(relative)")
     }
 
+    /// Last fetch shown in the header of a group, bank or "Alle Konten": only the active online accounts of the
+    /// selection count, each with its own time (connection sync or its own single fetch, #1716), so fetching one
+    /// bank does not make every other group look fresh. `nil` when the selection has no fetched accounts
+    /// (offline only) or is not an account list.
+    var headerSyncText: (text: String, help: String?)? {
+        let accounts: [Account]
+        switch shownSelection {
+        case .allAccounts, .none: accounts = allAccounts
+        case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
+        case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
+        case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
+        default: return nil
+        }
+        let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.
+        var fetched: [Int64: Int64?] = [:]
+        for a in accounts where !a.isArchived && !isOffline(a.id) {
+            guard let cid = a.connectionId, let c = byID[cid] else { continue }
+            let time = [c.lastSyncUnix, a.lastFetchUnix].compactMap { $0 }.max()
+            // A never fetched account keeps its connection at "never" (`updateValue`: `= nil` would drop the key).
+            if let prev = fetched[cid] {
+                fetched.updateValue(prev.flatMap { p in time.map { min(p, $0) } }, forKey: cid)
+            } else {
+                fetched.updateValue(time, forKey: cid)
+            }
+        }
+        return Self.syncSpanText(fetched.compactMap { id, t in byID[id].map { ($0.displayName, t) } })
+    }
+
+    /// "Aktualisiert vor 2 Minuten", or the span from the oldest to the newest fetch when the connections differ;
+    /// the help lists each connection's exact time, newest first.
+    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)], now: Date = Date()) -> (text: String, help: String?)? {
+        guard !fetches.isEmpty else { return nil }
+        let times = fetches.compactMap(\.unix)
+        guard let oldest = times.min(), let newest = times.max() else {
+            return (String(localized: "Noch nie aktualisiert"), nil)
+        }
+        let help = fetches
+            .sorted { ($0.unix ?? 0, $1.name) > ($1.unix ?? 0, $0.name) }
+            .map { f in
+                let when = f.unix.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(date: .abbreviated, time: .shortened) }
+                    ?? String(localized: "Noch nie abgerufen")
+                return "\(f.name): \(when)"
+            }
+            .joined(separator: "\n")
+        if times.count < fetches.count { return (String(localized: "Teilweise noch nie aktualisiert"), help) }
+        let from = relativeSyncText(oldest, now: now), to = relativeSyncText(newest, now: now)
+        if from == to { return (String(localized: "Aktualisiert \(to)"), help) }
+        return (String(localized: "Aktualisiert \(from) bis \(to)"), help)
+    }
+
     /// Last fetch of the account (#815, #1716): the later of the connection's last full sync and the account's
     /// own single fetch. The core stores the connection's time per connection, so accounts of one bank show the
     /// same value until one of them is fetched on its own; then that account shows its own time and the tooltip
@@ -1940,11 +1991,11 @@ extension AppModel {
         return (absolute ? time : String(localized: "Abgerufen \(time)"), help)
     }
 
-    private static func relativeSyncText(_ unix: Int64) -> String {
+    private static func relativeSyncText(_ unix: Int64, now: Date = Date()) -> String {
         let f = RelativeDateTimeFormatter()
         f.locale = .autoupdatingCurrent
         f.unitsStyle = .full
-        return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(unix)), relativeTo: Date())
+        return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(unix)), relativeTo: now)
     }
 
     func account(for id: Int64) -> Account? { accountsByID[id] }

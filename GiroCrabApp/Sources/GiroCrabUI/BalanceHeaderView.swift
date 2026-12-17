@@ -440,8 +440,10 @@ struct StreamHeaderCard: View {
                             accountHolder(a)
                             accountNote(a)
                             #endif
-                        } else {
-                            Text(model.lastSyncText)
+                        } else if let sync = model.headerSyncText {
+                            // Per selection, not the newest fetch of all banks.
+                            Text(sync.text)
+                                .help(redaction.masking(sync.help ?? ""))
                         }
                     }
                     .appFont(.caption)
