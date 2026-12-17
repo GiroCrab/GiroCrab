@@ -281,6 +281,89 @@ struct SummaryParams {
     date_to: String,
 }
 
+/// Every v1 local API method, parsed once so `access()` and dispatch stay exhaustive (#2886).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiMethod {
+    Info,
+    Accounts,
+    Categories,
+    Tags,
+    Rules,
+    Transactions,
+    Summary,
+    SetCategory,
+    SetTags,
+    CreateRule,
+}
+
+/// Which `ShareScope::allow_*` write area a write method requires (#2886 Decision 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteArea {
+    CategoriesAndTags,
+    Rules,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MethodAccess {
+    Read,
+    Write(WriteArea),
+}
+
+impl ApiMethod {
+    fn parse(name: &str) -> ApiResult<Self> {
+        match name {
+            "info" => Ok(Self::Info),
+            "accounts" => Ok(Self::Accounts),
+            "categories" => Ok(Self::Categories),
+            "tags" => Ok(Self::Tags),
+            "rules" => Ok(Self::Rules),
+            "transactions" => Ok(Self::Transactions),
+            "summary" => Ok(Self::Summary),
+            "set_category" => Ok(Self::SetCategory),
+            "set_tags" => Ok(Self::SetTags),
+            "create_rule" => Ok(Self::CreateRule),
+            other => Err(ApiError::new(
+                ApiErrorCode::UnknownMethod,
+                format!("unknown method: {other}"),
+            )),
+        }
+    }
+
+    fn access(self) -> MethodAccess {
+        match self {
+            Self::Info
+            | Self::Accounts
+            | Self::Categories
+            | Self::Tags
+            | Self::Rules
+            | Self::Transactions
+            | Self::Summary => MethodAccess::Read,
+            Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
+            Self::CreateRule => MethodAccess::Write(WriteArea::Rules),
+        }
+    }
+}
+
+impl MethodAccess {
+    fn check(self, scope: &ShareScope) -> ApiResult<()> {
+        let area = match self {
+            Self::Read => return Ok(()),
+            Self::Write(area) => area,
+        };
+        let (allowed, what) = match area {
+            WriteArea::CategoriesAndTags => (scope.allow_edits, "changing categories and tags"),
+            WriteArea::Rules => (scope.allow_rule_edits, "creating rules"),
+        };
+        if !allowed {
+            return Err(ApiError::new(
+                ApiErrorCode::ReadOnly,
+                format!("{what} is turned off in GiroCrab (Settings › Analysis)"),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Error codes of the response (`error.code`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiErrorCode {
@@ -481,50 +564,34 @@ impl Vault {
             }
             serde_json::from_value(v).map_err(|e| ApiError::invalid(e.to_string()))
         }
-        let writes = matches!(req.method.as_str(), "set_category" | "set_tags");
-        if writes && !scope.allow_edits {
-            return Err(ApiError::new(
-                ApiErrorCode::ReadOnly,
-                "changing categories and tags is turned off in GiroCrab \
-                 (Settings › Analysis)",
-            ));
-        }
-        if req.method == "create_rule" && !scope.allow_rule_edits {
-            return Err(ApiError::new(
-                ApiErrorCode::ReadOnly,
-                "creating rules is turned off in GiroCrab (Settings › Analysis)",
-            ));
-        }
-        let value = match req.method.as_str() {
-            "info" => to_value(self.api_info(&scope)?),
-            "accounts" => to_value(self.shared_accounts(&scope)?),
-            "categories" => to_value(self.api_categories()?),
-            "tags" => to_value(self.api_tags(&scope)?),
-            "rules" => to_value(self.api_rules(&scope)?),
+        let method = ApiMethod::parse(&req.method)?;
+        method.access().check(&scope)?;
+        let value = match method {
+            ApiMethod::Info => to_value(self.api_info(&scope)?),
+            ApiMethod::Accounts => to_value(self.shared_accounts(&scope)?),
+            ApiMethod::Categories => to_value(self.api_categories()?),
+            ApiMethod::Tags => to_value(self.api_tags(&scope)?),
+            ApiMethod::Rules => to_value(self.api_rules(&scope)?),
             // a new rule changes the app's rule list even when it categorised nothing
-            "create_rule" => {
+            ApiMethod::CreateRule => {
                 return Ok((
                     to_value(self.api_create_rule(&scope, params(req.params)?)?),
                     true,
                 ));
             }
-            "transactions" => to_value(self.api_transactions(&scope, params(req.params)?)?),
-            "summary" => to_value(self.api_summary(&scope, params(req.params)?)?),
-            "set_category" => {
+            ApiMethod::Transactions => {
+                to_value(self.api_transactions(&scope, params(req.params)?)?)
+            }
+            ApiMethod::Summary => to_value(self.api_summary(&scope, params(req.params)?)?),
+            ApiMethod::SetCategory => {
                 let edit = self.api_set_category(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
             }
-            "set_tags" => {
+            ApiMethod::SetTags => {
                 let edit = self.api_set_tags(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
-            }
-            other => {
-                return Err(ApiError::new(
-                    ApiErrorCode::UnknownMethod,
-                    format!("unknown method: {other}"),
-                ));
             }
         };
         Ok((value, false))
