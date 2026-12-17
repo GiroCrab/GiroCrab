@@ -42,6 +42,7 @@ extension AppModel {
                 }.value
                 guard let self else { return }
                 mirrorRunning = false
+                mirrorAgain = false  // the copy below covers what was requested meanwhile
                 if let failure { errorMessage = describe(failure) }
                 // Switched off or changed again while resetting: nothing to copy here.
                 guard documentMirrorPath == url.path else { return }
@@ -55,8 +56,11 @@ extension AppModel {
     }
 
     /// Copies documents that are not in the folder yet (after syncs, imports, drops).
+    /// A request during a run is not dropped: one more run follows it (#1742), so a document
+    /// that arrived in between does not wait for the next trigger.
     func mirrorDocumentsIfEnabled() {
-        guard let vault, let dir = documentMirrorPath, !isDemo, !mirrorRunning else { return }
+        guard let vault, let dir = documentMirrorPath, !isDemo else { return }
+        guard !mirrorRunning else { mirrorAgain = true; return }
         mirrorRunning = true
         Task { @MainActor [weak self] in
             let result: Result<UInt32, Error> = await Task.detached(priority: .utility) {
@@ -64,6 +68,12 @@ extension AppModel {
             }.value
             guard let self else { return }
             mirrorRunning = false
+            defer {
+                if mirrorAgain {
+                    mirrorAgain = false
+                    mirrorDocumentsIfEnabled()
+                }
+            }
             switch result {
             case .success(let n):
                 let time = Date().formatted(date: .omitted, time: .shortened)

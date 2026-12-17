@@ -1194,6 +1194,8 @@ public final class AppModel {
     /// Result of the latest mirror run, for the settings.
     var documentMirrorStatus: String?
     var mirrorRunning = false
+    /// A copy was requested while one ran: another follows it (#1742).
+    var mirrorAgain = false
     var documentsVersion = 0 { didSet { refreshSidebarCounts() } }
     /// Account whose statements (HKEKA) are being fetched by the running session.
     var statementsAccountID: Int64?
