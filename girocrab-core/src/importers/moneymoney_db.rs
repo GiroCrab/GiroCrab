@@ -3262,17 +3262,17 @@ pub(crate) fn adopt_account_checked(
         // the other way reports a marked account under another reference
         // (FinTS `<number>-Depot`, REST its depot id): the only live one of
         // its kind and currency is it, deleted leftovers and archived ones
-        // (the switch marks those too) don't count; a switched-off depot only
-        // by its number
+        // (the switch marks those too) don't count; a depot goes by its
+        // number first, a switched-off one included
         let marked = {
             let mut st = conn.prepare(
-                "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
+                "SELECT id, IFNULL(account_number, '') FROM accounts WHERE connection_id = ?1 AND kind = ?2
                    AND external_ref LIKE ?4 || '%' AND deleted_ms IS NULL
                    AND archived_unix IS NULL
                    AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                    AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) LIMIT 2",
             )?;
-            let ids: Vec<i64> = st
+            let live: Vec<(i64, String)> = st
                 .query_map(
                     params![
                         connection_id,
@@ -3280,12 +3280,26 @@ pub(crate) fn adopt_account_checked(
                         currency,
                         crate::vault::connections::SWITCH_MARK
                     ],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?
                 .collect::<Result<_, _>>()?;
-            match ids.as_slice() {
-                [only] => Some(*only),
-                [] if depot => switched_off_depot(conn, connection_id, &currency, account_number)?,
+            // a depot by its number first, also a switched-off one: with two
+            // depots the only live one may be the other's (#3285)
+            let by_number = if depot {
+                marked_depot_by_number(conn, connection_id, &currency, account_number)?
+            } else {
+                None
+            };
+            // the only live one, unless its number names another fetched depot
+            let names_other = |number: &str| {
+                depot
+                    && fetched_cards
+                        .iter()
+                        .any(|f| *f != account_number && depot_names(number, f))
+            };
+            match (by_number, live.as_slice()) {
+                (Some(id), _) => Some(id),
+                (None, [(only, number)]) if !names_other(number) => Some(*only),
                 _ => None,
             }
         };
@@ -3618,12 +3632,11 @@ fn same_card_number(a: &str, b: &str) -> bool {
     last_four(a).is_some_and(|x| last_four(b) == Some(x))
 }
 
-/// A depot switched off (archived) before „Abrufweg umstellen“ (#3285): the
-/// only marked archived depot whose number names the fetched one, also with
-/// comdirect's sub-account `00` on one side (REST `1234567`, FinTS
-/// `123456700`). Without a number match none: a new depot must not land in a
-/// closed one (#1461). The takeover keeps it archived.
-fn switched_off_depot(
+/// The only depot „Abrufweg umstellen“ marked, switched on or off (#3285),
+/// whose number names the fetched one ([`depot_names`]). Without a number
+/// match none: a new depot must not land in a closed one (#1461). A
+/// switched-off depot taken over stays archived.
+fn marked_depot_by_number(
     conn: &Connection,
     connection_id: i64,
     currency: &str,
@@ -3632,7 +3645,7 @@ fn switched_off_depot(
     let mut st = conn.prepare(
         "SELECT id, IFNULL(account_number, '') FROM accounts
           WHERE connection_id = ?1 AND kind = 'brokerage' AND external_ref LIKE ?3 || '%'
-            AND deleted_ms IS NULL AND archived_unix IS NOT NULL
+            AND deleted_ms IS NULL
             AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
             AND (?2 = '' OR upper(IFNULL(currency, '')) IN ('', ?2))",
     )?;
@@ -3646,16 +3659,21 @@ fn switched_off_depot(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?
         .collect::<Result<_, _>>()?;
-    let names = |stored: &str| {
-        same_depot_number(stored, account_number)
-            || same_depot_number(&format!("{stored}00"), account_number)
-            || same_depot_number(stored, &format!("{account_number}00"))
-    };
-    let mut hits = rows.iter().filter(|(_, number)| names(number));
+    let mut hits = rows
+        .iter()
+        .filter(|(_, number)| depot_names(number, account_number));
     Ok(match (hits.next(), hits.next()) {
         (Some((id, _)), None) => Some(*id),
         _ => None,
     })
+}
+
+/// Whether a stored depot number names a fetched one, also with comdirect's
+/// sub-account `00` on one side (REST `1234567`, FinTS `123456700`).
+fn depot_names(stored: &str, fetched: &str) -> bool {
+    same_depot_number(stored, fetched)
+        || same_depot_number(&format!("{stored}00"), fetched)
+        || same_depot_number(stored, &format!("{fetched}00"))
 }
 
 /// Whether two depot numbers name the same depot: by their digits without
