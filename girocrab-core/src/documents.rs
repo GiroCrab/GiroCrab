@@ -1524,13 +1524,56 @@ fn mirror_file_name(d: &DocumentInfo) -> String {
     format!("{file}.{ext}")
 }
 
+impl Vault {
+    /// Copies one document into the mirror folder and marks it as mirrored. Returns whether a
+    /// file was written (`false`: the same file was there already).
+    fn mirror_document(&self, base: &std::path::Path, d: &DocumentInfo) -> Result<bool, CoreError> {
+        let io = |e: std::io::Error| CoreError::InvalidInput {
+            message: format!("{e}"),
+        };
+        let account = if d.account_name.trim().is_empty() {
+            tr("Ohne Konto").to_string()
+        } else {
+            safe_name(&d.account_name)
+        };
+        let year = year_folder(&d.doc_date);
+        let dir = base.join(account).join(year);
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        let bytes = self.get_document_bytes(d.id)?;
+        let name = mirror_file_name(d);
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), "pdf"));
+        let mut target = dir.join(&name);
+        let mut k = 2;
+        let mut already = false;
+        while target.exists() {
+            // same file from an earlier mirror run (e.g. after a folder reset)
+            if std::fs::read(&target).map(|b| b == bytes).unwrap_or(false) {
+                already = true;
+                break;
+            }
+            target = dir.join(format!("{stem}_{k}.{ext}"));
+            k += 1;
+        }
+        if !already {
+            crate::fsutil::write_private(&target, &bytes).map_err(io)?;
+        }
+        self.db()?.execute(
+            "UPDATE booking_documents SET exported_at = strftime('%s','now') WHERE id = ?1",
+            [d.id],
+        )?;
+        Ok(!already)
+    }
+}
+
 #[uniffi::export]
 impl Vault {
     /// Copies every document not mirrored yet into
     /// `dest_dir/<Konto>/<Jahr>/<Datum>_<Händler>_<Titel>.pdf` (GitHub #57,
     /// e.g. a folder in iCloud Drive). Existing files are never overwritten.
     /// References (#590) have no file and are skipped. Returns the number of
-    /// files written.
+    /// files written. A document that cannot be copied does not stop the others: it stays
+    /// unmirrored (the next run tries it again) and the run ends with an error that says how
+    /// many failed (#1742).
     pub fn mirror_new_documents(&self, dest_dir: String) -> Result<u32, CoreError> {
         let base = std::path::Path::new(&dest_dir);
         if dest_dir.trim().is_empty() || !base.is_dir() {
@@ -1548,48 +1591,35 @@ impl Vault {
         if pending.is_empty() {
             return Ok(0);
         }
-        let io = |e: std::io::Error| CoreError::InvalidInput {
-            message: format!("{e}"),
-        };
-        let mut written = 0u32;
-        for d in self
+        let docs: Vec<DocumentInfo> = self
             .list_all_stored_documents()?
             .into_iter()
             .filter(|d| pending.contains(&d.id))
-        {
-            let account = if d.account_name.trim().is_empty() {
-                tr("Ohne Konto").to_string()
-            } else {
-                safe_name(&d.account_name)
-            };
-            let year = year_folder(&d.doc_date);
-            let dir = base.join(account).join(year);
-            std::fs::create_dir_all(&dir).map_err(io)?;
-            let bytes = self.get_document_bytes(d.id)?;
-            let name = mirror_file_name(&d);
-            let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), "pdf"));
-            let mut target = dir.join(&name);
-            let mut k = 2;
-            let mut already = false;
-            while target.exists() {
-                // same file from an earlier mirror run (e.g. after a folder reset)
-                if std::fs::read(&target).map(|b| b == bytes).unwrap_or(false) {
-                    already = true;
-                    break;
+            .collect();
+        let mut written = 0u32;
+        let mut failed = 0usize;
+        let mut first_error = None;
+        for d in &docs {
+            // one document that cannot be copied does not stop the others (#1742): it stays
+            // unmirrored, so the next run tries it again
+            match self.mirror_document(base, d) {
+                Ok(true) => written += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    failed += 1;
+                    first_error.get_or_insert(e);
                 }
-                target = dir.join(format!("{stem}_{k}.{ext}"));
-                k += 1;
             }
-            if !already {
-                crate::fsutil::write_private(&target, &bytes).map_err(io)?;
-                written += 1;
-            }
-            self.db()?.execute(
-                "UPDATE booking_documents SET exported_at = strftime('%s','now') WHERE id = ?1",
-                [d.id],
-            )?;
         }
-        Ok(written)
+        match first_error {
+            None => Ok(written),
+            Some(e) => Err(CoreError::InvalidInput {
+                message: trf(
+                    "{0} von {1} Dokumenten konnten nicht in den Ordner gesichert werden: {2}",
+                    &[&failed, &docs.len(), &e],
+                ),
+            }),
+        }
     }
 
     /// Marks all documents as not mirrored (new mirror folder chosen).
@@ -2860,6 +2890,78 @@ mod mirror_tests {
         v.reset_document_mirror().unwrap();
         assert_eq!(v.mirror_new_documents(dest).unwrap(), 0);
         assert_eq!(std::fs::read_dir(&year).unwrap().count(), 2);
+        drop(v);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1742: one document that cannot be copied (here: a file sits where its account's folder
+    /// belongs) must not stop the others. It stays unmirrored, the run reports it, and the next
+    /// run copies it once the obstacle is gone.
+    #[test]
+    fn one_document_that_cannot_be_copied_does_not_stop_the_others() {
+        let root = std::env::temp_dir().join(format!("gc-mirror-fail-{}", std::process::id()));
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let v = Vault::open(root.join("v.db").to_string_lossy().into(), vec![9u8; 32]).unwrap();
+        let pdf = simple_pdf(&["Kontoauszug".into()]);
+        {
+            let c = v.db().unwrap();
+            c.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            // the newest document belongs to the blocked account, so it comes first in the run
+            for (ext, name, docs) in [
+                ("B", "Blockiert", vec![("b1", "2026-12-01")]),
+                (
+                    "F",
+                    "Frei",
+                    vec![("f1", "2026-09-30"), ("f2", "2026-10-31")],
+                ),
+            ] {
+                c.execute(
+                    "INSERT INTO accounts(group_id, external_ref, name) VALUES ((SELECT id FROM account_groups), ?1, ?2)",
+                    [ext, name],
+                )
+                .unwrap();
+                let acc = c.last_insert_rowid();
+                for (src, date) in docs {
+                    insert_doc(
+                        &c,
+                        None,
+                        Some(acc),
+                        "Kontoauszug",
+                        "kontoauszug",
+                        "application/pdf",
+                        "k.pdf",
+                        &pdf,
+                        src,
+                        date,
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let blocker = out.join("Blockiert");
+        std::fs::write(&blocker, b"x").unwrap();
+        let dest = out.to_string_lossy().to_string();
+
+        let err = v
+            .mirror_new_documents(dest.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("1 von 3"), "{err}");
+        let free = out.join("Frei").join("2026");
+        assert!(free.join("2026-09-30_Kontoauszug.pdf").is_file());
+        assert!(free.join("2026-10-31_Kontoauszug.pdf").is_file());
+
+        // the obstacle is gone: only the one that failed is copied now
+        std::fs::remove_file(&blocker).unwrap();
+        assert_eq!(v.mirror_new_documents(dest).unwrap(), 1);
+        assert!(
+            out.join("Blockiert")
+                .join("2026")
+                .join("2026-12-01_Kontoauszug.pdf")
+                .is_file()
+        );
         drop(v);
         let _ = std::fs::remove_dir_all(root);
     }
