@@ -4396,6 +4396,29 @@ async fn a_login_tan_the_bank_asks_again_for_does_not_approve_the_dialog() {
 }
 
 #[tokio::test]
+async fn the_account_list_that_comes_with_the_login_approval_is_learned() {
+    // #3131: a bank that wants a TAN at the dialog init (Commerzbank) sends the changed user
+    // parameter data (3050 "UPD nicht mehr aktuell") with the answer to the approval, not with
+    // the init. Without it no account has a HIUPD: credit cards (which need HKKKU/DKKKU there)
+    // were never fetched, and every account came from HKSPA alone.
+    let reply: &'static str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3+3050::UPD nicht mehr aktuell, aktuelle UPD wird mitgesandt.+0020::Auftrag ausgefuehrt.'HIUPA:4:4:4+KUNDE+3+0'HIUPD:5:6:4+0532013000::280:50010517+DE89370400440532013000+KUNDE+1+EUR+Muster+Alex+Girokonto++HKSAL:1+HKKAZ:1'HIUPD:6:6:4+4000123456789012::280:50010517++KUNDE+3+EUR+Muster+Alex+Kreditkarte++DKKKU:1+HKKKU:1'";
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKTAN": [6]}, "tan_required": {}});
+    let (url, _seen) = mock_bank(vec![reply]);
+    let mut c = two_step_connector(&url, state);
+    c.task_reference = Some("TASK1".into());
+    assert!(c.upd.is_empty());
+    let tan = ChallengeResponse::Code(SecretString::new("123456".into()));
+    c.respond(&test_ctx(), tan).await.unwrap();
+    let numbers: Vec<&str> = c.upd.iter().map(|a| a.account_number.as_str()).collect();
+    assert_eq!(numbers, ["0532013000", "4000123456789012"]);
+    assert!(
+        c.upd[1].allowed.iter().any(|j| j == "DKKKU"),
+        "{:?}",
+        c.upd[1].allowed
+    );
+}
+
+#[tokio::test]
 async fn an_automatic_fetch_sends_further_pages_of_a_job_approved_in_the_app() {
     // review of #1882: an automatic sync learns HKCAZ from an app approval it then gets; the
     // next page of that request (3040) must still go out, or page 1's bookings are lost.
