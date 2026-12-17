@@ -8,7 +8,8 @@ import QtCore
 // history. Open or closed is remembered (`@AppStorage("depotSoldPositionsExpanded")`, QSettings `[holdings]`).
 ColumnLayout {
     id: sec
-    /// ValuePosition list (`depot_value_positions`, held = false), the latest sale first.
+    /// ValuePosition list (`depot_value_positions`, held = false), the latest sale first; with
+    /// `depot` (its depot's name) where the list spans several depots (Vermögen › Wertpapiere).
     property var positions: []
     signal open(var position)
     Settings { id: store; category: "holdings"; property bool depotSoldPositionsExpanded: false }
@@ -67,9 +68,15 @@ ColumnLayout {
                         id: line
                         anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         spacing: 10
-                        Text { Layout.fillWidth: true; text: row.modelData.name !== "" ? row.modelData.name : row.modelData.position
+                        Text { Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+                               text: row.modelData.name !== "" ? row.modelData.name : row.modelData.position
                                elide: Text.ElideRight; font.pixelSize: Theme.callout; color: Theme.text
                                Sensitive { labels: true } }
+                        // SoldPosition.depot (#3096): named where the list spans several depots
+                        Text { visible: !!row.modelData.depot; Layout.fillWidth: true; Layout.maximumWidth: implicitWidth
+                               text: row.modelData.depot || ""; elide: Text.ElideRight; font.pixelSize: Theme.callout; color: Theme.tertiary
+                               Sensitive {} }
+                        Item { Layout.fillWidth: true }
                         // "verkauft 12.03.2025" after a closing 0, else "zuletzt 12.03.2025" (no longer reported)
                         Text { text: row.modelData.last_value_cents === 0 ? qsTr("verkauft %1").arg(Fmt.medium(row.modelData.last_date))
                                                                           : qsTr("zuletzt %1").arg(Fmt.medium(row.modelData.last_date))

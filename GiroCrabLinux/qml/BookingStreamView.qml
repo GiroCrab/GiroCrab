@@ -321,6 +321,16 @@ Rectangle {
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
             StreamHeaderCard { visible: !stream.emptyVault; flat: true; Layout.fillWidth: true }
         }
+        // StreamHeaderCard(part: .filters) (#3102): the filter row is an area of its own below the
+        // band, a soft accent tint whatever colour the band has, the same with the header minimised
+        Rectangle {
+            visible: !stream.emptyVault && !filterCard.isDepot
+            Layout.fillWidth: true
+            implicitHeight: filterCard.implicitHeight + 1
+            color: Theme.withAlpha(Theme.accent, 0.1)
+            StreamHeaderCard { id: filterCard; filterPart: true; flat: true; width: parent.width - 40; x: 20 }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        }
 
         ListView {
             id: list
@@ -412,8 +422,8 @@ Rectangle {
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                     sourceComponent: Component { InvestmentDashboardView {} }
                 }
-                // cash flow and budgets continue the header band: one flat block from edge to edge,
-                // a line between them and below, then the list
+                // cash flow and budgets below the filter row, on the page like it (#3102): one flat
+                // block from edge to edge, a line between them and below, then the list
                 Rectangle {
                     id: band
                     // the conditions themselves: a child's `visible` is false while this band is hidden
@@ -424,7 +434,7 @@ Rectangle {
                     // right below the pinned header: no canvas gap between the two parts of the band
                     Layout.topMargin: logoTip.visible || investments.visible ? 0 : -4
                     implicitHeight: bandCards.implicitHeight + 1
-                    color: HeaderBand.color
+                    color: "transparent"
                     ColumnLayout {
                         id: bandCards
                         width: parent.width
@@ -435,7 +445,7 @@ Rectangle {
                             flat: true
                             Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                         }
-                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: HeaderBand.rule }
+                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
                         BudgetProgressCard {
                             id: budgets
                             visible: band.showsBudgets
@@ -443,7 +453,7 @@ Rectangle {
                             Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                         }
                     }
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: HeaderBand.rule }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
                 }
                 ColumnLayout {
                     visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection

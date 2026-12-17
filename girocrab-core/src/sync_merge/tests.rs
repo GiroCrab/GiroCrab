@@ -1,3 +1,5 @@
+mod stored_files;
+
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};

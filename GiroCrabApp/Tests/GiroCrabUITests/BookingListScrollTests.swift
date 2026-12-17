@@ -24,11 +24,11 @@ final class BookingListScrollTests: XCTestCase {
         window.alphaValue = 0 // nothing flashes up on the developer's screen
     }
 
-    private func openStream(arguments: [String] = []) async throws {
+    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
             .environment(model)
-            .environment(\.bookingDensity, .spacious) // rows keep their height when selected (#1748)
+            .environment(\.bookingDensity, density)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
                 else { self?.visibleIDs.remove(id) }
@@ -105,6 +105,44 @@ final class BookingListScrollTests: XCTestCase {
     private func list() throws -> NSScrollView { try XCTUnwrap(findList()) }
 
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
+
+    func testCompactArrowKeysLeaveVisibleNeighboursInPlace() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(density: .compact)
+        try await show(.newBookings)
+        let ids = model.visibleBookings.prefix(3).map(\.id)
+        guard ids.count == 3 else { return XCTFail("Need three demo bookings") }
+        model.moveSelection(-.max)
+        try await scrollSettles()
+        let start = try offset()
+        for (delta, index) in [(1, 1), (1, 2), (-1, 1)] {
+            model.moveSelection(delta)
+            try await scrollSettles()
+            XCTAssertEqual(model.selectedBookingID, ids[index])
+            XCTAssertTrue(visibleIDs.contains(ids[index]))
+            XCTAssertEqual(try offset(), start, accuracy: 1)
+        }
+        model.moveSelectionToEnd()
+        try await wait(for: "compact selection past the viewport") {
+            (self.findList()?.contentView.bounds.minY ?? 0) > start
+        }
+        try await scrollSettles()
+        XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
+    }
+
+    func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(arguments: ["--select", "girokonto", "--pick", "REWE"], density: .compact)
+        guard case .account(let id) = model.shownSelection else { return XCTFail("Expected a single account") }
+        let first = try XCTUnwrap(model.visibleBookings.first?.id)
+        let picked = try XCTUnwrap(model.selectedBooking)
+        XCTAssertEqual(picked.accountId, id)
+        XCTAssertTrue(AppModel.pickMatches(picked, "rewe"))
+        try await wait(for: "first compact account row on direct launch") { self.visibleIDs.contains(first) }
+        try await scrollSettles()
+        XCTAssertTrue(visibleIDs.contains(first))
+        XCTAssertEqual(model.selectedBookingIDs, [picked.id])
+    }
 
     // Mount the stream with the same initial selection as the demo screenshot (#3271).
     // Switching the sidebar after the window opens does not exercise the first lazy layout.

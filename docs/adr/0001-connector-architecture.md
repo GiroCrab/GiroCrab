@@ -53,7 +53,9 @@ cleanup rule deleting open card holds (#1111) and the audits of Trade Republic
   A connector delivers stable account and booking ids; without a bank id it leaves
   `external_id` empty and the core derives a content id that counts identical bookings
   (`ContentIds`). A balance that was not read is reported as unknown, never as `0`.
-  Bank-specific steps in `store_fetch` (Advanzia, EquatePlus) are justified exceptions.
+  Bank-specific behaviour belongs to the connector: as data in `FetchResult`, or as a
+  store hook when it needs stored data. Existing branches in `persist.rs` are being moved
+  step by step, once regression fixtures cover the affected banks; new ones are not added.
 - **The caller handles failures.** The connector signals authentication and
   approval through the supported phases or reports a failure. The front end
   handles the prompt and the queue. On macOS, “Sync all” excludes browser-only
@@ -89,11 +91,11 @@ when needed.
 ## Consequences
 
 - Changes to a shared storage rule affect the connectors that use it (#369, #1111).
-  Explain new exceptions in the PR and cover the affected paths with tests.
+  Explain such changes in the PR and cover the affected paths with tests.
 - Bank-specific limits (account kinds, fetch windows, platform differences) are written down
   in the connector's doc in `docs/`, not only in code.
 - Re-evaluate when an access path fits no `BankConnector` phase or several connectors need
-  the same exception in `store_fetch`.
+  the same store hook.
 
 ## Confirmation
 
