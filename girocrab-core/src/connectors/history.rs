@@ -203,6 +203,31 @@ pub(crate) fn since_after_listing(
     }
 }
 
+/// Start of an account's booked listing, and whether that listing, once
+/// complete, may become the account's new listing day (#3342). `listed_on`: the
+/// day of its last complete listing, `None` while its history was never read
+/// completely. A pending shorter period ([`ConnectContext::bounded_history_from`])
+/// wins. Neither a listing from later than the account's own start (it leaves
+/// out what lies before) nor one of a skipped account (its bookings are not
+/// stored) may record the day.
+///
+/// [`ConnectContext::bounded_history_from`]: super::ConnectContext::bounded_history_from
+pub(crate) fn listing_start(
+    ctx: &super::ConnectContext,
+    account_ref: &str,
+    listed_on: Option<&str>,
+    today: jiff::civil::Date,
+) -> (String, bool) {
+    let own = ctx.since_for(account_ref);
+    let own = listed_on.map_or_else(|| own.to_string(), |d| since_after_listing(own, d, today));
+    let start = ctx
+        .bounded_history_from
+        .clone()
+        .unwrap_or_else(|| own.clone());
+    let records = start <= own && !ctx.skipped_accounts.contains(account_ref);
+    (start, records)
+}
+
 /// Vault setting key: the period (`max` or days) of the login's pending full fetch.
 fn key(connection_id: i64) -> String {
     format!("sync.history.{connection_id}")

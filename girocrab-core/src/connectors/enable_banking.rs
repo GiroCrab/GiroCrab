@@ -259,11 +259,13 @@ fn carry_over(prev: &[EbAccount], new: &mut [EbAccount]) -> Vec<(String, String)
     let mut renames = Vec::new();
     let single = prev.len() == 1 && new.len() == 1;
     for n in new.iter_mut() {
-        let p = prev.iter().find(|p| same_account(p, n));
-        let p = p.or(if single { prev.first() } else { None });
+        let matched = prev.iter().find(|p| same_account(p, n));
+        let p = matched.or(if single { prev.first() } else { None });
         if let Some(p) = p {
             n.history_done |= p.history_done;
-            if p.listed_on > n.listed_on {
+            // the listing day only for the same account: a lone account of
+            // each consent may be another one
+            if matched.is_some() && p.listed_on > n.listed_on {
                 n.listed_on.clone_from(&p.listed_on);
             }
             if !p.ext_ref.is_empty() && p.ext_ref != n.ext_ref {
@@ -1022,19 +1024,10 @@ impl EnableBankingConnector {
                 path.push_str("&continuation_key=");
                 path.extend(url::form_urlencoded::byte_serialize(c.as_bytes()));
             }
-            let mut page = self.call(reqwest::Method::GET, &path, None).await?;
+            let page = self.call(reqwest::Method::GET, &path, None).await?;
             // the cursor is the continuation key, `None` on the first page
-            let next = page["continuation_key"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| Some(s.to_string()));
-            // `get_mut`, not `page["transactions"]`: `IndexMut` panics on a
-            // non-object body (array, string)
-            let items = match page.get_mut("transactions").map(Value::take) {
-                Some(Value::Array(items)) => items,
-                _ => Vec::new(),
-            };
-            Ok((items, next))
+            let (items, next) = transactions_page(page)?;
+            Ok((items, next.map(Some)))
         })
         .await?;
         if let Some(e) = &listed.stopped {
@@ -1049,13 +1042,15 @@ impl EnableBankingConnector {
     /// Bank account (generic mode, not a card): balance, booked and pending
     /// bookings. Nothing is added to `out` unless the account succeeded.
     /// Returns whether the history is complete (every page read), i.e. whether
-    /// later syncs may switch to incremental `date_from` listings.
+    /// later syncs may switch to incremental `date_from` listings, and whether
+    /// that listing may become the account's listing day
+    /// ([`history::listing_start`](super::history::listing_start)).
     async fn fetch_bank_account(
         &self,
         ctx: &ConnectContext,
         acc: &EbAccount,
         out: &mut FetchResult,
-    ) -> CoreResult<bool> {
+    ) -> CoreResult<(bool, bool)> {
         let bal = self
             .call(
                 reqwest::Method::GET,
@@ -1065,13 +1060,12 @@ impl EnableBankingConnector {
             .await?;
         let balances = bal["balances"].as_array().cloned().unwrap_or_default();
         let (balance_cents, ref_date) = pick_account_balance(&balances);
-        let own_since = ctx.since_for(&acc.ext_ref);
-        let own_since = if acc.history_done {
-            super::history::since_after_listing(own_since, &acc.listed_on, crate::dates::today())
-        } else {
-            own_since.to_string()
-        };
-        let since = booked_history_start(ctx, &own_since);
+        let (since, records_day) = super::history::listing_start(
+            ctx,
+            &acc.ext_ref,
+            acc.history_done.then_some(acc.listed_on.as_str()),
+            crate::dates::today(),
+        );
         let since_query = format!("date_from={since}");
         let listed = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
@@ -1126,7 +1120,7 @@ impl EnableBankingConnector {
             balance_date: ref_date.unwrap_or_else(super::today),
         });
         out.transactions.extend(txs);
-        Ok(complete)
+        Ok((complete, records_day))
     }
 
     /// Generic mode: read `/details` once for accounts whose full data is
@@ -1587,6 +1581,8 @@ impl BankConnector for EnableBankingConnector {
             .collect();
         // uid → every page of the account's bookings was read
         let mut listed: HashMap<String, bool> = HashMap::new();
+        // uid → listing day an account keeps although its listing was complete (#3342)
+        let mut kept_days: HashMap<String, String> = HashMap::new();
         let mut stopped_early = false;
         for a in wanted {
             let res = if kind_of(&a) == AccountKind::CreditCard {
@@ -1594,14 +1590,20 @@ impl BankConnector for EnableBankingConnector {
                     name: display_name(&a),
                     ..a.clone()
                 };
-                self.fetch_card(ctx, &mut out, &named).await
+                // a card's start does not use the listing day
+                self.fetch_card(ctx, &mut out, &named)
+                    .await
+                    .map(|complete| (complete, false))
             } else {
                 self.fetch_bank_account(ctx, &a, &mut out).await
             };
             match res {
                 // a cut-off listing was logged by `list_transactions`
-                Ok(complete) => {
+                Ok((complete, records_day)) => {
                     listed.insert(a.uid.clone(), complete);
+                    if !records_day {
+                        kept_days.insert(a.uid.clone(), a.listed_on.clone());
+                    }
                 }
                 Err(e) if is_account_unavailable(&e) => {
                     crate::depot_debug::log(&format!(
@@ -1619,6 +1621,11 @@ impl BankConnector for EnableBankingConnector {
             }
         }
         note_history(&mut self.st.accounts, &listed);
+        for acc in &mut self.st.accounts {
+            if let Some(day) = kept_days.remove(&acc.uid) {
+                acc.listed_on = day;
+            }
+        }
         if let Some(from) = ctx.bounded_history_from.as_deref() {
             // A provider can return transactions outside the requested window.
             out.transactions
@@ -1883,6 +1890,26 @@ impl EnableBankingConnector {
             Ok(complete)
         }
     }
+}
+
+/// Bookings and continuation key of one `/transactions` page. A body that is
+/// no JSON object (an unreadable one arrives as `Null`, `read_json_or_null`) is
+/// an error, not an empty last page that would complete the listing (#3342).
+pub(super) fn transactions_page(mut page: Value) -> CoreResult<(Vec<Value>, Option<String>)> {
+    if !page.is_object() {
+        return Err(CoreError::protocol(tr(
+            "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage.",
+        )));
+    }
+    let next = page["continuation_key"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let items = match page.get_mut("transactions").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    Ok((items, next))
 }
 
 /// A pending bounded fetch starts at its selected date, even after a partial
@@ -2953,13 +2980,24 @@ mod tests {
             ],
             "only a complete listing moves the day on"
         );
-        let mut new = vec![EbAccount {
+        // a new consent: the same account (IBAN) keeps its day; the lone account
+        // of each consent with another IBAN does not take it over
+        let quiet: EbAccount = serde_json::from_value(json!({
+            "uid": "quiet", "ext_ref": "DE1", "iban": "DE1", "history_done": true, "listed_on": "2026-01-05"
+        }))
+        .unwrap();
+        let renewed = |iban: &str| EbAccount {
             uid: "n".into(),
-            ext_ref: "hb".into(),
+            ext_ref: iban.into(),
+            iban: iban.into(),
             ..Default::default()
-        }];
-        carry_over(&accounts[..1], &mut new);
-        assert_eq!(listed_on(&new[0]), json!(crate::dates::today_iso()));
+        };
+        let mut same = vec![renewed("DE1")];
+        carry_over(std::slice::from_ref(&quiet), &mut same);
+        assert_eq!(listed_on(&same[0]), json!("2026-01-05"));
+        let mut other = vec![renewed("DE2")];
+        carry_over(std::slice::from_ref(&quiet), &mut other);
+        assert_eq!(listed_on(&other[0]), json!(""));
     }
 
     #[test]

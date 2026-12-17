@@ -85,6 +85,59 @@ fn an_account_listed_recently_starts_no_earlier_than_90_days_back() {
 }
 
 #[test]
+fn only_a_listing_from_the_accounts_own_start_records_its_day() {
+    let today = date("2026-12-17");
+    let ctx = |bounded: Option<&str>| ConnectContext {
+        since_by_account: [("Q".to_string(), "2023-11-01".to_string())].into(),
+        bounded_history_from: bounded.map(str::to_owned),
+        ..Default::default()
+    };
+    let start =
+        |ctx: &ConnectContext, listed_on| history::listing_start(ctx, "Q", listed_on, today);
+    let plain = ctx(None);
+    assert_eq!(
+        start(&plain, Some("2026-12-16")),
+        ("2026-09-18".to_string(), true)
+    );
+    // history never read completely: from its newest booking, as before
+    assert_eq!(start(&plain, None), ("2023-11-01".to_string(), true));
+    // a shorter period after months without a sync leaves out the gap: the day stays
+    let week = ctx(Some("2026-12-10"));
+    assert_eq!(
+        start(&week, Some("2026-05-01")),
+        ("2026-12-10".to_string(), false)
+    );
+    // a longer one reaches back past the account's own start
+    let year = ctx(Some("2025-12-17"));
+    assert_eq!(
+        start(&year, Some("2026-12-16")),
+        ("2025-12-17".to_string(), true)
+    );
+    // a switched-off account: its bookings are not stored
+    let mut skipped = ctx(None);
+    skipped.skipped_accounts.insert("Q".to_string());
+    assert!(!start(&skipped, Some("2026-12-16")).1);
+}
+
+#[test]
+fn an_unreadable_transactions_page_does_not_complete_the_listing() {
+    use serde_json::json;
+    let page = enable_banking::transactions_page;
+    // an unreadable body arrives as `Null`
+    assert!(page(serde_json::Value::Null).is_err());
+    assert!(page(json!([])).is_err());
+    assert_eq!(page(json!({})).unwrap(), (vec![], None));
+    let (items, next) = page(json!({
+        "transactions": [{"entry_reference": "1"}],
+        "continuation_key": "k"
+    }))
+    .unwrap();
+    assert_eq!((items.len(), next.as_deref()), (1, Some("k")));
+    let last = page(json!({"transactions": [], "continuation_key": ""})).unwrap();
+    assert_eq!(last.1, None);
+}
+
+#[test]
 fn a_refused_start_date_is_tried_again_with_90_days() {
     let back = |n: i64| iso(today() - days(n));
     let bank = |code: &str| CoreError::Bank {
