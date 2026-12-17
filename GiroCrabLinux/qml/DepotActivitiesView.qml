@@ -16,6 +16,9 @@ ColumnLayout {
     property string query: ""
     property string periodTitle: ""
     property bool wide: true
+    property string currency: "EUR"
+    /// The CSV file name; "" shows no export button.
+    property string exportName: ""
     property var expanded: ({})
     /// ActivitySort (#3096): newest first until a column header or the menu says otherwise
     property var sort: ({ key: "date", ascending: false })
@@ -64,25 +67,38 @@ ColumnLayout {
     // MARK: controls
     ColumnLayout {
         visible: av.all.length > 0
+        Layout.fillWidth: true
         spacing: 6
-        Item {
-            implicitWidth: av.wide ? kindSeg.implicitWidth : kindMenuLabel.implicitWidth; implicitHeight: kindSeg.implicitHeight
-            Segmented { id: kindSeg; visible: av.wide; options: DepotMetrics.activityFilters; current: av.filter; onActivated: id => av.filterRequested(id) }
-            RowLayout {
-                id: kindMenuLabel
-                visible: !av.wide
-                spacing: 4
-                Text { text: (DepotMetrics.activityFilters.find(f => f.id === av.filter) || {}).title || ""; font.pixelSize: Theme.body; color: Theme.text }
-                SFIcon { symbol: "chevron.down"; size: 9 }
-                TapHandler { onTapped: kindMenu.popup() }
-                AppMenu { id: kindMenu
-                    Repeater { model: DepotMetrics.activityFilters
-                        AppMenuItem { required property var modelData; text: modelData.title; checkable: true; checked: av.filter === modelData.id
-                                      onTriggered: av.filterRequested(modelData.id) } } }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            Item {
+                implicitWidth: av.wide ? kindSeg.implicitWidth : kindMenuLabel.implicitWidth; implicitHeight: kindSeg.implicitHeight
+                Segmented { id: kindSeg; visible: av.wide; options: DepotMetrics.activityFilters; current: av.filter; onActivated: id => av.filterRequested(id) }
+                RowLayout {
+                    id: kindMenuLabel
+                    visible: !av.wide
+                    spacing: 4
+                    Text { text: (DepotMetrics.activityFilters.find(f => f.id === av.filter) || {}).title || ""; font.pixelSize: Theme.body; color: Theme.text }
+                    SFIcon { symbol: "chevron.down"; size: 9 }
+                    TapHandler { onTapped: kindMenu.popup() }
+                    AppMenu { id: kindMenu
+                        Repeater { model: DepotMetrics.activityFilters
+                            AppMenuItem { required property var modelData; text: modelData.title; checkable: true; checked: av.filter === modelData.id
+                                          onTriggered: av.filterRequested(modelData.id) } } }
+                }
+                HoverHandler { id: kindHover }
+                ToolTip.visible: kindHover.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
             }
-            HoverHandler { id: kindHover }
-            ToolTip.visible: kindHover.hovered; ToolTip.delay: 600
-            ToolTip.text: qsTr("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
+            Item { Layout.fillWidth: true }
+            // DepotActivitiesView.swift `export`: without room only the icon
+            DepotCSVButton {
+                visible: av.exportName !== ""
+                titled: av.wide
+                fileName: av.exportName
+                csv: () => DepotCSV.activities(av.rows, av.currency)
+            }
         }
         Text {
             text: [qsTr("%1 von %2 Aktivitäten").arg(av.shown.length).arg(av.all.length), qsTr("Zeitraum: %1").arg(av.periodTitle)]

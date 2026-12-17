@@ -37,11 +37,15 @@ Sheet {
     ColumnLayout {
         width: sheet.availableWidth
         spacing: 14
+        // a long bank name wraps: an unbreakable title widened the whole column, so the fields
+        // and buttons ran past the sheet's right edge
         RowLayout {
+            Layout.fillWidth: true
             spacing: 10
             SymbolTile { symbol: sheet.connection ? sheet.connection.sf_symbol : ""; size: 34; tint: Theme.accent }
             ColumnLayout { spacing: 0; Layout.fillWidth: true
-                Text { text: sheet.connection ? qsTr("Anmeldung bei %1").arg(AppModel.masking(sheet.connection.display_name)) : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text }
+                Text { text: sheet.connection ? qsTr("Anmeldung bei %1").arg(AppModel.masking(sheet.connection.display_name)) : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text
+                       Layout.fillWidth: true; wrapMode: Text.Wrap }
                 Text { text: sheet.d ? sheet.d.protocol : ""; font.pixelSize: Theme.caption; color: Theme.secondary } }
             SyncBatchProgressLabel {}
         }

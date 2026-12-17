@@ -804,19 +804,6 @@ Rectangle {
         if (scope !== "securities") return []
         return DepotMetrics.positionsAcrossDepots(selection.summary.securities, selection.assets, activeSnapshot)
     }
-    /// Which depot(s) hold a position: the same security in two depots names both.
-    readonly property var depotNames: {
-        const names = Object.create(null)
-        for (const depot of selection.summary.securities)
-            for (const a of selection.assets[depot.id] || []) {
-                const key = DepotMetrics.compositionKey(a.holding)
-                names[key] = names[key] || []
-                if (names[key].indexOf(depot.name) < 0) names[key].push(depot.name)
-            }
-        const out = Object.create(null)
-        for (const k in names) out[k] = names[k].join(", ")
-        return out
-    }
     readonly property var tangibleItems: tangibleRows.map(r => r.item)
     readonly property var tangibleTablePositions: scope === "tangibles"
         ? DepotMetrics.tangiblePositions(tangibleItems, [].concat(...Object.values(effectiveClassified)),
@@ -987,24 +974,20 @@ Rectangle {
                            title: qsTr("Wertpapiere"); total: wv.summary.securitiesCents; accounts: wv.summary.securities; missingAccounts: wv.missingAccountsIn("securities"); tint: Theme.invest }
                 IncomeCard { visible: wv.showSecurities && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
                 PositionsCard { visible: wv.showSecurities && wv.scope === "all" && wv.shownPositions.length > 0; Layout.fillWidth: true }
-                // DepotPositionsTable of all shown depots (Vermögen › Wertpapiere)
-                ColumnLayout {
-                    visible: wv.showSecurities && wv.scope === "securities" && wv.securitiesPositions.length > 0
+                // Vermögen › Wertpapiere (#3096): the positions of all shown depots, with search, histories and sold positions
+                WealthSecuritiesTable {
+                    id: securitiesTable
+                    visible: wv.showSecurities && wv.scope === "securities" && (positions.length > 0 || hasSold)
                     Layout.fillWidth: true
-                    spacing: 8
-                    Text { text: qsTr("Positionen aller Depots"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
-                    DepotPositionsTable {
-                        Layout.fillWidth: true
-                        positions: DepotMetrics.sortedPositions(DepotMetrics.filteredByKeys(wv.securitiesPositions, wv.compositionFilter), wv.positionsSort)
-                        totalCount: wv.securitiesPositions.length
-                        sort: wv.positionsSort
-                        wide: wv.wide
-                        currency: "EUR"
-                        depotLabel: p => wv.depotNames[DepotMetrics.compositionKey(p.holding)] || null
-                        onSortRequested: s => wv.positionsSort = s
-                        // (privacy mode or a locked vault: nothing leaves the app, AppModel.exportAllowed)
-                        onCopyAll: AppModel.copyHoldings(wv.securitiesPositions.map(p => DepotMetrics.clipboardLine(p.holding, "EUR", p)).join("\n"))
-                    }
+                    positions: wv.securitiesPositions
+                    // only while shown: the histories are loaded per depot
+                    depots: wv.scope === "securities" ? wv.selection.summary.securities : []
+                    assets: wv.selection.assets
+                    historical: wv.activeSnapshot !== null
+                    compositionFilter: wv.compositionFilter
+                    sort: wv.positionsSort
+                    wide: wv.wide
+                    onSortRequested: s => wv.positionsSort = s
                 }
                 ListCard { shown: !wv.classMode && wv.scope === "all" && wv.section("tangibles"); Layout.fillWidth: true
                            title: qsTr("Sachwerte"); total: wv.summary.tangiblesCents; accounts: wv.summary.tangibles; missingAccounts: wv.missingAccountsIn("tangibles"); tint: Theme.invest }

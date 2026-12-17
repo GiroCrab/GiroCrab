@@ -110,6 +110,10 @@ ApplicationWindow {
         }
         AppMenu {
             title: qsTr("&Darstellung")
+            // NavigationMenuItems (#3102): the views shown before; Strg+[ / Strg+] as at the Mac, Alt+← / Alt+→ as in Linux apps
+            Action { text: qsTr("Zurück"); shortcut: "Ctrl+["; enabled: Navigation.canGoBack; onTriggered: Navigation.goBack() }
+            Action { text: qsTr("Vor"); shortcut: "Ctrl+]"; enabled: Navigation.canGoForward; onTriggered: Navigation.goForward() }
+            AppMenuSeparator {}
             Action { text: AppModel.showInspector ? qsTr("Informationen ausblenden") : qsTr("Informationen einblenden")
                      shortcut: "Ctrl+Alt+I"; enabled: AppModel.isUnlocked; onTriggered: AppModel.showInspector = !AppModel.showInspector }
             Action { text: qsTr("Auswertungen anzeigen"); checkable: true; checked: AppModel.showStatistics; onToggled: AppModel.showStatistics = checked }
@@ -368,6 +372,16 @@ ApplicationWindow {
     }
 
     // MainToolbar (macOS): scope picker in the centre, then transfer, sync, inspector, search.
+    /// `.toolbarHelp`: the tooltip of a toolbar button also while it is disabled (the wrapper sees the hover).
+    component ToolbarHelp: Item {
+        property string help
+        default property alias button: helpBox.data
+        implicitWidth: helpBox.children.length ? helpBox.children[0].implicitWidth : 0
+        implicitHeight: helpBox.children.length ? helpBox.children[0].implicitHeight : 0
+        Item { id: helpBox; anchors.fill: parent }
+        HoverHandler { id: helpHover }
+        ToolTip.visible: helpHover.hovered && help !== ""; ToolTip.delay: 600; ToolTip.text: help
+    }
     component MainToolbar: ToolBar {
         visible: AppModel.isUnlocked
         // the search field is an id inside this component: Main.focusSearch() reaches it here
@@ -377,6 +391,18 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: window.sidebarWidth + 8; anchors.rightMargin: 10
             spacing: 6
+            // NavigationToolbar (#3102): ‹ › and the header switch at the leading edge; fixed, not in „Kopfleiste anpassen“
+            ToolbarHelp { help: qsTr("Zurück zur vorherigen Ansicht")
+                IconButton { anchors.fill: parent; symbol: "chevron.backward"; enabled: Navigation.canGoBack; onClicked: Navigation.goBack()
+                             Accessible.name: qsTr("Zurück"); ToolTip.text: "" } }
+            ToolbarHelp { help: qsTr("Vor zur nächsten Ansicht")
+                IconButton { anchors.fill: parent; symbol: "chevron.forward"; enabled: Navigation.canGoForward; onClicked: Navigation.goForward()
+                             Accessible.name: qsTr("Vor"); ToolTip.text: "" } }
+            // on: the header in full; off: its one-line form (Darstellung › Kopfbereich minimieren)
+            ToolbarHelp { Layout.leftMargin: 6; help: AppModel.compactHeader ? qsTr("Kopfbereich einblenden") : qsTr("Kopfbereich minimieren")
+                IconButton { anchors.fill: parent; symbol: "rectangle.topthird.inset.filled"; enabled: Navigation.hasMinimizableHeader
+                             checkable: true; checked: !AppModel.compactHeader; onToggled: AppModel.compactHeader = !checked
+                             Accessible.name: qsTr("Kopfbereich"); ToolTip.text: "" } }
             Item { Layout.fillWidth: true }
             // Same toolbar item, other content: the booking filter makes no sense in the wealth view.
             Segmented {

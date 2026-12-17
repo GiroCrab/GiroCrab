@@ -4,11 +4,17 @@ import QtQuick.Layouts
 // TagsUI.swift › TagsCard (content) and MultiSelectionTags: „Tags“ with the chips and the entry
 // field. One booking: ✕ removes a tag. Several bookings (the multiple-selection card): dashed
 // chips are carried by only some of them (click: give it to all), ✕ removes a tag from all.
+// A split booking carries its tags on its parts (#2773): one block per part, each with its
+// chips and entry field; the multiple-selection card leaves split bookings out and says so.
 ColumnLayout {
     id: section
     property var bookings: []
     readonly property bool multiple: bookings.length > 1
     readonly property var ids: bookings.map(b => b.id)
+    /// One split booking: its parts carry the tags.
+    readonly property var splitBooking: !multiple && bookings.length === 1 && bookings[0].split_count > 0 ? bookings[0] : null
+    readonly property var parts: splitBooking && splitBooking.parts ? splitBooking.parts : []
+    readonly property int splitCount: multiple ? bookings.filter(b => b.split_count > 0).length : 0
     readonly property var usage: TagsModel.usage(bookings)
     spacing: 8
 
@@ -16,7 +22,11 @@ ColumnLayout {
         const id = TagsModel.pendingTagFocus
         if (id === null || !bookings.some(b => b.id === id)) return
         TagsModel.pendingTagFocus = null
-        Qt.callLater(field.focusField)
+        Qt.callLater(() => {
+            if (!section.splitBooking) { field.focusField(); return }
+            const first = partsRepeater.itemAt(0)
+            if (first) first.focusField()
+        })
     }
     Component.onCompleted: claimFocus()
     onBookingsChanged: claimFocus()
@@ -41,9 +51,26 @@ ColumnLayout {
             MouseArea { id: manageMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: TagManager.open() }
         }
     }
+    Text {
+        visible: section.splitCount > 0
+        text: section.splitCount === 1 ? qsTr("1 aufgeteilte Buchung bleibt unverändert: Ihre Teile haben eigene Tags.")
+                                       : qsTr("%1 aufgeteilte Buchungen bleiben unverändert: Ihre Teile haben eigene Tags.").arg(section.splitCount)
+        font.pixelSize: Theme.caption; color: Theme.secondary
+        wrapMode: Text.Wrap; Layout.fillWidth: true
+    }
+    Repeater {
+        id: partsRepeater
+        model: section.parts
+        PartTags {
+            required property var modelData
+            Layout.fillWidth: true
+            booking: section.splitBooking
+            part: modelData
+        }
+    }
     Flow {
         id: chips
-        visible: section.usage.length > 0
+        visible: !section.splitBooking && section.usage.length > 0
         Layout.fillWidth: true
         spacing: 6
         Repeater {
@@ -65,6 +92,7 @@ ColumnLayout {
     }
     TagEntryField {
         id: field
+        visible: !section.splitBooking
         Layout.fillWidth: true
         multiple: section.multiple
         carried: {
