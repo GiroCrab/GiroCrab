@@ -1036,7 +1036,7 @@ public final class AppModel {
         errorRetry = retry
     }
 
-    var activeSession: SyncSession?
+    var activeSession: (any SyncSessionDriving)?
     @ObservationIgnored var pendingPsd2Enrollment: EnableBankingEnrollment?
     var activeTransfer: TransferSession? {
         // the frozen order data belongs to one session: a new one, the end, a cancel or the lock clears it

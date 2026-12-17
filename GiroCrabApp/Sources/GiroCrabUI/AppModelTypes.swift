@@ -571,6 +571,17 @@ struct StreamSlots {
     var booking: [Booking.ID: StreamSlot] = [:]
 }
 
+@MainActor
+protocol SyncSessionDriving: AnyObject {
+    func poll() async throws -> SyncStep
+    func isFetching() -> Bool
+    func submitCode(code: String) async throws -> SyncStep
+    func skip() async throws -> SyncStep
+    func cancel() async
+}
+
+extension SyncSession: SyncSessionDriving {}
+
 struct ActiveChallenge: Identifiable {
     let id = UUID()
     let connection: BankConnection
@@ -584,6 +595,20 @@ struct ActiveChallenge: Identifiable {
     /// A poll of this question is in flight (fetch only): core may move on to the next order,
     /// so "TAN auslassen" would hit that one and not the one on screen (#1826 review).
     var polling = false
+    /// One clock for the same login approval, including all retries and StillWaiting replies.
+    var pollDeadline: ContinuousClock.Instant?
+    var retrying = false
+    /// With no bank TTL, cap network retries from the first prompt, never healthy polling.
+    var retryLimit = ContinuousClock.now + .seconds(600)
+    var effectivePollDeadline: ContinuousClock.Instant? {
+        pollDeadline ?? (retrying ? retryLimit : nil)
+    }
+    /// Device logins can request a longer interval via slow_down (Scalable).
+    func nextPoll(at now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let wake = now + .seconds(Int(max(1, challenge.pollIntervalSeconds)))
+        return min(wake, effectivePollDeadline ?? wake)
+    }
+    static var retryNotice: String { String(localized: "Verbindung gestört – neuer Versuch läuft …") }
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).
     var orderApproval = false

@@ -2740,6 +2740,162 @@ fn two_imported_accounts_with_one_iban_are_not_guessed() {
     );
 }
 
+/// A bank whose depot and depot cash account share one IBAN (the import
+/// stores it on both): a depot, a cash account, both on the import's FinTS login.
+fn depot_with_cash_account(v: &Vault) -> (i64, i64, i64) {
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, name, kind, number) in [
+        (1, "Depot", "brokerage", "200000001"),
+        (2, "Depotkonto", "checking", "0200000001"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, account_number, iban, currency)
+             VALUES (?1, (SELECT id FROM account_groups LIMIT 1), ?2, ?3, ?4, ?5, 'DE00000000004000000001', 'EUR')",
+            params![conn, format!("moneymoney-db:{n}"), name, kind, number],
+        )
+        .unwrap();
+        ids.push(db.last_insert_rowid());
+    }
+    (conn, ids[0], ids[1])
+}
+
+/// MoneyMoney import of a depot and its cash account, which carry the same
+/// IBAN, then the first FinTS fetch: the fetched cash account is taken over
+/// by the imported cash account, not left as a twin because the imported
+/// depot has the same IBAN.
+#[test]
+fn a_fetched_cash_account_takes_the_imported_one_when_the_depot_shares_its_iban() {
+    let v = vault();
+    let (conn, _depot, cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "DE00000000004000000001",
+            "DE00000000004000000001",
+            "0200000001",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        Some(cash)
+    );
+}
+
+/// The same import: the fetched depot comes without an IBAN and is taken
+/// over by the imported depot by its number, although that one carries the
+/// IBAN of the cash account.
+#[test]
+fn a_fetched_depot_without_iban_takes_the_imported_depot_that_carries_one() {
+    let v = vault();
+    let (conn, depot, _cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "200000001-Depot",
+            "",
+            "200000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["200000001"]
+        )
+        .unwrap(),
+        Some(depot)
+    );
+}
+
+/// The imported depot carries an IBAN and another number than the fetched
+/// depot: it is not taken over by guess, only by its number.
+#[test]
+fn a_fetched_depot_never_guesses_an_imported_depot_with_iban() {
+    let v = vault();
+    let (conn, _depot, _cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "300000001-Depot",
+            "",
+            "300000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["300000001"]
+        )
+        .unwrap(),
+        None
+    );
+}
+
+/// #2283 layout: the cash account imported as a depot, with the IBAN and the
+/// same digits as the depot. The fetched depot takes the imported depot
+/// without an IBAN, not neither of them.
+#[test]
+fn a_fetched_depot_prefers_the_imported_depot_without_iban_by_number() {
+    let v = vault();
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, number, iban) in [
+        (1, "200000001", ""),
+        (2, "0200000001", "DE00000000004000000001"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, account_number, iban, currency)
+             VALUES (?1, (SELECT id FROM account_groups LIMIT 1), ?2, 'Depot', 'brokerage', ?3, ?4, 'EUR')",
+            params![conn, format!("moneymoney-db:{n}"), number, iban],
+        )
+        .unwrap();
+        ids.push(db.last_insert_rowid());
+    }
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "200000001-Depot",
+            "",
+            "200000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["200000001"]
+        )
+        .unwrap(),
+        Some(ids[0])
+    );
+}
+
 /// An imported account parked on a PSD2 connection that never synced is
 /// taken over by a direct connector with the same IBAN; once the PSD2
 /// connection synced, its accounts stay where they are.

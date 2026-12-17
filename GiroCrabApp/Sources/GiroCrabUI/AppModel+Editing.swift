@@ -630,13 +630,19 @@ extension AppModel {
         #endif
     }
 
-    func saveRule(_ rule: Rule, onlyUncategorized: Bool) async throws -> (id: Int64, application: Result<UInt32, Error>)? {
+    /// `skips`: why a rule that changed nothing left its hits alone (#2376); empty otherwise.
+    func saveRule(_ rule: Rule, onlyUncategorized: Bool) async throws -> (id: Int64, application: Result<UInt32, Error>, skips: RuleSkips)? {
         guard let pin = pinVault() else { throw CoreError.Database(message: "vault locked") }
-        let result: (id: Int64, application: Result<UInt32, Error>)
+        let result: (id: Int64, application: Result<UInt32, Error>, skips: RuleSkips)
         do {
             result = try await pin.run { vault in
                 let id = try vault.saveRule(rule: rule)
-                return (id, Result { try vault.applyRule(ruleId: id, onlyUncategorized: onlyUncategorized) })
+                let application = Result { try vault.applyRule(ruleId: id, onlyUncategorized: onlyUncategorized) }
+                var skips = RuleSkips(archivedAccount: 0, split: 0, alreadyApplied: 0, alreadyCategorized: 0, higherPriority: 0)
+                if case .success(0) = application {
+                    skips = (try? vault.ruleSkippedMatches(ruleId: id, onlyUncategorized: onlyUncategorized)) ?? skips
+                }
+                return (id, application, skips)
             }
         } catch {
             guard isCurrent(pin) else { return nil }

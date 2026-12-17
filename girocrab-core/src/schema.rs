@@ -138,6 +138,8 @@
 //! - 68: tags per split part (#2773): `transaction_tags.part_uuid` ('' = whole booking), primary
 //!   key `(transaction_id, part_uuid, tag_id)`; a split booking's tags move to every part.
 //! - 69: cover list amounts and currencies in `tx_date_id` (#3090).
+//! - 70: `booking_documents` gets what a merge between devices needs (#2124): `uuid`,
+//!   `content_sha256`, `updated_ms`, `seen_ms`; table `document_tombstones`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -223,6 +225,7 @@ const STEPS: &[Step] = &[
     Step::Sql(""), // 67: compatibility fence for same-name groups (#2627)
     Step::Hook(crate::tags::part_tags), // 68 (#2773)
     Step::Sql(TX_DATE_ID_AMOUNTS), // 69 (#3090)
+    Step::Hook(crate::documents::sync::schema), // 70 (#2124)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1649,7 +1652,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 69);
+        assert_eq!(SCHEMA_VERSION, 70);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

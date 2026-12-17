@@ -1,4 +1,4 @@
-import { Button, ListView, LineEdit, Palette, ComboBox, CheckBox, TextEdit, Switch, ScrollView } from "std-widgets.slint";
+import { Button, ListView, LineEdit, Palette, ComboBox, CheckBox, TextEdit, Switch, ScrollView, Spinner } from "std-widgets.slint";
 import { RefundRow, RefundsPanel } from "refunds_dialog.slint";
 export { RefundRow }
 import { TagRow, SplitRow, BudgetRow, TemplateRow, TagsPanel, SplitsPanel, BudgetsPanel, TemplatesPanel } from "tags_dialog.slint";
@@ -1370,9 +1370,10 @@ export component MainWindow inherits Window {
     callback tan-submit(string);
     callback tan-cancel();
 
-    // PIN / TAN / PSD2 dialog; mode: "pin" | "code" | "redirect" | "push"
+    // PIN / TAN / PSD2 dialog; mode: "pin" | "code" | "redirect" | "push" | "push-retry" | "confirm"
     in property <bool> tan-open: false;
     in property <string> tan-mode;
+    private property <bool> tan-push: tan-mode == "push" || tan-mode == "push-retry";
     in property <string> tan-title;
     in property <string> tan-message;
     in property <image> tan-image;
@@ -2753,7 +2754,16 @@ export component MainWindow inherits Window {
                         text: "Warte auf Freigabe in der Bank-App …";
                         color: Theme.text; font-size: 13px; horizontal-alignment: center;
                     }
-                    if root.tan-mode != "push" && root.tan-mode != "confirm": LineEdit {
+                    if root.tan-mode == "push-retry": HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Spinner { indeterminate: true; }
+                        Text {
+                            text: root.rf-english ? "Connection interrupted – retrying …" : "Verbindung gestört – neuer Versuch läuft …";
+                            color: Theme.text; font-size: 13px; vertical-alignment: center; wrap: word-wrap;
+                        }
+                    }
+                    if !root.tan-push && root.tan-mode != "confirm": LineEdit {
                         text <=> root.tan-text;
                         input-type: root.tan-mode == "pin" ? InputType.password : InputType.text;
                         placeholder-text: root.tan-mode == "pin" ? "PIN" : root.tan-mode == "redirect" ? "Adresse oder Code aus dem Browser einfügen" : "TAN";
@@ -2763,7 +2773,7 @@ export component MainWindow inherits Window {
                         alignment: end;
                         spacing: 8px;
                         Button { text: "Abbrechen"; clicked => { root.tan-text = ""; root.tan-cancel(); } }
-                        if root.tan-mode != "push": Button {
+                        if !root.tan-push: Button {
                             text: root.tan-mode == "confirm" ? "Trotzdem senden" : "Weiter";
                             primary: true;
                             clicked => { root.tan-submit(root.tan-text); root.tan-text = ""; }

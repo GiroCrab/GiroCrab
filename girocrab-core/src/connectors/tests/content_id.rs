@@ -528,6 +528,104 @@ fn live(v: &Vault) -> Vec<(String, String)> {
         .unwrap()
 }
 
+/// `(external_id, currency)` of the live bookings.
+fn live_currencies(v: &Vault) -> Vec<(String, String)> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT external_id, currency FROM transactions WHERE deleted_ms IS NULL ORDER BY id",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn in_usd(v: &Vault, ext: &str) {
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET currency = 'USD' WHERE external_id = ?1",
+            [ext],
+        )
+        .unwrap();
+}
+
+/// The same number in another currency is another amount (#2884). `mm-1` has another
+/// purpose (found by name only), `mm-2` the booking's fingerprint.
+#[test]
+fn new_booking_does_not_adopt_an_imported_row_in_another_currency() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let mut coffee = tx("2026-11-05", -350, "Café");
+    coffee.external_id = "t1".into();
+    let mut kiosk = tx("2026-11-08", -1_200, "Kiosk");
+    kiosk.external_id = "t2".into();
+    let mut other_text = coffee.clone();
+    other_text.purpose = "Frühstück".into();
+    imported_row(&v, "mm-1", &other_text, "");
+    imported_row(&v, "mm-2", &kiosk, "");
+    let fp = crate::importers::moneymoney_import::fingerprint(
+        &kiosk.booking_date,
+        kiosk.amount_cents,
+        "",
+        &kiosk.counterparty,
+        &kiosk.purpose,
+    );
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET import_fp = ?1 WHERE external_id = 'mm-2'",
+            [fp],
+        )
+        .unwrap();
+    in_usd(&v, "mm-1");
+    in_usd(&v, "mm-2");
+
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![coffee, kiosk]),
+    )
+    .unwrap();
+
+    assert_eq!(s.transactions_imported, 2);
+    assert_eq!(
+        live_currencies(&v),
+        [
+            ("mm-1".into(), "USD".into()),
+            ("mm-2".into(), "USD".into()),
+            ("t1".into(), "EUR".into()),
+            ("t2".into(), "EUR".into()),
+        ]
+    );
+}
+
+#[test]
+fn stored_booking_does_not_merge_into_an_imported_row_in_another_currency() {
+    let (v, conn) = setup();
+    let mut coffee = tx("2026-11-05", -350, "Café");
+    coffee.external_id = "t1".into();
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![coffee.clone()]),
+    )
+    .unwrap();
+    imported_row(&v, "mm-1", &coffee, "");
+    in_usd(&v, "mm-1");
+
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![coffee])).unwrap();
+
+    assert_eq!(
+        live_currencies(&v),
+        [("t1".into(), "EUR".into()), ("mm-1".into(), "USD".into()),]
+    );
+}
+
 #[test]
 fn new_booking_adopts_its_imported_twin_but_a_hold_does_not() {
     let (v, conn) = setup();
