@@ -17,28 +17,40 @@ enum SidebarInput {
 }
 
 #if os(macOS)
-/// Handles double-clicks on collapsible sidebar rows via AppKit instead of a
-/// SwiftUI `TapGesture` on `List` rows, so single-click selection, `DropSlot`
-/// overlays and `.draggable` remain completely untouched (#2631).
-private struct SidebarDoubleClickMonitor: NSViewRepresentable {
+/// Handles sidebar double-clicks and select-all without changing row gestures.
+private struct SidebarInputMonitor: NSViewRepresentable {
     let chevronIndent: () -> CGFloat?
     let onDoubleClick: (Bool) -> Void
+    let onSelectAll: () -> Bool
 
     final class Coordinator {
         var chevronIndent: () -> CGFloat?
         var onDoubleClick: (Bool) -> Void
+        var onSelectAll: () -> Bool
         weak var hostView: NSView?
         private var monitor: Any?
 
-        init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void) {
+        init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void,
+             onSelectAll: @escaping () -> Bool) {
             self.chevronIndent = chevronIndent
             self.onDoubleClick = onDoubleClick
+            self.onSelectAll = onSelectAll
         }
 
         func install() {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                self?.handle(event)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+                guard let self else { return event }
+                if event.type == .keyDown {
+                    guard event.charactersIgnoringModifiers?.lowercased() == "a",
+                          event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                          let window = self.hostView?.window, event.window === window,
+                          window.isKeyWindow, window.attachedSheet == nil,
+                          window.firstResponder is NSTableView,
+                          self.onSelectAll() else { return event }
+                    return nil
+                }
+                self.handle(event)
                 return event
             }
         }
@@ -90,7 +102,7 @@ private struct SidebarDoubleClickMonitor: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick)
+        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick, onSelectAll: onSelectAll)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -104,6 +116,7 @@ private struct SidebarDoubleClickMonitor: NSViewRepresentable {
         context.coordinator.hostView = nsView
         context.coordinator.chevronIndent = chevronIndent
         context.coordinator.onDoubleClick = onDoubleClick
+        context.coordinator.onSelectAll = onSelectAll
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -932,12 +945,18 @@ private struct SidebarSelectionList<Content: View>: View {
         // coloured rim around the account tree (#932). Compact only lowers the row height.
         let styled = list
             .listStyle(.plain)
-            .background(SidebarDoubleClickMonitor(
+            .background(SidebarInputMonitor(
                 chevronIndent: { model.selectedSidebarChevronIndent() },
                 onDoubleClick: { recursive in
                     withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
                         model.toggleSelectedSidebarNode(recursive: recursive)
                     }
+                },
+                onSelectAll: {
+                    guard model.sidebarHasKeyboardFocus, MainColumn(model.sidebarSelection) == .bookings else { return false }
+                    if case .account(let id)? = model.sidebarSelection, model.depotKind(of: id) != nil { return false }
+                    model.selectAllBookings()
+                    return true
                 }
             ))
         if density.usesTighterAccountSpacing {
