@@ -18,11 +18,12 @@ function extract(name) {
 }
 const ctx = { AppModel: { statementsAccountID: null }, busy: false, postboxURLs: {} };
 vm.createContext(ctx);
-for (const f of ["statementAccounts", "postboxOf", "canStart"]) vm.runInContext(extract(f), ctx);
+ctx.AppModel.accountLabel = a => a.name;
+for (const f of ["statementAccounts", "postboxOf", "canStart", "menuTitle"]) vm.runInContext(extract(f), ctx);
 
-const giro = { id: 1, connection_id: 10, connector: "FinTsGeneric", archived_unix: null };
-const tagesgeld = { id: 2, connection_id: 10, connector: "FinTsGeneric", archived_unix: null };
-const card = { id: 3, connection_id: 20, connector: "Advanzia", archived_unix: null };
+const giro = { id: 1, name: "Girokonto", connection_id: 10, connector: "FinTsGeneric", archived_unix: null };
+const tagesgeld = { id: 2, name: "Tagesgeld", connection_id: 10, connector: "FinTsGeneric", archived_unix: null };
+const card = { id: 3, name: "Kreditkarte", connection_id: 20, connector: "Advanzia", archived_unix: null };
 const archived = { id: 4, connection_id: 10, connector: "FinTsGeneric", archived_unix: 1700000000 };
 const imported = { id: 5, connection_id: null, connector: null, archived_unix: null };
 const orphan = { id: 6, connection_id: 99, connector: "FinTsGeneric", archived_unix: null };
@@ -68,4 +69,12 @@ test("an account whose fetch runs waits; the Postfach and Advanzia ask again; a 
     ctx.busy = false;
     ctx.postboxURLs = {};
     ctx.AppModel.statementsAccountID = null;
+});
+
+test("menu entries name the bank login only when the menu spans several logins", () => {
+    const login = id => ({ 10: "Musterbank", 20: "Kartenbank" })[id] || "";
+    assert.equal(ctx.menuTitle(giro, [giro, tagesgeld, card], login), "Girokonto · Musterbank");
+    assert.equal(ctx.menuTitle(card, [giro, card], login), "Kreditkarte · Kartenbank");
+    assert.equal(ctx.menuTitle(giro, [giro, tagesgeld], login), "Girokonto");
+    assert.equal(ctx.menuTitle(giro, [giro, card], () => ""), "Girokonto");
 });
