@@ -148,6 +148,7 @@ enum Verified {
 enum Check {
     Verified(Verified),
     Failed(CoreError),
+    RedemptionFailed(CoreError),
 }
 
 // ------------------------------------------------------------------ login page
@@ -570,7 +571,7 @@ impl PortalConnector {
                     None => return Check::Failed(missing_login_token()),
                 };
                 if let Err(e) = self.finish_login(token).await {
-                    return Check::Failed(e);
+                    return Check::RedemptionFailed(e);
                 }
                 self.check_overview().await
             }
@@ -1263,7 +1264,7 @@ impl BankConnector for PortalConnector {
         match self.check().await {
             Check::Verified(Verified::Ready) => Ok(Phase::Ready),
             Check::Verified(Verified::AwaitingApproval) => Ok(Phase::Pending(approval_challenge())),
-            Check::Failed(e) => Err(e),
+            Check::Failed(e) | Check::RedemptionFailed(e) => Err(e),
         }
     }
 
@@ -1279,7 +1280,10 @@ impl BankConnector for PortalConnector {
         match self.check().await {
             Check::Verified(Verified::Ready) => Ok(Phase::Ready),
             Check::Verified(Verified::AwaitingApproval) => Ok(Phase::Pending(approval_challenge())),
-            Check::Failed(e) => Err(e),
+            Check::RedemptionFailed(e) if matches!(response, ChallengeResponse::Poll) => {
+                Err(super::super::after_approval_error(e))
+            }
+            Check::Failed(e) | Check::RedemptionFailed(e) => Err(e),
         }
     }
 

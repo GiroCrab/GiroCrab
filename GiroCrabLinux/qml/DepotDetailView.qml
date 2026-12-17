@@ -92,11 +92,8 @@ AssetAccountFrame {
     function openHistory(v) {
         historyRequest = { accountId: account.id, key: v.position, name: v.name, currency: v.currency }
     }
-    /// A sold position matches the search by name or key (ISIN).
-    function matchesSold(v, query) {
-        const q = query.trim().toLowerCase()
-        return q === "" || v.name.toLowerCase().indexOf(q) >= 0 || v.position.toLowerCase().indexOf(q) >= 0
-    }
+    /// SoldPosition.matches: every word in the name or the key (ISIN), like the held positions.
+    function matchesSold(v, query) { return DepotMetrics.matches(query, [v.name, v.position]) }
 
     readonly property var value: DepotMetrics.resolveValue(account ? account.balance_cents : 0, holdings)
     readonly property var periodRange: DepotState.depotPeriodRange
@@ -303,6 +300,9 @@ AssetAccountFrame {
         onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
+        // „Aktivitäten anzeigen“: the activities tab, searched for the position's ISIN (or WKN), every kind
+        showsActivities: true
+        onActivitiesRequested: p => { DepotState.query = p.identifier; dv.activityFilter = "all"; dv.activityYear = null; DepotState.depotTab = "activities" }
         // a crypto holding keeps its positions by hand: the purchase price is part of the position
         ownPositionEdit: dv.crypto ? { edit: p => { Crypto.editor = Crypto.request(dv.account.id, p) },
                                        remove: p => { Crypto.deleting = Crypto.request(dv.account.id, p) } } : null

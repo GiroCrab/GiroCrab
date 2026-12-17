@@ -9,6 +9,7 @@ struct BookingInlineDetails: View {
     var categoryInSummary = false
     var typeInSummary = false
     var onTextSingleClick: (() -> Void)?
+    @Environment(\.onSelectedBookingRow) private var onSelection
     @Environment(\.textScale) private var textScale
 
     struct Field: Identifiable {
@@ -18,14 +19,26 @@ struct BookingInlineDetails: View {
         let redaction: ReportRedaction
     }
 
+    // A compact row keeps the full narrative below the title. Do not repeat its
+    // opening payment method or the fallback title as a separate detail.
+    static func compactShowsType(for booking: Booking, purpose: String) -> Bool {
+        let type = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
+        let title = booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name
+        return type.caseInsensitiveCompare(title) == .orderedSame || typePrefix(type, in: purpose) != nil
+    }
+
+    private static func typePrefix(_ type: String, in purpose: String) -> Range<String.Index>? {
+        guard !type.isEmpty, let prefix = purpose.range(of: type, options: [.anchored, .caseInsensitive]),
+              prefix.upperBound == purpose.endIndex || purpose[prefix.upperBound].isWhitespace else { return nil }
+        return prefix
+    }
+
     // Keep a short payment qualifier in the type column. Longer narratives retain
     // their full-width, selectable purpose line and need no repeated type.
     static func ledgerDetails(type: String, purpose: String) -> (type: String, purpose: String) {
-        guard !type.isEmpty, let prefix = purpose.range(of: type, options: [.anchored, .caseInsensitive])
-        else { return (type, purpose) }
+        guard let prefix = typePrefix(type, in: purpose) else { return (type, purpose) }
         let rest = purpose[prefix.upperBound...]
         guard let first = rest.first else { return (type, "") }
-        guard first.isWhitespace else { return (type, purpose) }
         if first == " ", !rest.dropFirst().contains(where: { $0.isWhitespace }), purpose.count < 25 {
             return (purpose, "")
         }
@@ -131,12 +144,13 @@ struct BookingInlineDetails: View {
             ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary,
                                 typeInSummary: typeInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
-                    BookingCategoryLabel(booking: booking, showsPath: true)
+                    BookingCategoryLabel(booking: booking, showsPath: true, onSelection: onSelection)
                         .bookingNoteOccupied()
                 } else if field.id == "counterparty" {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("\(field.title):")
                             .appFont(.callout, weight: .bold)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(RowText.secondary)
                         BookingRowText(field.value, wraps: true, onSingleClick: onTextSingleClick)
                             .fixedSize(horizontal: false, vertical: true)
