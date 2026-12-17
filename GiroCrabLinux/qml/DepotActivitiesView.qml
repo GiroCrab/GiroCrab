@@ -96,17 +96,29 @@ ColumnLayout {
                 ToolTip.text: qsTr("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
             }
             // DepotActivitiesView.swift year picker: only when there is a choice
-            RowLayout {
+            // focusable like the sort button: Tab, then Space/Return opens the menu
+            Item {
+                id: yearButton
                 visible: av.years.length > 1 || av.year !== null
-                spacing: 4
-                Text { text: av.year === null ? qsTr("Alle Jahre") : String(av.year); font.pixelSize: Theme.body; color: Theme.text }
-                SFIcon { symbol: "chevron.down"; size: 9 }
+                implicitWidth: yearRow.implicitWidth; implicitHeight: yearRow.implicitHeight
+                activeFocusOnTab: true
+                Keys.onSpacePressed: yearMenu.popup()
+                Keys.onReturnPressed: yearMenu.popup()
+                Keys.onEnterPressed: yearMenu.popup()
+                Rectangle { visible: yearButton.activeFocus; anchors.fill: parent; anchors.margins: -2
+                            radius: 4; color: "transparent"; border.width: 2; border.color: Theme.accent }
+                RowLayout { id: yearRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Text { text: av.year === null ? qsTr("Alle Jahre") : String(av.year); font.pixelSize: Theme.body; color: Theme.text }
+                    SFIcon { symbol: "chevron.down"; size: 9 } }
                 TapHandler { onTapped: yearMenu.popup() }
                 HoverHandler { id: yearHover }
                 ToolTip.visible: yearHover.hovered; ToolTip.delay: 600
                 ToolTip.text: qsTr("Nur Aktivitäten dieses Kalenderjahres")
                 Accessible.role: Accessible.ButtonMenu
                 Accessible.name: qsTr("Jahr")
+                Accessible.onPressAction: yearMenu.popup()
                 AppMenu { id: yearMenu
                     AppMenuItem { text: qsTr("Alle Jahre"); checkable: true; checked: av.year === null; onTriggered: av.yearRequested(null) }
                     Repeater { model: av.years
