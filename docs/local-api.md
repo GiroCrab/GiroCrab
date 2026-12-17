@@ -72,6 +72,7 @@ Schlüsselprüfung beantwortet.
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
+| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`; `[]` hebt die Aufteilung auf) | die geänderte Buchung im Format von `transactions` |
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
@@ -85,7 +86,8 @@ kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
 
 Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `perk`, `transfer` oder
 `loan`. Eine aufgeteilte Buchung hat keine eigene Art, sie nennt `split` und listet in `parts` jeden Teil
-mit `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow` und seinen `tags`, so wie
+mit `uuid`, `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow`, seinen `tags` und
+optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelassen), so wie
 `summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
 Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
 ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
@@ -101,10 +103,11 @@ Betrag.
 
 ## Änderungen
 
-Nur mit „Kategorien und Tags ändern erlauben“, sonst antworten `set_category` und `set_tags` mit
-`read_only`. Beide wirken nur auf Buchungen geteilter Konten; jede andere ID (unbekannt, gelöscht, nicht
-geteilt) meldet `not_found`. Alle Änderungen einer Anfrage laufen in einer Transaktion und gehen wie
-Änderungen in der App per iCloud an die anderen Geräte.
+Nur mit „Kategorien und Tags ändern erlauben“, sonst antworten `set_category`, `set_tags` und
+`set_splits` mit `read_only`. Alle wirken nur auf Buchungen geteilter Konten; unbekannte, gelöschte oder
+nicht geteilte Buchungen melden bei `set_category`/`set_tags` `not_found` und bei `set_splits`
+`not_shared`. Alle Änderungen einer Anfrage laufen in einer Transaktion und gehen wie Änderungen in der
+App per iCloud an die anderen Geräte.
 
 - `set_category`: Eine so gesetzte Kategorie gilt als vom Nutzer gesetzt (`manual`), Regeln ändern sie
   nicht mehr (nur „Speichern & anwenden › Alle Buchungen“ einer Regel kann sie ersetzen). Das gilt auch,
@@ -115,6 +118,14 @@ geteilt) meldet `not_found`. Alle Änderungen einer Anfrage laufen in einer Tran
   noch nicht gibt, wird angelegt (`created_tags`); unbekannte Namen in `remove` werden übergangen. Derselbe
   Tag in `add` und `remove` ist ein Fehler (`invalid_params`). Aufgeteilte Buchungen melden `split` (die
   Tags gehören zu den Teilen). Sonst `changed` oder `unchanged`.
+- `set_splits` (#2770): Ersetzt alle Teile einer Buchung (`parts` mit mindestens zwei Teilbeträgen
+  ungleich 0, deren Summe dem Buchungsbetrag entspricht) oder hebt die Aufteilung auf (`"parts": []`,
+  lässt die Buchung ohne Kategorie; bei Bedarf anschließend `set_category` aufrufen). Ein Teil mit
+  vorhandener `uuid` behält seine Kennung (und seine Tags/Verknüpfungen); ein Teil ohne `category_id`
+  übernimmt die Kategorie, die die Buchung vor dem Aufteilen hatte (`"category_id": null` lässt den Teil
+  ohne Kategorie). Neue Teile erben die gemeinsamen Tags der Buchung; `note` höchstens 2000 Zeichen.
+  Ungültige Summen, unbekannte Kategorien oder UUIDs sowie vorgemerkte oder einem Darlehen zugeordnete
+  Buchungen ergeben `invalid_params`. Antwort ist die geänderte Buchung im Format von `transactions`.
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
 
@@ -196,12 +207,13 @@ Socket-Pfad lässt sich mit `--socket` oder `GIROCRAB_API_SOCKET` ändern.
 | `list_tags` | `tags` | Ergebnis als `items` in `structuredContent` |
 | `set_category` | `set_category` | nur mit erlaubten Änderungen |
 | `set_tags` | `set_tags` | nur mit erlaubten Änderungen |
+| `set_splits` | `set_splits` | nur mit erlaubten Änderungen |
 | `list_rules` | `rules` | Ergebnis als `items` in `structuredContent` |
 | `create_rule` | `create_rule` | nur mit erlaubtem Anlegen von Regeln |
 
-Alle Tools außer `set_category`, `set_tags` und `create_rule` sind als nur lesend markiert
-(`readOnlyHint`); `set_category` und `set_tags` tragen `destructiveHint: true` (eine Kategorie kann
-ersetzt werden) und `idempotentHint: true`, `create_rule` `destructiveHint: false` und
+Alle Tools außer `set_category`, `set_tags`, `set_splits` und `create_rule` sind als nur lesend markiert
+(`readOnlyHint`); `set_category`, `set_tags` und `set_splits` tragen `destructiveHint: true` (eine
+Kategorie oder Aufteilung kann ersetzt werden) und `idempotentHint: true`, `create_rule` `destructiveHint: false` und
 `idempotentHint: false` (jeder Aufruf legt eine weitere Regel an). Beschreibungen und Eingabeschemas liefert
 `tools/list`. Ist GiroCrab gesperrt, ausgeschaltet oder nicht gestartet, sind alle Verbindungen belegt
 (`busy`) oder passt bzw. fehlt der Schlüssel, liefert der Tool-Aufruf einen lesbaren Fehler (`isError`),

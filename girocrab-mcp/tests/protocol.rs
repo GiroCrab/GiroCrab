@@ -93,7 +93,7 @@ fn responses_from_the_client_get_no_answer() {
 }
 
 #[test]
-fn tools_are_listed_with_object_schemas_and_only_three_write() {
+fn tools_are_listed_with_object_schemas_and_only_four_write() {
     let r = offline()
         .handle(rpc(json!(1), "tools/list", json!({})))
         .unwrap();
@@ -110,13 +110,17 @@ fn tools_are_listed_with_object_schemas_and_only_three_write() {
             "list_tags",
             "set_category",
             "set_tags",
+            "set_splits",
             "list_rules",
             "create_rule"
         ]
     );
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
-        let edits = matches!(t["name"].as_str(), Some("set_category" | "set_tags"));
+        let edits = matches!(
+            t["name"].as_str(),
+            Some("set_category" | "set_tags" | "set_splits")
+        );
         let creates = t["name"] == "create_rule";
         assert_eq!(
             t["annotations"]["readOnlyHint"],

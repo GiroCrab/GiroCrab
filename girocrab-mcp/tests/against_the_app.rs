@@ -216,9 +216,32 @@ fn the_adapter_speaks_the_cores_protocol() {
     )
     .unwrap();
     let category = categories["result"][0]["id"].clone();
+    let txs: Value = serde_json::from_str(
+        &app.vault
+            .local_api_request(r#"{"v":1,"method":"transactions","params":{"limit":100}}"#),
+    )
+    .unwrap();
+    let splittable = txs["result"]["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| {
+            b["flow"] != "split"
+                && b["pending"] == false
+                && b["amount_cents"].as_i64().unwrap().abs() >= 2
+        })
+        .expect("demo has a splittable booking");
+    let split_tx_id = splittable["id"].clone();
+    let split_amount = splittable["amount_cents"].as_i64().unwrap();
+    let split_half = split_amount / 2;
     let sample = |name: &str, schema: &Value| -> Value {
         match name {
             "category_id" => category.clone(),
+            "transaction_id" => split_tx_id.clone(),
+            "parts" => json!([
+                { "amount_cents": split_half, "category_id": category, "note": "Teil 1" },
+                { "amount_cents": split_amount - split_half, "category_id": null, "note": "Teil 2" }
+            ]),
             "add" => json!(["Probe"]),
             "remove" => json!(["Andere"]),
             "date_from" => json!("2026-01-01"),

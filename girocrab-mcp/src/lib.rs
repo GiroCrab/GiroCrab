@@ -6,8 +6,8 @@
 //! forwards, and whatever the socket refuses (locked, turned off, wrong key)
 //! comes back as a tool error the assistant can explain to the user.
 //!
-//! Read-only, except `set_category` and `set_tags`, which the app answers only
-//! while the user allows edits (else `read_only`).
+//! Read-only, except `set_category`, `set_tags` and `set_splits`, which the app
+//! answers only while the user allows edits (else `read_only`).
 //!
 //! Only the subset of MCP a tool server needs: `initialize`, `ping`,
 //! `tools/list`, `tools/call`; notifications are accepted and ignored.
@@ -65,8 +65,9 @@ struct Tool {
 #[derive(Clone, Copy, PartialEq)]
 enum Access {
     Read,
-    /// Changes bookings (category, tags): destructive, since `set_category` can
-    /// replace a category the user set by hand; the same call again changes nothing.
+    /// Changes bookings (category, tags, splits): destructive, since `set_category` or
+    /// `set_splits` can replace what the user set by hand; the same call again leaves the
+    /// same state.
     Edit,
     /// Adds something (a rule): not destructive, but every call adds another one.
     Create,
@@ -159,6 +160,20 @@ const TOOLS: &[Tool] = &[
             user allows edits in GiroCrab. The result lists each booking with status changed, \
             unchanged, split (the tags belong to its parts) or not_found.",
         schema: set_tags_schema,
+        access: Access::Edit,
+    },
+    Tool {
+        name: "set_splits",
+        method: "set_splits",
+        description: "Replaces the split parts of one booking (id from list_transactions), \
+            or removes the split when parts is empty (leaving the booking uncategorized; call \
+            set_category afterwards if needed). Only works while the user allows edits \
+            in GiroCrab. Part amounts must be non-zero and add up to the booking's \
+            amount_cents (at least two parts when non-empty). Pass a part's uuid from \
+            list_transactions to keep its identity (and part tags/links); omit category_id \
+            on a part to inherit the booking's category before splitting, or pass null for \
+            uncategorized. Returns the updated booking in list_transactions format.",
+        schema: set_splits_schema,
         access: Access::Edit,
     },
     Tool {
@@ -278,6 +293,47 @@ fn set_tags_schema() -> Value {
             "remove": names("Tag names to remove; unknown names are ignored")
         },
         "required": ["transaction_ids"],
+        "additionalProperties": false
+    })
+}
+
+fn set_splits_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "transaction_id": {
+                "type": "integer",
+                "description": "Id of one booking on a shared account (from list_transactions)"
+            },
+            "parts": {
+                "type": "array",
+                "description": "Replacement parts (at least two, summing to the booking's amount_cents); empty array removes the split",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "uuid": {
+                            "type": ["string", "null"],
+                            "description": "Existing part uuid to retain; omit or null for a new part"
+                        },
+                        "amount_cents": {
+                            "type": "integer",
+                            "description": "Signed part amount in cents (non-zero; negative = outflow)"
+                        },
+                        "category_id": {
+                            "type": ["integer", "null"],
+                            "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
+                        },
+                        "note": {
+                            "type": ["string", "null"],
+                            "description": "Optional note for this part"
+                        }
+                    },
+                    "required": ["amount_cents"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["transaction_id", "parts"],
         "additionalProperties": false
     })
 }
@@ -671,8 +727,8 @@ fn initialize(params: &Value) -> (Value, &'static str) {
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "girocrab-mcp", "title": "GiroCrab", "version": env!("CARGO_PKG_VERSION") },
         "instructions": "Access to the accounts, bookings, categories, tags and totals the \
-            user shares in GiroCrab. Reading only, except set_category and set_tags, which \
-            work only while the user allows edits; nothing else can be changed, and nothing \
+            user shares in GiroCrab. Reading only, except set_category, set_tags and set_splits, \
+            which work only while the user allows edits; nothing else can be changed, and nothing \
             can be paid. Keep categories the user set by hand (category_source manual) unless \
             asked to change them. Amounts are in cents. If a tool reports that GiroCrab is \
             locked or not reachable, ask the user to unlock or start GiroCrab."

@@ -67,8 +67,8 @@ pub struct ShareScope {
     /// Purpose and booking text.
     pub share_purpose: bool,
     pub share_notes: bool,
-    /// Clients may set the category and tags of bookings on shared accounts
-    /// (`set_category`, `set_tags`). Off = strictly read-only.
+    /// Clients may set the category, tags and splits of bookings on shared accounts
+    /// (`set_category`, `set_tags`, `set_splits`). Off = strictly read-only.
     pub allow_edits: bool,
     /// Clients may add rules limited to shared accounts (`create_rule`, #3101).
     #[uniffi(default)]
@@ -105,7 +105,7 @@ pub struct ApiInfo {
     pub shares_counterparty: bool,
     pub shares_purpose: bool,
     pub shares_notes: bool,
-    /// `set_category` and `set_tags` are allowed.
+    /// `set_category`, `set_tags` and `set_splits` are allowed.
     pub allows_edits: bool,
     /// `create_rule` is allowed.
     pub allows_rule_edits: bool,
@@ -195,6 +195,8 @@ pub struct ApiTransaction {
 /// One part of a split booking: it counts by its own category and flow (#1662).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ApiPart {
+    /// Stable identifier of the part (pass back in `set_splits` to keep its identity, #2770).
+    pub uuid: String,
     /// Negative = outflow; the parts add up to the booking's `amount_cents`.
     pub amount_cents: i64,
     pub category_id: Option<i64>,
@@ -203,6 +205,9 @@ pub struct ApiPart {
     pub flow: String,
     /// Names of the part's own tags (#2773); the booking's `tags` are those of all parts.
     pub tags: Vec<String>,
+    /// Part note (#2770): shared only with `share_notes`, omitted when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -293,6 +298,7 @@ enum ApiMethod {
     Summary,
     SetCategory,
     SetTags,
+    SetSplits,
     CreateRule,
 }
 
@@ -321,6 +327,7 @@ impl ApiMethod {
         Self::Summary,
         Self::SetCategory,
         Self::SetTags,
+        Self::SetSplits,
         Self::CreateRule,
     ];
 
@@ -336,6 +343,7 @@ impl ApiMethod {
             Self::Summary => "summary",
             Self::SetCategory => "set_category",
             Self::SetTags => "set_tags",
+            Self::SetSplits => "set_splits",
             Self::CreateRule => "create_rule",
         }
     }
@@ -351,6 +359,7 @@ impl ApiMethod {
             "summary" => Ok(Self::Summary),
             "set_category" => Ok(Self::SetCategory),
             "set_tags" => Ok(Self::SetTags),
+            "set_splits" => Ok(Self::SetSplits),
             "create_rule" => Ok(Self::CreateRule),
             other => Err(ApiError::new(
                 ApiErrorCode::UnknownMethod,
@@ -368,7 +377,9 @@ impl ApiMethod {
             | Self::Rules
             | Self::Transactions
             | Self::Summary => MethodAccess::Read,
-            Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
+            Self::SetCategory | Self::SetTags | Self::SetSplits => {
+                MethodAccess::Write(WriteArea::CategoriesAndTags)
+            }
             Self::CreateRule => MethodAccess::Write(WriteArea::Rules),
         }
     }
@@ -631,6 +642,10 @@ impl Vault {
                 let edit = self.api_set_tags(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
+            }
+            ApiMethod::SetSplits => {
+                let (tx, changed) = self.api_set_splits(&scope, params(req.params)?)?;
+                return Ok((to_value(tx), changed));
             }
         };
         Ok((value, false))
@@ -1134,11 +1149,13 @@ fn api_transaction(
             .parts
             .iter()
             .map(|p| ApiPart {
+                uuid: p.uuid.clone(),
                 amount_cents: p.amount_cents,
                 category_id: p.category_id,
                 category_path: p.category_path.clone(),
                 flow: flow_str(part_flow(&p.uuid)).into(),
                 tags: p.tags.iter().map(|g| g.name.clone()).collect(),
+                note: shared_text(scope, scope.share_notes, &p.note).filter(|n| !n.is_empty()),
             })
             .collect(),
     }
