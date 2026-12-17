@@ -18,20 +18,21 @@ linux_ui = Path("GiroCrabLinux/qml/ExternalAccessSettings.qml").read_text(encodi
 doc = Path("docs/local-api.md").read_text(encoding="utf-8")
 
 def struct_body(src: str, name: str) -> str:
-    m = re.search(rf"\bpub struct {name}\s*\{{", src)
+    stripped = re.sub(r"//[^\n]*", "", src)
+    m = re.search(rf"\bpub struct {name}\s*\{{", stripped)
     if not m:
         sys.exit(f"lint-local-api-permissions: struct {name} not found in local_api.rs")
     depth = 1
     i = m.end()
-    while i < len(src) and depth > 0:
-        if src[i] == "{":
+    while i < len(stripped) and depth > 0:
+        if stripped[i] == "{":
             depth += 1
-        elif src[i] == "}":
+        elif stripped[i] == "}":
             depth -= 1
         i += 1
     if depth != 0:
         sys.exit(f"lint-local-api-permissions: unclosed struct {name} in local_api.rs")
-    return src[m.end() : i - 1]
+    return stripped[m.end() : i - 1]
 
 scope_body = struct_body(local_api, "ShareScope")
 info_body = struct_body(local_api, "ApiInfo")

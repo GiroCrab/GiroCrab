@@ -1259,6 +1259,18 @@ mod permission_guardrail_tests {
             }
             let isolated: ShareScope = serde_json::from_value(val).unwrap();
             v.set_local_api_scope(isolated).unwrap();
+            // `info` must report each `allows_*` field from its matching `ShareScope::allow_*`.
+            let (info, _) = v
+                .local_api_dispatch(r#"{"v":1,"method":"info"}"#, false)
+                .unwrap();
+            for key in &allow_keys {
+                let info_key = format!("allows_{}", key.strip_prefix("allow_").unwrap());
+                assert_eq!(
+                    info[&info_key],
+                    key != field,
+                    "ApiInfo.{info_key} did not reflect ShareScope.{key}"
+                );
+            }
             for &m in methods {
                 let req = json!({ "v": 1, "method": m.as_str(), "params": {} }).to_string();
                 let err = v.local_api_dispatch(&req, false).unwrap_err();

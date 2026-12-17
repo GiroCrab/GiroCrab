@@ -399,25 +399,10 @@ fn check_tells_each_case_apart() {
     assert_eq!(check(&app.socket, Some(&app.token)).0, 3);
 }
 
-/// #2886 Decision 2 guardrail: every non-read-only MCP tool must have its own opt-in
-/// `ShareScope::allow_*` toggle (off by default) and must fail with `read_only` when every
-/// *other* write toggle is turned on. Prevents silently widening an existing permission.
+/// #2886 guardrail: MCP `readOnlyHint` annotations must agree with core write gating.
+/// Per-toggle isolation and uniqueness live in `girocrab-core::local_api::permission_guardrail_tests`.
 #[test]
-fn every_write_tool_has_its_own_isolated_permission() {
-    // Default scope must keep every `allow_*` toggle off.
-    let default_json = serde_json::to_value(ShareScope::default()).unwrap();
-    let allow_keys: Vec<String> = default_json
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(k, _)| k.starts_with("allow_"))
-        .map(|(k, v)| {
-            assert_eq!(v, false, "ShareScope::default().{k} must be false (#2886)");
-            k.clone()
-        })
-        .collect();
-    assert!(!allow_keys.is_empty());
-
+fn mcp_read_only_hints_match_core_write_gates() {
     let dir = ShortDir::new();
     let app = serve(&dir);
     let mut mcp = adapter_at(&app.socket, Ok(app.token.clone()));
@@ -426,92 +411,39 @@ fn every_write_tool_has_its_own_isolated_permission() {
         .handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .unwrap()["result"]["tools"]
         .clone();
-    let write_tools: Vec<&str> = tools
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|t| t["annotations"]["readOnlyHint"] != true)
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
 
-    // Map each write tool to its `ShareScope::allow_*` field. Only the legacy category/tag
-    // pair may share `allow_edits` (until #2886 splits them); every new write tool must have
-    // its own dedicated toggle.
-    let mut owners: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
-    for &tool in &write_tools {
-        let toggle = match tool {
-            "set_category" | "set_tags" => "allow_edits",
-            "create_rule" => "allow_rule_edits",
-            other => panic!(
-                "write tool {other:?} has no dedicated ShareScope::allow_* toggle mapped \
-                 in this guardrail test (see #2886 Decision 2)"
-            ),
-        };
-        assert!(
-            allow_keys.iter().any(|k| k == toggle),
-            "toggle {toggle:?} for {tool:?} not found on ShareScope"
-        );
-        owners.entry(toggle).or_default().push(tool);
-    }
-    for (toggle, mapped) in &owners {
-        let legacy_pair = *toggle == "allow_edits"
-            && mapped.len() == 2
-            && mapped.contains(&"set_category")
-            && mapped.contains(&"set_tags");
-        assert!(
-            mapped.len() == 1 || legacy_pair,
-            "toggle {toggle:?} is shared by {mapped:?}; each write area needs its own toggle (#2886)"
-        );
-    }
-
-    // For every write tool: enable EVERY other `allow_*` toggle, disable this tool's toggle,
-    // and assert the core refuses the call with `read_only` before touching any data.
+    // Turn every `ShareScope::allow_*` toggle off while keeping access enabled.
     let base_scope = app.vault.local_api_scope().unwrap();
-    for (toggle, mapped) in &owners {
-        let mut val = serde_json::to_value(&base_scope).unwrap();
-        let obj = val.as_object_mut().unwrap();
-        for key in &allow_keys {
-            obj.insert(key.clone(), json!(key != toggle));
+    let mut val = serde_json::to_value(&base_scope).unwrap();
+    for (k, v) in val.as_object_mut().unwrap().iter_mut() {
+        if k.starts_with("allow_") {
+            *v = json!(false);
         }
-        let isolated: ShareScope = serde_json::from_value(val).unwrap();
-        app.vault.set_local_api_scope(isolated).unwrap();
+    }
+    let read_only_scope: ShareScope = serde_json::from_value(val).unwrap();
+    app.vault.set_local_api_scope(read_only_scope).unwrap();
 
-        for &tool in mapped {
-            let r = call(&mut mcp, tool, json!({}));
-            assert_eq!(r["isError"], true, "{tool} must fail when {toggle} is off");
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let read_only = tool["annotations"]["readOnlyHint"] == true;
+        let r = call(&mut mcp, name, json!({}));
+        if read_only {
+            assert!(
+                !text(&r).contains("turned off"),
+                "read-only tool {name} returned read_only: {}",
+                text(&r)
+            );
+        } else {
+            assert_eq!(
+                r["isError"], true,
+                "write tool {name} must fail when read-only"
+            );
             assert!(
                 text(&r).contains("turned off"),
-                "{tool} must return read_only when {toggle} is off (got: {})",
+                "write tool {name} must return read_only when toggles are off (got: {})",
                 text(&r)
             );
         }
-    }
-
-    // Every tool claiming `readOnlyHint: true` must NOT be gated by any write toggle
-    // (catches a write tool accidentally labelled `Access::Read`).
-    let read_tools: Vec<&str> = tools
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|t| t["annotations"]["readOnlyHint"] == true)
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
-    let mut read_only_val = serde_json::to_value(&base_scope).unwrap();
-    for key in &allow_keys {
-        read_only_val
-            .as_object_mut()
-            .unwrap()
-            .insert(key.clone(), json!(false));
-    }
-    let read_only_scope: ShareScope = serde_json::from_value(read_only_val).unwrap();
-    app.vault.set_local_api_scope(read_only_scope).unwrap();
-    for &tool in &read_tools {
-        let r = call(&mut mcp, tool, json!({}));
-        assert!(
-            !text(&r).contains("turned off"),
-            "read-only tool {tool} returned read_only (is it actually a write method?): {}",
-            text(&r)
-        );
     }
     app.server.stop();
 }
