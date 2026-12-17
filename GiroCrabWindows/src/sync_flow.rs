@@ -8,11 +8,12 @@
 use std::time::{Duration, Instant};
 
 use girocrab_core::connectors::SyncSummary;
-use girocrab_core::{Challenge, ChallengeKind, ConnectorKind, SyncStep};
+use girocrab_core::{Challenge, ChallengeKind, ConnectorKind, CoreError, SyncStep};
 use zeroize::Zeroizing;
 
 /// Upper bound for one bank dialog (push approval, TAN entry).
 const DIALOG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const TIMEOUT: &str = "Zeitüberschreitung: Der Abruf wurde abgebrochen.";
 
 /// What the app has to ask the user before a connector can sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,7 @@ pub trait Ui {
     /// TAN / code (also photoTAN, with `challenge.image`, and the PSD2 redirect result).
     fn ask_code(&self, challenge: &Challenge) -> Option<Zeroizing<String>>;
     /// Shows the push approval prompt and waits `interval`; `false` = cancelled.
-    fn wait_push(&self, challenge: &Challenge, interval: Duration) -> bool;
+    fn wait_push(&self, challenge: &Challenge, interval: Duration, retrying: bool) -> bool;
     fn open_url(&self, url: &str) -> Result<(), String>;
     /// The three PayPal API signature fields, entered masked. Only the PayPal sync asks; the
     /// default (= cancelled) serves front ends that never do, e.g. the transfer flow.
@@ -222,9 +223,10 @@ pub fn ensure_api_signature<U: Ui, T: SignatureStore + ?Sized>(
 
 /// The running bank session (`SyncSession` in production, a fake in tests).
 pub trait Stepper {
-    fn start(&self) -> Result<SyncStep, String>;
-    fn submit_code(&self, code: String) -> Result<SyncStep, String>;
-    fn poll(&self) -> Result<SyncStep, String>;
+    fn start(&self) -> Result<SyncStep, CoreError>;
+    fn submit_code(&self, code: String) -> Result<SyncStep, CoreError>;
+    fn poll(&self) -> Result<SyncStep, CoreError>;
+    fn is_fetching(&self) -> bool;
     fn cancel(&self);
 }
 
@@ -302,7 +304,7 @@ pub fn sync_connection<S: Stepper, U: Ui>(
     attempt.info("step=sync-start");
     let session = open_session(kind, bank, ui, begin);
     let (result, cause) = match session {
-        Ok(ref session) => (run_steps(session, ui, &attempt), None),
+        Ok(ref session) => (run_steps(session, ui, &attempt, Instant::now), None),
         // Setup errors can include the bank name; keep their full text for the caller.
         Err(e) => (Err(e), Some("setup")),
     };
@@ -360,32 +362,33 @@ fn run_steps<S: Stepper, U: Ui>(
     session: &S,
     ui: &U,
     attempt: &crate::log_trace::Attempt,
+    now: impl Fn() -> Instant,
 ) -> Result<SyncSummary, String> {
-    let deadline = Instant::now() + DIALOG_TIMEOUT;
+    let deadline = now() + DIALOG_TIMEOUT;
     let mut polls = 0u32;
-    let mut poll = |challenge: &Challenge| {
-        polls += 1;
-        let secs = poll_secs(challenge);
-        attempt.info(&format!("step=poll poll={polls} interval_s={secs}"));
-        wait_and_poll(session, ui, challenge)
+    let mut poll = |challenge: Challenge| {
+        wait_and_poll(session, ui, challenge, deadline, &now, |secs| {
+            polls += 1;
+            attempt.info(&format!("step=poll poll={polls} interval_s={secs}"));
+        })
     };
-    let mut step = session.start()?;
+    let mut step = session.start().map_err(|e| e.to_string())?;
     loop {
-        if Instant::now() > deadline {
+        if now() >= deadline {
             attempt.warn("step=deadline");
             session.cancel();
-            return Err("Zeitüberschreitung: Der Abruf wurde abgebrochen.".into());
+            return Err(TIMEOUT.into());
         }
         step = match step {
             SyncStep::Finished { summary } => return Ok(summary),
-            SyncStep::StillWaiting { challenge } => poll(&challenge)?,
+            SyncStep::StillWaiting { challenge } => poll(challenge)?,
             SyncStep::NeedsChallenge { challenge } => {
                 attempt.info(&format!(
                     "step=challenge kind={}",
                     kind_name(&challenge.kind)
                 ));
                 match challenge.kind {
-                    ChallengeKind::DecoupledPush | ChallengeKind::Progress => poll(&challenge)?,
+                    ChallengeKind::DecoupledPush | ChallengeKind::Progress => poll(challenge)?,
                     ChallengeKind::Code | ChallengeKind::ImageCode => {
                         submit(session, ui, &challenge)?
                     }
@@ -416,21 +419,62 @@ fn kind_name(kind: &ChallengeKind) -> &'static str {
     }
 }
 
-fn poll_secs(challenge: &Challenge) -> u64 {
-    challenge.poll_interval_seconds.clamp(1, 30) as u64
-}
-
 fn wait_and_poll<S: Stepper, U: Ui>(
     session: &S,
     ui: &U,
-    challenge: &Challenge,
+    mut challenge: Challenge,
+    deadline: Instant,
+    now: &impl Fn() -> Instant,
+    mut trace: impl FnMut(u64),
 ) -> Result<SyncStep, String> {
-    let interval = Duration::from_secs(poll_secs(challenge));
-    if !ui.wait_push(challenge, interval) {
-        session.cancel();
-        return Err(CANCELLED.into());
+    let mut expires = deadline;
+    let mut retrying = false;
+    loop {
+        // StillWaiting can repeat the original TTL. Never move the deadline forward.
+        let fetching = session.is_fetching();
+        if !fetching && let Some(ttl) = challenge.expires_in_seconds {
+            expires = expires.min(now() + Duration::from_secs(ttl.into()));
+        }
+        let secs = u64::from(challenge.poll_interval_seconds.clamp(1, 30));
+        let wait = Duration::from_secs(secs).min(expires.saturating_duration_since(now()));
+        if !wait.is_zero() && !ui.wait_push(&challenge, wait, retrying) {
+            session.cancel();
+            return Err(CANCELLED.into());
+        }
+        if now() >= expires {
+            session.cancel();
+            return Err(if expires == deadline {
+                TIMEOUT
+            } else if girocrab_core::i18n::current() == girocrab_core::i18n::Lang::En {
+                "The approval has expired. Please restart the sync."
+            } else {
+                "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten."
+            }
+            .into());
+        }
+        trace(secs);
+        match session.poll() {
+            // A poll can enter fetch and fail there. Only the login survives Network.
+            Err(e @ CoreError::Network { .. }) if !session.is_fetching() => {
+                if challenge.kind != ChallengeKind::DecoupledPush {
+                    session.cancel();
+                    return Err(e.to_string());
+                }
+                retrying = true;
+            }
+            // A different approval in the same response gets its own deadline (#2660).
+            Ok(SyncStep::StillWaiting { challenge: next })
+                if fetching == session.is_fetching()
+                    && next.kind == challenge.kind
+                    && next.title == challenge.title
+                    && next.method_name == challenge.method_name =>
+            {
+                challenge = next;
+                retrying = false;
+            }
+            other => return other.map_err(|e| e.to_string()),
+        }
     }
-    session.poll()
 }
 
 fn submit<S: Stepper, U: Ui>(
@@ -439,9 +483,9 @@ fn submit<S: Stepper, U: Ui>(
     challenge: &Challenge,
 ) -> Result<SyncStep, String> {
     match ui.ask_code(challenge) {
-        Some(mut code) if !code.trim().is_empty() => {
-            session.submit_code(std::mem::take(&mut *code).trim().to_string())
-        }
+        Some(mut code) if !code.trim().is_empty() => session
+            .submit_code(std::mem::take(&mut *code).trim().to_string())
+            .map_err(|e| e.to_string()),
         _ => {
             session.cancel();
             Err(CANCELLED.into())
@@ -498,8 +542,14 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
-    fn drive<S: Stepper, U: Ui>(session: &S, ui: &U) -> Result<SyncSummary, String> {
-        run_steps(session, ui, &crate::log_trace::Attempt::start("sync"))
+    fn drive(session: &FakeSession, ui: &FakeUi) -> Result<SyncSummary, String> {
+        let start = Instant::now();
+        run_steps(
+            session,
+            ui,
+            &crate::log_trace::Attempt::start("sync"),
+            || start + ui.elapsed.get(),
+        )
     }
 
     fn challenge(kind: ChallengeKind, url: Option<&str>) -> Challenge {
@@ -539,17 +589,19 @@ mod tests {
 
     #[derive(Default)]
     struct FakeSession {
-        steps: RefCell<VecDeque<Result<SyncStep, String>>>,
+        steps: RefCell<VecDeque<Result<SyncStep, CoreError>>>,
         log: RefCell<Vec<String>>,
+        fetching: Cell<bool>,
+        fetch_on_poll: bool,
     }
     impl FakeSession {
-        fn with(steps: Vec<Result<SyncStep, String>>) -> Self {
+        fn with(steps: Vec<Result<SyncStep, CoreError>>) -> Self {
             Self {
                 steps: RefCell::new(steps.into()),
-                log: RefCell::default(),
+                ..Default::default()
             }
         }
-        fn next(&self, what: String) -> Result<SyncStep, String> {
+        fn next(&self, what: String) -> Result<SyncStep, CoreError> {
             self.log.borrow_mut().push(what);
             self.steps
                 .borrow_mut()
@@ -558,14 +610,20 @@ mod tests {
         }
     }
     impl Stepper for FakeSession {
-        fn start(&self) -> Result<SyncStep, String> {
+        fn start(&self) -> Result<SyncStep, CoreError> {
             self.next("start".into())
         }
-        fn submit_code(&self, code: String) -> Result<SyncStep, String> {
+        fn submit_code(&self, code: String) -> Result<SyncStep, CoreError> {
             self.next(format!("code:{code}"))
         }
-        fn poll(&self) -> Result<SyncStep, String> {
+        fn poll(&self) -> Result<SyncStep, CoreError> {
+            if self.fetch_on_poll {
+                self.fetching.set(true);
+            }
             self.next("poll".into())
+        }
+        fn is_fetching(&self) -> bool {
+            self.fetching.get()
         }
         fn cancel(&self) {
             self.log.borrow_mut().push("cancel".into());
@@ -577,6 +635,8 @@ mod tests {
         pin: Option<&'static str>,
         codes: RefCell<VecDeque<Option<&'static str>>>,
         push_ok: bool,
+        elapsed: Cell<Duration>,
+        retrying: RefCell<Vec<bool>>,
         opened: RefCell<Vec<String>>,
         asked_pin: RefCell<u32>,
         signature: Option<[&'static str; 3]>,
@@ -594,7 +654,9 @@ mod tests {
                 .flatten()
                 .map(|c| Zeroizing::new(c.to_string()))
         }
-        fn wait_push(&self, _c: &Challenge, _i: Duration) -> bool {
+        fn wait_push(&self, _c: &Challenge, interval: Duration, retrying: bool) -> bool {
+            self.elapsed.set(self.elapsed.get() + interval);
+            self.retrying.borrow_mut().push(retrying);
             self.push_ok
         }
         fn open_url(&self, url: &str) -> Result<(), String> {
@@ -646,12 +708,12 @@ mod tests {
         }
     }
 
-    fn need(kind: ChallengeKind, url: Option<&str>) -> Result<SyncStep, String> {
+    fn need(kind: ChallengeKind, url: Option<&str>) -> Result<SyncStep, CoreError> {
         Ok(SyncStep::NeedsChallenge {
             challenge: challenge(kind, url),
         })
     }
-    fn done() -> Result<SyncStep, String> {
+    fn done() -> Result<SyncStep, CoreError> {
         Ok(SyncStep::Finished { summary: summary() })
     }
 
@@ -758,6 +820,102 @@ mod tests {
         ]);
         drive(&session, &ui).unwrap();
         assert_eq!(*session.log.borrow(), ["start", "poll", "poll"]);
+    }
+
+    fn waiting_ui() -> FakeUi {
+        FakeUi {
+            push_ok: true,
+            ..Default::default()
+        }
+    }
+
+    fn offline() -> CoreError {
+        CoreError::Network {
+            message: "offline".into(),
+        }
+    }
+
+    #[test]
+    fn network_retries_only_until_the_next_answer() {
+        let ui = waiting_ui();
+        let session = FakeSession::with(vec![
+            need(ChallengeKind::DecoupledPush, None),
+            Err(offline()),
+            Ok(SyncStep::StillWaiting {
+                challenge: challenge(ChallengeKind::DecoupledPush, None),
+            }),
+            done(),
+        ]);
+        drive(&session, &ui).unwrap();
+        assert_eq!(*session.log.borrow(), ["start", "poll", "poll", "poll"]);
+        assert_eq!(*ui.retrying.borrow(), [false, true, false]);
+        assert_eq!(ui.elapsed.get(), Duration::from_secs(6));
+    }
+
+    #[test]
+    fn neither_waiting_nor_network_extends_approval() {
+        let ui = waiting_ui();
+        let mut push = challenge(ChallengeKind::DecoupledPush, None);
+        push.expires_in_seconds = Some(5);
+        let session = FakeSession::with(vec![
+            Ok(SyncStep::NeedsChallenge {
+                challenge: push.clone(),
+            }),
+            Ok(SyncStep::StillWaiting { challenge: push }),
+            Err(offline()),
+        ]);
+        assert_eq!(
+            drive(&session, &ui).unwrap_err(),
+            "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten."
+        );
+        assert_eq!(ui.elapsed.get(), Duration::from_secs(5));
+        assert_eq!(*ui.retrying.borrow(), [false, false, true]);
+        assert_eq!(*session.log.borrow(), ["start", "poll", "poll", "cancel"]);
+    }
+
+    #[test]
+    fn another_approval_in_still_waiting_gets_its_own_deadline() {
+        let ui = waiting_ui();
+        let mut push = challenge(ChallengeKind::DecoupledPush, None);
+        push.expires_in_seconds = Some(3);
+        let mut next = push.clone();
+        next.title = "Zweite Freigabe".into();
+        let session = FakeSession::with(vec![
+            Ok(SyncStep::NeedsChallenge { challenge: push }),
+            Ok(SyncStep::StillWaiting { challenge: next }),
+            done(),
+        ]);
+        drive(&session, &ui).unwrap();
+        assert_eq!(ui.elapsed.get(), Duration::from_secs(4));
+    }
+
+    #[test]
+    fn only_a_pending_login_approval_can_retry() {
+        use ChallengeKind::{DecoupledPush, Progress};
+        for (kind, error, fetching, fetch_on_poll) in [
+            (DecoupledPush, CoreError::SessionClosed, false, false),
+            (DecoupledPush, offline(), true, false),
+            (DecoupledPush, offline(), false, true),
+            (Progress, offline(), false, false),
+        ] {
+            let ui = waiting_ui();
+            let message = error.to_string();
+            let mut push = challenge(kind, None);
+            push.expires_in_seconds = fetching.then_some(0); // Fetch retains the existing dialog timeout.
+            let mut session = FakeSession::with(vec![
+                Ok(SyncStep::StillWaiting { challenge: push }),
+                Err(error),
+            ]);
+            session.fetching.set(fetching);
+            session.fetch_on_poll = fetch_on_poll;
+            assert_eq!(drive(&session, &ui).unwrap_err(), message);
+            assert_eq!(*ui.retrying.borrow(), [false]);
+            let mut expected = vec!["start", "poll"];
+            if kind == Progress {
+                expected.push("cancel");
+            }
+            assert_eq!(*session.log.borrow(), expected);
+        }
     }
 
     #[test]

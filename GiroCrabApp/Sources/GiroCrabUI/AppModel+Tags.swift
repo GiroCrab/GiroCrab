@@ -199,8 +199,8 @@ extension AppModel {
         do {
             changed = try rereadingHeld {
                 adding
-                    ? try vault.addTagToBookings(bookingIds: bookingIDs, tagId: tagID)
-                    : try vault.removeTagFromBookings(bookingIds: bookingIDs, tagId: tagID)
+                    ? try vault.addTagToBookings(bookingIds: bookingIDs, tagId: tagID).changed
+                    : try vault.removeTagFromBookings(bookingIds: bookingIDs, tagId: tagID).changed
             }
         } catch {
             errorMessage = describe(error)

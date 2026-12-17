@@ -205,6 +205,8 @@ jobs:
         run: scripts/lint-ios-compat.sh
       - name: No third-party software brands in user-visible texts
         run: scripts/lint-brand-names.sh
+      - name: Linux version (Cargo.toml, Cargo.lock, metainfo) follows the workspace version
+        run: scripts/lint-linux-version.sh
       - name: Sheets and popovers captured by the bug report (redacted)
         run: scripts/lint-report-dialogs.sh
       - name: Legacy crypto stays within its connector scope

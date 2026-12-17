@@ -25,14 +25,17 @@ import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import uniffi.girocrab_core.CoreException
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
+import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -89,6 +92,11 @@ data class AppUiState(
     val syncChallenge: SyncChallenge? = null,
     /** Die Anmeldung ist durch: eine Frage gilt jetzt einem Auftrag, den man auslassen darf. */
     val syncFetching: Boolean = false,
+    /**
+     * Der letzte Poll scheiterte am Netz: der Lauf wartet weiter und fragt im nächsten Takt
+     * erneut, statt die Freigabe abzubrechen ([CoreException.Network]).
+     */
+    val syncRetrying: Boolean = false,
     /** Eine Zeile zum letzten Abruf, aus den Zahlen des Kerns ([SyncSummary.notice]). */
     val syncNotice: String? = null,
     /** Teile des Abrufs, die nicht gelaufen sind — sichtbar, nicht nur im Log. */
@@ -139,6 +147,8 @@ data class AppUiState(
     val analyticsEpoch: Int = 0,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
+    /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
+    val ruleSkipped: String? = null,
     /**
      * The core id of the rule the editor last saved. The editor adopts it, so a second apply or a
      * save edits that rule instead of creating a second one (#2309 review).
@@ -654,6 +664,29 @@ class AppViewModel(
         }
     }
 
+    /** Merkt den Zeitpunkt des Hintergrund-Wechsels; gesperrt wird erst beim Zurückkommen. */
+    private var backgroundedAtMs: Long? = null
+
+    /** Frist wie im Apple-Client (`AutoLockOnBackground`, 60 s): danach sperrt die Rückkehr. */
+    private val backgroundLockGraceMs = 60_000L
+
+    /**
+     * #1428: Die Oberfläche sperrt erst, wenn die App länger als [backgroundLockGraceMs] im
+     * Hintergrund war — wie im Apple-Client (`AutoLockOnBackground`, 60 s). Der kurze Wechsel in
+     * die Bank-App und zurück (Freigabe einer pushTAN) lässt das Fenster damit offen; der Tresor
+     * bleibt ohnehin offen, gesperrt wird nur die Oberfläche.
+     */
+    fun appWentToBackground(nowMs: Long) {
+        backgroundedAtMs = nowMs
+    }
+
+    /** Rückkehr in den Vordergrund: nur nach abgelaufener Frist sperrt [lockForBackground]. */
+    fun appCameToForeground(nowMs: Long) {
+        val since = backgroundedAtMs ?: return
+        backgroundedAtMs = null
+        if (nowMs - since >= backgroundLockGraceMs) lockForBackground()
+    }
+
     /**
      * #1428 (2.5): leaving the foreground locks the window, not the vault. Dropping the snapshot
      * here would mean reading the whole vault again on every app switch for nothing.
@@ -670,6 +703,7 @@ class AppViewModel(
 
     fun clearBackgroundLock() {
         pendingBackgroundLock = false
+        backgroundedAtMs = null
         _state.update { it.copy(backgroundLocked = false) }
     }
 
@@ -688,6 +722,7 @@ class AppViewModel(
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
+            backgroundedAtMs = null
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
@@ -1618,10 +1653,11 @@ class AppViewModel(
         val session = ruleEditorSession
         // A new attempt starts from nothing (#2311 review): the count of the previous one must not
         // stand next to the error of this one.
-        _state.update { it.copy(ruleApplied = null) }
+        _state.update { it.copy(ruleApplied = null, ruleSkipped = null) }
         lastWrite = viewModelScope.launch {
             var savedId: Long? = null
             var changed = 0
+            var skipped: String? = null
             var applyFailure: Throwable? = null
             val outcome = runWrite("Regel anwenden", vault) { v ->
                 // Priority inside the write lock (#2311 review): two queued drafts would otherwise
@@ -1630,6 +1666,17 @@ class AppViewModel(
                 savedId = id
                 applyFailure = try {
                     changed = v.applyRule(id, onlyUncategorized = true)
+                    // Nothing changed although the rule matches: say why (#2376). A failed question
+                    // leaves the plain count.
+                    if (changed == 0) {
+                        skipped = try {
+                            ruleSkipSummary(v.ruleSkippedMatches(id, onlyUncategorized = true))
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
                     null
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1648,7 +1695,7 @@ class AppViewModel(
             // The count is the core's answer to the apply, so a stale snapshot does not spoil it —
             // only a failed write or a failed apply leaves it empty.
             if (outcome != WriteOutcome.Failed && applyFailure == null) {
-                _state.update { it.copy(ruleApplied = changed) }
+                _state.update { it.copy(ruleApplied = changed, ruleSkipped = skipped) }
             }
         }
     }
@@ -1705,6 +1752,7 @@ class AppViewModel(
                 rulePreviewLoading = false,
                 rulePreviewError = null,
                 ruleApplied = null,
+                ruleSkipped = null,
                 ruleSavedId = null,
             )
         }
@@ -1755,8 +1803,9 @@ class AppViewModel(
     fun setLanguage(lang: String) = _state.update { it.copy(language = lang) }
 
     /**
-     * Legt einen Bankzugang an (`add_bank_connection`). Die PIN des Dialogs wird bewusst nicht
-     * gespeichert: der Kern nimmt sie erst beim Abruf entgegen (Stufe 3, Schritt 2).
+     * Legt einen Bankzugang an (`add_bank_connection`). Die PIN aus dem Dialog wird nicht
+     * gespeichert, aber für den ersten Abruf benutzt: der Kern nimmt sie beim `begin_sync`
+     * entgegen (Stufe 3, Schritt 2). Eine leere PIN lässt die PIN-Abfrage wie bisher stehen.
      *
      * **Ohne** [bankCode] legt der Kern FinTS und PSD2 unter einem Schlüssel je Zugangsart an und
      * unterscheidet sie nur am Anmeldenamen (`vault/accounts.rs`, `add_bank_connection_inner`).
@@ -1773,6 +1822,7 @@ class AppViewModel(
         displayName: String,
         loginName: String,
         bankCode: String = "",
+        pin: String = "",
     ) {
         val vault = bankVault()
         if (vault == null) {
@@ -1807,8 +1857,9 @@ class AppViewModel(
         }
         lastWrite = viewModelScope.launch {
             // iOS startet nach dem Anlegen den ersten Abruf (`AppModel+Connections.swift`,
-            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier;
-            // die PIN wird wie bei jedem Abruf frisch gefragt, nie gespeichert.
+            // `addConnectionStored`: toast + requestSync). Die neue Id liefert der Kern hier.
+            // Die im Dialog eingegebene PIN nimmt der erste Abruf direkt mit — der Kern bekommt
+            // sie nur mit diesem einen Lauf, gespeichert wird sie nicht.
             var newId: Long? = null
             val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
@@ -1822,9 +1873,12 @@ class AppViewModel(
             }
             if (outcome == WriteOutcome.Written && isCurrent(vault)) {
                 newId?.let { id ->
-                    requestSync(
-                        _state.value.bankConnections.firstOrNull { it.id == id } ?: return@launch,
-                    )
+                    val connection = _state.value.bankConnections.firstOrNull { it.id == id }
+                        ?: return@launch
+                    // Die PIN aus dem Anlege-Dialog gilt dem ersten Abruf: sie wird hier einmal
+                    // benutzt, statt sie gleich noch einmal abzufragen. Sie bleibt im Speicher
+                    // dieses Laufs und geht nicht in den Tresor.
+                    if (pin.isNotBlank()) startSync(id, pin) else requestSync(connection)
                 }
             }
         }
@@ -2172,6 +2226,7 @@ class AppViewModel(
                 error = null,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 syncNotice = null,
                 syncWarnings = emptyList(),
             )
@@ -2225,7 +2280,7 @@ class AppViewModel(
                         closeSync()
                         // Auch die zwischengespeicherte Frage des Laufs weg: ein STILL wartender
                         // Code gehört zur Bank, nicht zum nächsten Zugang (#2809 review).
-                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
                         // Der Lauf hat geschrieben: Speicherabzug und Bankliste je Zugang neu,
                         // damit die Zahlen sichtbar ankommen, bevor der nächste Zugang drankommt.
                         runBankWrite("Abruf laden", vault) { }
@@ -2235,7 +2290,7 @@ class AppViewModel(
                         // Der Lauf dieses Zugangs ist zu Ende, sein Handle nicht: schließen, bevor
                         // der nächste Zugang übernimmt — sonst bliebe eine Banksitzung offen.
                         closeSync()
-                        _state.update { it.copy(syncChallenge = null, syncFetching = false) }
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
                         // Auch ein Fehler kann nach dem Speichern kommen (persist.rs store_fetch):
                         // die gespeicherten Zahlen trotzdem neu lesen (#2809 review).
                         runBankWrite("Abruf laden", vault) { }
@@ -2253,6 +2308,7 @@ class AppViewModel(
                     syncBusy = false,
                     syncChallenge = null,
                     syncFetching = false,
+                    syncRetrying = false,
                     syncNotice = lines.joinToString("\n").ifBlank {
                         "Stillabgleich beendet, ohne dass sich etwas geändert hat."
                     },
@@ -2314,6 +2370,7 @@ class AppViewModel(
                 syncPinFor = null,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 syncNotice = null,
                 syncWarnings = emptyList(),
             )
@@ -2334,7 +2391,11 @@ class AppViewModel(
                 // Only the bridge call leaves the main thread (see launchSync).
                 driveSync(opened, withContext(Dispatchers.IO) { opened.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                runCatching { opened?.close() }
+                // Nur schließen, solange der Lauf noch uns gehört: hat `cancelSync()` ihn
+                // übernommen, schließt der Abbruchweg ihn erst nach `run.cancel()` — sonst wäre
+                // die Sitzung zu, bevor der Abbruch sie erreicht („SyncSession object has already
+                // been destroyed").
+                if (opened != null && activeSync === opened) closeSync()
                 throw e
             } catch (e: Exception) {
                 if (generation == syncGeneration) failSync(e)
@@ -2395,17 +2456,26 @@ class AppViewModel(
         // (#2660 review). Der Lauf selbst wird unten geschlossen, nicht hier.
         syncGeneration++
         val generation = syncGeneration
+        // Die Sitzung geht an den Abbruchweg über: der gleich beendete Treiber darf sie nicht mehr
+        // in seinem CancellationException-Pfad schließen, sonst ist sie zu, bevor `run.cancel()`
+        // sie erreicht („SyncSession object has already been destroyed").
+        activeSync = null
         lastSync?.cancel()
         lastSync = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { run.cancel() }
-                closeSync()
+                // `NonCancellable`: `cancel()` und `close()` gehören zusammen und in diese
+                // Reihenfolge — auch wenn dieser Job (Sperre, onCleared) mittendrin abgebrochen wird.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    run.cancel()
+                    runCatching { run.close() }
+                }
                 if (generation != syncGeneration) return@launch
                 _state.update {
                     it.copy(
                         syncBusy = false,
                         syncChallenge = null,
                         syncFetching = false,
+                        syncRetrying = false,
                         syncNotice = "Abruf abgebrochen — gespeichert ist nur, was die Bank bereits geliefert hat.",
                     )
                 }
@@ -2476,7 +2546,23 @@ class AppViewModel(
             delay(interval)
             // Erst fragen, dann auf die Uhr sehen: die letzte Antwort des Kerns entscheidet, ob die
             // Freigabe kam. Ein Ablaufen davor hieße „neu starten", obwohl der Abruf schon lief.
-            val step = withContext(Dispatchers.IO) { run.poll() }
+            val step = try {
+                withContext(Dispatchers.IO) { run.poll() }
+            } catch (e: CoreException.Network) {
+                // Der Kern hält die Sitzung nur offen, solange sie auf die Freigabe wartet
+                // (poll → login_step mit keep_on_network). Scheitert der Abruf selbst am Netz,
+                // ist die Sitzung zu — ein weiterer Poll brächte nur „Sitzung geschlossen"
+                // statt des eigentlichen Fehlers (#3308 Review).
+                if (run.isFetching()) throw e
+                // Die Bank wartet weiter, nur der Weg zu ihr ist gerade gestört (Funkloch, U-Bahn).
+                // Kein Abbruch: die Frist entscheidet, nicht der erste Fehler; der nächste Takt
+                // fragt erneut, und die Oberfläche zeigt so lange [AppUiState.syncRetrying].
+                if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
+                    throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
+                }
+                _state.update { it.copy(syncRetrying = true) }
+                continue
+            }
             if (step !is SyncStep.StillWaiting) return step
             // Eine Antwort kann die Anmeldefreigabe abschließen und im selben Aufruf schon die
             // nächste (Abruf-)Freigabe melden. Deren Frist gilt, nicht die der vorigen
@@ -2490,7 +2576,7 @@ class AppViewModel(
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
             }
-            _state.update { it.copy(syncChallenge = next, syncFetching = run.isFetching()) }
+            _state.update { it.copy(syncChallenge = next, syncFetching = run.isFetching(), syncRetrying = false) }
         }
     }
 
@@ -2501,6 +2587,7 @@ class AppViewModel(
                 syncBusy = false,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 // Die Meldung ist die Meldung des Kerns, nicht eine eigene Zählung.
                 syncNotice = summary.notice(),
                 syncWarnings = summary.warnings + summary.hints,
@@ -2527,6 +2614,7 @@ class AppViewModel(
                 syncBusy = false,
                 syncChallenge = null,
                 syncFetching = false,
+                syncRetrying = false,
                 error = reason,
             )
         }
@@ -2748,3 +2836,13 @@ class AppViewModel(
         }
     }
 }
+
+/** What applying a rule left alone, as "3 gesplittet, 1 schon kategorisiert" (#2376); null without any. */
+internal fun ruleSkipSummary(s: CoreRuleSkips): String? =
+    listOfNotNull(
+        s.archivedAccount.takeIf { it > 0u }?.let { "$it in archivierten Konten" },
+        s.split.takeIf { it > 0u }?.let { "$it gesplittet" },
+        s.alreadyApplied.takeIf { it > 0u }?.let { "$it schon durch diese Regel zugeordnet" },
+        s.alreadyCategorized.takeIf { it > 0u }?.let { "$it schon kategorisiert" },
+        s.higherPriority.takeIf { it > 0u }?.let { "$it durch eine Regel mit höherer Priorität" },
+    ).takeIf { it.isNotEmpty() }?.joinToString(", ")

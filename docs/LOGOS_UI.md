@@ -17,7 +17,7 @@ sonst Monogramme und Symbole, und es geht kein Netzzugriff hinaus.
 | Bank, Broker, Zahlungsdienst | Gruppenkopf in „Nach Bank“, Liste „Verbundene Banken“ (`BANKEN_EINSTELLUNGEN_UI.md`) | Stabile Kennung des Zugangs, siehe unten |
 | Wertpapierposition (ETF, Fonds, Aktie) | Positionstabelle in Depot und Vermögen (`DEPOT_UND_VERMOEGEN_UI.md`) | ISIN oder WKN, sonst der Name der Position im Verzeichnis, siehe unten |
 
-Konto- und Depotzeilen (die Konten selbst) zeigen das Logo ihrer Bank, solange „Bank-Logos in der Seitenleiste“ an ist (Standard), sonst das Symbol ihrer Kontoart; siehe unten. Wo die Zuordnung unklar ist, das Logo fehlt oder ein Fehler
+Konto- und Depotzeilen (die Konten selbst) zeigen das Logo ihrer Bank, solange „Bank-Logos in der Seitenleiste“ an ist (Standard), sonst das Symbol ihrer Kontoart; siehe unten. Ein Symbol, das der Nutzer unter „Symbol & Farbe“ selbst gewählt hat, geht dem Logo vor; „Standardsymbol“ bringt das Logo zurück. Wo die Zuordnung unklar ist, das Logo fehlt oder ein Fehler
 auftritt, bleibt das Symbol beziehungsweise die Kachel.
 
 ## Einstellungen › Darstellung › Logos
@@ -25,7 +25,7 @@ auftritt, bleibt das Symbol beziehungsweise die Kachel.
 | Element | Inhalt |
 | --- | --- |
 | Logos aus dem Internet laden | Aus, DuckDuckGo oder Google (Einstellung `merchants.online_logos` im Tresor, auf allen Plattformen derselbe Schlüssel) |
-| Bank-Logos in der Seitenleiste | An: ein Konto zeigt in der Seitenleiste das Logo seiner Bank statt seines Symbols (macOS und iOS/iPadOS). Das Symbol bleibt, solange das Logo lädt, fehlt oder die Bank unbekannt ist. Nicht bei „Nach Bank“: dort trägt schon der Gruppenkopf das Logo. Kompakte und großzügige Dichte zeigen es gleich. Tresor-Einstellung `logos.accounts`, Standard an, nur wirksam mit Anbieter (`AppModel.accountLogos`). Aus: das Symbol des Kontos, das der Nutzer selbst wählen kann |
+| Bank-Logos in der Seitenleiste | An: ein Konto zeigt in der Seitenleiste das Logo seiner Bank statt seines Symbols (macOS und iOS/iPadOS). Ein selbst gewähltes Kontosymbol bleibt (`Account.custom_symbol`, auch unter Linux); sonst bleibt das Symbol, solange das Logo lädt, fehlt oder die Bank unbekannt ist. Nicht bei „Nach Bank“: dort trägt schon der Gruppenkopf das Logo. Kompakte und großzügige Dichte zeigen es gleich. Tresor-Einstellung `logos.accounts`, Standard an, nur wirksam mit Anbieter (`AppModel.accountLogos`). Aus: das Symbol des Kontos, das der Nutzer selbst wählen kann |
 | Logos in der Depotansicht | siehe „Wertpapierpositionen“ |
 | Logo-Cache leeren | Leert die zwischengespeicherten Logos aller Einheiten |
 

@@ -1324,8 +1324,8 @@ struct AccountRow: View {
     }
 
     /// The bank's logo instead of the account's symbol when „Bank-Logos in der Seitenleiste“ is on, the
-    /// accounts are not grouped by bank and the bank is known; the symbol shows while the logo loads or is
-    /// missing (`docs/LOGOS_UI.md`).
+    /// accounts are not grouped by bank, the bank is known and the user picked no symbol of their own; the
+    /// symbol shows while the logo loads or is missing (`docs/LOGOS_UI.md`).
     @ViewBuilder private var accountIcon: some View {
         #if os(macOS)
         Group {

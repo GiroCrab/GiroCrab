@@ -1149,6 +1149,7 @@ mod tests {
             balance_cents: 0,
             balance_date: String::new(),
             sf_symbol: String::new(),
+            custom_symbol: false,
             sort_order: 0,
             transaction_count: 0,
             uncategorized_count: 0,

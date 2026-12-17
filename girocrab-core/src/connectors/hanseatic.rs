@@ -750,7 +750,7 @@ fn client() -> CoreResult<reqwest::Client> {
         reqwest::Client::builder()
             .user_agent(super::BROWSER_UA)
             .default_headers(headers)
-            .connect_timeout(std::time::Duration::from_secs(15))
+            .connect_timeout(super::CONNECT_TIMEOUT)
             .timeout(std::time::Duration::from_secs(60))
             .cookie_store(true)
             .redirect(super::same_host_redirects()),

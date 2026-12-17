@@ -172,18 +172,29 @@ fn whole_booking_tag_edits_leave_a_split_booking_alone() {
         v.set_booking_tags(ids[2], vec![trip]),
         Err(CoreError::InvalidInput { .. })
     ));
+    // a selection leaves the split booking out and says so
+    let added = v.add_tag_to_bookings(vec![ids[0], ids[2]], trip).unwrap();
     assert_eq!(
-        v.add_tag_to_bookings(vec![ids[0], ids[2]], trip).unwrap(),
-        [ids[0]]
+        (added.changed, added.skipped_split),
+        (vec![ids[0]], vec![ids[2]])
     );
-    assert!(matches!(
-        v.add_tag_to_bookings(vec![ids[2]], trip),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        v.remove_tag_from_bookings(vec![ids[2]], trip),
-        Err(CoreError::InvalidInput { .. })
-    ));
+    let only_split = v.add_tag_to_bookings(vec![ids[2]], trip).unwrap();
+    assert_eq!(
+        (only_split.changed, only_split.skipped_split),
+        (vec![], vec![ids[2]])
+    );
+    let removed = v
+        .remove_tag_from_bookings(vec![ids[0], ids[2]], trip)
+        .unwrap();
+    assert_eq!(
+        (removed.changed, removed.skipped_split),
+        (vec![ids[0]], vec![ids[2]])
+    );
+    let removed = v.remove_tag_from_bookings(vec![ids[2]], trip).unwrap();
+    assert_eq!(
+        (removed.changed, removed.skipped_split),
+        (vec![], vec![ids[2]])
+    );
     assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
     assert!(matches!(
         v.set_part_tags(ids[2], "unknown".into(), vec![trip]),
@@ -206,6 +217,71 @@ fn whole_booking_tag_edits_leave_a_split_booking_alone() {
         ),
         [ids[0], ids[1]]
     );
+}
+
+#[test]
+fn a_typed_tag_is_created_only_for_a_booking_that_can_carry_it() {
+    let dir = TempDir::new("part-tags-named");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 3);
+    split(&v, ids[2], &[-100, -200]);
+    let tag_names =
+        |v: &Vault| -> Vec<String> { v.list_tags().unwrap().into_iter().map(|t| t.name).collect() };
+
+    // nothing that could carry it (no booking, only split ones): the new tag is not created
+    let none = v
+        .add_tag_named_to_bookings(vec![], "Urlaub".into(), String::new())
+        .unwrap();
+    assert_eq!((none.tag_id, none.changed), (None, vec![]));
+    let none = v
+        .add_tag_named_to_bookings(vec![ids[2]], "Urlaub".into(), "#FF9500".into())
+        .unwrap();
+    assert_eq!(none.tag_id, None);
+    assert_eq!((none.changed, none.skipped_split), (vec![], vec![ids[2]]));
+    assert!(tag_names(&v).is_empty());
+
+    // a selection with one that can carry it: created with the colour, the split one reported
+    let added = v
+        .add_tag_named_to_bookings(vec![ids[0], ids[2]], " Urlaub ".into(), "#ff9500".into())
+        .unwrap();
+    let trip = added.tag_id.unwrap();
+    let stamped: Vec<i64> = v
+        .db()
+        .unwrap()
+        .prepare("SELECT id FROM transactions WHERE tags_ms > 0 ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(stamped.contains(&ids[0]) && !stamped.contains(&ids[1]));
+    assert_eq!(
+        (added.changed, added.skipped_split),
+        (vec![ids[0]], vec![ids[2]])
+    );
+    let tags = v.list_tags().unwrap();
+    assert_eq!(
+        (
+            tags[0].id,
+            tags[0].name.as_str(),
+            tags[0].color_hex.as_str()
+        ),
+        (trip, "Urlaub", "#FF9500")
+    );
+
+    // a known name in another case is that tag, also for only split bookings; its colour stays
+    let known = v
+        .add_tag_named_to_bookings(vec![ids[1], ids[2]], "urlaub".into(), "#000000".into())
+        .unwrap();
+    assert_eq!(known.tag_id, Some(trip));
+    assert_eq!(known.changed, [ids[1]]);
+    let again = v
+        .add_tag_named_to_bookings(vec![ids[2]], "URLAUB".into(), String::new())
+        .unwrap();
+    assert_eq!((again.tag_id, again.changed), (Some(trip), vec![]));
+    assert_eq!(tag_names(&v), ["Urlaub"]);
+    assert_eq!(v.list_tags().unwrap()[0].color_hex, "#FF9500");
+    assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
 }
 
 #[test]
