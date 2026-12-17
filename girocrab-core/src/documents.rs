@@ -1554,8 +1554,11 @@ impl Vault {
             target = dir.join(format!("{stem}_{k}.{ext}"));
             k += 1;
         }
-        if !already {
-            crate::fsutil::write_private(&target, &bytes).map_err(io)?;
+        if !already && let Err(e) = crate::fsutil::write_private(&target, &bytes) {
+            // not a half-written file under the real name: the next run would find it,
+            // see other bytes and write `name_2`, `name_3` … next to it
+            let _ = std::fs::remove_file(&target);
+            return Err(io(e));
         }
         self.db()?.execute(
             "UPDATE booking_documents SET exported_at = strftime('%s','now') WHERE id = ?1",
@@ -1613,12 +1616,23 @@ impl Vault {
         }
         match first_error {
             None => Ok(written),
-            Some(e) => Err(CoreError::InvalidInput {
-                message: trf(
-                    "{0} von {1} Dokumenten konnten nicht in den Ordner gesichert werden: {2}",
-                    &[&failed, &docs.len(), &e],
-                ),
-            }),
+            // a single document: its own error says it all
+            Some(e) if docs.len() == 1 => Err(e),
+            Some(e) => {
+                // the error's own text: `CoreError`'s display would put its kind in front twice
+                let why = match e {
+                    CoreError::InvalidInput { message } | CoreError::Database { message } => {
+                        message
+                    }
+                    other => other.to_string(),
+                };
+                Err(CoreError::InvalidInput {
+                    message: trf(
+                        "Nicht alle Dokumente konnten in den Ordner gesichert werden ({0} von {1}): {2}",
+                        &[&failed, &docs.len(), &why],
+                    ),
+                })
+            }
         }
     }
 
@@ -2949,6 +2963,9 @@ mod mirror_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("1 von 3"), "{err}");
+        // the kind of error is named once, not once per layer
+        assert_eq!(err.matches("Ungültige Eingabe").count(), 1, "{err}");
+        assert!(err.contains("Not a directory"), "{err}");
         let free = out.join("Frei").join("2026");
         assert!(free.join("2026-09-30_Kontoauszug.pdf").is_file());
         assert!(free.join("2026-10-31_Kontoauszug.pdf").is_file());
@@ -2962,6 +2979,50 @@ mod mirror_tests {
                 .join("2026-12-01_Kontoauszug.pdf")
                 .is_file()
         );
+        drop(v);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1742: a run with a single document that fails reports that error as it is, not as
+    /// "1 of 1".
+    #[test]
+    fn a_single_failing_document_is_reported_as_its_own_error() {
+        let root = std::env::temp_dir().join(format!("gc-mirror-one-{}", std::process::id()));
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let v = Vault::open(root.join("v.db").to_string_lossy().into(), vec![9u8; 32]).unwrap();
+        {
+            let c = v.db().unwrap();
+            c.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            c.execute(
+                "INSERT INTO accounts(group_id, external_ref, name) VALUES ((SELECT id FROM account_groups), 'B', 'Blockiert')",
+                [],
+            )
+            .unwrap();
+            let acc = c.last_insert_rowid();
+            let pdf = simple_pdf(&["Kontoauszug".into()]);
+            insert_doc(
+                &c,
+                None,
+                Some(acc),
+                "Kontoauszug",
+                "kontoauszug",
+                "application/pdf",
+                "k.pdf",
+                &pdf,
+                "b1",
+                "2026-12-01",
+            )
+            .unwrap();
+        }
+        std::fs::write(out.join("Blockiert"), b"x").unwrap();
+        let err = v
+            .mirror_new_documents(out.to_string_lossy().to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Not a directory"), "{err}");
+        assert!(!err.contains(" von "), "{err}");
         drop(v);
         let _ = std::fs::remove_dir_all(root);
     }
