@@ -210,7 +210,33 @@ fn parse_accounts(v: &Value) -> CoreResult<Vec<RemoteAccount>> {
         .as_array()
         .filter(|l| !l.is_empty())
         .ok_or_else(|| CoreError::protocol(tr("Go & Grow: Kein Konto in der Antwort gefunden.")))?;
-    list.iter().map(parse_account).collect()
+    let accounts = list
+        .iter()
+        .map(parse_account)
+        .collect::<CoreResult<Vec<_>>>()?;
+    // With several products the Id is what keeps their balances apart: a missing or
+    // repeated one would let one product overwrite the other, so nothing is taken over.
+    let mut seen = std::collections::HashSet::new();
+    if accounts.len() > 1
+        && (list.iter().any(|a| account_id(a).is_none())
+            || !accounts
+                .iter()
+                .all(|a| seen.insert(a.external_ref.as_str())))
+    {
+        return Err(CoreError::protocol(tr(
+            "Go & Grow: Die Konten in der Antwort lassen sich nicht eindeutig unterscheiden. Es wurden keine Daten übernommen.",
+        )));
+    }
+    Ok(accounts)
+}
+
+/// The `Id` of a `/gogrow` entry, `None` when it is missing or blank.
+fn account_id(a: &Value) -> Option<String> {
+    match &a["Id"] {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 /// "Go & Grow Classic" for the product "Classic"; a name that says Go & Grow stays.
@@ -234,9 +260,19 @@ fn statement_account(accounts: &[RemoteAccount], statements: &[Value]) -> Option
     if accounts.len() == 1 {
         return Some(0);
     }
+    // The API lists the newest first, so of several statements of the newest day
+    // the first one carries the balance the day ends on (`max_by_key` would take the last).
     let newest = statements
         .iter()
-        .max_by_key(|t| t["Date"].as_str().unwrap_or_default().to_string())
+        .fold(None::<&Value>, |best, t| match best {
+            Some(b)
+                if b["Date"].as_str().unwrap_or_default()
+                    >= t["Date"].as_str().unwrap_or_default() =>
+            {
+                Some(b)
+            }
+            _ => Some(t),
+        })
         .and_then(|t| json_number_to_cents_rounded(&t["Balance"]).ok());
     let only = |hit: &dyn Fn(&RemoteAccount) -> bool| {
         let mut hits = accounts.iter().enumerate().filter(|(_, a)| hit(a));
@@ -252,11 +288,7 @@ fn statement_account(accounts: &[RemoteAccount], statements: &[Value]) -> Option
 
 /// One entry of `/gogrow`.
 fn parse_account(a: &Value) -> CoreResult<RemoteAccount> {
-    let id = match &a["Id"] {
-        Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        _ => "account".into(),
-    };
+    let id = account_id(a).unwrap_or_else(|| "account".into());
     // "6007939 Erika Mustermann GG1234567": the leading number identifies the account
     let number = a["ReferenceNumber"]
         .as_str()
@@ -617,6 +649,16 @@ mod tests {
         );
         assert!(parse_accounts(&json!([])).is_err());
         assert!(parse_accounts(&json!({"Id": "a1b2"})).is_err());
+        // several products must be told apart by their Id
+        let no_id = json!([{"Name": "Reserve", "ClientValue": 0},
+                           {"Id": "a1b2", "Name": "Classic", "ClientValue": 5}]);
+        assert!(parse_accounts(&no_id).is_err());
+        let twice = json!([{"Id": "a1b2", "Name": "Reserve", "ClientValue": 0},
+                           {"Id": " a1b2 ", "Name": "Classic", "ClientValue": 5}]);
+        assert!(parse_accounts(&twice).is_err());
+        // a single product still works without an Id
+        let single = parse_accounts(&json!([{"Name": "Classic", "ClientValue": 5}])).unwrap();
+        assert_eq!(single[0].external_ref, "goandgrow:account");
     }
 
     #[test]
@@ -648,6 +690,12 @@ mod tests {
             statement_account(&same, &[statement("2026-12-17", 500.0)]),
             None
         );
+        // several statements on the newest day: the first listed holds the day's balance
+        let same_day = [
+            statement("2026-12-17", 500.0),
+            statement("2026-12-17", 700.0),
+        ];
+        assert_eq!(statement_account(&both, &same_day), Some(0));
         // a single account needs no telling
         assert_eq!(statement_account(&all[1..], &stale), Some(0));
     }

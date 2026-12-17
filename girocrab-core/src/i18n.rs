@@ -1777,6 +1777,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Go & Grow: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
             "Go & Grow: Incomplete booking in the response. No data was taken over."
         }
+        "Go & Grow: Die Konten in der Antwort lassen sich nicht eindeutig unterscheiden. Es wurden keine Daten übernommen." => {
+            "Go & Grow: The accounts in the response cannot be told apart. No data was taken over."
+        }
         "Go & Grow: Die Umsätze ließen sich keinem der Konten zuordnen und wurden nicht übernommen. Die Kontostände sind aktuell." => {
             "Go & Grow: The bookings could not be assigned to one of the accounts and were not taken over. The balances are up to date."
         }
