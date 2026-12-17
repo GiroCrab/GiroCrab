@@ -101,6 +101,11 @@ struct EbAccount {
     /// The longest available history was fetched once (generic mode).
     #[serde(default)]
     history_done: bool,
+    /// Day (`YYYY-MM-DD`) the account's bookings were last listed completely
+    /// (empty = not known, state of an older version): the next listing need
+    /// not reach back much further (#3342).
+    #[serde(default)]
+    listed_on: String,
     /// Read from the old `(uid, name, iban, currency)` state: keyed by uid,
     /// needs details + a stable key (generic mode).
     #[serde(skip)]
@@ -113,7 +118,7 @@ enum StoredAccount {
     // Legacy first: serde would also read a JSON array into the struct
     // (positionally), mixing up uid / name / iban.
     Legacy((String, String, String, String)),
-    Full(EbAccount),
+    Full(Box<EbAccount>),
 }
 
 fn de_accounts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<EbAccount>, D::Error> {
@@ -121,7 +126,7 @@ fn de_accounts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<EbAccount>, D::Err
     Ok(raw
         .into_iter()
         .map(|s| match s {
-            StoredAccount::Full(a) => a,
+            StoredAccount::Full(a) => *a,
             StoredAccount::Legacy((uid, name, iban, currency)) => EbAccount {
                 ext_ref: uid.clone(),
                 uid,
@@ -249,7 +254,7 @@ fn account_kind(cash_account_type: &str, card_mode: bool) -> AccountKind {
 
 /// Maps a previous session's accounts onto a new session's: by IBAN, by
 /// identification hash, or 1:1 when both sessions have a single account.
-/// Returns the vault renames and carries `history_done` over.
+/// Returns the vault renames and carries `history_done` and `listed_on` over.
 fn carry_over(prev: &[EbAccount], new: &mut [EbAccount]) -> Vec<(String, String)> {
     let mut renames = Vec::new();
     let single = prev.len() == 1 && new.len() == 1;
@@ -258,6 +263,9 @@ fn carry_over(prev: &[EbAccount], new: &mut [EbAccount]) -> Vec<(String, String)
         let p = p.or(if single { prev.first() } else { None });
         if let Some(p) = p {
             n.history_done |= p.history_done;
+            if p.listed_on > n.listed_on {
+                n.listed_on.clone_from(&p.listed_on);
+            }
             if !p.ext_ref.is_empty() && p.ext_ref != n.ext_ref {
                 renames.push((p.ext_ref.clone(), n.ext_ref.clone()));
             }
@@ -1057,7 +1065,13 @@ impl EnableBankingConnector {
             .await?;
         let balances = bal["balances"].as_array().cloned().unwrap_or_default();
         let (balance_cents, ref_date) = pick_account_balance(&balances);
-        let since = booked_history_start(ctx, ctx.since_for(&acc.ext_ref));
+        let own_since = ctx.since_for(&acc.ext_ref);
+        let own_since = if acc.history_done {
+            super::history::since_after_listing(own_since, &acc.listed_on, crate::dates::today())
+        } else {
+            own_since.to_string()
+        };
+        let since = booked_history_start(ctx, &own_since);
         let since_query = format!("date_from={since}");
         let listed = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
@@ -1891,13 +1905,18 @@ fn history_is_incomplete(
 }
 
 /// Records whose booking history is complete after a fetch (`listed`: uid →
-/// every page was read). A cut-off listing reads the whole history again next
-/// time instead of only `date_from`, which could skip the bookings behind the
-/// failed page for good (see [`Paged::complete`]).
+/// every page was read), and the day of a complete listing. A cut-off listing
+/// reads the whole history again next time instead of only `date_from`, which
+/// could skip the bookings behind the failed page for good (see
+/// [`Paged::complete`]).
 fn note_history(accounts: &mut [EbAccount], listed: &HashMap<String, bool>) {
+    let today = crate::dates::today_iso();
     for a in accounts {
         if let Some(&complete) = listed.get(&a.uid) {
             a.history_done = complete;
+            if complete {
+                a.listed_on.clone_from(&today);
+            }
         }
     }
 }
@@ -2907,6 +2926,40 @@ mod tests {
         note_history(&mut accounts, &listed);
         let done: Vec<bool> = accounts.iter().map(|a| a.history_done).collect();
         assert_eq!(done, [true, false, true]);
+    }
+
+    /// #3342: an account without bookings for years must not be asked for years
+    /// again on every sync. Its state keeps the day of its last complete
+    /// listing (also through a new consent), from which the next one starts.
+    #[test]
+    fn a_complete_listing_keeps_its_day_for_the_next_sync() {
+        let stored = |uid: &str| -> EbAccount {
+            serde_json::from_value(json!({
+                "uid": uid, "ext_ref": uid, "history_done": true, "listed_on": "2026-01-05"
+            }))
+            .unwrap()
+        };
+        let listed_on = |a: &EbAccount| serde_json::to_value(a).unwrap()["listed_on"].clone();
+        let mut accounts = vec![stored("quiet"), stored("cut"), stored("unread")];
+        let listed = HashMap::from([("quiet".to_string(), true), ("cut".to_string(), false)]);
+        note_history(&mut accounts, &listed);
+        let days: Vec<Value> = accounts.iter().map(listed_on).collect();
+        assert_eq!(
+            days,
+            [
+                json!(crate::dates::today_iso()),
+                json!("2026-01-05"),
+                json!("2026-01-05")
+            ],
+            "only a complete listing moves the day on"
+        );
+        let mut new = vec![EbAccount {
+            uid: "n".into(),
+            ext_ref: "hb".into(),
+            ..Default::default()
+        }];
+        carry_over(&accounts[..1], &mut new);
+        assert_eq!(listed_on(&new[0]), json!(crate::dates::today_iso()));
     }
 
     #[test]

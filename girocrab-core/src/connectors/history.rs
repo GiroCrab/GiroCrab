@@ -9,7 +9,9 @@
 //! Automatic syncs and syncs of one account start an account without
 //! bookings at most [`QUIET_MAX_DAYS`] back: beyond that many banks want a
 //! TAN. Catching up from an account's newest booking is the same in every
-//! sync, however long ago it was, so no gap is ever skipped.
+//! sync, however long ago it was, so no gap is ever skipped. A connector that
+//! knows when an account was last listed completely may start it no earlier
+//! than shortly before that listing ([`since_after_listing`]).
 //!
 //! [`since_window`]: super::since_window
 
@@ -175,6 +177,30 @@ pub(crate) fn refused_warning(account_ref: &str, fetched_since: &str) -> String 
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen.",
         &[&account_ref, &date],
     )
+}
+
+/// Start date of an account whose bookings were last listed completely on
+/// `listed_on` (`YYYY-MM-DD`, empty = unknown), from `since` (its newest booking
+/// minus 10 days, #3342): bookings older than 10 days before that listing were
+/// already asked for, so an account without bookings for months starts
+/// [`QUIET_MAX_DAYS`] back, which banks show without an approval, instead of
+/// asking for years the bank refuses. A start within that period stays.
+pub(crate) fn since_after_listing(
+    since: &str,
+    listed_on: &str,
+    today: jiff::civil::Date,
+) -> String {
+    let Some(listed) = crate::dates::parse_iso(listed_on) else {
+        return since.to_string();
+    };
+    let bound = crate::dates::iso(
+        (listed - crate::dates::days(10)).min(today - crate::dates::days(QUIET_MAX_DAYS)),
+    );
+    if since < bound.as_str() {
+        bound
+    } else {
+        since.to_string()
+    }
 }
 
 /// Vault setting key: the period (`max` or days) of the login's pending full fetch.

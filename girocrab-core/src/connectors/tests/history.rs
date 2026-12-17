@@ -69,6 +69,22 @@ fn period_is_capped_per_connector() {
 }
 
 #[test]
+fn an_account_listed_recently_starts_no_earlier_than_90_days_back() {
+    let today = date("2026-12-17");
+    let start =
+        |since: &str, listed_on: &str| history::since_after_listing(since, listed_on, today);
+    // #3342: no booking for three years, listed yesterday: what banks show without an approval
+    assert_eq!(start("2023-11-01", "2026-12-16"), "2026-09-18");
+    // a start within those 90 days stays as it was
+    assert_eq!(start("2026-12-05", "2026-12-16"), "2026-12-05");
+    // not listed for months: from shortly before that listing, so the gap is closed
+    assert_eq!(start("2025-01-01", "2026-05-01"), "2026-04-21");
+    assert_eq!(start("2026-06-01", "2026-05-01"), "2026-06-01");
+    // day of the last listing not known (state of an older version)
+    assert_eq!(start("2023-11-01", ""), "2023-11-01");
+}
+
+#[test]
 fn a_refused_start_date_is_tried_again_with_90_days() {
     let back = |n: i64| iso(today() - days(n));
     let bank = |code: &str| CoreError::Bank {
