@@ -454,44 +454,57 @@ return true;`
         const result = (card, number, statements, failed) => done({ card: card, number: number, statements: statements, failed: failed })
         if (!browser.onPortal || browser.onLoginPage) { result("", "", [], 0); return }
         // a list captured for another card than the one shown is not used (#243)
-        if (statementList && listCard !== "" && statementList.card !== listCard) statementList = null
+        if (statementList && !listForShownCard()) statementList = null
         if (statementList === null) {
             browser.evaluate("location.href = location.origin + '/activity/statements' + location.search", browser.mainWorld)
             statementWait.begin(() => amexStatementsListed(since, limit, result))
         } else amexStatementsListed(since, limit, result)
     }
+    /// The captured list belongs to the card the portal shows (or the card is not known yet).
+    function listForShownCard() { return statementList !== null && (listCard === "" || statementList.card === listCard) }
+    /// The PDF link of an Amex statement list entry, "" when it has none.
+    function amexPdf(i) {
+        const f = (Array.isArray(i.available_formats) ? i.available_formats : []).find(f => f && String(f.format || "").toUpperCase() === "PDF")
+        return f && typeof f.url === "string" ? f.url : ""
+    }
+    /// Available, not archived statements with a PDF but without a usable closing date: they
+    /// exist but cannot be identified, so they count as not fetched.
+    function amexUndated(items) {
+        return items.filter(i => i && i.available !== false && i.archived !== true && amexPdf(i) !== ""
+                                 && !(typeof i.end_date === "string" && i.end_date.length === 10)).length
+    }
     /// The entries of the Amex statement list to download ([{ date, path }]): available, not
     /// archived, with a PDF and a closing date the card does not have (`known`) on or after
     /// `since`; newest first, at most `limit`.
     function amexWanted(items, known, since, limit) {
-        const pdf = i => {
-            const f = (Array.isArray(i.available_formats) ? i.available_formats : []).find(f => f && String(f.format || "").toUpperCase() === "PDF")
-            return f && typeof f.url === "string" ? f.url : ""
-        }
         return items.filter(i => i && i.available !== false && i.archived !== true && typeof i.end_date === "string"
-                                 && i.end_date.length === 10 && i.end_date >= since && known.indexOf(i.end_date) < 0 && pdf(i) !== "")
-            .map(i => ({ date: i.end_date, path: pdf(i) }))
+                                 && i.end_date.length === 10 && i.end_date >= since && known.indexOf(i.end_date) < 0 && amexPdf(i) !== "")
+            .map(i => ({ date: i.end_date, path: amexPdf(i) }))
             .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
             .slice(0, limit)
     }
     function amexStatementsListed(since, limit, result) {
         let items = null
         try { items = JSON.parse(statementList ? statementList.body : "") } catch (e) {}
-        if (!browser.onPortal || !Array.isArray(items)) { result("", "", [], 1); return }
+        // a late list of another card never stands in for the one shown
+        if (!browser.onPortal || !Array.isArray(items) || !listForShownCard()) { result("", "", [], 1); return }
         const card = statementList.card
         const named = cards.find(c => c.key === card)
         const number = named ? named.number : ""
+        const undated = amexUndated(items)
         AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: number }, known => {
             const todo = amexWanted(items, known || [], since, limit)
-            if (!todo.length) { result(card, number, [], 0); return }
+            if (!todo.length) { result(card, number, [], undated); return }
+            // the portal moved to another card meanwhile: its page key must not fetch this list
+            if (listCard !== "" && listCard !== card) { result(card, number, [], undated + todo.length); return }
             // The key belongs to the portal page it was read from: it is only ever sent from that
             // page (same host), never from a page the window moved to meanwhile.
             const keyHost = (browser.urlParts(browser.currentURL) || {}).host || ""
             browser.runAsync("var k = new URLSearchParams(location.search).get('account_key');"
                              + " if (!k && window.qsp) k = window.qsp.account_key; return k || '';", {}, browser.mainWorld).then(key => {
-                if (!key || !keyHost) { result(card, number, [], todo.length); return }
+                if (!key || !keyHost) { result(card, number, [], undated + todo.length); return }
                 const out = []
-                let failed = 0
+                let failed = undated
                 const next = n => {
                     const here = browser.urlParts(browser.currentURL)
                     if (n >= todo.length) { result(card, number, out, failed); return }
@@ -504,17 +517,19 @@ return true;`
                     }, () => { failed++; next(n + 1) })
                 }
                 next(0)
-            }, () => result(card, number, [], todo.length))
-        }, () => result(card, number, [], 1))
+            }, () => result(card, number, [], undated + todo.length))
+        }, () => result(card, number, [], 1 + undated))
     }
     /// The PDF as base64; "" when the portal answers with something else or the page is no
-    /// longer the one the key came from.
+    /// longer the one the key came from. Request and body abort after 60 s, so a hanging answer
+    /// cannot hold the statement download (and the window's close) open.
     readonly property string amexDownloadJS: `try {
   if (location.protocol !== 'https:' || location.host !== host) return '';
   var u = new URL(path, location.origin);
   if (u.host !== host) return '';
   u.searchParams.set('account_key', key); u.searchParams.set('client_id', 'OneAmex');
-  var r = await fetch(u.toString(), {credentials: 'include'});
+  var ac = new AbortController(); setTimeout(function() { ac.abort(); }, 60000);
+  var r = await fetch(u.toString(), {credentials: 'include', signal: ac.signal});
   if (!r.ok) return '';
   var blob = await r.blob();
   return await new Promise(function(done) {
@@ -533,7 +548,7 @@ return true;`
         function begin(f) { then = f; left = 40; start() }
         onTriggered: browser.drainCaptures(() => {
             if (!running) return
-            if (flow.statementList === null && --left > 0) return
+            if (!flow.listForShownCard() && --left > 0) return
             stop()
             const f = then
             then = null

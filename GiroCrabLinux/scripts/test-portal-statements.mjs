@@ -18,7 +18,7 @@ const body = name => {
 };
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(`${body("amexWanted")}\nthis.amexWanted = amexWanted`, ctx);
+vm.runInContext(`${body("amexPdf")}\n${body("amexWanted")}\n${body("amexUndated")}\n${body("listForShownCard")}\nthis.amexWanted = amexWanted; this.amexUndated = amexUndated; this.listForShownCard = listForShownCard`, ctx);
 const wanted = (...a) => JSON.parse(JSON.stringify(ctx.amexWanted(...a)));
 
 // synthetic list in the shape of `documents/info/statements`
@@ -50,4 +50,23 @@ test("known, older, archived, unavailable and PDF-less entries are left out", ()
 test("at most `limit`, the newest", () => {
     const items = ["2026-01-25", "2026-02-25", "2026-03-25", "2026-04-25"].map(d => entry(d));
     assert.deepEqual(wanted(items, [], "", 2).map(w => w.date), ["2026-04-25", "2026-03-25"]);
+});
+
+test("available statements with a PDF but no usable closing date count as not fetched", () => {
+    const items = [entry("2026-11-25"), entry(""), entry("2026-10"), entry(undefined),
+                   entry("", { archived: true }), entry("", { available: false }), entry("", { available_formats: [] })];
+    assert.equal(ctx.amexUndated(items), 3);
+    assert.equal(ctx.amexUndated([entry("2026-11-25")]), 0);
+});
+
+test("only the shown card's list is taken; a late list of another card is not", () => {
+    ctx.statementList = null; ctx.listCard = "B";
+    assert.equal(ctx.listForShownCard(), false);
+    ctx.statementList = { card: "A" };
+    assert.equal(ctx.listForShownCard(), false);
+    ctx.statementList = { card: "B" };
+    assert.equal(ctx.listForShownCard(), true);
+    ctx.listCard = "";
+    ctx.statementList = { card: "A" };
+    assert.equal(ctx.listForShownCard(), true);
 });
