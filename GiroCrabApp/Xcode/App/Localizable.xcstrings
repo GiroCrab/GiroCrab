@@ -12880,6 +12880,17 @@
         }
       }
     },
+    "Depot öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open brokerage account"
+          }
+        }
+      }
+    },
     "Depot „%@“ öffnen" : {
       "localizations" : {
         "en" : {
@@ -12919,6 +12930,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetching positions and transaction history…"
+          }
+        }
+      }
+    },
+    "Depots" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brokerage accounts"
           }
         }
       }
@@ -36515,6 +36537,17 @@
         }
       }
     },
+    "Stand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As of %@"
+          }
+        }
+      }
+    },
     "Stand %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45169,6 +45202,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens this login's sign-in window after the bank logins without a sign-in window have been fetched. “Done” moves on to the next one, “Cancel” leaves this login out."
+          }
+        }
+      }
+    },
+    "Öffnet das Depot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the brokerage account"
           }
         }
       }
