@@ -905,7 +905,7 @@ struct MoneyMoneyDatabaseImportView: View {
             } label: {
                 Text("Kontoauszüge und Dokumente")
                 if left == 0 {
-                    Text("Alle PDFs der Datenbank gefunden")
+                    Text("Alle PDFs der übernommenen Konten gefunden")
                 } else {
                     Text("\(left.formatted()) nicht übernommen, Gründe unten")
                 }

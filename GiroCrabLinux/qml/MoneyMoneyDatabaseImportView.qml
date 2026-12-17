@@ -842,7 +842,7 @@ ColumnLayout {
                     CountRow { readonly property int total: doneCol.r ? doneCol.r.documents_imported + doneCol.r.documents_existing + doneCol.documentsSkipped : 0
                                label: qsTr("Kontoauszüge und Dokumente"); n: total
                                value: qsTr("%1 von %2").arg(Fmt.count(total - doneCol.documentsSkipped)).arg(Fmt.count(total))
-                               detail: doneCol.documentsSkipped === 0 ? qsTr("Alle PDFs der Datenbank gefunden")
+                               detail: doneCol.documentsSkipped === 0 ? qsTr("Alle PDFs der übernommenen Konten gefunden")
                                                                       : qsTr("%1 nicht übernommen, Gründe unten").arg(Fmt.count(doneCol.documentsSkipped)) }
                     CountRow { label: qsTr("Depotpositionen"); n: doneCol.r ? doneCol.r.holdings_imported : 0 }
                     CountRow { label: qsTr("Überweisungsvorlagen"); n: doneCol.r ? doneCol.r.transfer_templates_created : 0

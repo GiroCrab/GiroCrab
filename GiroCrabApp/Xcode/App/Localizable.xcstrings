@@ -5334,13 +5334,13 @@
         }
       }
     },
-    "Alle PDFs der Datenbank gefunden" : {
+    "Alle PDFs der übernommenen Konten gefunden" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All PDFs of the database found"
+            "value" : "All PDFs of the imported accounts found"
           }
         }
       }
