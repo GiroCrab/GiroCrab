@@ -442,7 +442,9 @@ struct StreamHeaderCard: View {
                             #endif
                         } else if let sync = model.headerSyncText {
                             // Per selection, not the newest fetch of all banks.
+                            // Like the single account's fetch time: how recently accounts were fetched is personal.
                             Text(sync.text)
+                                .sensitive()
                                 .help(redaction.masking(sync.help ?? ""))
                         }
                     }

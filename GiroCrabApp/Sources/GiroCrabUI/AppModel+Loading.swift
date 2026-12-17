@@ -1919,7 +1919,8 @@ extension AppModel {
     /// Last fetch shown in the header of a group, bank or "Alle Konten": only the active online accounts of the
     /// selection count, each with its own time (connection sync or its own single fetch, #1716), so fetching one
     /// bank does not make every other group look fresh. `nil` when the selection has no fetched accounts
-    /// (offline only) or is not an account list.
+    /// (offline only). Views that are not an account list (categories, "Neue Umsätze", …) keep the vault-wide
+    /// `lastSyncText`.
     var headerSyncText: (text: String, help: String?)? {
         let accounts: [Account]
         switch shownSelection {
@@ -1927,7 +1928,7 @@ extension AppModel {
         case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
         case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
         case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
-        default: return nil
+        default: return (lastSyncText, nil)
         }
         let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.

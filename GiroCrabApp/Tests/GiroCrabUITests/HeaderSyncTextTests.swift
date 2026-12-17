@@ -18,7 +18,12 @@ final class HeaderSyncTextTests: XCTestCase {
         XCTAssertEqual(one.text, same.text, "equal times show one point in time")
 
         let span = try XCTUnwrap(AppModel.syncSpanText([("Alt", t - 3 * 86_400), ("Neu", t - 60)], now: now))
-        XCTAssertNotEqual(span.text, one.text, "differing times show the span, not just the newest")
+        let f = RelativeDateTimeFormatter()
+        f.locale = .autoupdatingCurrent
+        f.unitsStyle = .full
+        let from = f.localizedString(for: now.addingTimeInterval(-3 * 86_400), relativeTo: now)
+        let to = f.localizedString(for: now.addingTimeInterval(-60), relativeTo: now)
+        XCTAssertEqual(span.text, String(localized: "Aktualisiert \(from) bis \(to)"), "both ends of the span")
         let lines = try XCTUnwrap(span.help).split(separator: "\n")
         XCTAssertEqual(lines.count, 2)
         XCTAssertTrue(lines[0].hasPrefix("Neu: "), "newest first")
@@ -49,5 +54,8 @@ final class HeaderSyncTextTests: XCTestCase {
         XCTAssertEqual(text, AppModel.syncSpanText([("x", weekAgo)])?.text)
         model.sidebarSelection = .allAccounts
         XCTAssertNotEqual(try XCTUnwrap(model.headerSyncText).text, text)
+        // Not an account list: the vault-wide status stays.
+        model.sidebarSelection = .newBookings
+        XCTAssertEqual(model.headerSyncText?.text, model.lastSyncText)
     }
 }
