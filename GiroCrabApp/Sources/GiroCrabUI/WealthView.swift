@@ -356,7 +356,8 @@ struct WealthView: View {
     @AppStorage(BalanceChartStyle.defaultsKey) private var cashChartStyle: BalanceChartStyle = .line
     @AppStorage(BalanceBarUnit.defaultsKey) private var cashBarUnit: BalanceBarUnit = .automatic
     @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
-    private var showsDiagrams: Bool { !diagramHidden }
+    @Environment(\.chartAreaFits) private var chartAreaFits
+    private var showsDiagrams: Bool { !diagramHidden && chartAreaFits }
     @State private var history: [DailyBalance] = []
     /// Value history of the depots shown in the securities tab (`Vault.depotValueHistory`).
     @State private var depotHistory: [DepotValuePoint] = []

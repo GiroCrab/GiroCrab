@@ -11,10 +11,18 @@ enum ChartArea {
     static func height(windowHeight: CGFloat, textScale: CGFloat) -> CGFloat {
         max(minHeight, min(fullHeight, (windowHeight / 2 - reserved * textScale).rounded(.down)))
     }
+
+    /// Whether the chart's smallest height still keeps the upper part within half the window; a window
+    /// too low for that (small window, large text) shows no chart instead of a squeezed one.
+    static func fits(windowHeight: CGFloat, textScale: CGFloat) -> Bool {
+        windowHeight / 2 - reserved * textScale >= minHeight
+    }
 }
 
 extension EnvironmentValues {
     @Entry var chartAreaHeight: CGFloat = ChartArea.fullHeight
+    /// False on the Mac when the window is too low for a chart (`ChartArea.fits`).
+    @Entry var chartAreaFits: Bool = true
 }
 
 /// Measures the window content once, for every chart below it.
@@ -38,9 +46,18 @@ struct ChartHeightFromWindow: ViewModifier {
         #endif
     }
 
+    private var fits: Bool {
+        #if os(iOS)
+        true
+        #else
+        windowHeight == 0 || ChartArea.fits(windowHeight: windowHeight, textScale: textScale)
+        #endif
+    }
+
     func body(content: Content) -> some View {
         content
             .environment(\.chartAreaHeight, height)
+            .environment(\.chartAreaFits, fits)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { windowHeight = $0 }
     }
 }

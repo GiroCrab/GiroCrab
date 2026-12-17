@@ -124,7 +124,7 @@ extension StreamHeaderCard {
     /// The header chart with its type switch; the toolbar's „Diagramm“ hides both.
     @ViewBuilder
     var diagram: some View {
-        if !diagramHidden, model.hasDiagram, model.showsInvestmentDashboard, let dashboard = model.dashboard {
+        if !diagramHidden, chartAreaFits, model.hasDiagram, model.showsInvestmentDashboard, let dashboard = model.dashboard {
             InvestmentFlowChart(dashboard: dashboard)
                 .padding(.horizontal, ViewLayout.sectionInset)
         } else if analysisShowsChart {
@@ -140,7 +140,7 @@ extension StreamHeaderCard {
     }
 
     private var analysisShowsChart: Bool {
-        !diagramHidden && model.hasDiagram && model.scope != .investments
+        !diagramHidden && chartAreaFits && model.hasDiagram && model.scope != .investments
     }
 
     /// Figure row at the start of the content: order evidence or the money figures.

@@ -17,6 +17,23 @@ final class ChartAreaTests: XCTestCase {
         XCTAssertLessThan(ChartArea.height(windowHeight: 700, textScale: 1.3), ChartArea.height(windowHeight: 700, textScale: 1))
         XCTAssertEqual(ChartArea.height(windowHeight: 480, textScale: 1.3), ChartArea.minHeight)
     }
+
+    func testNoChartInWindowsTooLowForOne() {
+        XCTAssertFalse(ChartArea.fits(windowHeight: 480, textScale: 1), "smallest window")
+        XCTAssertFalse(ChartArea.fits(windowHeight: 480, textScale: 1.3))
+        XCTAssertTrue(ChartArea.fits(windowHeight: 622, textScale: 1))
+        XCTAssertTrue(ChartArea.fits(windowHeight: 820, textScale: 1.3))
+    }
+
+    /// Band, filters and chart never take more than half of the window, whatever its height or text size.
+    func testChartAreaStaysWithinHalfTheWindow() {
+        for scale in [1, 1.15, 1.3] as [CGFloat] {
+            for window in stride(from: CGFloat(480), through: 1400, by: 10) where ChartArea.fits(windowHeight: window, textScale: scale) {
+                let used = ChartArea.height(windowHeight: window, textScale: scale) + ChartArea.reserved * scale
+                XCTAssertLessThanOrEqual(used, window / 2, "window \(window), text \(scale)")
+            }
+        }
+    }
 }
 
 final class ChartColorsTests: XCTestCase {

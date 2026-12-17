@@ -92,6 +92,7 @@ struct StreamHeaderCard: View {
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
     @Environment(\.chartAreaHeight) private var chartAreaHeight
+    @Environment(\.chartAreaFits) var chartAreaFits
     @Environment(\.reportRedaction) var redaction
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass

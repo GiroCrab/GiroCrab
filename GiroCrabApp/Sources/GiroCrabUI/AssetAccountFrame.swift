@@ -122,6 +122,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
+    @Environment(\.chartAreaFits) private var chartAreaFits
     @State private var showDocuments = false
 
     let account: Account
@@ -172,7 +173,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
 
     private var currency: String { account.currency.isEmpty ? "EUR" : account.currency }
 
-    private var showsChart: Bool { !plain && !diagramHidden && model.hasDiagram }
+    private var showsChart: Bool { !plain && !diagramHidden && chartAreaFits && model.hasDiagram }
     private var allowsCopy: Bool { model.exportAllowed && redaction.allowsWholeBookingCopy }
 
     var body: some View {
