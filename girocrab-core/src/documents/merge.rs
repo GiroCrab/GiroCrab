@@ -9,8 +9,9 @@
 //! `source_url` stored before it; a later fetch of that bank document is a new one.
 //!
 //! Booking and account: the newest assignment of the user wins (`updated_ms`). Where
-//! neither device's user assigned anything, a missing booking or account is filled in
-//! and nothing is replaced. The read status follows `seen_ms` in the same way.
+//! neither device's user assigned anything, a missing booking or account is filled in;
+//! where both devices set one, the copy with the smaller `uuid` decides, so the devices
+//! end the same. The read status follows `seen_ms` in the same way.
 
 use std::collections::{HashMap, HashSet};
 
@@ -199,11 +200,19 @@ fn combine(mine: &Row, theirs: &Row) -> Row {
         }
         out.updated_ms = theirs.updated_ms;
     } else if theirs.updated_ms == mine.updated_ms {
+        // Where both hold a value, the row with the smaller `uuid` decides: both devices
+        // know both uuids, so both end the same.
+        let theirs_decides = theirs.uuid < mine.uuid;
         if out.booking.is_none() && !out.unlinked {
             out.booking = theirs.booking;
             out.unlinked = theirs.unlinked;
+        } else if theirs_decides && theirs.booking.is_some() && !theirs.lost_booking {
+            out.booking = theirs.booking;
         }
-        out.account = out.account.or(theirs.account);
+        out.account = match (out.account, theirs.account) {
+            (Some(_), Some(t)) if theirs_decides && !theirs.lost_account => Some(t),
+            (m, t) => m.or(t),
+        };
     }
     if theirs.seen_ms > mine.seen_ms {
         out.seen_at = theirs.seen_at;

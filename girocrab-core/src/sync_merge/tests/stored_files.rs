@@ -320,6 +320,30 @@ fn an_automatic_assignment_fills_a_gap_but_replaces_nothing() {
     assert_eq!(files(&b), ["advice/T2", "statement/T1"]);
 }
 
+/// Both devices fetched the same bank document and matched it to different bookings, none
+/// of them by the user: whichever device merges, the result is the same.
+#[test]
+fn an_automatic_assignment_the_devices_made_differently_ends_the_same_on_both() {
+    let result = |into_a: bool| {
+        let (a, b, _dir) = pair();
+        for (v, ext, uuid) in [(&a, "T1", "doc-a"), (&b, "T2", "doc-b")] {
+            let id = add(v, Some(ext), "statement", "bank:1");
+            exec(
+                v,
+                &format!("UPDATE booking_documents SET uuid = '{uuid}' WHERE id = {id}"),
+            );
+        }
+        if into_a {
+            merge(&a, &b);
+            files(&a)
+        } else {
+            merge(&b, &a);
+            files(&b)
+        }
+    };
+    assert_eq!(result(true), result(false));
+}
+
 #[test]
 fn read_status_follows_the_newest_change() {
     let (a, b, _dir) = pair();
