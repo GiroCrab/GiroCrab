@@ -237,6 +237,21 @@ fn a_document_lands_on_its_own_booking_and_account_when_the_ids_differ() {
 }
 
 #[test]
+fn a_deleted_receipt_without_source_does_not_remove_the_copy_the_other_device_attached_itself() {
+    // the limit named in docs/SYNC_ABGLEICH.md: a deletion says "this uuid" and "this source",
+    // not "this file on that booking" – two devices that attached the same file on their own
+    // keep one copy each as long as nobody deleted both
+    let (a, b, _dir) = pair();
+    add(&a, Some("T2"), "receipt", "");
+    let own = add(&b, Some("T2"), "receipt", "");
+    b.delete_document(own).unwrap();
+    merge(&b, &a);
+    merge(&a, &b);
+    assert_eq!(files(&a), ["receipt/T2"]);
+    assert_eq!(files(&b), ["receipt/T2"]);
+}
+
+#[test]
 fn copies_each_device_stored_itself_become_one() {
     let (a, b, _dir) = pair();
     for v in [&a, &b] {

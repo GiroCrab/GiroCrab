@@ -15,7 +15,9 @@ also auch gespeicherte PINs.
 Gespeicherte Dokumente (Kontoauszüge, Postfach-Dokumente, angehängte Belege) kommen mit Konto, Buchung und
 Gelesen-Status auf alle Geräte (`documents::merge`), verlinkte Belege ebenso. Gelöschte bleiben gelöscht. Dasselbe
 Bankdokument, auf zwei Geräten getrennt abgerufen, wird zu einem. Dokumente, die vor der Einführung des Löschvermerks
-gelöscht wurden, können von einem anderen Gerät zurückkommen. Der erste Abgleich eines großen Archivs dauert länger.
+gelöscht wurden, können von einem anderen Gerät zurückkommen. Das gilt auch für einen Beleg ohne Quelle, den zwei Geräte
+unabhängig voneinander an dieselbe Buchung gehängt haben: Der Löschvermerk kennt Buchung und Inhalt nicht, die Kopie des
+anderen Geräts bleibt, bis sie dort gelöscht wird (lieber ein Beleg zu viel als einer zu wenig). Der erste Abgleich eines großen Archivs dauert länger.
 
 ## Zwei Orte, ein Weg
 
