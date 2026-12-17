@@ -144,22 +144,23 @@ fn an_unreadable_transactions_page_does_not_complete_the_listing() {
     use serde_json::json;
     let page = enable_banking::transactions_page;
     // an unreadable body arrives as `Null`
-    for bad in [
-        serde_json::Value::Null,
-        json!([]),
-        json!({}),
-        json!({"transactions": null}),
-    ] {
+    for bad in [serde_json::Value::Null, json!([]), json!("x")] {
         assert!(page(bad.clone()).is_err(), "{bad}");
     }
+    // no list: read as empty, but it does not show that there are no bookings
+    assert_eq!(page(json!({})).unwrap(), (None, None));
+    assert_eq!(page(json!({"transactions": null})).unwrap(), (None, None));
     let (items, next) = page(json!({
         "transactions": [{"entry_reference": "1"}],
         "continuation_key": "k"
     }))
     .unwrap();
-    assert_eq!((items.len(), next.as_deref()), (1, Some("k")));
+    assert_eq!(
+        (items.map(|i| i.len()), next.as_deref()),
+        (Some(1), Some("k"))
+    );
     let last = page(json!({"transactions": [], "continuation_key": ""})).unwrap();
-    assert_eq!(last, (vec![], None));
+    assert_eq!(last, (Some(vec![]), None));
 }
 
 #[test]

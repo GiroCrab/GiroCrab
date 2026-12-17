@@ -1011,13 +1011,16 @@ impl EnableBankingConnector {
     }
 
     /// Up to `max_pages` pages of `/accounts/{uid}/transactions?{query}` (see
-    /// [`paginate`] for a failing page).
+    /// [`paginate`] for a failing page), and whether every page carried a
+    /// `transactions` list ([`transactions_page`]).
     async fn list_transactions(
         &self,
         uid: &str,
         query: &str,
         max_pages: usize,
-    ) -> CoreResult<Paged<Value>> {
+    ) -> CoreResult<(Paged<Value>, bool)> {
+        let every_list = std::sync::atomic::AtomicBool::new(true);
+        let every_list_ref = &every_list;
         let listed = paginate(max_pages, None, |continuation: Option<String>| async move {
             let mut path = format!("/accounts/{uid}/transactions?{query}");
             if let Some(c) = continuation {
@@ -1027,6 +1030,10 @@ impl EnableBankingConnector {
             let page = self.call(reqwest::Method::GET, &path, None).await?;
             // the cursor is the continuation key, `None` on the first page
             let (items, next) = transactions_page(page)?;
+            let items = items.unwrap_or_else(|| {
+                every_list_ref.store(false, std::sync::atomic::Ordering::Relaxed);
+                Vec::new()
+            });
             Ok((items, next.map(Some)))
         })
         .await?;
@@ -1036,7 +1043,13 @@ impl EnableBankingConnector {
                 listed.items.len()
             ));
         }
-        Ok(listed)
+        let every_list = every_list.into_inner();
+        if !every_list {
+            crate::depot_debug::log(&format!(
+                "enable_banking transactions ({query}): a page without a transactions list"
+            ));
+        }
+        Ok((listed, every_list))
     }
 
     /// Bank account (generic mode, not a card): balance, booked and pending
@@ -1068,7 +1081,7 @@ impl EnableBankingConnector {
             crate::dates::today(),
         );
         let since_query = format!("date_from={since}");
-        let listed = if acc.history_done || ctx.bounded_history_from.is_some() {
+        let (listed, every_list) = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
                 .await?
         } else {
@@ -1121,7 +1134,8 @@ impl EnableBankingConnector {
             balance_date: ref_date.unwrap_or_else(super::today),
         });
         out.transactions.extend(txs);
-        Ok((complete, records_day))
+        // a page without a list does not show an account without bookings (#3342)
+        Ok((complete, records_day && every_list))
     }
 
     /// Generic mode: read `/details` once for accounts whose full data is
@@ -1716,7 +1730,7 @@ impl EnableBankingConnector {
             let generic = !self.card_mode();
             // A later page failing keeps the earlier ones (logged by `list_transactions`).
             let booked_since = booked_history_start(ctx, &since);
-            let listed = self
+            let (listed, _) = self
                 .list_transactions(&uid, &format!("date_from={booked_since}"), TX_MAX_PAGES)
                 .await?;
             // Only now deliver the card: if the listing fails (e.g. daily limit), a partial
@@ -1840,7 +1854,8 @@ impl EnableBankingConnector {
                         &format!("date_from={since}&transaction_status=PDNG"),
                         PENDING_MAX_PAGES,
                     )
-                    .await;
+                    .await
+                    .map(|(listed, _)| listed);
                 // Generic mode: an incomplete listing must not remove the stored holds.
                 if generic && !res.as_ref().is_ok_and(|p| p.stopped.is_none()) {
                     out.holds_incomplete.push(external_ref.clone());
@@ -1893,22 +1908,27 @@ impl EnableBankingConnector {
     }
 }
 
-/// Bookings and continuation key of one `/transactions` page. A page without a
-/// `transactions` list (an unreadable body arrives as `Null`,
+/// Bookings and continuation key of one `/transactions` page (#3342). A body
+/// that is no JSON object (an unreadable one arrives as `Null`,
 /// `read_json_or_null`) is an error, not an empty last page that would complete
-/// the listing (#3342).
-pub(super) fn transactions_page(mut page: Value) -> CoreResult<(Vec<Value>, Option<String>)> {
-    // `get_mut`, not `page["transactions"]`: `IndexMut` panics on a
-    // non-object body (array, string)
-    let Some(Value::Array(items)) = page.get_mut("transactions").map(Value::take) else {
+/// the listing. A page without a `transactions` list has no bookings (`None`):
+/// read as empty, as before, but it does not show that the account has none.
+pub(super) fn transactions_page(
+    mut page: Value,
+) -> CoreResult<(Option<Vec<Value>>, Option<String>)> {
+    if !page.is_object() {
         return Err(CoreError::protocol(tr(
             "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage.",
         )));
-    };
+    }
     let next = page["continuation_key"]
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let items = match page.get_mut("transactions").map(Value::take) {
+        Some(Value::Array(items)) => Some(items),
+        _ => None,
+    };
     Ok((items, next))
 }
 
