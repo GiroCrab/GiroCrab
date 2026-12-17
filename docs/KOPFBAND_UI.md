@@ -6,7 +6,7 @@ Jede Hauptansicht und jede Sicht hat ein gemeinsames Kopfband (`ViewBand.swift`)
 
 - links der Name der Ansicht,
 - rechts eine Hauptzahl mit Beschriftung und höchstens eine Zusatzzeile,
-- auf dem Mac eine feste, mit der Schrift skalierende Höhe (`ViewLayout.bandHeight`). Auf iPhone und iPad wächst das Band bei großen Bedienungshilfenschriften und stellt die Zahl dann unter den Titel.
+- auf dem Mac eine mit der Schrift skalierende Mindesthöhe (`ViewLayout.bandHeight`). Auf iPhone und iPad wächst das Band bei großen Bedienungshilfenschriften und stellt die Zahl dann unter den Titel.
 
 Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins Band. Die Sicht-Umschalter bleiben in der Symbolleiste beziehungsweise in der Ansicht. Beträge und Stückzahlen sind `.sensitive(.amounts)`.
 
