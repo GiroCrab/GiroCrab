@@ -43,13 +43,13 @@ struct ViewBand<Title: View, Value: View, Caption: View, Extra: View>: View {
         .headerBand()
         #else
         HStack(alignment: .center, spacing: 16) {
-            heading.lineLimit(1)
+            // the name gives way (second line, then truncation); the figure keeps its size
+            heading.lineLimit(2)
             Spacer(minLength: 8)
             figure(alignment: .trailing)
         }
         .padding(.horizontal, ViewLayout.sectionInset)
-        .frame(maxWidth: .infinity)
-        .frame(height: ViewLayout.bandHeight * textScale)
+        .frame(maxWidth: .infinity, minHeight: ViewLayout.bandHeight * textScale)
         .headerBand()
         #endif
     }
@@ -67,7 +67,6 @@ struct ViewBand<Title: View, Value: View, Caption: View, Extra: View>: View {
         title
             .appFont(.title2, weight: .semibold)
             .foregroundStyle(BandText.text)
-            .minimumScaleFactor(0.7)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -77,7 +76,7 @@ struct ViewBand<Title: View, Value: View, Caption: View, Extra: View>: View {
                 .appFont(size, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(BandText.text)
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .fixedSize(horizontal: true, vertical: false)
             Group {
                 caption
                 extra
@@ -85,7 +84,6 @@ struct ViewBand<Title: View, Value: View, Caption: View, Extra: View>: View {
             .appFont(.caption, monospacedDigit: true)
             .foregroundStyle(BandText.secondary)
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
         }
         .layoutPriority(1)
     }
