@@ -376,6 +376,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Bank lieferte die Daueraufträge nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the standing orders completely (too many pages)."
         }
+        "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben. Die gespeicherten Daueraufträge bleiben unverändert, der nächste Abruf versucht es erneut." => {
+            "{0}: standing orders – The bank did not allow this request. The stored standing orders stay as they are, the next fetch tries again."
+        }
         "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden." => {
             "{0} of {1} orders from the bank could not be read."
         }

@@ -107,6 +107,13 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The bank answered 9040 ("Fehlende Berechtigung") for the HKCDB segment itself (#3310): it does
+/// not let this dialog read standing orders. A refused login never gets this far (the dialog init
+/// fails first), so nothing is wrong with the PIN and the next fetch may be allowed again.
+pub(super) fn refused_for_this_dialog(e: &CoreError) -> bool {
+    matches!(e, CoreError::Bank { message, .. } if message.contains("9040 [HKCDB #"))
+}
+
 impl FinTsConnector {
     /// HKCDB: the standing orders of an account (all pages) and how many HICDB
     /// the client could not read (no schedule or no payment in the pain.001).
