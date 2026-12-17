@@ -178,16 +178,19 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertFalse(submitted)
     }
 
-    func testSegmentedAccessCodeAcceptsCaseInsensitiveEmailDomain() async throws {
-        let (filled, digits, submitted) = try await fillSegmentedCode(html: segmentedCode(email: "max@EXAMPLE.COM"))
-        XCTAssertTrue(filled)
-        XCTAssertEqual(digits, ["0", "1", "2", "3"])
-        XCTAssertFalse(submitted)
+    func testSegmentedAccessCodeAcceptsCaseInsensitiveEmail() async throws {
+        for email in ["MAX@example.com", "max@EXAMPLE.COM", "Max@Example.COM"] {
+            let (filled, digits, submitted) = try await fillSegmentedCode(html: segmentedCode(email: email))
+            XCTAssertTrue(filled)
+            XCTAssertEqual(digits, ["0", "1", "2", "3"])
+            XCTAssertFalse(submitted)
+        }
     }
 
     func testSegmentedAccessCodeNeverFillsUnverifiedAccountOr2FA() async throws {
         for html in [segmentedCode(email: "other@example.com"),
-                     segmentedCode(email: "MAX@example.com"),
+                     segmentedCode(email: "max@other.example"),
+                     segmentedCode(email: "max+other@example.com"),
                      segmentedCode(label: "Einmalcode"),
                      segmentedCode(label: "Code"),
                      segmentedCode(attribute: "autocomplete='one-time-code'"),

@@ -853,11 +853,10 @@ final class PortalBrowser {
             });
             if (!/^[0-9]{4}$/.test(password) || !codeLabel || !action
                 || /\\b(?:Einmalcode|Einmalpasswort|Bestätigungscode|Sicherheitscode|SMS|TAN|OTP|one-time code|verification code)\\b/i.test(pageText)) return 'code-form-not-verified';
-            // Domain names are case-insensitive. Do not equate different local
-            // parts without evidence from the portal that they identify one account.
+            // Amazon Visa may display the email with different capitalization.
+            // Ignore case only, never different characters or address aliases.
             var sameEmail = function(a, b) {
-              var x = a.split('@'), y = b.split('@');
-              return x.length === 2 && y.length === 2 && x[0] === y[0] && x[1].toLowerCase() === y[1].toLowerCase();
+              return a.toLowerCase() === b.toLowerCase();
             };
             if (greetings.length !== 1) return 'code-account-not-recognized';
             if (!sameEmail(greetings[0][1], user) || fields.some(function(i) { return i.value !== ''; })) return 'code-skipped';
