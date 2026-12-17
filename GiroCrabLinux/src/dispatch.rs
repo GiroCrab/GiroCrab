@@ -247,6 +247,7 @@ fn unlock_own(a: &Value) -> R {
 
 /// Imports run on threads of their own (`coreAsync`), so a second one could otherwise read the
 /// keyring between the rekey and the store of the first and leave vault and keyring apart.
+/// Exports take it too: they must not check the old key against the vault mid-import.
 static KEY_IMPORT: Mutex<()> = Mutex::new(());
 
 /// Settings › Sicherheit: restore / adopt a key (rekeys the open vault, then stores it).
@@ -257,6 +258,13 @@ fn import_key(a: &Value) -> R {
     let Some(own) = OWN.lock().unwrap().clone() else {
         return restore_key(&key);
     };
+    // Sent as a restore of the locked vault, which was unlocked while this waited for the lock:
+    // still only a key that opens it, never a rekey to whatever was pasted.
+    if a.get("restore") == Some(&json!(true)) && !own.matches_key(&key) {
+        return Err(crate::i18n::tr(
+            "Der Schlüssel passt nicht zu diesem Tresor.",
+        ));
+    }
     // The keyring key is a key to roll back to only if it opens the vault: it may be missing,
     // or an earlier import left the vault on another key. Then no rekey – the pasted key must
     // match the open vault, and is then just stored.
@@ -341,6 +349,7 @@ fn keep_pasted_key(e: String) -> String {
 /// Settings › Sicherheit: the backup copy of the key. After an unconfirmed import the keyring
 /// may hold a key that does not open the open vault: never offer that one as a backup.
 fn export_key() -> R {
+    let _no_import = KEY_IMPORT.lock().unwrap_or_else(|e| e.into_inner());
     let text = crate::vault_key::export_base64()?;
     let own = OWN.lock().unwrap().clone();
     if let Some(own) = own
@@ -2681,6 +2690,10 @@ mod tests {
         let back = json!({ "text": base64::engine::general_purpose::STANDARD.encode(old) });
         assert!(import_key(&back).is_ok());
         assert!(v.matches_key(&old) && kr.held().as_deref() == Some(&old[..]));
+        // a restore that waited while the vault was unlocked does not rekey it to another key
+        let restore = json!({ "text": pasted["text"], "restore": true });
+        assert!(import_key(&restore).is_err());
+        assert!(v.matches_key(&old) && kr.held().as_deref() == Some(&old[..]));
         set_test_keyring(None);
         OWN.lock().unwrap().take();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2713,6 +2726,7 @@ mod tests {
         set_test_keyring(Some(kr));
         let key = base64::engine::general_purpose::STANDARD.encode([2u8; 32]);
         assert!(import_key(&json!({ "text": key })).is_ok());
+        assert!(export_key().is_ok());
         assert!(CALLS.load(SeqCst) >= 3, "read, write, read back");
         assert_eq!(UNLOCKED.load(SeqCst), 0);
         set_test_keyring(None);
