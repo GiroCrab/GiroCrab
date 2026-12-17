@@ -35,6 +35,7 @@ fn serve(dir: &ShortDir) -> App {
             // creating rules needs account numbers shared
             share_account_numbers: true,
             allow_edits: true,
+            allow_split_edits: true,
             allow_rule_edits: true,
             ..Default::default()
         })
@@ -175,6 +176,7 @@ fn categories_and_tags_are_set_only_while_edits_are_allowed() {
     app.vault
         .set_local_api_scope(ShareScope {
             allow_edits: false,
+            allow_split_edits: false,
             allow_rule_edits: false,
             ..scope
         })
@@ -228,6 +230,7 @@ fn the_adapter_speaks_the_cores_protocol() {
         .find(|b| {
             b["flow"] != "split"
                 && b["pending"] == false
+                && b["category_source"] != "manual"
                 && b["amount_cents"].as_i64().unwrap().abs() >= 2
         })
         .expect("demo has a splittable booking");

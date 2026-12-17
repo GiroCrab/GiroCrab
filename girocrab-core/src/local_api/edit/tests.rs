@@ -452,7 +452,9 @@ fn set_splits_creates_updates_and_removes_parts() {
     let a = amount / 2;
     let b = amount - a;
 
-    // Read-only scope refuses `set_splits`.
+    // `allow_edits` alone (without `allow_split_edits`) refuses `set_splits` (#2886).
+    share(&v, &[giro], true);
+    assert_eq!(ok(&v, "info", Value::Null)["allows_split_edits"], false);
     assert_eq!(
         err_code(
             &v,
@@ -468,8 +470,7 @@ fn set_splits_creates_updates_and_removes_parts() {
         "read_only"
     );
 
-    // Enable edits (with `share_notes` still off) and give the booking a category + tag first.
-    share(&v, &[giro], true);
+    // Give the booking a manual category + tag first, then enable `allow_split_edits`.
     ok(
         &v,
         "set_category",
@@ -480,14 +481,39 @@ fn set_splits_creates_updates_and_removes_parts() {
         "set_tags",
         json!({ "transaction_ids": [id], "add": ["Urlaub"] }),
     );
+    let scope = v.local_api_scope().unwrap();
+    v.set_local_api_scope(ShareScope {
+        allow_split_edits: true,
+        ..scope
+    })
+    .unwrap();
+    assert_eq!(ok(&v, "info", Value::Null)["allows_split_edits"], true);
 
-    // Part 0 omits `category_id` -> inherits `cat1`; part 1 passes explicit `null` -> uncategorized;
-    // both inherit the booking's "Urlaub" tag. Part 0 carries a note with an IBAN.
+    // Splitting a manually categorized booking requires `overwrite_manual: true`.
+    assert_eq!(
+        err_code(
+            &v,
+            "set_splits",
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "amount_cents": a },
+                    { "amount_cents": b, "category_id": null }
+                ]
+            }),
+        ),
+        "invalid_params"
+    );
+
+    // With `overwrite_manual: true`: part 0 omits `category_id` -> inherits `cat1`; part 1 passes
+    // explicit `null` -> uncategorized; both inherit the booking's "Urlaub" tag. Part 0 carries
+    // a note with an IBAN.
     let split = ok(
         &v,
         "set_splits",
         json!({
             "transaction_id": id,
+            "overwrite_manual": true,
             "parts": [
                 { "amount_cents": a, "note": "Anteil DE02 1203 0000 0000 2020 51" },
                 { "amount_cents": b, "category_id": null, "note": "" }
@@ -512,8 +538,21 @@ fn set_splits_creates_updates_and_removes_parts() {
     assert_eq!(parts[1]["tags"], json!(["Urlaub"]));
     assert!(parts[1].get("note").is_none());
 
-    // Turn on `share_notes` (without `share_account_numbers`): IBANs and long numbers are masked,
-    // empty note stays absent.
+    // Retaining `uuid0` while omitting `note` (with `share_notes` off) preserves the withheld note!
+    ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat1 },
+                { "uuid": uuid1, "amount_cents": b, "category_id": null }
+            ]
+        }),
+    );
+
+    // Turn on `share_notes` (without `share_account_numbers`): IBANs are masked, withheld note
+    // survived the round-trip, empty note stays absent.
     let scope = v.local_api_scope().unwrap();
     v.set_local_api_scope(ShareScope {
         share_notes: true,
@@ -525,7 +564,20 @@ fn set_splits_creates_updates_and_removes_parts() {
     assert_eq!(read_back["parts"][0]["note"], "Anteil [IBAN]");
     assert!(read_back["parts"][1].get("note").is_none());
 
-    // With `share_account_numbers` enabled too, the raw note comes through.
+    // Echoing back the masked note on a retained `uuid` preserves the unmasked stored IBAN.
+    ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": "Anteil [IBAN]" },
+                { "uuid": uuid1, "amount_cents": b, "category_id": null }
+            ]
+        }),
+    );
+
+    // With `share_account_numbers` enabled too, the original unmasked IBAN is still intact.
     let scope = v.local_api_scope().unwrap();
     v.set_local_api_scope(ShareScope {
         share_account_numbers: true,
@@ -536,6 +588,20 @@ fn set_splits_creates_updates_and_removes_parts() {
         booking(&v, id)["parts"][0]["note"],
         "Anteil DE02 1203 0000 0000 2020 51"
     );
+
+    // Explicit `"note": null` clears a retained part's note.
+    let cleared = ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": null },
+                { "uuid": uuid1, "amount_cents": b, "category_id": null }
+            ]
+        }),
+    );
+    assert!(cleared["parts"][0].get("note").is_none());
 
     // Updating by passing `uuid0` keeps its identity and part tag; omitting `uuid` creates a new
     // part; omitting `category_id` on an already-split booking leaves the part uncategorized.
@@ -633,6 +699,12 @@ fn set_splits_validates_params_and_hides_unshared_bookings() {
         .unwrap();
 
     share(&v, &[giro], true);
+    let scope = v.local_api_scope().unwrap();
+    v.set_local_api_scope(ShareScope {
+        allow_split_edits: true,
+        ..scope
+    })
+    .unwrap();
     let target = ok(
         &v,
         "transactions",
@@ -644,6 +716,7 @@ fn set_splits_validates_params_and_hides_unshared_bookings() {
         .find(|b| {
             b["flow"] != "split"
                 && b["pending"] == false
+                && b["category_source"] != "manual"
                 && b["amount_cents"].as_i64().unwrap().abs() >= 2
         })
         .expect("demo has a splittable booking")

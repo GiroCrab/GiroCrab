@@ -67,9 +67,13 @@ pub struct ShareScope {
     /// Purpose and booking text.
     pub share_purpose: bool,
     pub share_notes: bool,
-    /// Clients may set the category, tags and splits of bookings on shared accounts
-    /// (`set_category`, `set_tags`, `set_splits`). Off = strictly read-only.
+    /// Clients may set the category and tags of bookings on shared accounts
+    /// (`set_category`, `set_tags`). Off = strictly read-only.
     pub allow_edits: bool,
+    /// Clients may replace or remove splits of bookings on shared accounts
+    /// (`set_splits`, #2770, #2886). Off by default.
+    #[uniffi(default)]
+    pub allow_split_edits: bool,
     /// Clients may add rules limited to shared accounts (`create_rule`, #3101).
     #[uniffi(default)]
     pub allow_rule_edits: bool,
@@ -88,6 +92,7 @@ impl Default for ShareScope {
             share_purpose: true,
             share_notes: false,
             allow_edits: false,
+            allow_split_edits: false,
             allow_rule_edits: false,
             token_sha256: String::new(),
         }
@@ -105,8 +110,10 @@ pub struct ApiInfo {
     pub shares_counterparty: bool,
     pub shares_purpose: bool,
     pub shares_notes: bool,
-    /// `set_category`, `set_tags` and `set_splits` are allowed.
+    /// `set_category` and `set_tags` are allowed.
     pub allows_edits: bool,
+    /// `set_splits` is allowed (#2770, #2886).
+    pub allows_split_edits: bool,
     /// `create_rule` is allowed.
     pub allows_rule_edits: bool,
     /// Newest successful bank sync of a shared account (Unix seconds), single-account
@@ -306,6 +313,7 @@ enum ApiMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteArea {
     CategoriesAndTags,
+    Splits,
     Rules,
 }
 
@@ -377,9 +385,8 @@ impl ApiMethod {
             | Self::Rules
             | Self::Transactions
             | Self::Summary => MethodAccess::Read,
-            Self::SetCategory | Self::SetTags | Self::SetSplits => {
-                MethodAccess::Write(WriteArea::CategoriesAndTags)
-            }
+            Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
+            Self::SetSplits => MethodAccess::Write(WriteArea::Splits),
             Self::CreateRule => MethodAccess::Write(WriteArea::Rules),
         }
     }
@@ -392,6 +399,7 @@ impl MethodAccess {
         };
         let (allowed, what) = match area {
             WriteArea::CategoriesAndTags => (scope.allow_edits, "changing categories and tags"),
+            WriteArea::Splits => (scope.allow_split_edits, "changing splits"),
             WriteArea::Rules => (scope.allow_rule_edits, "creating rules"),
         };
         if !allowed {
@@ -409,6 +417,7 @@ impl WriteArea {
     fn scope_field(self) -> &'static str {
         match self {
             Self::CategoriesAndTags => "allow_edits",
+            Self::Splits => "allow_split_edits",
             Self::Rules => "allow_rule_edits",
         }
     }
@@ -699,6 +708,7 @@ impl Vault {
             shares_purpose: scope.share_purpose,
             shares_notes: scope.share_notes,
             allows_edits: scope.allow_edits,
+            allows_split_edits: scope.allow_split_edits,
             allows_rule_edits: scope.allow_rule_edits,
             last_sync_unix: last_sync,
         })

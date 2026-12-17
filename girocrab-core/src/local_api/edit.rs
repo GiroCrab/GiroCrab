@@ -20,7 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     ApiError, ApiErrorCode, ApiResult, ApiTransaction, MAX_PAGE, ShareScope, api_transaction,
-    shared_account_ids,
+    shared_account_ids, shared_text,
 };
 use crate::error::CoreError;
 use crate::models::TransactionSplitInput;
@@ -99,13 +99,14 @@ pub(super) struct SetTagsParams {
 /// Longest note on a split part a client may send (characters).
 const MAX_PART_NOTE: usize = 2000;
 
-/// Distinguishes a missing `category_id` (`None`, inherit the booking's category)
-/// from an explicit `null` (`Some(None)`, uncategorized) or integer (`Some(Some(id))`).
-fn deserialize_tri_state<'de, D>(de: D) -> Result<Option<Option<i64>>, D::Error>
+/// Distinguishes a missing field (`None`) from an explicit `null` (`Some(None)`)
+/// or value (`Some(Some(v))`).
+fn deserialize_tri_state<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
 where
+    T: Deserialize<'de>,
     D: Deserializer<'de>,
 {
-    Ok(Some(Option::<i64>::deserialize(de)?))
+    Ok(Some(Option::<T>::deserialize(de)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,8 +119,11 @@ struct SplitPartParam {
     /// Omitted = inherit the booking's category before splitting; `null` = uncategorized.
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     category_id: Option<Option<i64>>,
-    #[serde(default)]
-    note: Option<String>,
+    /// Omitted = preserve the existing note on a retained `uuid` (empty on a new part);
+    /// `null` or `""` clears it; a string replaces it (echoing back the masked form of a
+    /// retained part's note preserves the unmasked stored note).
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    note: Option<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -129,6 +133,9 @@ pub(super) struct SetSplitsParams {
     transaction_id: Option<i64>,
     #[serde(default)]
     parts: Option<Vec<SplitPartParam>>,
+    /// Also replace a whole-booking category the user set by hand (`category_source == "manual"`).
+    #[serde(default)]
+    overwrite_manual: bool,
 }
 
 /// What an edit needs to know about a booking on a shared account.
@@ -393,18 +400,18 @@ impl Vault {
             .ok_or_else(|| ApiError::invalid("parts is required"))?;
         let mut db = self.db()?;
         let shared = shared_account_ids(&db, scope)?;
-        let row: Option<(i64, Option<i64>, bool)> = db
+        let row: Option<(i64, Option<i64>, String, bool)> = db
             .query_row(
-                "SELECT t.account_id, t.category_id,
+                "SELECT t.account_id, t.category_id, t.category_source,
                         EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
                    FROM transactions t
                   WHERE t.deleted_ms IS NULL AND t.id = ?1",
                 [transaction_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(CoreError::from)?;
-        let Some((_, booking_category_id, was_split)) =
+        let Some((_, booking_category_id, category_source, was_split)) =
             row.filter(|(account_id, ..)| shared.contains(account_id))
         else {
             return Err(ApiError::new(
@@ -412,15 +419,53 @@ impl Vault {
                 format!("transaction {transaction_id} is not shared"),
             ));
         };
+        if !was_split && !parts.is_empty() && category_source == "manual" && !p.overwrite_manual {
+            return Err(ApiError::invalid(
+                "booking has a manually set category; pass overwrite_manual: true to replace it with a split",
+            ));
+        }
+        // Existing part notes keyed by uuid so retained parts preserve withheld or masked notes.
+        let existing_notes: HashMap<String, String> = if was_split {
+            let mut stmt = db
+                .prepare("SELECT uuid, note FROM transaction_splits WHERE transaction_id = ?1")
+                .map_err(CoreError::from)?;
+            stmt.query_map([transaction_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(CoreError::from)?
+            .collect::<Result<HashMap<_, _>, _>>()
+            .map_err(CoreError::from)?
+        } else {
+            HashMap::new()
+        };
         let inherited_category = if was_split { None } else { booking_category_id };
         let mut splits = Vec::with_capacity(parts.len());
         for part in parts {
-            let note = part.note.unwrap_or_default();
-            if note.trim().chars().count() > MAX_PART_NOTE {
-                return Err(ApiError::invalid(format!(
-                    "part note must be at most {MAX_PART_NOTE} characters"
-                )));
-            }
+            let existing = part.uuid.as_deref().and_then(|u| existing_notes.get(u));
+            let note = match part.note {
+                // Omitted: keep the stored note on a retained part (never wipe a withheld note).
+                None => existing.cloned().unwrap_or_default(),
+                // Explicit `null`: clear.
+                Some(None) => String::new(),
+                // Explicit string: if the client echoed back the masked form of a retained part's
+                // note, keep the unmasked stored note instead of storing `[IBAN]` / `[number]`.
+                Some(Some(s)) => {
+                    if let Some(orig) = existing
+                        && !scope.share_account_numbers
+                        && shared_text(scope, scope.share_notes, orig).as_deref()
+                            == Some(s.as_str())
+                    {
+                        orig.clone()
+                    } else {
+                        if s.trim().chars().count() > MAX_PART_NOTE {
+                            return Err(ApiError::invalid(format!(
+                                "part note must be at most {MAX_PART_NOTE} characters"
+                            )));
+                        }
+                        s
+                    }
+                }
+            };
             splits.push(TransactionSplitInput {
                 uuid: part.uuid,
                 category_id: match part.category_id {
