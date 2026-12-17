@@ -3618,8 +3618,6 @@ fn same_card_number(a: &str, b: &str) -> bool {
     last_four(a).is_some_and(|x| last_four(b) == Some(x))
 }
 
-/// Whether two depot numbers name the same depot: by their digits without
-/// leading zeros (`0012345678` = `12345678`); a number without digits names none.
 /// A depot switched off (archived) before „Abrufweg umstellen“ (#3285): the
 /// only marked archived depot whose number names the fetched one, also with
 /// comdirect's sub-account `00` on one side (REST `1234567`, FinTS
@@ -3660,6 +3658,8 @@ fn switched_off_depot(
     })
 }
 
+/// Whether two depot numbers name the same depot: by their digits without
+/// leading zeros (`0012345678` = `12345678`); a number without digits names none.
 fn same_depot_number(a: &str, b: &str) -> bool {
     let key = |s: &str| digits(s).trim_start_matches('0').to_string();
     let a = key(a);
