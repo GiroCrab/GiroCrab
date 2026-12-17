@@ -82,9 +82,10 @@ Card {
     padding: 12
     verticalPadding: filterPart ? 8 : compact ? 4 : 12
 
+    // the figures on the band; the filter row below it (#3102) builds none of them
+    Loader { active: !card.filterPart; width: parent.width; sourceComponent: figures }
+    Component { id: figures
     ColumnLayout {
-        visible: !card.filterPart
-        width: parent.width; height: visible ? implicitHeight : 0
         spacing: 8   // ViewLayout.cardSpacing
         RowLayout {
             Layout.fillWidth: true
@@ -277,6 +278,33 @@ Card {
                   ToolTip.visible: fixedHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Wiederkehrende Buchungen anzeigen")
                   HoverHandler { id: fixedHover } }
         }
+
+        // depotRow
+        RowLayout {
+            visible: card.isDepot
+            Layout.fillWidth: true
+            IconButton { onBand: true; text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
+                         onClicked: AppModel.openAccountDocuments(card.account) }
+            // a depot has no filter row: its analytics switch sits here, as the pill did before
+            Loader { active: card.isDepot && card.showsControl("analytics"); visible: active; sourceComponent: analyticsControl }
+            Item { Layout.fillWidth: true }
+            Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+            BusyIndicator { visible: card.isTangible && AppModel.assetRefreshing; running: visible; implicitWidth: 18; implicitHeight: 18 }
+            IconButton { onBand: true
+                visible: card.isTangible && !AppModel.assetRefreshing && card.account !== null
+                         && AppModel.assetItems(card.account.id).some(i => i.setup.price_source !== "manual")
+                text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
+                ToolTip.text: qsTr("Metallkurse jetzt abrufen")
+                onClicked: AppModel.refreshAssetPrices(true)
+            }
+            IconButton { onBand: true
+                visible: card.isTangible
+                text: qsTr("Sachwert hinzufügen"); symbol: "plus"; symbolSize: 12; font.pixelSize: Theme.caption
+                onClicked: AppModel.openAssetEditor(card.account.id)
+            }
+        }
+    }
+    }
 
         Component {
         id: filterRow
@@ -506,31 +534,6 @@ Card {
                 onClicked: AppModel.uiDefaults.showAccountAnalytics = !card.showAnalytics
             }
         }
-        // depotRow
-        RowLayout {
-            visible: card.isDepot
-            Layout.fillWidth: true
-            IconButton { onBand: true; text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
-                         onClicked: AppModel.openAccountDocuments(card.account) }
-            // a depot has no filter row: its analytics switch sits here, as the pill did before
-            Loader { active: card.isDepot && card.showsControl("analytics"); visible: active; sourceComponent: analyticsControl }
-            Item { Layout.fillWidth: true }
-            Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
-            BusyIndicator { visible: card.isTangible && AppModel.assetRefreshing; running: visible; implicitWidth: 18; implicitHeight: 18 }
-            IconButton { onBand: true
-                visible: card.isTangible && !AppModel.assetRefreshing && card.account !== null
-                         && AppModel.assetItems(card.account.id).some(i => i.setup.price_source !== "manual")
-                text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
-                ToolTip.text: qsTr("Metallkurse jetzt abrufen")
-                onClicked: AppModel.refreshAssetPrices(true)
-            }
-            IconButton { onBand: true
-                visible: card.isTangible
-                text: qsTr("Sachwert hinzufügen"); symbol: "plus"; symbolSize: 12; font.pixelSize: Theme.caption
-                onClicked: AppModel.openAssetEditor(card.account.id)
-            }
-        }
-    }
 
     // filterRow below the band (#3102); a depot has none, its controls stay in depotRow
     Loader { active: card.filterPart && !card.isDepot; width: parent.width; sourceComponent: filterRow }
