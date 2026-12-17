@@ -633,7 +633,9 @@ return true;`
         AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: "" }, known => {
             const todo = visaWanted(entries, known || [], since, limit)
             const keyHost = (browser.urlParts(browser.currentURL) || {}).host || ""
-            if (!todo.length || !browser.onPortal || browser.onLoginPage || !keyHost) { result(card, [], undated); return }
+            if (!todo.length) { result(card, [], undated); return }
+            // signed out meanwhile: the chosen statements were not fetched
+            if (!browser.onPortal || browser.onLoginPage || !keyHost) { result(card, [], undated + todo.length); return }
             // the API host the statements list came from: the document requests (with the
             // portal's access token) go there, only over https to one of the portal's domains
             const listURL = statementList ? browser.urlParts(statementList.url) : null
@@ -673,12 +675,13 @@ return true;`
         }, () => result(card, [], 1 + undated))
     }
     /// A PDF link of the page as base64; "" when it answers with something else or the page is
-    /// no longer on the host it was found on.
+    /// no longer on the host it was found on. Request and body abort after 60 s (as below).
     readonly property string visaDownloadJS: `try {
   if (location.protocol !== 'https:' || location.host !== host) return '';
   var u = new URL(path, document.baseURI);
   if (u.host !== host) return '';
-  var r = await fetch(u.toString(), {credentials: 'include'});
+  var ac = new AbortController(); setTimeout(function() { ac.abort(); }, 60000);
+  var r = await fetch(u.toString(), {credentials: 'include', signal: ac.signal});
   if (!r.ok) return '';
   var blob = await r.blob();
   return await new Promise(function(done) {
@@ -697,7 +700,8 @@ return true;`
   if (location.protocol !== 'https:') return JSON.stringify({step: 'scheme'});
   var m = document.cookie.match(/(?:^|;\\s*)accessToken=([^;]*)/);
   if (!m) return JSON.stringify({step: 'token'});
-  var r = await fetch(api + '/mb-api-documents/v2/documents/' + encodeURIComponent(id) + '/versions/' + encodeURIComponent(ver), {credentials: 'omit', headers: {'accesstoken': m[1]}});
+  var ac = new AbortController(); setTimeout(function() { ac.abort(); }, 60000);
+  var r = await fetch(api + '/mb-api-documents/v2/documents/' + encodeURIComponent(id) + '/versions/' + encodeURIComponent(ver), {credentials: 'omit', headers: {'accesstoken': m[1]}, signal: ac.signal});
   if (!r.ok) return JSON.stringify({step: 'documents', status: r.status});
   var j = await r.json();
   var uri = j && typeof j.documentUri === 'string' ? j.documentUri : '';
@@ -706,7 +710,7 @@ return true;`
 } catch (e) { return JSON.stringify({step: 'error', msg: String(e).slice(0, 80)}); }`
     /// PDF links of the visible page with a closing date from their row (the date out of the
     /// link's or its list entry's text). Rows whose closing date stays ambiguous (several
-    /// dates, none marked as the period's end) come back without a date.
+    /// dates, none or more than one period end) come back without a date.
     readonly property string visaPdfLinksJS: `(function(){
   var vis = function(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   var norm = function(s) {
@@ -725,8 +729,12 @@ return true;`
     }
     if (!ms.length) return '';
     if (ms.length === 1) return ms[0];
-    var pair = t.match(/(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.\\d{1,2}\\.\\d{4})\\s*(?:–|—|-|bis)\\s*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.\\d{1,2}\\.\\d{4})/i);
-    return pair ? norm(pair[2]) : '';
+    var pairs = /(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.\\d{1,2}\\.\\d{4})\\s*(?:–|—|-|bis)\\s*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\.\\d{1,2}\\.\\d{4})/gi, ends = [], p;
+    while ((p = pairs.exec(t))) {
+      var e = norm(p[2]);
+      if (e && ends.indexOf(e) < 0) ends.push(e);
+    }
+    return ends.length === 1 ? ends[0] : '';
   };
   var out = [];
   document.querySelectorAll('a[href]').forEach(function(a) {

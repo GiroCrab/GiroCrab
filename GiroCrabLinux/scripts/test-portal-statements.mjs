@@ -86,12 +86,16 @@ test("Visa: PDF links take the closing date of their row", () => {
         { href: "https://p.example/s/4.pdf", text: "2026-08-31" },
         { href: "https://p.example/s/5.pdf", row: "29.02.2025" },
         { href: "https://p.example/s/6.html", row: "25.10.2026" },
-        { href: "https://p.example/s/7.pdf", row: "25.10.2026", hidden: true }]),
+        { href: "https://p.example/s/7.pdf", row: "25.10.2026", hidden: true },
+        { href: "https://p.example/s/8.pdf", row: "01.09.2026 – 30.09.2026; 01.10.2026 – 31.10.2026" },
+        { href: "https://p.example/s/9.pdf", row: "01.09.2026 – 30.09.2026 (Zeitraum 01.09.2026 – 30.09.2026)" }]),
     [{ href: "https://p.example/s/1.pdf", date: "2026-10-25" },
      { href: "https://p.example/s/2.pdf?v=1", date: "2026-09-30" },
      { href: "https://p.example/s/3.pdf", date: "" },
      { href: "https://p.example/s/4.pdf", date: "2026-08-31" },
-     { href: "https://p.example/s/5.pdf", date: "" }]);
+     { href: "https://p.example/s/5.pdf", date: "" },
+     { href: "https://p.example/s/8.pdf", date: "" },
+     { href: "https://p.example/s/9.pdf", date: "2026-09-30" }]);
 });
 
 test("available statements with a PDF but no usable closing date count as not fetched", () => {
