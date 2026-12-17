@@ -2444,3 +2444,79 @@ fn comeback_of_a_deleted_bank_booking_survives_the_merge() {
     assert_eq!(live_rows(&a).len(), 1);
     assert_eq!(live_rows(&b).len(), 1);
 }
+
+/// Names of the live rows with this amount, in storage order.
+fn names_of(v: &Vault, cents: i64) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT counterparty FROM transactions
+              WHERE amount_cents = ?1 AND deleted_ms IS NULL ORDER BY id",
+        )
+        .unwrap();
+    st.query_map([cents], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// #2009: the bank first names a clearing house as the payee and the merchant on a later
+/// delivery of the same booking.
+fn clearing_then_merchant(id: &str, original: &str) -> (RemoteTransaction, RemoteTransaction) {
+    let day = |who: &str| RemoteTransaction {
+        external_id: id.into(),
+        purpose: "Kartenzahlung".into(),
+        ..tx("2026-12-01", -1_299, who)
+    };
+    let first = day("Landesbank Hessen-Thueringen");
+    let mut later = day("SP Wundermix GmbH");
+    later.original_counterparty = original.into();
+    (first, later)
+}
+
+#[test]
+fn camt_booking_named_again_by_its_ultimate_party_takes_the_new_name() {
+    let (v, conn) = setup();
+    let (first, later) = clearing_then_merchant("camt:REF1", "Landesbank Hessen-Thueringen");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![first])).unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(names_of(&v, -1_299), ["SP Wundermix GmbH"]);
+}
+
+#[test]
+fn camt_booking_whose_payee_name_the_bank_corrected_takes_the_new_name() {
+    let (v, conn) = setup();
+    let (first, later) = clearing_then_merchant("camt:REF1", "");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![first])).unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(names_of(&v, -1_299), ["SP Wundermix GmbH"]);
+}
+
+/// A name the user edited is not the bank's: a corrected bank name does not replace it.
+#[test]
+fn camt_booking_whose_payee_name_the_user_edited_keeps_it() {
+    let (v, conn) = setup();
+    let (first, later) = clearing_then_merchant("camt:REF1", "");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![first])).unwrap();
+    let id = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    v.update_transaction_text(id, "Mein Name".into(), "Kartenzahlung".into())
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(names_of(&v, -1_299), ["Mein Name"]);
+}
+
+/// A booking with a content id is another row when its name differs: it is not renamed.
+#[test]
+fn content_id_booking_with_another_name_stays_a_second_row() {
+    let (v, conn) = setup();
+    let (mut first, mut later) = clearing_then_merchant("", "");
+    first.external_id = first.content_id(0);
+    later.external_id = later.content_id(0);
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![first])).unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(names_of(&v, -1_299).len(), 2);
+}
