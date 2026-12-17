@@ -10652,6 +10652,17 @@
         }
       }
     },
+    "Bitte den zu speichernden Zugangscode eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please enter the access code to be stored."
+          }
+        }
+      }
+    },
     "Bitte die Anmeldung in der Advanzia-App bestätigen. Danach läuft der Abruf automatisch weiter." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10670,6 +10681,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Please enter your banking PIN."
+          }
+        }
+      }
+    },
+    "Bitte die E-Mail für die Anmeldung eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please enter the email address used to sign in."
           }
         }
       }
@@ -12869,6 +12891,17 @@
         }
       }
     },
+    "Depot öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open brokerage account"
+          }
+        }
+      }
+    },
     "Depot „%@“ öffnen" : {
       "localizations" : {
         "en" : {
@@ -12908,6 +12941,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetching positions and transaction history…"
+          }
+        }
+      }
+    },
+    "Depots" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brokerage accounts"
           }
         }
       }
@@ -20124,6 +20168,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stored PIN (empty = unchanged)"
+          }
+        }
+      }
+    },
+    "Gespeicherter Zugangscode (leer = unverändert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored access code (empty = unchanged)"
           }
         }
       }
@@ -28098,6 +28153,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in in the browser window with your usual username, password and 2FA. GiroCrab reads the transactions directly from the portal – no API keys needed. The session is kept for later fetches."
+          }
+        }
+      }
+    },
+    "Melden Sie sich im Browser-Fenster mit Ihrer E-Mail, Ihrem Zugangscode und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in in the browser window using your email, access code and 2FA. GiroCrab reads transactions directly from the portal – no API keys are needed. The session is retained for later retrieval."
           }
         }
       }
@@ -36482,6 +36548,17 @@
         }
       }
     },
+    "Stand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As of %@"
+          }
+        }
+      }
+    },
     "Stand %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43019,6 +43096,17 @@
         }
       }
     },
+    "Zugangscode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Access code"
+          }
+        }
+      }
+    },
     "Zugangsdaten und Freigabeverfahren festlegen. Danach startet der Abruf im Hintergrund." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45136,6 +45224,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens this login's sign-in window after the bank logins without a sign-in window have been fetched. “Done” moves on to the next one, “Cancel” leaves this login out."
+          }
+        }
+      }
+    },
+    "Öffnet das Depot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the brokerage account"
           }
         }
       }

@@ -60,6 +60,8 @@ extension AppModel {
         merchantStatsCache = [:]
         // iCloud may bring only a new scheduled transfer: reload an open „Geplant“ page (#1745)
         plannedVersion += 1
+        // a merge can bring or delete stored documents (#2124): reload an open list
+        documentsVersion += 1
         // the contracts `refreshRecurring` reads besides the series (a setting, no booking scan)
         loadSubscriptionData()
         startSelectionLoad(keepingShown: true)

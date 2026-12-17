@@ -1,6 +1,6 @@
 //! What a stored document needs to travel between the devices of a vault (#2124): an
 //! identity that is the same in every copy, the hash of its file, edit stamps and a
-//! record of deleted ones. The merge itself is not part of this yet.
+//! record of deleted ones. The merge is in `documents::merge`.
 
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
