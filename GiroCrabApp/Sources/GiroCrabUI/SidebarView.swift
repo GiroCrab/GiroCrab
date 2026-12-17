@@ -803,7 +803,10 @@ struct SidebarView: View {
                 return model.dropCategory(items, onto: node.id, place: edge == .into ? .into : edge == .below ? .after : .before)
             }
             return takesBookings && model.dropBookings(items, onCategory: node.id)
-        }, freeLeading: chevron ? indent + DisclosureChevron.width : 0, takesBookings: takesBookings, takesCategories: true)
+        }, freeLeading: chevron ? indent + DisclosureChevron.width : 0, takesBookings: takesBookings, takesCategories: true,
+           expandForBookings: chevron ? {
+               if !model.expandedCategories.contains(node.id) { model.toggleExpandedCategory(node.id) }
+           } : nil)
     }
     #endif
 
@@ -1705,6 +1708,10 @@ private struct DropSlot: ViewModifier {
     var takesBookings = false
     /// Also mark a category drag (#977; category rows).
     var takesCategories = false
+    /// A collapsed branch hides all its drop targets. Open it after a short
+    /// hover, without assigning anything to the branch itself (#3368).
+    var expandForBookings: (() -> Void)?
+    @State private var bookingHover: Set<DropLine.Edge> = []
 
     /// Whether the drag in progress is one this row marks: bookings only on
     /// `takesBookings` rows, categories only on `takesCategories` rows, else only
@@ -1726,6 +1733,15 @@ private struct DropSlot: ViewModifier {
                     zone(.below)
                 }
                 .padding(.leading, freeLeading)
+                .background {
+                    if !bookingHover.isEmpty, let expandForBookings {
+                        Color.clear.task {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            guard !Task.isCancelled, !bookingHover.isEmpty, BookingDrag.isDragged else { return }
+                            expandForBookings()
+                        }
+                    }
+                }
             }
             .background {
                 // dropping into the row: a highlight, like Finder on a folder
@@ -1765,6 +1781,10 @@ private struct DropSlot: ViewModifier {
     }
 
     private func setTargeted(_ targeted: Bool, _ half: DropLine.Edge) {
+        if expandForBookings != nil {
+            if targeted && BookingDrag.isDragged { bookingHover.insert(half) }
+            else { bookingHover.remove(half) }
+        }
         // SwiftUI reports a quick off/on while the pointer moves within a
         // zone: write only real changes and clear a tick later, unless the
         // zone came back meanwhile, so the mark doesn't flicker.

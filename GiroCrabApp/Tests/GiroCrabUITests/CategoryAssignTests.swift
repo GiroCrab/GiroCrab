@@ -63,6 +63,45 @@ final class CategoryAssignTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testCategorizerArrowsAndReturnFollowVisibleChoices() {
+        typealias Choice = CategorizerSheet.Choice
+        let choices: [Choice] = [.category(9), .category(3), .create]
+        let first = Choice.target(from: nil, by: 1, in: choices)
+        XCTAssertEqual(first, .category(9))
+        let second = Choice.target(from: first, by: 1, in: choices)
+        XCTAssertEqual(second, .category(3))
+        XCTAssertEqual(Choice.target(from: second, in: choices), second, "Return keeps the highlighted category")
+        XCTAssertEqual(Choice.target(from: second, by: -1, in: choices), first)
+        XCTAssertEqual(Choice.target(from: first, by: -1, in: choices), first)
+        XCTAssertEqual(Choice.target(from: second, by: 1, in: choices), .create)
+        XCTAssertEqual(Choice.target(from: .create, by: 1, in: choices), .create)
+    }
+
+    func testCategorizerReturnRespectsFilteredResults() {
+        typealias Choice = CategorizerSheet.Choice
+        XCTAssertEqual(Choice.target(from: nil, in: [.category(9), .create]), .category(9))
+        XCTAssertEqual(Choice.target(from: .category(9), in: [.category(3)]), .category(3))
+        XCTAssertEqual(Choice.target(from: nil, in: [.create]), .create)
+        XCTAssertNil(Choice.target(from: .create, in: []))
+        XCTAssertNil(Choice.target(from: nil, by: -1, in: []))
+    }
+
+    func testDropUsesTheSelectionAtDragStart() throws {
+        let rows = Array(model.bookings.filter { $0.splitCount == 0 }.prefix(3))
+        try XCTSkipUnless(rows.count == 3, "The demo needs three bookings")
+        let parents = Set(model.categories.compactMap(\.parentId))
+        let leaf = try XCTUnwrap(model.categories.first { c in
+            !parents.contains(c.id) && !rows.contains { $0.categoryId == c.id }
+        })
+        model.selectedBookingIDs = [rows[0].id, rows[1].id]
+        let payload = BookingDrag.payload(model.dragItem(for: rows[1]).ids)
+        model.selectBooking(rows[2].id)
+        XCTAssertTrue(model.dropBookings([payload], onCategory: leaf.id))
+        XCTAssertEqual(model.booking(withID: rows[0].id)?.categoryId, leaf.id)
+        XCTAssertEqual(model.booking(withID: rows[1].id)?.categoryId, leaf.id)
+        XCTAssertEqual(model.booking(withID: rows[2].id)?.categoryId, rows[2].categoryId)
+    }
+
     func testInlinePickerShowsAllLevelsInSidebarOrder() throws {
         let categories = Array(model.categories.prefix(4))
         try XCTSkipUnless(categories.count == 4, "The demo needs four categories")
