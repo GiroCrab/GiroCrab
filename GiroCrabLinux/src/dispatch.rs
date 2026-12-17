@@ -240,13 +240,23 @@ fn import_key(a: &Value) -> R {
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
-        // keep vault and keyring consistent: both on the previous key again. A failed read-back
-        // check comes after the write, so the keyring may already hold the new key: write the
-        // previous one back first; if that fails too, the vault stays on the key just pasted.
-        if crate::vault_key::store(&previous.key).is_ok() {
-            let _ = own.rekey(previous.key.to_vec());
-        }
-        return Err(e);
+        // The keyring may or may not hold the new key now: the vault follows what it holds.
+        // Unknown: the vault keeps the pasted key, the only one the user surely has.
+        return match crate::vault_key::held_after_failed_store(&key, &previous.key) {
+            crate::vault_key::Held::New => ok(()),
+            crate::vault_key::Held::Previous => {
+                let _ = own.rekey(previous.key.to_vec());
+                Err(e)
+            }
+            crate::vault_key::Held::Unknown => Err(format!(
+                "{e}\n{}",
+                crate::i18n::tr(
+                    "Der Tresor nutzt jetzt den eingefügten Schlüssel, im Schlüsselbund steht er \
+                     aber nicht sicher. Bewahren Sie ihn auf und fügen Sie ihn unter \
+                     Einstellungen › Sicherheit › „Schlüssel einfügen …“ erneut ein."
+                )
+            )),
+        };
     }
     ok(())
 }
