@@ -75,6 +75,8 @@
   "Alltag": "Everyday",
   "Als GiroCode anzeigen": "Show as GiroCode",
   "Als CSV exportieren": "Export as CSV",
+  "Kontoauszüge dieses Kontos von der Bank laden": "Load this account's statements from the bank",
+  "Konto wählen, dessen Kontoauszüge von der Bank geladen werden": "Choose the account whose statements are loaded from the bank",
   "Amazon hat eine unerwartete Antwort geliefert.": "Amazon returned an unexpected response.",
   "Angemeldet – „Bestellungen abrufen“ liest Ihre Bestellhistorie.": "Signed in – “Fetch Orders” reads your order history.",
   "Ansicht wählen (Strg+1, Strg+2, Strg+3)": "Choose View (Ctrl+1, Ctrl+2, Ctrl+3)",

@@ -341,6 +341,8 @@ Rectangle {
                         onClicked: importDialog.open()
                         ToolTip.text: qsTr("PDFs oder Fotos auswählen und einem passenden Umsatz zuordnen"); ToolTip.visible: hovered; ToolTip.delay: 600
                     }
+                    // #3137: the fetch the account header offers, here too (hidden for „Belege“)
+                    DocumentStatementsButton {}
                     Item { Layout.fillWidth: true }
                     // Without a filter: the whole collection. With one: exactly the documents on screen.
                     Button {
