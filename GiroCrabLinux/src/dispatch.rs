@@ -1751,11 +1751,26 @@ fn session_step(method: &str, a: &Value) -> R {
             }
             ok(crate::sessions::with_image_url(step))
         }
-        Err(e) => {
-            crate::sessions::remove(id);
-            Err(core_error_json(&e))
-        }
+        Err(e) => session_error(method, id, &s, &e),
     }
+}
+
+fn session_error(
+    method: &str,
+    id: u64,
+    session: &crate::sessions::Session,
+    error: &girocrab_core::CoreError,
+) -> R {
+    // Only a login poll keeps the bank dialog open on Network (#3308). The same poll
+    // can already have entered the fetch and consumed the session, so check afterwards.
+    if method == "session_poll"
+        && matches!(error, girocrab_core::CoreError::Network { .. })
+        && matches!(session, crate::sessions::Session::Sync(s) if !s.is_fetching())
+    {
+        return Ok(json!({ "RetryPoll": true }));
+    }
+    crate::sessions::remove(id);
+    Err(core_error_json(error))
 }
 
 /// Errors keep their CoreError variant (`{"kind": "Bank", "code": …}`) so the model
@@ -2489,6 +2504,7 @@ vault_methods! {
     add_tag_named_to_bookings(booking_ids, name, color_hex)
     rename_tag(id, name) set_tag_color(id, color_hex) reorder_tags(ids) delete_tag(id)
     merge_tag_into(source, target) set_booking_tags(booking_id, tag_ids)
+    set_part_tags(booking_id, part_uuid, tag_ids)
     // --- Tag-Filter und Auswertung (AppModel+Tags, TagFilterUI, TagManagerView, #778) ---
     tag_totals(filter) tag_account_counts(tag_id)
     // --- Regeln vergeben Tags (AppModel+Tags, RuleEditorView, #580) ---
@@ -2855,6 +2871,28 @@ mod tests {
         assert!(step.get("NeedsChallenge").is_some(), "{step}");
         assert_eq!(step["order_approval"], json!(true), "{step}");
         crate::sessions::remove(id);
+    }
+
+    #[test]
+    fn only_a_network_error_on_a_login_poll_keeps_the_session() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let connections = call_ok("list_bank_connections", json!({}));
+        let id = call_ok(
+            "begin_sync",
+            json!({ "connection_id": connections[0]["id"], "secret": "", "demo": true }),
+        )
+        .as_u64()
+        .unwrap();
+        let session = crate::sessions::get(id).unwrap();
+        let network = girocrab_core::CoreError::Network {
+            message: "offline".into(),
+        };
+        let retry = session_error("session_poll", id, &session, &network).unwrap();
+        assert_eq!(retry, json!({ "RetryPoll": true }));
+        assert!(crate::sessions::get(id).is_ok());
+        assert!(session_error("session_submit", id, &session, &network).is_err());
+        assert!(crate::sessions::get(id).is_err());
     }
 
     /// Automatischer Abruf (#546, AutoSync.qml): `begin_quiet_sync` registers a SyncSession in

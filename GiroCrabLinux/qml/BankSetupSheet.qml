@@ -15,10 +15,12 @@ Sheet {
         width: sheet.availableWidth
         spacing: 16
         RowLayout {
+            Layout.fillWidth: true
             spacing: 10
             SymbolTile { symbol: sheet.request ? sheet.request.connection.sf_symbol : ""; size: 34; tint: Theme.accent }
             ColumnLayout { spacing: 2; Layout.fillWidth: true
-                Text { text: sheet.request ? qsTr("%1 einrichten").arg(AppModel.masking(sheet.request.connection.display_name)) : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text }
+                Text { text: sheet.request ? qsTr("%1 einrichten").arg(AppModel.masking(sheet.request.connection.display_name)) : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text
+                       Layout.fillWidth: true; wrapMode: Text.Wrap }
                 Text { text: qsTr("Diese Angaben fehlen noch, bevor Buchungen abgerufen werden können."); font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true } }
             SyncBatchProgressLabel {}
         }

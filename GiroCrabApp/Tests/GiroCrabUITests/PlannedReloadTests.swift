@@ -24,4 +24,13 @@ final class PlannedReloadTests: XCTestCase {
         model.reloadAll()
         XCTAssertGreaterThan(model.plannedVersion, before)
     }
+
+    /// #2124: a merge can bring or delete stored documents; an open list is keyed on `documentsVersion`.
+    func testBackgroundReloadAfterSyncReloadsDocuments() {
+        let model = demoModel()
+        XCTAssertTrue(model.isUnlocked)
+        let before = model.documentsVersion
+        model.reloadAllInBackground()
+        XCTAssertGreaterThan(model.documentsVersion, before)
+    }
 }

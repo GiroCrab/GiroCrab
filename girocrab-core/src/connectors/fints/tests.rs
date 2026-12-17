@@ -2774,6 +2774,41 @@ async fn unreadable_standing_orders_are_reported_not_left_out_silently() {
     assert!(!r.warnings[0].contains("DE75512108"), "{:?}", r.warnings);
 }
 
+#[tokio::test]
+async fn standing_orders_refused_for_this_login_are_a_hint_not_a_warning() {
+    // #3310: DKB answers the first HKCDB after an approval with 9040 "Fehlende Berechtigung"
+    // for that segment (the login itself is fine). That is not a failed sync: the stored
+    // standing orders stay as they are, the next fetch tries again, and the user is told so
+    // in a note instead of a partial result. The rest of the sync is read as usual (the
+    // balance below), only the standing orders are not.
+    let reply: &'static str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise liegen Fehler vor.'HIRMS:3:2:3+9040::Fehlende Berechtigung (missing-permission)'";
+    let balance = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HISAL:3:7:3+DE89370400440532013000+Girokonto+EUR+C:1234,56:EUR:20261118'";
+    let (url, _seen) = mock_bank(vec![balance, reply]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKCDB": [1]}, "tan_required": {}});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKSAL", "HKCDB"],
+    )];
+
+    let r = c.fetch(&test_ctx()).await.unwrap();
+
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.hints.len(), 1, "{:?}", r.hints);
+    assert!(r.hints[0].starts_with(IBAN_A), "{:?}", r.hints);
+    assert!(r.hints[0].contains("Daueraufträge"), "{:?}", r.hints);
+    // the bank's wording stays visible, for whoever has to find out why
+    assert!(r.hints[0].contains("9040"), "{:?}", r.hints);
+    // the rest of the fetch is not touched
+    assert_eq!(r.accounts[0].balance_cents, 123_456);
+    // not fetched: the app keeps the stored list of this account
+    assert!(r.standing_orders.is_empty());
+    assert!(r.standing_orders_fetched.is_empty());
+}
+
 #[test]
 fn own_account_transfer_from_savings_uses_hkcum() {
     // #1513: the savings account allows only SEPA-Umbuchung, the current account both.

@@ -92,6 +92,16 @@ pub use sync_session::*;
 pub use transfer_session::*;
 pub use types::*;
 
+/// Only retry the status check. After a successful poll, a connector may
+/// consume a one-time token, activate a session or start a second approval.
+/// If the outcome of that step is unknown, the login must start over.
+fn after_approval_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Network { .. } => CoreError::SessionClosed,
+        other => other,
+    }
+}
+
 /// The `User-Agent` GiroCrab sends, except to portals that only serve
 /// browsers: those get [`BROWSER_UA`].
 pub(crate) const USER_AGENT: &str = concat!(

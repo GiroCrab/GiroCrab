@@ -23,6 +23,9 @@ public final class AppModel {
     private(set) var vault: Vault? {
         didSet {
             vaultRevision &+= 1
+            selectionKpiTask?.cancel()
+            selectionKpiTask = nil
+            selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
             // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
             refundPickerBookingID = nil; splitBookingID = nil; customRecurringBookingID = nil
@@ -112,7 +115,13 @@ public final class AppModel {
     /// Live tags in list order with their booking counts (#228).
     var tags: [GiroCrabCore.Tag] = []
     var categoryTree: [CategoryNode] = []
-    var bookings: [Booking] = [] { didSet { rebuildBookingIndex(); loadListSuggestions(); refreshAccountMarkerVisibility() } }
+    var bookings: [Booking] = [] {
+        didSet {
+            rebuildBookingIndex(); loadListSuggestions(); refreshAccountMarkerVisibility()
+            // Edits to splits, categories or refunds can change shares without changing selection.
+            if isMultiSelection { refreshSelectionShares() }
+        }
+    }
     /// Booking rows show which account they belong to (more than one account in the list).
     /// Stored and set with the list instead of computed from `sidebarSelection`: every row reads
     /// it, so a computed value made all visible rows re-run at the click, with the old bookings.
@@ -632,8 +641,28 @@ public final class AppModel {
         // a newer selection (also a ⌘-click) supersedes a pending ⌘A (#1696)
         didSet {
             guard selectedBookingIDs != oldValue else { return }
+            refreshSelectionShares()
             if isSelectingAllBookings { isSelectingAllBookings = false }
             if selectAllAfterReload { selectAllAfterReload = false }
+        }
+    }
+
+    /// One off-main read for both the summary bar and inspector (#3150).
+    private(set) var selectionShares: [Int64: BookingKpiShare] = [:]
+    @ObservationIgnored private(set) var selectionKpiTask: Task<Void, Never>?
+
+    private func refreshSelectionShares() {
+        selectionKpiTask?.cancel()
+        selectionKpiTask = nil
+        if !selectionShares.isEmpty { selectionShares = [:] }
+        guard isMultiSelection, vault != nil, !bookings.isEmpty else { return }
+        selectionKpiTask = Task { [weak self] in
+            // Coalesce rapid range changes before taking the vault mutex.
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self,
+                  let shares = try? await self.loadKpiShares(Array(self.selectedBookingIDs)),
+                  !Task.isCancelled else { return }
+            self.selectionShares = shares
         }
     }
 
@@ -1194,6 +1223,8 @@ public final class AppModel {
     /// Result of the latest mirror run, for the settings.
     var documentMirrorStatus: String?
     var mirrorRunning = false
+    /// A copy was requested while one ran: another follows it (#1742).
+    var mirrorAgain = false
     var documentsVersion = 0 { didSet { refreshSidebarCounts() } }
     /// Account whose statements (HKEKA) are being fetched by the running session.
     var statementsAccountID: Int64?

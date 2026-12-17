@@ -1128,8 +1128,12 @@ impl BankConnector for OpelDirektbankConnector {
                     .and_then(|b| b.join(&url))
                     .map_err(|_| page_changed())?;
                 ensure_host(&path)?;
-                self.get(path.path()).await?;
-                self.logged_in(ctx).await
+                self.get(path.path())
+                    .await
+                    .map_err(super::after_approval_error)?;
+                self.logged_in(ctx)
+                    .await
+                    .map_err(super::after_approval_error)
             }
         }
     }

@@ -1086,6 +1086,31 @@ enum TagRenameIntent: Equatable {
 struct SelectionTotal: Equatable {
     let currency: String
     let cents: Int64
+    struct Flow: Equatable {
+        var income: Int64 = 0
+        var expense: Int64 = 0
+    }
+    /// Missing or incomplete core data must not look like a zero or a partial total.
+    let flow: Flow?
+
+    static func grouped(_ rows: [Booking], shares: [Int64: BookingKpiShare]) -> [Self] {
+        let groups = Dictionary(grouping: rows) { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() }
+        return groups.map { currency, bookings in
+            var sum: Int64 = 0
+            var flow: Flow? = Flow()
+            for booking in bookings {
+                // Transfers affect the balance too. Only the core classifies income and expenses.
+                sum += booking.amountCents
+                guard let share = shares[booking.id], share.currency == currency else {
+                    flow = nil
+                    continue
+                }
+                flow?.income += share.incomeCents
+                flow?.expense += share.expenseCents
+            }
+            return Self(currency: currency, cents: sum, flow: flow)
+        }.sorted { $0.currency < $1.currency }
+    }
 }
 
 /// Period of a full fetch (#1043) as the setting `sync.days_back` stores it: `max` or days.
