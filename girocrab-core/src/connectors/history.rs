@@ -204,28 +204,40 @@ pub(crate) fn since_after_listing(
 }
 
 /// Start of an account's booked listing, and whether that listing, once
-/// complete, may become the account's new listing day (#3342). `listed_on`: the
-/// day of its last complete listing, `None` while its history was never read
-/// completely. A pending shorter period ([`ConnectContext::bounded_history_from`])
-/// wins. Neither a listing from later than the account's own start (it leaves
-/// out what lies before) nor one of a skipped account (its bookings are not
-/// stored) may record the day.
+/// complete, may become the account's new listing day (#3342). `history_done`:
+/// its whole history was read once; `listed_on`: the day of its last complete
+/// listing (empty = none yet). A pending shorter period
+/// ([`ConnectContext::bounded_history_from`]) wins. A listing from later than
+/// the account's own start leaves out what lies before and keeps the day, unless
+/// the account has none yet (state of an older version) and the listing covers
+/// the [`QUIET_MAX_DAYS`] banks show without an approval: further back may be
+/// refused, so without that the account could never get a day. A skipped
+/// account (its bookings are not stored) never records it.
 ///
 /// [`ConnectContext::bounded_history_from`]: super::ConnectContext::bounded_history_from
 pub(crate) fn listing_start(
     ctx: &super::ConnectContext,
     account_ref: &str,
-    listed_on: Option<&str>,
+    history_done: bool,
+    listed_on: &str,
     today: jiff::civil::Date,
 ) -> (String, bool) {
     let own = ctx.since_for(account_ref);
-    let own = listed_on.map_or_else(|| own.to_string(), |d| since_after_listing(own, d, today));
+    let own = if history_done {
+        since_after_listing(own, listed_on, today)
+    } else {
+        own.to_string()
+    };
     let start = ctx
         .bounded_history_from
         .clone()
         .unwrap_or_else(|| own.clone());
-    let records = start <= own && !ctx.skipped_accounts.contains(account_ref);
-    (start, records)
+    let quiet = crate::dates::iso(today - crate::dates::days(QUIET_MAX_DAYS));
+    let reaches_back = start <= own || (listed_on.is_empty() && start <= quiet);
+    (
+        start,
+        reaches_back && !ctx.skipped_accounts.contains(account_ref),
+    )
 }
 
 /// Vault setting key: the period (`max` or days) of the login's pending full fetch.

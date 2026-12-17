@@ -92,31 +92,51 @@ fn only_a_listing_from_the_accounts_own_start_records_its_day() {
         bounded_history_from: bounded.map(str::to_owned),
         ..Default::default()
     };
-    let start =
-        |ctx: &ConnectContext, listed_on| history::listing_start(ctx, "Q", listed_on, today);
+    let start = |ctx: &ConnectContext, done: bool, listed_on: &str| {
+        history::listing_start(ctx, "Q", done, listed_on, today)
+    };
+    let at = |day: &str, records: bool| (day.to_string(), records);
     let plain = ctx(None);
-    assert_eq!(
-        start(&plain, Some("2026-12-16")),
-        ("2026-09-18".to_string(), true)
-    );
+    assert_eq!(start(&plain, true, "2026-12-16"), at("2026-09-18", true));
     // history never read completely: from its newest booking, as before
-    assert_eq!(start(&plain, None), ("2023-11-01".to_string(), true));
+    assert_eq!(start(&plain, false, ""), at("2023-11-01", true));
     // a shorter period after months without a sync leaves out the gap: the day stays
     let week = ctx(Some("2026-12-10"));
-    assert_eq!(
-        start(&week, Some("2026-05-01")),
-        ("2026-12-10".to_string(), false)
-    );
+    assert_eq!(start(&week, true, "2026-05-01"), at("2026-12-10", false));
+    let quarter = ctx(Some("2026-09-18"));
+    assert_eq!(start(&quarter, true, "2026-05-01"), at("2026-09-18", false));
     // a longer one reaches back past the account's own start
     let year = ctx(Some("2025-12-17"));
-    assert_eq!(
-        start(&year, Some("2026-12-16")),
-        ("2025-12-17".to_string(), true)
-    );
+    assert_eq!(start(&year, true, "2026-12-16"), at("2025-12-17", true));
     // a switched-off account: its bookings are not stored
     let mut skipped = ctx(None);
     skipped.skipped_accounts.insert("Q".to_string());
-    assert!(!start(&skipped, Some("2026-12-16")).1);
+    assert!(!start(&skipped, true, "2026-12-16").1);
+}
+
+/// #3342 after the update: the state of an older version has no listing day, and
+/// the bank refuses the account's own start years back. 90 days record the day
+/// (also in a full fetch, which resets `history_done`), the next sync starts there.
+#[test]
+fn an_account_without_a_listing_day_gets_one_from_90_days() {
+    let today = date("2026-12-17");
+    let ctx = |bounded: Option<&str>| ConnectContext {
+        since_by_account: [("Q".to_string(), "2023-11-01".to_string())].into(),
+        bounded_history_from: bounded.map(str::to_owned),
+        ..Default::default()
+    };
+    let start = |ctx: &ConnectContext, done: bool, listed_on: &str| {
+        history::listing_start(ctx, "Q", done, listed_on, today)
+    };
+    // without a shorter period: the start the bank refuses, as before
+    assert_eq!(start(&ctx(None), true, "").0, "2023-11-01");
+    let quarter = ctx(Some("2026-09-18"));
+    assert_eq!(start(&quarter, true, ""), ("2026-09-18".to_string(), true));
+    assert!(start(&quarter, false, "").1);
+    // the next automatic sync, with the day of that listing
+    assert_eq!(start(&ctx(None), true, "2026-12-17").0, "2026-09-18");
+    // a shorter period than 90 days does not
+    assert!(!start(&ctx(Some("2026-12-10")), true, "").1);
 }
 
 #[test]
@@ -124,9 +144,14 @@ fn an_unreadable_transactions_page_does_not_complete_the_listing() {
     use serde_json::json;
     let page = enable_banking::transactions_page;
     // an unreadable body arrives as `Null`
-    assert!(page(serde_json::Value::Null).is_err());
-    assert!(page(json!([])).is_err());
-    assert_eq!(page(json!({})).unwrap(), (vec![], None));
+    for bad in [
+        serde_json::Value::Null,
+        json!([]),
+        json!({}),
+        json!({"transactions": null}),
+    ] {
+        assert!(page(bad.clone()).is_err(), "{bad}");
+    }
     let (items, next) = page(json!({
         "transactions": [{"entry_reference": "1"}],
         "continuation_key": "k"
@@ -134,7 +159,7 @@ fn an_unreadable_transactions_page_does_not_complete_the_listing() {
     .unwrap();
     assert_eq!((items.len(), next.as_deref()), (1, Some("k")));
     let last = page(json!({"transactions": [], "continuation_key": ""})).unwrap();
-    assert_eq!(last.1, None);
+    assert_eq!(last, (vec![], None));
 }
 
 #[test]

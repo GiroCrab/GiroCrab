@@ -1063,7 +1063,8 @@ impl EnableBankingConnector {
         let (since, records_day) = super::history::listing_start(
             ctx,
             &acc.ext_ref,
-            acc.history_done.then_some(acc.listed_on.as_str()),
+            acc.history_done,
+            &acc.listed_on,
             crate::dates::today(),
         );
         let since_query = format!("date_from={since}");
@@ -1892,23 +1893,22 @@ impl EnableBankingConnector {
     }
 }
 
-/// Bookings and continuation key of one `/transactions` page. A body that is
-/// no JSON object (an unreadable one arrives as `Null`, `read_json_or_null`) is
-/// an error, not an empty last page that would complete the listing (#3342).
+/// Bookings and continuation key of one `/transactions` page. A page without a
+/// `transactions` list (an unreadable body arrives as `Null`,
+/// `read_json_or_null`) is an error, not an empty last page that would complete
+/// the listing (#3342).
 pub(super) fn transactions_page(mut page: Value) -> CoreResult<(Vec<Value>, Option<String>)> {
-    if !page.is_object() {
+    // `get_mut`, not `page["transactions"]`: `IndexMut` panics on a
+    // non-object body (array, string)
+    let Some(Value::Array(items)) = page.get_mut("transactions").map(Value::take) else {
         return Err(CoreError::protocol(tr(
             "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage.",
         )));
-    }
+    };
     let next = page["continuation_key"]
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let items = match page.get_mut("transactions").map(Value::take) {
-        Some(Value::Array(items)) => items,
-        _ => Vec::new(),
-    };
     Ok((items, next))
 }
 
