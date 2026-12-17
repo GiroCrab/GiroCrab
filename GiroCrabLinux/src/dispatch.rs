@@ -300,6 +300,24 @@ fn import_key(a: &Value) -> R {
     ok(())
 }
 
+/// After a failed import: the pasted key is the one the own vault uses, so it is the key still
+/// to be stored. The paste sheet keeps only such a key for the next try, never a mistyped one.
+/// A vault locked meanwhile (or a restore whose store failed) is checked through its file.
+fn key_opens_vault(a: &Value) -> R {
+    let text: String = arg(a, "text")?;
+    let Ok(key) = crate::vault_key::parse_key(&text) else {
+        return ok(false);
+    };
+    let own = OWN.lock().unwrap().clone();
+    ok(match own {
+        Some(v) => v.matches_key(&key),
+        None => {
+            let path = vault_path();
+            file_size(&path) > 0 && Vault::open(path.display().to_string(), key.to_vec()).is_ok()
+        }
+    })
+}
+
 /// The keyring was read and its key does not open the vault (e.g. after an unconfirmed import).
 fn keyring_lacks_vault_key() -> String {
     crate::i18n::tr(
@@ -976,6 +994,7 @@ fn call(method: &str, a: &Value) -> R {
         "has_own_vault" => ok(OWN.lock().unwrap().is_some()),
         "export_key" => export_key(),
         "import_key" => import_key(a),
+        "key_opens_vault" => key_opens_vault(a),
         "lock" => {
             // endBankDialogsForLock: no bank dialog keeps running or writing into the vault.
             crate::sessions::cancel_all();
@@ -2649,6 +2668,9 @@ mod tests {
         let typo = json!({ "text": base64::engine::general_purpose::STANDARD.encode([3u8; 32]) });
         let lacks = keyring_lacks_vault_key();
         assert!(import_key(&typo).unwrap_err().ends_with(&lacks));
+        // the paste sheet keeps only the key the vault uses for the next try
+        assert_eq!(key_opens_vault(&pasted), ok(true));
+        assert_eq!(key_opens_vault(&typo), ok(false));
         // ... but not when the keyring could not be read: then its error is reported
         kr.fail_next(&[true]);
         assert!(!import_key(&typo).unwrap_err().ends_with(&lacks));
@@ -3694,6 +3716,9 @@ mod tests {
         ))
         .unwrap();
         assert!(wrong.get("err").is_some(), "wrong key must be refused");
+        // the paste sheet keeps a key of a failed import also for a vault locked meanwhile
+        let opens = |hex: &str| call_ok("key_opens_vault", json!({ "text": hex.repeat(32) }));
+        assert_eq!((opens("11"), opens("42")), (json!(false), json!(true)));
         call_ok("import_key", json!({ "text": "42".repeat(32) }));
         // settings / recurring calls on the demo vault
         call_ok("open_demo", json!({}));
