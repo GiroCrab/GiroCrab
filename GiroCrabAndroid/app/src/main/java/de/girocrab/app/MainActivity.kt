@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -208,11 +209,19 @@ class MainActivity : FragmentActivity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
+        // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
+        vm.appCameToForeground(SystemClock.elapsedRealtime())
+    }
+
     override fun onStop() {
         super.onStop()
-        // #1428 (2.5): leaving the foreground locks the window, not the vault. The snapshot stays
-        // loaded, so coming back costs one prompt instead of a full re-read of the vault.
-        if (!isChangingConfigurations) vm.lockForBackground()
+        // #1428 (2.5): leaving the foreground only records the time; the vault stays open and the
+        // snapshot stays loaded, so coming back costs one prompt instead of a full re-read.
+        // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
+        if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
 }
 
@@ -525,7 +534,8 @@ fun GiroCrabRoot(
             state = state,
             onDismiss = { dialog = null },
             // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
-            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
+            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog geht an den ersten Abruf und wird
+            // nicht im Tresor gespeichert.
             // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
             // und findet die FinTS-URL dieses Instituts (#2660 review).
             onConnect = { req ->
@@ -534,7 +544,7 @@ fun GiroCrabRoot(
                     // er anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review).
                     req.access == BankAccess.Psd2 && req.aspsp.isNotBlank() ->
                         vm.addEnableBankingConnection(req.aspsp, req.country, req.bank.name, req.userId)
-                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz, req.pin)
                 }
             },
             onTryDemo = { vm.showDemo(); dialog = null },

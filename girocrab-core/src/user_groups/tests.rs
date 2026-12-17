@@ -718,6 +718,32 @@ fn account_symbol_reset_returns_to_kind_symbol_and_syncs() {
 }
 
 #[test]
+fn only_a_symbol_the_user_picked_counts_as_own() {
+    // #3237: the app keeps such a symbol instead of showing the bank's logo
+    let dir = temp_dir("own-symbol");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v);
+    let own = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == ids[0])
+            .unwrap()
+            .custom_symbol
+    };
+    assert!(!own(), "the symbol of the kind");
+    // a new kind leaves the stored symbol behind; nobody picked it
+    v.set_account_kind(ids[0], AccountKind::CreditCard).unwrap();
+    assert!(!own());
+    v.set_account_symbol(ids[0], "car".into()).unwrap();
+    assert!(own());
+    // "Standardsymbol"
+    v.reset_account_symbol(ids[0]).unwrap();
+    assert!(!own());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn default_colors_distinct_up_to_twelve_and_respect_choices() {
     let dir = temp_dir("colors12");
     let v = open(&dir, "a.db");

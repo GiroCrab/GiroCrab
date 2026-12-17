@@ -91,7 +91,7 @@ eine leere ID-Liste hieße im Core „alle“).
 
 Die Filter stehen untereinander ohne Beschriftungsspalte (die Auswahlfelder zeigen auf dem iPhone nur ihren Wert), die
 Filter „Nur …“ sind Schalter (iOS hat keine Ankreuzfelder), die Titel sind linksbündig und
-dürfen umbrechen. Bei einer Bedienungshilfen-Schriftgröße nutzt der Dokumenttitel die ganze Textspalte ohne
+dürfen umbrechen. Auf dem iPad brechen sie um, wenn die beiden Schalter nicht nebeneinander passen. Bei einer Bedienungshilfen-Schriftgröße nutzt der Dokumenttitel die ganze Textspalte ohne
 Zeilenlimit. Das Datum steht dann unter „Herkunft · Konto“. Überschrift, Filter und Aktionen sind die erste Zeile
 der Liste und scrollen mit ihr weg (#1526). So bleibt auch bei großer Schrift Platz für die Dokumente. Ein Tipp auf
 eine Zeile öffnet die Vorschau als Blatt und markiert das Dokument als gelesen. Die Auswahl wird danach zurückgesetzt,
@@ -122,7 +122,8 @@ Download-Ordner. Die Webansicht deckt der Problembericht selbst ab.
 - **Neue Filter auf dem Mac** als weitere Zeile in `filterRows` (Beschriftung über `filterRow` und in der Liste
   `labels`, die die Spaltenbreite bestimmt), nicht mit eigener Beschriftung im Picker: sonst beginnt das Feld an einer
   anderen Kante.
-- **Farben in der Zeile:** jede Farbe über `DocumentRow.tint`, damit sie auf der blauen Auswahl hell wird.
+- **Farben in der Zeile:** jede Farbe über `DocumentRow.tint`, damit sie auf der blauen Auswahl (macOS) hell wird.
+  iOS/iPadOS hinterlegen die gewählte Zeile wie die Buchungsliste nur sanft (`Theme.selection`), die Farben bleiben.
 
 ## Prüfen
 
