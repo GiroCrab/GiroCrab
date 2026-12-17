@@ -3,7 +3,7 @@ import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// „Ohne Kategorie“ leaves out archived accounts while the sidebar hides them (#2317).
+/// „Ohne Kategorie“ and „Alle Konten“ leave out archived accounts while the sidebar hides them (#2317, #3378).
 @MainActor
 final class UncategorizedArchivedTests: XCTestCase {
     private var model: AppModel!
@@ -119,6 +119,35 @@ final class UncategorizedArchivedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(model.uncategorizedCount, want, line: line)
+    }
+
+    /// The booking list of „Alle Konten“ follows the sidebar's archive switch like „Ohne Kategorie“ (#3378).
+    func testHiddenArchivedAccountIsLeftOutOfAllAccountsList() throws {
+        let archived = try archiveOneAccount()
+        let vault = try XCTUnwrap(model.vault)
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .allAccounts
+        XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
+        XCTAssertFalse(model.currentFilter.excludeArchivedAccounts)
+
+        model.showArchivedAccounts = false
+        XCTAssertTrue(model.currentFilter.excludeArchivedAccounts)
+        XCTAssertFalse(model.bookings.contains { $0.accountId == archived })
+        let page = try vault.listTransactions(filter: model.currentFilter)
+        XCTAssertFalse(page.transactions.contains { $0.accountId == archived })
+        XCTAssertEqual(model.bookingCountLabel, Int(page.totalCount))
+
+        model.showArchivedAccounts = true
+        XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
+    }
+
+    func testChosenAccountsStayInAllAccountsWhileArchivedAreHidden() throws {
+        let archived = try archiveOneAccount()
+        model.showArchivedAccounts = false
+        model.sidebarSelection = .allAccounts
+        model.categoryAccountFilter = [archived]
+        XCTAssertEqual(model.currentFilter.accountIds, [archived])
+        XCTAssertFalse(model.currentFilter.excludeArchivedAccounts)
     }
 
     func testShownArchivedAccountsStayInUncategorized() throws {

@@ -862,8 +862,8 @@ extension AppModel {
         case .category(let id): category = id; accountIDs = chosen
         case .uncategorized:
             uncategorized = true
-            (accountIDs, excludeArchivedAccounts) = uncategorizedAccountScope(chosen)
-        case .allAccounts: accountIDs = chosen
+            (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
+        case .allAccounts: (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
         case .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth, .none: break
         }
         // Everything new, whatever the other list filters say; only the account and amount filters narrow it.
@@ -1777,7 +1777,7 @@ extension AppModel {
 
     func uncategorizedCountFilter(_ query: CategorySumQuery) -> BookingFilter {
         let (from, to, sums) = (query.from, query.to, query.filter)
-        let (accountIDs, excludeArchivedAccounts) = uncategorizedAccountScope(sums.accounts)
+        let (accountIDs, excludeArchivedAccounts) = shownAccountScope(sums.accounts)
         return BookingFilter(
             accountIds: accountIDs, categoryId: nil, includeSubcategories: true, uncategorizedOnly: true,
             search: nil, dateFrom: from, dateTo: to, limit: 1, offset: 0, scope: .all,
@@ -1787,10 +1787,10 @@ extension AppModel {
             excludeArchivedAccounts: excludeArchivedAccounts)
     }
 
-    /// The accounts „Ohne Kategorie“ lists and counts: the chosen ones; with none chosen, while the sidebar
-    /// hides archived accounts (switched off, no longer fetched), only the active ones (#2317).
+    /// The accounts „Alle Konten“ and „Ohne Kategorie“ list and count: the chosen ones; with none chosen, while
+    /// the sidebar hides archived accounts (switched off, no longer fetched), only the active ones (#2317, #3378).
     /// Empty = all accounts, as before, also when every account is archived.
-    private func uncategorizedAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
+    private func shownAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
         guard chosen.isEmpty, !showArchivedAccounts, hasArchivedAccounts else { return (chosen, false) }
         let active = allAccounts.filter { !$0.isArchived }.map(\.id)
         // The owner check also excludes archived bookings matched through an active loan.
