@@ -81,6 +81,12 @@ WebLoginFlow {
     property bool loadingStatements: false
     /// „Alle Kontoauszüge laden“ was used: the automatic import keeps the window open.
     property bool statementsLoadedByHand: false
+    /// `refund_vault_identity` when the statement download started.
+    property string statementVault: ""
+    /// The login has an account the statements can go to (a new connection has none before its
+    /// first import).
+    readonly property bool hasStatementAccount: { void AppModel.allAccounts
+        return connection !== null && AppModel.allAccounts.some(a => a.connection_id === connection.id && !a.archived_unix) }
     /// Callers waiting for the download that runs (closing never cuts it off).
     property var statementWaiters: []
 
@@ -449,9 +455,13 @@ return true;`
     /// Closing with unresolved pending charges asks first: they would be discarded.
     function requestClose() {
         if (openHolds.length > 0) { confirmDiscard.open(); return }
-        // a running statement download finishes first; after an import the new statements load
-        if (loadingStatements || (importedCount > 0 && loadsStatements)) loadStatements(false, () => close(false))
-        else close(false)
+        closeAfterStatements(false)
+    }
+    /// The last step of every way out once the holds are decided: a running statement download
+    /// finishes first, after an import the new statements load, then the window closes.
+    function closeAfterStatements(success) {
+        if (!finished && (loadingStatements || (importedCount > 0 && loadsStatements))) loadStatements(false, () => close(success))
+        else close(success)
     }
 
     /// Amex: the statement PDFs of the card the portal shows, newest first, whose closing date
@@ -502,7 +512,8 @@ return true;`
         const named = cards.find(c => c.key === card)
         const number = named ? named.number : ""
         const undated = amexUndated(items)
-        AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: number }, known => {
+        AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: number,
+                                                       vault_identity: statementVault }, known => {
             const todo = amexWanted(items, known || [], since, limit)
             if (!todo.length) { result(card, number, [], undated); return }
             // the portal moved to another card meanwhile: its page key must not fetch this list
@@ -630,7 +641,8 @@ return true;`
         // undated visible links and captured PDFs without a date: statements that exist but
         // cannot be identified – failures, while known or older ones count fine
         const undated = entries.filter(e => e.date.length !== 10).length + parsed.rejected
-        AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: "" }, known => {
+        AppModel.coreAsync("portal_statement_dates", { connection_id: connection.id, card_key: card, card_number: "",
+                                                       vault_identity: statementVault }, known => {
             const todo = visaWanted(entries, known || [], since, limit)
             const keyHost = (browser.urlParts(browser.currentURL) || {}).host || ""
             if (!todo.length) { result(card, [], undated); return }
@@ -753,6 +765,8 @@ return true;`
         if (!loadsStatements || finished) { done(); return }
         if (loadingStatements) { statementWaiters = statementWaiters.concat([done]); return }
         loadingStatements = true
+        // the vault the download started in; a vault opened meanwhile gets none of its PDFs
+        statementVault = AppModel.coreOrNull("refund_vault_identity") || ""
         const from = new Date()
         from.setMonth(from.getMonth() - 24)
         const since = all ? "" : Qt.formatDate(from, "yyyy-MM-dd")
@@ -774,7 +788,7 @@ return true;`
             console.info("portal statements: new=" + r.statements.length + " failed=" + r.failed)
             if (!r.statements.length) { finish(0, r.failed); return }
             AppModel.coreAsync("import_portal_statements", { connection_id: connection.id, card_key: r.card, card_number: r.number,
-                                                             statements: r.statements },
+                                                             statements: r.statements, vault_identity: statementVault },
                                added => finish(added || 0, r.failed), () => finish(0, r.failed + r.statements.length))
         })
     }
@@ -791,15 +805,15 @@ return true;`
         cancelTitle: qsTr("Weiter suchen")
         // holds stay pending and are checked again on the next sync (#864)
         secondaryTitle: qsTr("Vorerst behalten")
-        onSecondary: flow.close(true)
+        onSecondary: flow.closeAfterStatements(true)
         onConfirmed: {
             AppModel.coreAsync("discard_portal_holds", { connection_id: flow.connection.id, ids: flow.openHolds.map(h => h.id) }, () => {
                 AppModel.reloadAll()
-                flow.close(true)
+                flow.closeAfterStatements(true)
             }, err => {
                 AppModel.errorTitle = qsTr("Vormerkungen konnten nicht verworfen werden")
                 AppModel.errorMessage = AppModel.parseCoreError(err).message
-                flow.close(true)
+                flow.closeAfterStatements(true)
             })
         }
     }
@@ -819,7 +833,7 @@ return true;`
         title: qsTr("CSV- oder PDF-Kontoauszug importieren …")
         nameFilters: [qsTr("Kontoauszüge (*.csv *.txt *.pdf)"), qsTr("Alle Dateien (*)")]
         currentFolder: StandardPaths.writableLocation(StandardPaths.DownloadLocation)
-        onAccepted: { AppModel.importStatement(flow.connection, selectedFile); flow.close(true) }
+        onAccepted: { AppModel.importStatement(flow.connection, selectedFile); flow.closeAfterStatements(true) }
     }
 
     Button { text: flow.importedCount > 0 ? qsTr("Fertig") : qsTr("Abbrechen"); onClicked: flow.requestClose() }
@@ -834,7 +848,11 @@ return true;`
         visible: flow.loadsStatements && browser.onPortal && !browser.onLoginPage
         enabled: !flow.importing && !flow.loadingStatements
         symbol: "doc.on.doc"; text: qsTr("Alle Kontoauszüge laden"); tint: Theme.accent
-        onClicked: { flow.statementsLoadedByHand = true; flow.loadStatements(true, () => {}) }
+        onClicked: {
+            // a new connection has no account yet: the PDFs would have nowhere to go
+            if (!flow.hasStatementAccount) { AppModel.toast = qsTr("Erst die Umsätze übernehmen: Die Kontoauszüge kommen zum Konto der Karte."); return }
+            flow.statementsLoadedByHand = true; flow.loadStatements(true, () => {})
+        }
         ToolTip.text: qsTr("Lädt alle Kontoauszüge, die das Portal anbietet und die noch nicht im Tresor sind.")
     }
     Item { Layout.fillWidth: true }

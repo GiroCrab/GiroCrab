@@ -111,6 +111,39 @@ fn equateplus_import_error(error: girocrab_core::CoreError) -> String {
     }
 }
 
+/// The card shown in the portal has an account of its own on this login, so its statements
+/// cannot land on another card's account: with the card's digits (at least four) an account
+/// whose number ends in them, else (digits unknown) the login's only account. A single account
+/// without a number (taken over before the card numbers were read) still counts.
+fn card_account_known(v: &Vault, connection_id: i64, card_number: &str) -> Result<(), String> {
+    let accounts: Vec<_> = v
+        .list_accounts()
+        .map_err(err)?
+        .into_iter()
+        .filter(|a| a.connection_id == Some(connection_id) && a.archived_unix.is_none())
+        .map(|a| digits(&a.account_number))
+        .collect();
+    if card_has_account(&accounts, &digits(card_number)) {
+        Ok(())
+    } else {
+        Err("no account for this card yet".into())
+    }
+}
+
+fn digits(s: &str) -> String {
+    s.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// `card_account_known` on the digits of the login's account numbers.
+fn card_has_account(accounts: &[String], card: &str) -> bool {
+    match accounts {
+        [] => false,
+        [only] if only.is_empty() => true,
+        _ if card.len() >= 4 => accounts.iter().any(|n| n.ends_with(card)),
+        _ => accounts.len() == 1,
+    }
+}
+
 fn bytes(a: &Value) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD
         .decode(arg::<String>(a, "bytes_base64")?)
@@ -221,18 +254,27 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
             .preview_portal_capture(id()?, arg(a, "json_bodies")?, arg(a, "dom_rows_json")?)
             .map_err(err)?),
         // PortalUI.swift › importPortalStatementPDFs (#1925): the closing dates the card has
-        // already, then the statement PDFs the signed-in page downloaded
-        "portal_statement_dates" => ok(vault()?
-            .portal_statement_dates(id()?, arg(a, "card_key")?, arg(a, "card_number")?)
-            .map_err(err)?),
-        "import_portal_statements" => ok(vault()?
-            .import_portal_statements(
+        // already, then the statement PDFs the signed-in page downloaded. Both run in the vault the
+        // download started in and only for a card with an account of its own (else retried later).
+        "portal_statement_dates" => {
+            let v = pinned_vault()?;
+            let number: String = arg(a, "card_number")?;
+            card_account_known(&v, id()?, &number)?;
+            ok(v.portal_statement_dates(id()?, arg(a, "card_key")?, number)
+                .map_err(err)?)
+        }
+        "import_portal_statements" => {
+            let v = pinned_vault()?;
+            let number: String = arg(a, "card_number")?;
+            card_account_known(&v, id()?, &number)?;
+            ok(v.import_portal_statements(
                 id()?,
                 arg(a, "card_key")?,
-                arg(a, "card_number")?,
+                number,
                 downloaded_statements(arg(a, "statements")?),
             )
-            .map_err(err)?),
+            .map_err(err)?)
+        }
         // Amazon Visa (#1925): a captured response read as a statement list, schema-agnostic –
         // its PDF links (`listing`, also whether it is a list at all) and its document ids
         // (`refs`, the PDF of each comes from a second request)
@@ -590,6 +632,21 @@ fn signed_statement_pdf(url: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn statements_only_for_a_card_with_its_own_account() {
+        let acc = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // new connection: nowhere to put them
+        assert!(!card_has_account(&[], "11111"));
+        // card A saved, card B shown: B's PDFs must not go to A
+        assert!(!card_has_account(&acc(&["11111"]), "22222"));
+        assert!(card_has_account(&acc(&["11111", "22222"]), "22222"));
+        // digits unknown: only an unambiguous login
+        assert!(card_has_account(&acc(&["11111"]), ""));
+        assert!(!card_has_account(&acc(&["11111", "22222"]), ""));
+        // an older single account without a number
+        assert!(card_has_account(&acc(&[""]), "22222"));
+    }
+
     fn cookie(domain: &str, name: &str, value: &str) -> Cookie {
         Cookie {
             domain: domain.into(),
@@ -742,12 +799,19 @@ mod tests {
         v.clone()
             .import_portal_capture(id, vec![tx.into()], "[]".into())
             .unwrap();
-        assert!(STATEMENTS_VAULT.set(v).is_ok());
+        assert!(STATEMENTS_VAULT.set(v.clone()).is_ok());
         let call_ok = |m: &str, a: Value| {
             call(m, &a, statements_vault).unwrap_or_else(|e| panic!("{m}: {e}"))
         };
         assert!(handles("portal_statement_dates") && handles("import_portal_statements"));
-        let card = json!({ "connection_id": id, "card_key": "", "card_number": "" });
+        let _serial = crate::dispatch::PIN_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // a request from another vault (or one opened meanwhile) is refused
+        let stale = json!({ "connection_id": id, "card_key": "", "card_number": "", "vault_identity": "stale" });
+        assert!(call("portal_statement_dates", &stale, statements_vault).is_err());
+        let identity = crate::dispatch::pin_refund_target(&v);
+        let card = json!({ "connection_id": id, "card_key": "", "card_number": "", "vault_identity": identity });
         assert_eq!(call_ok("portal_statement_dates", card.clone()), json!([]));
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         let mut args = card.clone();
