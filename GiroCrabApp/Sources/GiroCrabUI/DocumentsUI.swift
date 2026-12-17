@@ -42,11 +42,22 @@ enum ReceiptText {
 @MainActor
 final class PDFPreviewCoordinator {
     private var shown: Data?
+    /// The latest replacement, which runs after the view update (tests await it).
+    private(set) var replacement: Task<Void, Never>?
 
     func show(_ data: Data, in view: PDFView) {
         guard shown != data else { return }
         shown = data
-        view.document = PDFDocument(data: data)
+        guard view.document != nil else {
+            view.document = PDFDocument(data: data)
+            return
+        }
+        // Replacing a document removes the page view, which may hold the focus. UIKit then
+        // calls into SwiftUI, and inside a view update that loops forever (iPad, #2669).
+        replacement = Task { [weak self] in
+            guard self?.shown == data else { return }
+            view.document = PDFDocument(data: data)
+        }
     }
 }
 

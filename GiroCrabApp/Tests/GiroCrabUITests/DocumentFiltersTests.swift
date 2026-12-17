@@ -12,7 +12,7 @@ final class PDFPreviewCoordinatorTests: XCTestCase {
         return try XCTUnwrap(doc.dataRepresentation())
     }
 
-    func testKeepsDocumentOnUpdateAndSwitchesToNextStatement() throws {
+    func testKeepsDocumentOnUpdateAndSwitchesToNextStatement() async throws {
         let first = try pdf(pages: 1)
         let second = try pdf(pages: 2)
         let view = PDFView()
@@ -26,12 +26,23 @@ final class PDFPreviewCoordinatorTests: XCTestCase {
         coordinator.show(first, in: view)
         XCTAssertTrue(view.document === shown)
 
-        // the next statement in the same view
+        // the next statement in the same view, replaced only after the view update (#2669)
         coordinator.show(second, in: view)
+        XCTAssertTrue(view.document === shown)
+        await coordinator.replacement?.value
         XCTAssertEqual(view.document?.pageCount, 2)
 
         // and back again
         coordinator.show(first, in: view)
+        await coordinator.replacement?.value
+        XCTAssertEqual(view.document?.pageCount, 1)
+
+        // switching on before the replacement ran: the last choice wins
+        coordinator.show(second, in: view)
+        let skipped = coordinator.replacement
+        coordinator.show(first, in: view)
+        await skipped?.value
+        await coordinator.replacement?.value
         XCTAssertEqual(view.document?.pageCount, 1)
     }
 }
