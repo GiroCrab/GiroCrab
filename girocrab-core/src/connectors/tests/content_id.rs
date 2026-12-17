@@ -2520,3 +2520,35 @@ fn content_id_booking_with_another_name_stays_a_second_row() {
     store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
     assert_eq!(names_of(&v, -1_299).len(), 2);
 }
+
+/// A booking an import created (MoneyMoney `import_fp`) keeps the name the import gave it:
+/// the bank's booking takes the row over by that name, and a later correction of the bank's
+/// name does not replace what may be the user's own wording from the import.
+#[test]
+fn camt_booking_that_took_over_an_imported_row_keeps_the_imported_name() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    {
+        let db = v.db().unwrap();
+        let account: i64 = db
+            .query_row("SELECT id FROM accounts LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                 amount_cents, currency, counterparty, purpose, import_fp)
+             VALUES (?1, 'mm-1', '2026-12-01', '2026-12-01', -1299, 'EUR',
+                 'Landesbank Hessen-Thueringen', 'Kartenzahlung', 'fp1')",
+            [account],
+        )
+        .unwrap();
+    }
+    let (first, later) = clearing_then_merchant("camt:REF1", "");
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![first])).unwrap();
+    assert_eq!(
+        ext_ids(&v),
+        ["camt:REF1"],
+        "the bank's booking took the row over"
+    );
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
+    assert_eq!(names_of(&v, -1_299), ["Landesbank Hessen-Thueringen"]);
+}
