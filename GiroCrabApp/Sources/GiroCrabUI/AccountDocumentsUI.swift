@@ -12,6 +12,32 @@ struct PDFFileDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
+/// Same time ranges and busy states in the account sheet and the document list.
+struct StatementFetchAction<Title: View>: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+    let didStart: () -> Void
+    @ViewBuilder let label: () -> Title
+
+    var body: some View {
+        if account.connector == .advanzia {
+            Menu {
+                Button("Letzte 12 Monate") { fetch(months: 12) }
+                Button("Alle Kontoauszüge laden") { fetch() }
+            } label: { label() }
+            .disabled(model.advanziaWorkflow != nil || model.syncingConnectionID != nil)
+        } else {
+            Button { fetch() } label: { label() }
+                .disabled(model.statementsAccountID == account.id || model.syncingConnectionID != nil)
+        }
+    }
+
+    private func fetch(months: UInt8 = 0) {
+        model.fetchStatements(for: account, months: months)
+        didStart()
+    }
+}
+
 /// "Dokumente / Kontoauszüge" of one account: list, FinTS fetch (HKEKA), PDFKit preview, export.
 struct AccountDocumentsSheet: View {
     @Environment(AppModel.self) private var model
@@ -24,7 +50,6 @@ struct AccountDocumentsSheet: View {
 
     var body: some View {
         let docs = model.accountDocuments(account.id)
-        let fetching = model.statementsAccountID == account.id
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -36,22 +61,10 @@ struct AccountDocumentsSheet: View {
                     Button { showPostbox = true } label: {
                         Label("Aus dem Postfach abrufen", systemImage: "arrow.down.doc")
                     }
-                } else if account.connector == .advanzia && model.canFetchStatements(account) {
-                    Menu {
-                        Button("Letzte 12 Monate") { model.fetchStatements(for: account, months: 12); dismiss() }
-                        Button("Alle Kontoauszüge laden") { model.fetchStatements(for: account); dismiss() }
-                    } label: {
-                        Label("Kontoauszüge abrufen", systemImage: "arrow.down.doc")
-                    }
-                    .disabled(model.advanziaWorkflow != nil || model.syncingConnectionID != nil)
                 } else if model.canFetchStatements(account) {
-                    Button {
-                        model.fetchStatements(for: account)
-                        dismiss()
-                    } label: {
+                    StatementFetchAction(account: account, didStart: { dismiss() }) {
                         Label("Kontoauszüge abrufen", systemImage: "arrow.down.doc")
                     }
-                    .disabled(fetching || model.syncingConnectionID != nil)
                 }
                 Button("Fertig") { dismiss() }.keyboardShortcut(.defaultAction)
             }

@@ -33,6 +33,8 @@ struct BackToolbarButton: View {
     var body: some View {
         Button { model.goBack() } label: { Label("Zurück", systemImage: "chevron.backward") }
             .disabled(!model.canGoBack)
+            // the iPhone's system back button is also called „Zurück“ (UI tests tell them apart by this)
+            .accessibilityIdentifier("navigation.back")
             .toolbarHelp(String(localized: "Zurück zur vorherigen Ansicht"))
     }
 }
@@ -43,6 +45,7 @@ struct ForwardToolbarButton: View {
     var body: some View {
         Button { model.goForward() } label: { Label("Vor", systemImage: "chevron.forward") }
             .disabled(!model.canGoForward)
+            .accessibilityIdentifier("navigation.forward")
             .toolbarHelp(String(localized: "Vor zur nächsten Ansicht"))
     }
 }

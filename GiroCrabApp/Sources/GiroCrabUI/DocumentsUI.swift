@@ -278,6 +278,71 @@ struct DocumentsScopePicker: View {
     }
 }
 
+#if os(macOS)
+/// The bank's web mailbox takes precedence over FinTS. Resolve it once per login,
+/// off the main thread, before enabling an action for that login (#3137).
+private struct DocumentImportButtons<ImportButton: View>: View {
+    @Environment(AppModel.self) private var model
+    let accounts: [Account]
+    let importButton: ImportButton
+    @State private var routes: [Int64: AppModel.StatementRoute] = [:]
+    @State private var browser: BankConnection?
+
+    var body: some View {
+        let ids = Set(accounts.filter { $0.connector == .finTsGeneric }.compactMap(\.connectionId))
+        let fetch = fetchButton.fixedSize()
+            .disabled(model.syncingConnectionID != nil || model.advanziaWorkflow != nil)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { importButton; fetch }
+            VStack(alignment: .leading, spacing: 8) { importButton; fetch }
+        }
+        .task(id: ids) {
+            let result = await model.statementRoutes(for: ids)
+            guard !Task.isCancelled else { return }
+            routes = result
+        }
+        .capturableSheet(item: $browser) { login in
+            if case let .postbox(url) = routes[login.id] {
+                PostboxDownloadSheet(connectionID: login.id, url: url)
+            }
+        }
+    }
+
+    @ViewBuilder private var fetchButton: some View {
+        if model.documentsAccountFilter != nil, let account = accounts.first {
+            action(account, inMenu: false)
+        } else {
+            Menu {
+                ForEach(accounts) { account in action(account, inMenu: true) }
+            } label: {
+                Label("Kontoauszüge abrufen", systemImage: "arrow.down.doc")
+            }
+        }
+    }
+
+    @ViewBuilder private func action(_ account: Account, inMenu: Bool) -> some View {
+        if let id = account.connectionId {
+            let route: AppModel.StatementRoute? = account.connector == .finTsGeneric ? routes[id] : .sync
+            let title = Group {
+                if inMenu {
+                    Text(model.accountLabel(account)).sensitive()
+                } else if case .postbox = route {
+                    Label("Aus dem Postfach abrufen", systemImage: "arrow.down.doc")
+                } else {
+                    Label("Kontoauszüge abrufen", systemImage: "arrow.down.doc")
+                }
+            }
+            if case .postbox = route {
+                Button { browser = model.connections.first { $0.id == id } } label: { title }
+            } else {
+                StatementFetchAction(account: account, didStart: {}) { title }
+                    .disabled(route == nil)
+            }
+        }
+    }
+}
+#endif
+
 /// „Belege & Postbox“: documents, not bookings. Layout, filters, read status, export and the rules for
 /// changing this view (no booking inspector here, nothing assigned in the view): `docs/BELEGE_UND_POSTBOX_UI.md`.
 struct DocumentsView: View {
@@ -572,25 +637,43 @@ struct DocumentsView: View {
                         moreMenu(docs, withExport: true)
                     }
                 } else {
-                    ViewThatFits(in: .horizontal) {
+                    #if os(macOS)
+                    let accounts = model.documentStatementAccounts
+                    if !accounts.isEmpty {
+                        DocumentImportButtons(accounts: accounts, importButton: importButton)
+                            .id(model.vaultRevision)
                         HStack(spacing: 8) {
-                            importButton
-                            Spacer(minLength: 12)
                             exportButton(docs)
                             moreMenu(docs)
                         }
-                        VStack(alignment: .leading, spacing: 8) {
-                            importButton
-                            HStack(spacing: 8) {
-                                exportButton(docs)
-                                moreMenu(docs)
-                            }
-                        }
+                    } else {
+                        regularActions(docs)
                     }
+                    #else
+                    regularActions(docs)
+                    #endif
                 }
                 if docs.count != found {
                     Text("\(docs.count) von \(found) Dokumenten")
                         .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
+            }
+        }
+    }
+
+    private func regularActions(_ docs: [DocumentInfo]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                importButton
+                Spacer(minLength: 12)
+                exportButton(docs)
+                moreMenu(docs)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                importButton
+                HStack(spacing: 8) {
+                    exportButton(docs)
+                    moreMenu(docs)
                 }
             }
         }

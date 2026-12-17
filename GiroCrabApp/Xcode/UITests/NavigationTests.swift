@@ -124,8 +124,9 @@ final class NavigationTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = launchApp(view: "alle")
         XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10))
-        let previous = app.navigationBars.buttons["Zurück"].firstMatch
-        let next = app.navigationBars.buttons["Vor"].firstMatch
+        // by identifier: the iPhone's system back button is called „Zurück“ as well
+        let previous = app.navigationBars.buttons["navigation.back"].firstMatch
+        let next = app.navigationBars.buttons["navigation.forward"].firstMatch
         guard isPad else {
             XCTAssertFalse(previous.exists || next.exists, "iPhone mit ‹ ›")
             return

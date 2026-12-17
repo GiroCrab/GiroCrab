@@ -199,6 +199,19 @@ die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. 
 Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
 `--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
 
+## Depot-Ordner (`DepotFolderOverview`)
+
+Ein Ordner, eine Bank oder eine eigene Gruppe, die nur Wertpapierdepots enthält, hat kaum Buchungen.
+Statt der leeren Buchungsliste zeigt die Ansicht dort:
+
+- **Eine Karte je Depot:** Name, Bank, aktueller Wert mit Stand-Datum und die Wertänderung im
+  gewählten Zeitraum (erste bis letzte Bewertung darin, `DepotValueHistory.change`). Ein Klick öffnet das Depot.
+- **Die Positionen aller Depots** in einer Tabelle (`WealthSecuritiesTable`, dieselbe wie unter Vermögen):
+  ein Wertpapier in mehreren Depots ist eine Zeile.
+
+Vorhandene Buchungen stehen weiter darunter; „Keine Buchungen“ erscheint dort nicht. Gemischte Ordner
+(Giro- und Depotkonten) bleiben unverändert.
+
 ## Regeln für Änderungen
 
 - **Schrift**: `.appFont(...)` statt `.font(...)` (`scripts/lint-fonts.sh`). Feste Breiten/Höhen mit Text mit
