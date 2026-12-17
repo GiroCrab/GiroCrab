@@ -31,6 +31,7 @@ import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
+import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -139,6 +140,8 @@ data class AppUiState(
     val analyticsEpoch: Int = 0,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
+    /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
+    val ruleSkipped: String? = null,
     /**
      * The core id of the rule the editor last saved. The editor adopts it, so a second apply or a
      * save edits that rule instead of creating a second one (#2309 review).
@@ -1618,10 +1621,11 @@ class AppViewModel(
         val session = ruleEditorSession
         // A new attempt starts from nothing (#2311 review): the count of the previous one must not
         // stand next to the error of this one.
-        _state.update { it.copy(ruleApplied = null) }
+        _state.update { it.copy(ruleApplied = null, ruleSkipped = null) }
         lastWrite = viewModelScope.launch {
             var savedId: Long? = null
             var changed = 0
+            var skipped: String? = null
             var applyFailure: Throwable? = null
             val outcome = runWrite("Regel anwenden", vault) { v ->
                 // Priority inside the write lock (#2311 review): two queued drafts would otherwise
@@ -1630,6 +1634,17 @@ class AppViewModel(
                 savedId = id
                 applyFailure = try {
                     changed = v.applyRule(id, onlyUncategorized = true)
+                    // Nothing changed although the rule matches: say why (#2376). A failed question
+                    // leaves the plain count.
+                    if (changed == 0) {
+                        skipped = try {
+                            ruleSkipSummary(v.ruleSkippedMatches(id, onlyUncategorized = true))
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
                     null
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -1648,7 +1663,7 @@ class AppViewModel(
             // The count is the core's answer to the apply, so a stale snapshot does not spoil it —
             // only a failed write or a failed apply leaves it empty.
             if (outcome != WriteOutcome.Failed && applyFailure == null) {
-                _state.update { it.copy(ruleApplied = changed) }
+                _state.update { it.copy(ruleApplied = changed, ruleSkipped = skipped) }
             }
         }
     }
@@ -1705,6 +1720,7 @@ class AppViewModel(
                 rulePreviewLoading = false,
                 rulePreviewError = null,
                 ruleApplied = null,
+                ruleSkipped = null,
                 ruleSavedId = null,
             )
         }
@@ -2748,3 +2764,13 @@ class AppViewModel(
         }
     }
 }
+
+/** What applying a rule left alone, as "3 gesplittet, 1 schon kategorisiert" (#2376); null without any. */
+internal fun ruleSkipSummary(s: CoreRuleSkips): String? =
+    listOfNotNull(
+        s.archivedAccount.takeIf { it > 0u }?.let { "$it in archivierten Konten" },
+        s.split.takeIf { it > 0u }?.let { "$it gesplittet" },
+        s.alreadyApplied.takeIf { it > 0u }?.let { "$it schon durch diese Regel zugeordnet" },
+        s.alreadyCategorized.takeIf { it > 0u }?.let { "$it schon kategorisiert" },
+        s.higherPriority.takeIf { it > 0u }?.let { "$it durch eine Regel mit höherer Priorität" },
+    ).takeIf { it.isNotEmpty() }?.joinToString(", ")

@@ -555,6 +555,7 @@ fun RuleEditorDialog(
                 }
                 // A tag-only rule changes tags but sets no category, so "updated" covers both.
                 state.ruleApplied?.let { Text("$it Buchungen aktualisiert.", style = MaterialTheme.typography.bodySmall) }
+                state.ruleSkipped?.let { Text("Übersprungen: $it.", style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { Button(enabled = valid, onClick = { onSave(rule); onDismiss() }) { Text("Speichern") } },

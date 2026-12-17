@@ -29,6 +29,7 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
@@ -169,6 +170,13 @@ interface OwnVault : AutoCloseable {
 
     /** Wendet genau eine Regel an — die Aktion aus dem Regel-Editor (#759, `Vault::apply_rule`). */
     fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int
+
+    /**
+     * Warum [applyRule] Treffer der Regel ausgelassen hat (#2376, `Vault::rule_skipped_matches`):
+     * nach einem Lauf ohne Änderung fragen. Ohne eigene Antwort (Test-Tresore) ist nichts übersprungen.
+     */
+    fun ruleSkippedMatches(ruleId: Long, onlyUncategorized: Boolean): CoreRuleSkips =
+        CoreRuleSkips(0u, 0u, 0u, 0u, 0u)
 
     /** Bis zu [limit] der neuesten Buchungen, die die (noch ungespeicherte) Regel trifft. */
     fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking>
@@ -569,6 +577,10 @@ class NativeVaultOpener {
 
         override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int =
             count(callWith("applyRule", ruleId, onlyUncategorized), "applyRule")
+
+        override fun ruleSkippedMatches(ruleId: Long, onlyUncategorized: Boolean): CoreRuleSkips =
+            callWith("ruleSkippedMatches", ruleId, onlyUncategorized) as? CoreRuleSkips
+                ?: throw IllegalStateException("ruleSkippedMatches did not return a record")
 
         @Suppress("UNCHECKED_CAST")
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> =
