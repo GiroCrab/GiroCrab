@@ -321,7 +321,7 @@ impl Portal for HttpPortal {
             .await?;
         match text(&resp, "Status") {
             "AuthorizationPending" => Ok(LoginStep::PushPending),
-            "TransactionConfirmed" => self.execute().await,
+            "TransactionConfirmed" => self.execute().await.map_err(super::after_approval_error),
             other => Err(CoreError::Authentication {
                 message: trf(
                     "Volkswagen Bank: Die pushTAN wurde abgelehnt oder ist abgelaufen (Status: {0}).",

@@ -78,6 +78,21 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: false, entered: "", hasSaved: false))
     }
 
+    func testAmazonVisaUnrelatedEditsLeaveLegacyCredentialsUntouched() {
+        func shouldSave(store: Bool = true, initialStore: Bool = true,
+                        email: String = "", initialEmail: String = "", code: String = "") -> Bool {
+            ConnectionEditSheet.shouldSavePortalCredentials(amazonVisa: true, store: store,
+                initialStore: initialStore, user: email, initialUser: initialEmail, entered: code)
+        }
+        XCTAssertFalse(shouldSave()) // Legacy stored code, no valid email.
+        XCTAssertFalse(shouldSave(store: false, initialStore: false))
+        XCTAssertFalse(shouldSave(email: "max@example.com", initialEmail: "max@example.com"))
+        XCTAssertTrue(shouldSave(email: "max@example.com"))
+        XCTAssertTrue(shouldSave(code: "0123"))
+        XCTAssertTrue(shouldSave(store: false))
+        XCTAssertTrue(shouldSave(initialStore: false))
+    }
+
     func testPortalsSupportStoredLogin() {
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.americanExpress))
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.amazonVisa))

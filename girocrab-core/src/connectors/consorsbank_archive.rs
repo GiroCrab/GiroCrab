@@ -868,7 +868,7 @@ impl PostboxSource for ConsorsbankArchive {
         match tx.as_str() {
             "TX_EXEC_SUCCESS" => {
                 Self::log("approval granted");
-                self.approved().await
+                self.approved().await.map_err(super::after_approval_error)
             }
             "TX_AUTH_REJECTED"
             | "TX_AUTH_USER_TIMEOUT"

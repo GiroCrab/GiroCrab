@@ -15,7 +15,7 @@ QtObject {
         "doc": "document-new", "doc.text.magnifyingglass": "document-preview", "questionmark.folder": "folder",
         "questionmark": "dialog-question", "plus": "list-add", "minus": "list-remove", "folder.badge.plus": "folder-new",
         "folder": "folder", "lock": "object-locked", "lock.open": "object-unlocked", "lock.slash": "object-unlocked",
-        "theatermasks": "view-media-artist", "chevron.right": "go-next", "chevron.left": "go-previous", "arrow.right.circle": "go-next", "chevron.down": "go-down", "chevron.up": "go-up",
+        "theatermasks": "view-media-artist", "chevron.right": "go-next", "chevron.left": "go-previous", "chevron.backward": "go-previous", "chevron.forward": "go-next", "rectangle.topthird.inset.filled": "view-split-top-bottom", "arrow.right.circle": "go-next", "chevron.down": "go-down", "chevron.up": "go-up",
         "calendar": "view-calendar", "line.3.horizontal.decrease": "view-filter", "magnifyingglass": "edit-find",
         "paperplane": "mail-send", "arrow.triangle.2.circlepath": "view-refresh", "sidebar.trailing": "sidebar-collapse-right",
         "checkmark": "dialog-ok",   // light Breeze has "checkmark" only as an emblem (a filled badge)
@@ -43,7 +43,7 @@ QtObject {
         "eye.slash": "view-hidden", "eye": "view-visible", "lock.shield": "security-high", "safari": "internet-services",
         "arrow.up.right.square": "internet-services", "arrow.up.forward.square": "internet-services",
         "doc.on.clipboard": "edit-paste", "key": "password-copy", "hand.raised": "security-low",
-        "exclamationmark.bubble": "dialog-warning", "list.bullet.rectangle": "view-list-details",
+        "exclamationmark.bubble": "dialog-warning", "list.bullet.rectangle": "view-list-details", "list.bullet": "view-list-text",
         "arrow.uturn.backward": "edit-undo", "doc.plaintext": "document-new", "doc.richtext": "document-new",
         "paperplane.circle": "mail-send", "checkmark.seal": "emblem-checked", "clock.arrow.circlepath": "view-history", "scope": "crosshairs", "calendar.badge.clock": "view-calendar-day",
         "gauge.with.dots.needle.67percent": "office-chart-pie", "sum": "accessories-calculator", "slider.horizontal.3": "configure", "info.circle": "help-about", "ellipsis.circle": "overflow-menu",

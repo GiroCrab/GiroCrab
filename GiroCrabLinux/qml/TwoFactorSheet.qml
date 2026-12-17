@@ -7,6 +7,7 @@ Sheet {
     id: sheet
     readonly property var active: AppModel.activeChallenge
     readonly property var c: active ? active.challenge : null
+    readonly property string retryHint: active && active.retrying ? qsTr("Verbindung gestört – neuer Versuch läuft …") : ""
     property bool showManualRedirect: false
     visible: active !== null
     sheetWidth: c && c.kind === "Redirect" && consentLoader.active ? 928 : 420
@@ -23,10 +24,12 @@ Sheet {
         width: sheet.availableWidth
         spacing: 18
         RowLayout {
+            Layout.fillWidth: true
             spacing: 10
             SymbolTile { symbol: sheet.active ? sheet.active.connection.sf_symbol : ""; size: 30; tint: Theme.accent }
             ColumnLayout { spacing: 0; Layout.fillWidth: true
-                Text { text: sheet.active ? sheet.active.connection.display_name : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text; Sensitive {} }
+                Text { text: sheet.active ? sheet.active.connection.display_name : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text
+                       Layout.fillWidth: true; wrapMode: Text.Wrap; Sensitive {} }
                 Text { text: sheet.c ? sheet.c.method_name : ""; font.pixelSize: Theme.caption; color: Theme.secondary } }
             SyncBatchProgressLabel {}
         }
@@ -50,7 +53,8 @@ Sheet {
                      text: qsTr("Im Browser anmelden"); highlighted: true; onClicked: Qt.openUrlExternally(sheet.c.redirect_url) }
             RowLayout { Layout.alignment: Qt.AlignHCenter; spacing: 8
                 BusyIndicator { implicitWidth: 18; implicitHeight: 18; running: parent.visible }
-                Text { text: sheet.active && sheet.active.waiting ? qsTr("Warte auf Freigabe …") : qsTr("Push-Nachricht gesendet"); color: Theme.secondary; font.pixelSize: Theme.callout + 1 } }
+                Text { text: sheet.retryHint || (sheet.active && sheet.active.waiting ? qsTr("Warte auf Freigabe …") : qsTr("Push-Nachricht gesendet"))
+                       wrapMode: Text.WordWrap; color: Theme.secondary; font.pixelSize: Theme.callout + 1 } }
             // as on the bank's page: the SecurePlus generator instead of the app (#1024)
             Button { visible: sheet.c !== null && sheet.c.method_name === "Online-Archiv · Consorsbank App"
                      Layout.alignment: Qt.AlignHCenter; flat: true; text: qsTr("Manuell mit TAN bestätigen")

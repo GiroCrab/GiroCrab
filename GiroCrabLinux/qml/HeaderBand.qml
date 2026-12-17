@@ -2,8 +2,8 @@ pragma Singleton
 import QtQuick
 import QtCore
 
-// HeaderBand.swift: colour of the booking list's header band (title, balance chart, figures,
-// filters, cash flow and budgets). The colour style's band by default (light in light mode, dark
+// HeaderBand.swift: colour of the booking list's header band (title, balance chart, figures; the
+// filter row, cash flow and budgets below are not on it, #3102). The colour style's band by default (light in light mode, dark
 // in dark mode) or a chosen colour (`list.headerBandColor`, GiroCrab.conf section [list]). A dark
 // band gets light text and a white chart, a light band dark text, whatever the app's appearance.
 // The text on the band takes the colours below instead of Theme's; cards on the band (figures,
@@ -39,7 +39,9 @@ QtObject {
     /// HeaderBand.isDark: white text reads on the band (relative luminance below 0.18);
     /// the style's band ("") is dark exactly in dark mode.
     function isDark(h, appDark) { return h === "" ? appDark : luminance(h) < 0.18 }
-    readonly property bool dark: isDark(hex, Theme.dark)
+    /// A minimised header leaves no coloured area behind (#3102): the page's colours instead.
+    readonly property bool off: AppModel.compactHeader
+    readonly property bool dark: off ? Theme.dark : isDark(hex, Theme.dark)
     /// the band's tone differs from the app's: its text needs the other shades
     readonly property bool flipped: dark !== Theme.dark
 
@@ -48,29 +50,29 @@ QtObject {
         return h === "" ? bandFill(Theme.shade("headerBand", appDark), appDark) : bandFill(h, isDark(h, false))
     }
     readonly property string fillHex: fill(hex, Theme.dark)
-    readonly property color color: fillHex
+    readonly property color color: off ? "transparent" : fillHex
 
     // MARK: text on the band – BandText: the theme's increased-contrast shades (`ReadableColor.bandTexts`)
     readonly property var texts: ({ text: ["#000000", "#FFFFFF"], secondary: ["#1E293B", "#E2E8F0"],
                                      tertiary: ["#334155", "#CBD5E1"], inflow: ["#065F46", "#6EE7B7"] })
     function bandTexts(darkBand) { return ["text", "secondary", "tertiary", "inflow"].map(n => texts[n][darkBand ? 1 : 0]) }
-    readonly property color text: texts.text[dark ? 1 : 0]
-    readonly property color secondary: texts.secondary[dark ? 1 : 0]
-    readonly property color tertiary: texts.tertiary[dark ? 1 : 0]
-    readonly property color inflow: texts.inflow[dark ? 1 : 0]
+    readonly property color text: off ? Theme.text : texts.text[dark ? 1 : 0]
+    readonly property color secondary: off ? Theme.secondary : texts.secondary[dark ? 1 : 0]
+    readonly property color tertiary: off ? Theme.tertiary : texts.tertiary[dark ? 1 : 0]
+    readonly property color inflow: off ? Theme.inflow : texts.inflow[dark ? 1 : 0]
     readonly property color outflow: text
     // the other colours in the band's tone
     // accent, loan grey and red carry text too: moved like the band, just enough to reach 4.5:1 on it
-    readonly property color accent: readable(Theme.shade("accent", dark), fillHex, dark)
+    readonly property color accent: off ? Theme.accent : readable(Theme.shade("accent", dark), fillHex, dark)
     readonly property color border: Theme.shade("border", dark)
     /// Divider() on the band: the text colour faded, so it shows on any band colour (a custom
     /// band can match the theme's border exactly)
-    readonly property color rule: Theme.withAlpha(text, 0.18)
+    readonly property color rule: off ? Theme.border : Theme.withAlpha(text, 0.18)
     readonly property color card: Theme.shade("card", dark)
-    readonly property color negative: readable(Theme.shade("negative", dark), fillHex, dark)
+    readonly property color negative: off ? Theme.negative : readable(Theme.shade("negative", dark), fillHex, dark)
     /// the budget bar's yellow: no text, so 3:1 like other graphics (WCAG 1.4.11)
     readonly property color warning: readable(Theme.shade("warning", dark), fillHex, dark, 3)
-    readonly property color loan: readable(Theme.shade("loan", dark), fillHex, dark)
+    readonly property color loan: off ? Theme.loan : readable(Theme.shade("loan", dark), fillHex, dark)
     readonly property color invest: Theme.shade("invest", dark)
     readonly property color neutralTile: Theme.shade("neutralTile", dark)
     /// `onHeaderBand`: on a dark band the balance chart is white
