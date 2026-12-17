@@ -305,6 +305,8 @@ jobs:
         run: scripts/lint-ffi-exports.sh
       - name: Every schema step is described in schema.rs and docs/ARCHITECTURE.md
         run: scripts/lint-schema-docs.sh
+      - name: Every local API write toggle is wired in ApiInfo, macOS, Linux and docs (#2886)
+        run: scripts/lint-local-api-permissions.sh
       # Payment-path integrity (CODEOWNERS, bypass patterns, PR checklist) runs in
       # pr-checklist.yml: it must rerun when the PR description is edited.
       - name: Install lychee (offline Markdown link checker)

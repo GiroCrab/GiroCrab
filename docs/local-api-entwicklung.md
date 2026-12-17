@@ -25,6 +25,10 @@ LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_req
   In `local_api/rules.rs`: `rules` (nur Regeln, die ein geteiltes Konto erreichen; Muster nur bei geteiltem
   Feld) und `create_rule`, abgesichert durch `ShareScope::allow_rule_edits` und beschränkt auf geteilte
   Konten und Felder.
+  Jeder neue Schreibbereich bekommt nach #2886 (Entscheidung 2) einen eigenen `ShareScope::allow_*`-Schalter
+  (standardmäßig `false`), das Gegenstück `allows_*` in `ApiInfo`, einen Schalter auf macOS und Linux sowie
+  einen Eintrag in `docs/local-api.md` (geprüft durch `scripts/lint-local-api-permissions.sh` und den
+  Isolationstest `every_write_tool_has_its_own_isolated_permission` in `girocrab-mcp/tests/against_the_app.rs`).
 - **Socket-Server** (`girocrab-core/src/local_api/server.rs`): `LocalApiServer` mit Lock-Datei
   (`girocrab.sock.lock`), Peer-UID-Prüfung, Grenzen (4 Verbindungen, 64 KiB, 10 s je Anfrage, 60 s Leerlauf) und
   Takt. Hält den Tresor nur `Weak`; nach `stop()` geht keine Antwort mehr raus. Hat eine Anfrage Buchungen
