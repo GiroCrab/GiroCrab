@@ -88,11 +88,8 @@ AssetAccountFrame {
     function openHistory(v) {
         historyRequest = { accountId: account.id, key: v.position, name: v.name, currency: v.currency }
     }
-    /// A sold position matches the search by name or key (ISIN).
-    function matchesSold(v, query) {
-        const q = query.trim().toLowerCase()
-        return q === "" || v.name.toLowerCase().indexOf(q) >= 0 || v.position.toLowerCase().indexOf(q) >= 0
-    }
+    /// SoldPosition.matches: every word in the name or the key (ISIN), like the held positions.
+    function matchesSold(v, query) { return DepotMetrics.matches(query, [v.name, v.position]) }
 
     readonly property var value: DepotMetrics.resolveValue(account ? account.balance_cents : 0, holdings)
     readonly property var periodRange: DepotState.depotPeriodRange
