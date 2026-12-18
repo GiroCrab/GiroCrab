@@ -83,6 +83,9 @@ data class CoreRecurringSeries(
     val source: String,
 )
 
+/** Ein Kern-Tag-Total (#3148): Nettosumme, nicht Kotlin-Einnahme/Ausgabe. */
+data class CoreTagTotal(val tagId: Long?, val count: Int, val netCents: Long)
+
 interface OwnVault : AutoCloseable {
     val accountCount: Int
     val accountNames: List<String>
@@ -98,6 +101,13 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /**
+     * Tag-Summen aus dem Kern (`tag_totals`), mit Splitteilen und Erstattungsrollen.
+     * Demo/Tests ohne Kern liefern die Ausnahme wie bei den anderen Kern-Only-Abfragen.
+     */
+    fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> =
+        throw UnsupportedOperationException("tagTotals läuft hier nicht über den Kern")
 
     /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
@@ -780,6 +790,34 @@ class NativeVaultOpener {
                 "'$name' ist kein anlegbarer Bankzugang (nur FinTS, Comdirect, TradeRepublic, " +
                     "EnableBanking, PayPal)",
             )
+        }
+        override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> {
+            // Der Kern setzt `limit`/`offset`/`tag_ids` in tag_totals selbst zurück; die
+            // übrigen Felder sind der echte Filter (Zeitraum, Konten, Richtung, Scope).
+            val filter = uniffi.girocrab_core.BookingFilter(
+                accountIds = accountIds,
+                categoryId = null,
+                includeSubcategories = false,
+                uncategorizedOnly = false,
+                search = null,
+                dateFrom = from,
+                dateTo = to,
+                limit = 0u,
+                offset = 0u,
+                scope = uniffi.girocrab_core.BookingScope.ALL,
+                merchantKey = null,
+                direction = uniffi.girocrab_core.BookingDirection.ALL,
+                checked = null,
+                wholeDays = false,
+            )
+            val rows = callWith("tagTotals", filter) as? List<*>
+                ?: throw IllegalStateException("tagTotals lieferte keine Liste")
+            return rows.map { row ->
+                val r = row as? uniffi.girocrab_core.TagTotal
+                    ?: throw IllegalStateException("tagTotals: unbekannte Zeile")
+                // `booking_count` ist u32 und damit auf der JVM ein int (#3148).
+                CoreTagTotal(r.tagId, r.bookingCount.toInt(), r.sumCents)
+            }
         }
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
