@@ -117,9 +117,9 @@ jobs:
             # Qt than Debian); main and manual runs on every Linux change. Core sources are built
             # by the Debian job.
             flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$)|$ci'"
-            # Advisories, licenses and lockfile consistency (cargo audit / deny): only a lockfile,
-            # a manifest or the policy files can change the result; the weekly run covers new advisories
-            flag deps "touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
+            # Advisories, licenses and lockfile consistency (cargo audit / deny): on PRs only a lockfile,
+            # a manifest or the policy files can change the result; main keeps checking every push
+            flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
           } >> "$GITHUB_OUTPUT"
 
   # Known vulnerabilities / unmaintained crates in Cargo.lock (RustSec). Warnings fail the job;
