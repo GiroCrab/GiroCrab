@@ -239,6 +239,8 @@ fun GiroCrabRoot(
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
     LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode || locked) }
+    // Die wiederkehrenden Zahlungen kommen aus dem Kern; erst beim Öffnen des Zahlungs-Tabs lesen.
+    LaunchedEffect(tab) { if (tab == MainTab.Payments) vm.loadRecurring() }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
     val context = LocalContext.current

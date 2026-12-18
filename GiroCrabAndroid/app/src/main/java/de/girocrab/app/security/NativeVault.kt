@@ -68,6 +68,21 @@ data class CoreMerchantRecognition(
     val customNames: List<String> = emptyList(),
 )
 
+/** Eine wiederkehrende Zahlung aus dem Kern (`RecurringSeries`), flach für die Oberfläche. */
+data class CoreRecurringSeries(
+    val seriesKey: String,
+    val name: String,
+    val categoryName: String,
+    val categorySymbol: String,
+    val accountId: Long,
+    val interval: String,
+    val amountCents: Long,
+    val lastDate: String,
+    val nextDue: String,
+    val occurrences: Long,
+    val source: String,
+)
+
 interface OwnVault : AutoCloseable {
     val accountCount: Int
     val accountNames: List<String>
@@ -83,6 +98,10 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
+    fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
+        throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
 
     /** Einstellungen › Händler: master switch, bundled merchants and own merchants. */
     fun merchantRecognition(): CoreMerchantRecognition {
@@ -762,6 +781,29 @@ class NativeVaultOpener {
                     "EnableBanking, PayPal)",
             )
         }
+        override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
+            val rows = callWith("listRecurring", accountIds) as? List<*>
+                ?: throw IllegalStateException("listRecurring lieferte keine Liste")
+            fun field(obj: Any, name: String): Any? =
+                obj.javaClass.getMethod("get" + name.replaceFirstChar { it.uppercaseChar() }).invoke(obj)
+            return rows.map { row ->
+                val r = row ?: throw IllegalStateException("listRecurring: leere Zeile")
+                CoreRecurringSeries(
+                    seriesKey = field(r, "seriesKey") as? String ?: "",
+                    name = field(r, "name") as? String ?: "",
+                    categoryName = field(r, "categoryName") as? String ?: "",
+                    categorySymbol = field(r, "categorySymbol") as? String ?: "",
+                    accountId = (field(r, "accountId") as? Number)?.toLong() ?: 0L,
+                    interval = field(r, "interval")?.toString().orEmpty(),
+                    amountCents = (field(r, "amountCents") as? Number)?.toLong() ?: 0L,
+                    lastDate = field(r, "lastDate") as? String ?: "",
+                    nextDue = field(r, "nextDue") as? String ?: "",
+                    occurrences = (field(r, "occurrences") as? Number)?.toLong() ?: 0L,
+                    source = field(r, "source")?.toString().orEmpty(),
+                )
+            }
+        }
+
         override fun merchantRecognition(): CoreMerchantRecognition {
             val record = callWith("merchantRecognition")
                 ?: throw IllegalStateException("merchantRecognition lieferte keinen Datensatz")

@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.CoreBuiltinMerchant
+import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.TransferCancel
@@ -82,6 +83,9 @@ data class AppUiState(
     val bankConnections: List<BankConnection> = emptyList(),
     /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
     val tanChoice: TanChoice? = null,
+    /** Wiederkehrende Zahlungen aus dem Kern (`list_recurring`); leer in der Demo. */
+    val recurring: List<CoreRecurringSeries> = emptyList(),
+    val recurringError: String? = null,
     /** Einstellungen › Händler (aus dem Kern, nur im eigenen Tresor). */
     val merchantEnabled: Boolean = false,
     val merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
@@ -243,6 +247,10 @@ class AppViewModel(
 
     /** Das Lesen der Händlererkennung; Tests warten darauf wie auf [settingsLoad]. */
     var merchantLoad: Job? = null
+        private set
+
+    /** Das Lesen der wiederkehrenden Zahlungen; Tests warten darauf wie auf [settingsLoad]. */
+    var recurringLoad: Job? = null
         private set
 
     /** Bookings after scope, search and filter, newest first. */
@@ -647,6 +655,7 @@ class AppViewModel(
                     // Die Händlererkennung gehört zum eigenen Tresor, nicht in die Demo (#3432 review).
                     merchantEnabled = false, merchantBuiltin = emptyList(),
                     merchantCustomNames = emptyList(), merchantError = null,
+                    recurring = emptyList(), recurringError = null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
@@ -2662,6 +2671,28 @@ class AppViewModel(
         lastSync?.cancel()
         lastSync = null
         closeSync()
+    }
+
+    /** Liest die wiederkehrenden Zahlungen des Kerns (Geplant / Abos & Verträge). */
+    fun loadRecurring() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        if (vault == null) {
+            _state.update { it.copy(recurring = emptyList(), recurringError = null) }
+            return
+        }
+        recurringLoad = viewModelScope.launch(Dispatchers.IO) {
+            val read = runCatching { vault.listRecurring(emptyList()) }
+            writeLock.withLock {
+                synchronized(recipientLock) {
+                    if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    read.onSuccess { rows ->
+                        _state.update { it.copy(recurring = rows, recurringError = null) }
+                    }.onFailure { e ->
+                        _state.update { it.copy(recurringError = errorText("Wiederkehrende Zahlungen lesen", e)) }
+                    }
+                }
+            }
+        }
     }
 
     /** Liest den Händler-Schalter und die Listen des Kerns (Einstellungen › Händler). */
