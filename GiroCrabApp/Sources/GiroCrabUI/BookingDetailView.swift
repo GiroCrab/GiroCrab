@@ -1029,11 +1029,14 @@ struct RawDataCard: View {
             if expanded {
                 Button("Rohdaten kopieren", systemImage: "doc.on.doc") {
                     guard model.exportAllowed, redaction.allowsWholeBookingCopy else { return }
-                    copyToPasteboard(clipboardText)
+                    ClipboardPaymentCheck.copyRawBooking(clipboardText)
                 }
                 .disabled(!model.exportAllowed || !redaction.allowsWholeBookingCopy)
                 .help("Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen.")
                 .padding(.top, 8)
+                Text("Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen.")
+                    .appFont(.caption2).foregroundStyle(Theme.secondary)
+                    .padding(.top, 4)
                 VStack(alignment: .leading, spacing: 8) {
                     row("Verwendungszweck (roh)", booking.purpose.isEmpty ? "–" : booking.purpose)
                     if !booking.bookingText.isEmpty { row("Buchungstext", booking.bookingText) }
