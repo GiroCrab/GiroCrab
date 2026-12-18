@@ -401,9 +401,9 @@ private fun SectionLabel(text: String) {
     Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
 }
 
-@Composable
 private data class PendingSplitCategory(val id: String?)
 
+@Composable
 private fun CategorySelector(
     categories: List<Category>,
     selectedId: String?,
