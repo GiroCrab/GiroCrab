@@ -61,7 +61,7 @@ struct BookingStreamView: View {
                         #if !os(iOS)
                         // Without day headers the first lazy row can stay blank on direct
                         // launch (#3271, #3287). Keep dated day lists flush (#3256).
-                        Color.clear.frame(height: isNewBookings || density == .compact ? 1 : 0).id(Self.topID)
+                        Color.clear.frame(height: 1).id(Self.topID)
                         #endif
                         VStack(alignment: .leading, spacing: ViewLayout.cardGap) {
                         #if os(iOS)
@@ -102,6 +102,9 @@ struct BookingStreamView: View {
                         }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        #if !os(iOS)
+                        .padding(.top, isNewBookings || density == .compact ? 0 : -1)
+                        #endif
                         // One lazy element per header and per booking (not per day):
                         // rows are nearly equally high, so the scroll bar stays steady.
                         if isNewBookings {
