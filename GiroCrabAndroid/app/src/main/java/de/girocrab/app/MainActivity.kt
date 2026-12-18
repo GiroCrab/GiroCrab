@@ -648,11 +648,14 @@ fun GiroCrabRoot(
                     request.setup { result ->
                         unlockMessage = if (result is UnlockResult.Opened) {
                             offerSetup = false
-                            vm.setRecoveryKey(result.recoveryKey)
+                            // Erst NACH der Übernahme setzen: adoptOwnSnapshot ruft closeOwnVault,
+                            // und das löscht den pending Key (#3465 review).
+                            val newKey = result.recoveryKey
                             // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
                             // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
                             tab = MainTab.Bookings
                             adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                            if (newKey != null) vm.setRecoveryKey(newKey)
                         } else {
                             describe(result)
                         }
@@ -766,21 +769,13 @@ private fun copyRecoveryKey(context: android.content.Context, key: String) {
         })
     }
     manager.setPrimaryClip(clip)
-    var changed = false
-    // Ein Klassifizierungs-Callback für denselben Clip ist keine Änderung (#3465).
-    val listener = object : android.content.ClipboardManager.OnPrimaryClipChangedListener {
-        override fun onPrimaryClipChanged() {
-            val current = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
-            if (current != key) {
-                changed = true
-                manager.removePrimaryClipChangedListener(this)
-            }
-        }
-    }
-    manager.addPrimaryClipChangedListener(listener)
+    // Kein Listener: unter Android 10 wird er ohne Eingabefokus nicht informiert, und ein
+    // Klassifizierungs-Update sieht wie eine Änderung aus (#3465 review). Stattdessen beim
+    // Timer den aktuellen Text lesen: nur wenn es noch unser Schlüssel ist, löschen. Ein
+    // Lese-Fehler (App im Hintergrund) bedeutet „nicht löschen“ — fremde Clips bleiben erhalten.
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-        manager.removePrimaryClipChangedListener(listener)
-        if (!changed && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        val current = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+        if (current == key && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             manager.clearPrimaryClip()
         }
     }, 60_000L)
