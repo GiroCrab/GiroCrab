@@ -18,6 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement.spacedBy
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -329,14 +333,14 @@ fun AnalyticsScreen(
             }
         }
         item {
-            var prorate by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
             var editing by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var addingBudget by remember { androidx.compose.runtime.mutableStateOf(false) }
             var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var categoryMissing by remember { androidx.compose.runtime.mutableStateOf(false) }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
-            val income = monthly.lastOrNull()?.incomeCents ?: 0L
-            val expense = monthly.lastOrNull()?.expenseCents ?: 0L
+            val month = YearMonth.from(today)
+            val monthStart = month.atDay(1)
+            val monthEnd = month.atEndOfMonth()
             Card(
                 Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
@@ -344,25 +348,34 @@ fun AnalyticsScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = spacedBy(10.dp)) {
-                    Text("Monatsbudgets & Sparquote", style = MaterialTheme.typography.titleMedium)
-                    val rate = if (income > 0) (income - expense) * 100f / income else 0f
-                    Text(
-                        "Sparquote diesen Monat: " + (if (hide) "•••" else "%.0f %%".format(Locale.GERMANY, rate)),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Text("Monatsbudgets", style = MaterialTheme.typography.titleMedium)
                     categories.filter { it.budgetCents != null }.sortedBy { it.name }.forEach { c ->
                         val limit = c.budgetCents ?: return@forEach
                         // Monatsaggregat aus dem Kern statt Periodensumme (# CodeRabbit #3189 review).
                         val used = state.analyticsBudgetUsage[c.id] ?: 0L
                         val frac = if (limit > 0) used.toFloat() / limit else 0f
                         val col = if (frac > 1f) ExpenseColor else if (frac > 0.85f) Color(0xFFFF9500) else IncomeColor
+                        // Wie in iOS: Tippen auf die Zeile zeigt die Buchungen des Monats in
+                        // dieser Kategorie, der Stift bearbeitet das Budget.
                         Column(Modifier.clickable {
-                            editing = c.id; addingBudget = false; selectedCategoryId = c.id
-                            categoryMissing = false; editText = (limit / 100).toString()
+                            vm.setFilter(
+                                BookingFilter(
+                                    direction = Direction.Expense,
+                                    categoryId = c.id,
+                                    uncategorizedOnly = c.id == null,
+                                    from = monthStart,
+                                    to = monthEnd,
+                                ),
+                            )
+                            onShowBookings()
                         }) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(c.name, style = MaterialTheme.typography.bodyMedium)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(c.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text("${formatEur(used, hide)} / ${formatEur(limit, hide)}", style = MaterialTheme.typography.bodySmall, color = col)
+                                IconButton(onClick = {
+                                    editing = c.id; addingBudget = false; selectedCategoryId = c.id
+                                    categoryMissing = false; editText = (limit / 100).toString()
+                                }) { Icon(Icons.Default.Edit, "Budget bearbeiten") }
                             }
                             ShareBar(frac, col)
                         }
@@ -371,11 +384,7 @@ fun AnalyticsScreen(
                         addingBudget = true; editing = null; selectedCategoryId = null
                         categoryMissing = false; editText = "100"
                     }) {
-                        Text("Budget hinzufügen / ändern")
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Jahreszahlungen anteilig umlegen (1/12)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        androidx.compose.material3.Switch(prorate, { prorate = it })
+                        Text("Budget hinzufügen")
                     }
                 }
             }
@@ -394,8 +403,10 @@ fun AnalyticsScreen(
                             if (addingBudget) {
                                 // Kategorie per Id statt Namensvergleich (# CodeRabbit #3189 review).
                                 var menuOpen by remember { androidx.compose.runtime.mutableStateOf(false) }
+                                // Wie in iOS: nur Kategorien ohne Budget stehen zur Auswahl
+                                // (ein vorhandenes Budget wird über den Stift bearbeitet).
                                 val categoryOptions = remember(state.data.categories) {
-                                    state.data.categories.sortedBy { it.name }
+                                    state.data.categories.filter { it.monthlyBudgetCents == null }.sortedBy { it.name }
                                 }
                                 ExposedDropdownMenuBox(expanded = menuOpen, onExpandedChange = { menuOpen = it }) {
                                     androidx.compose.material3.OutlinedTextField(

@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Sync
@@ -139,7 +138,6 @@ fun BookingStreamScreen(
     var range by rememberSaveable { mutableStateOf(TimeRange.All) }
     var flow by rememberSaveable { mutableStateOf(FlowFilter.All) }
     var docsOnly by rememberSaveable { mutableStateOf(false) }
-    var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
     var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -216,13 +214,8 @@ fun BookingStreamScreen(
                 onTag = { onFilter(state.filter.copy(tagId = it)) },
                 docsOnly = docsOnly,
                 onDocs = { docsOnly = it },
-                analytics = analytics,
-                onAnalytics = { analytics = it },
                 count = shown.size,
             )
-        }
-        item {
-            AnimatedVisibility(analytics) { AnalyticsPanel(shown, data.categories, masked) }
         }
         if (groups.isEmpty()) {
             item {
@@ -373,8 +366,6 @@ private fun FilterBar(
     onTag: (String?) -> Unit,
     docsOnly: Boolean,
     onDocs: (Boolean) -> Unit,
-    analytics: Boolean,
-    onAnalytics: (Boolean) -> Unit,
     count: Int,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
@@ -420,15 +411,6 @@ private fun FilterBar(
                 )
             }
             item {
-                FilterChip(
-                    selected = analytics,
-                    onClick = { onAnalytics(!analytics) },
-                    label = { Text("Analysen", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
-                    leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
-                )
-            }
-            item {
                 FilterChip(selected = compact, onClick = { onCompact(!compact) }, label = { Text("Kompakt", Modifier.padding(horizontal = 6.dp)) }, modifier = Modifier.height(30.dp))
             }
             items(tags, key = { it.id }) { t ->
@@ -470,51 +452,6 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
                 DropdownMenuItem(text = { Text(text) }, onClick = { open = false; action() })
             }
         }
-    }
-}
-
-@Composable
-private fun AnalyticsPanel(bookings: List<Booking>, categories: List<Category>, masked: Boolean) {
-    val income = bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
-    val expense = bookings.filter { it.amountCents < 0 }.sumOf { it.amountCents }
-    val top = bookings.filter { it.amountCents < 0 }
-        .groupBy { it.categoryId }
-        .mapValues { -it.value.sumOf { b -> b.amountCents } }
-        .entries.sortedByDescending { it.value }.take(5)
-    Card(
-        Modifier.fillMaxWidth().padding(12.dp),
-        shape = MaterialTheme.shapes.medium,
-        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SumRow("Einnahmen", income, masked)
-            SumRow("Ausgaben", expense, masked)
-            SumRow("Saldo", income + expense, masked)
-            if (top.isNotEmpty()) {
-                Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
-                val max = top.first().value.coerceAtLeast(1)
-                top.forEach { (id, cents) ->
-                    val c = categories.firstOrNull { it.id == id }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(c?.name ?: "Ohne Kategorie", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = MaterialTheme.typography.bodySmall.fontSize)
-                        Box(
-                            Modifier.width((90f * cents / max).dp.coerceAtLeast(2.dp)).size(width = 90.dp, height = 6.dp)
-                                .clip(RoundedCornerShape(3.dp)).background(color(c?.colorHex ?: 0xFF9E9E9E)),
-                        )
-                        Text(formatMoney(cents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.bodySmall.fontSize)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SumRow(label: String, cents: Long, masked: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Text(formatMoney(cents, masked = masked), fontFamily = tabular, style = tnum, fontWeight = FontWeight.SemiBold)
     }
 }
 
