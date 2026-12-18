@@ -644,6 +644,9 @@ class AppViewModel(
                     knownRecipients = emptyList(),
                     // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
                     settings = emptyList(), useOwnFintsId = false,
+                    // Die Händlererkennung gehört zum eigenen Tresor, nicht in die Demo (#3432 review).
+                    merchantEnabled = false, merchantBuiltin = emptyList(),
+                    merchantCustomNames = emptyList(), merchantError = null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
@@ -2677,18 +2680,22 @@ class AppViewModel(
         }
         merchantLoad = viewModelScope.launch(Dispatchers.IO) {
             val read = runCatching { vault.merchantRecognition() }
-            if (ownVault !== vault) return@launch
-            read.onSuccess { r ->
-                _state.update {
-                    it.copy(
-                        merchantEnabled = r.enabled,
-                        merchantBuiltin = r.builtin,
-                        merchantCustomNames = r.customNames,
-                        merchantError = null,
-                    )
+            // Lesen und Veröffentlichen unter derselben Sperre wie Schreibzugriffe: sonst kann ein
+            // alter Lesewert einen schon gespeicherten und angezeigten Schalter überschreiben.
+            writeLock.withLock {
+                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                read.onSuccess { r ->
+                    _state.update {
+                        it.copy(
+                            merchantEnabled = r.enabled,
+                            merchantBuiltin = r.builtin,
+                            merchantCustomNames = r.customNames,
+                            merchantError = null,
+                        )
+                    }
+                }.onFailure { e ->
+                    _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
                 }
-            }.onFailure { e ->
-                _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
             }
         }
     }
@@ -2716,7 +2723,7 @@ class AppViewModel(
                 try {
                     write(vault)
                     val r = vault.merchantRecognition()
-                    if (ownVault === vault) {
+                    if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
                         _state.update {
                             it.copy(
                                 saving = false,
@@ -2729,7 +2736,9 @@ class AppViewModel(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _state.update { it.copy(saving = false, merchantError = errorText(what, e)) }
+                    if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                        _state.update { it.copy(saving = false, merchantError = errorText(what, e)) }
+                    }
                 }
             }
         }

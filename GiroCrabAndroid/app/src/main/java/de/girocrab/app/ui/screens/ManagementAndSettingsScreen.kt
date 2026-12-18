@@ -62,6 +62,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -878,7 +879,7 @@ fun SettingsScreen(
         // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
         // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
-        TabRow(selectedTabIndex = settingsTab) {
+        ScrollableTabRow(selectedTabIndex = settingsTab, edgePadding = 0.dp) {
             listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit").forEachIndexed { i, title ->
                 Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
@@ -1111,6 +1112,7 @@ fun SettingsScreen(
             }
             }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            var showAllMerchants by remember { mutableStateOf(false) }
             SettingsSection("Händlererkennung") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -1127,13 +1129,19 @@ fun SettingsScreen(
                 if (state.demoActive) {
                     Text("Im Demo-Modus gibt es keine Händlereinstellungen.", style = MaterialTheme.typography.bodySmall)
                 }
+                Text(
+                    "Die Schalter steuern die Erkennung im Tresor. Die Buchungsliste zeigt in dieser " +
+                        "Version weiter den Zahlungspartner; erkannte Namen werden noch nicht angezeigt.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             SettingsSection("Mitgelieferte Händler") {
                 Text(
                     "Die Reihenfolge entspricht der Erkennung: der erste passende Händler gilt.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                merchantBuiltin.take(100).forEach { m ->
+                val shown = if (showAllMerchants) merchantBuiltin else merchantBuiltin.take(100)
+                shown.forEach { m ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         Switch(
@@ -1146,11 +1154,13 @@ fun SettingsScreen(
                 if (merchantBuiltin.isEmpty() && merchantError == null) {
                     Text("Noch keine Händlerliste gelesen.", style = MaterialTheme.typography.bodySmall)
                 }
-                if (merchantBuiltin.size > 100) {
-                    Text("Es werden die ersten 100 von ${merchantBuiltin.size} Händlern gezeigt.", style = MaterialTheme.typography.bodySmall)
+                if (merchantBuiltin.size > 100 && !showAllMerchants) {
+                    TextButton(onClick = { showAllMerchants = true }) {
+                        Text("Alle ${merchantBuiltin.size} Händler anzeigen")
+                    }
                 }
             }
-            if (merchantCustomNames.isNotEmpty()) {
+            if (!state.demoActive && merchantCustomNames.isNotEmpty()) {
                 SettingsSection("Eigene Händler") {
                     merchantCustomNames.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
@@ -1244,6 +1254,7 @@ private fun SettingEditDialog(
     // bis zum Schließen nur im Speicher (wie die PIN im Bank-Dialog).
     var text by remember(setting.key) { mutableStateOf(if (setting.isSecret) "" else setting.value) }
     var revealed by remember(setting.key) { mutableStateOf(false) }
+    var revealError by remember(setting.key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1277,12 +1288,22 @@ private fun SettingEditDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                revealError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
                 if (setting.isSecret && setting.hasValue) {
                     TextButton(
                         onClick = {
                             scope.launch {
-                                text = onReveal(setting.key)
-                                revealed = true
+                                try {
+                                    text = onReveal(setting.key)
+                                    revealed = true
+                                    revealError = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    revealError = e.message ?: "Der Wert konnte nicht gelesen werden."
+                                }
                             }
                         },
                     ) { Text("Gespeicherten Wert anzeigen") }

@@ -515,7 +515,10 @@ fun GiroCrabRoot(
                                 vm.dismissSyncPrompt()
                                 vm.dismissSyncNotice()
                             },
-                            onOpenPortfolio = { tab = MainTab.Portfolio },
+                            onOpenPortfolio = {
+                                vm.selectAll()
+                                tab = MainTab.Portfolio
+                            },
                         )
                     }
                 }
