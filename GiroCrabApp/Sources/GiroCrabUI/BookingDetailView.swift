@@ -763,6 +763,8 @@ struct CategoryGridCard: View {
     @State private var openPath: [Int64]?
     /// Live filter over the whole tree; non-empty shows the matches flat.
     @State private var query = ""
+    /// The full grid hides behind "Alle Kategorien".
+    @State private var showAll = false
     /// A hidden receipt card would take „Geprüft“ and the actions with it: they come here then.
     @AppStorage(InspectorLayout.defaultsKey) private var layoutValue = ""
 
@@ -787,9 +789,9 @@ struct CategoryGridCard: View {
     }
 
     /// Every category of the tree whose name contains the query, parents before children.
-    private func matches(_ nodes: [CategoryNode]) -> [CategoryNode] {
+    static func matches(_ nodes: [CategoryNode], query: String) -> [CategoryNode] {
         nodes.flatMap { node in
-            (node.category.name.localizedStandardContains(query) ? [node] : []) + matches(node.children ?? [])
+            (node.category.name.localizedStandardContains(query) ? [node] : []) + matches(node.children ?? [], query: query)
         }
     }
 
@@ -801,10 +803,10 @@ struct CategoryGridCard: View {
         if node.children == nil {
             model.setCategory(node.id, for: booking)
             openPath = nil   // show the assigned category's branch, not one opened before
+            query = ""
         } else {
-            openPath = ancestry(of: node.id)
+            openBranch(of: node)
         }
-        query = ""
     }
 
     /// A category with sub-categories opens the next level, a leaf is assigned.
@@ -816,54 +818,41 @@ struct CategoryGridCard: View {
         }
     }
 
+    /// Opens the full grid at a parent category's branch (a parent is not assigned directly).
+    private func openBranch(of node: CategoryNode) {
+        openPath = ancestry(of: node.id)
+        showAll = true
+        query = ""
+    }
+
+    private var current: GiroCrabCore.Category? {
+        booking.categoryId.flatMap { id in model.categories.first { $0.id == id } }
+    }
+
     var body: some View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Kategorie").paneCaption()
-                Spacer()
-                // the list's shortcut for this picker
-                Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
-            }
-            #if !os(macOS)
+            InspectorValueRow("Kategorie") { currentValue }
+            Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
             suggestionBox
-            #endif
-            PillSearchField(placeholder: "Kategorie filtern …", text: $query)
+            PillSearchField(placeholder: "Kategorie suchen …", text: $query)
                 .sensitive(.labels)
-            if !query.isEmpty {
-                LazyVGrid(columns: Self.columns, spacing: 6) {
-                    ForEach(matches(model.categoryTree)) { node in
-                        CategoryChip(category: node.category, selected: node.id == booking.categoryId, usesSystemSurface: true) {
-                            pickMatch(node)
-                        }
-                    }
+            if !query.isEmpty { resultList }
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { showAll.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right").rotationEffect(.degrees(showAll ? 90 : 0)).accessibilityHidden(true)
+                    Text("Alle Kategorien")
+                    Spacer(minLength: 0)
                 }
-            } else {
-            LazyVGrid(columns: Self.columns, spacing: 6) {
-                ForEach(model.categoryTree) { node in
-                    CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
-                        pick(node, level: 0, in: path)
-                    }
-                }
+                .appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
             }
-            ForEach(Array(path.enumerated()), id: \.element) { level, id in
-                if let kids = model.categoryTree.node(id)?.children {
-                    let selected = level + 1 < path.count ? path[level + 1] : booking.categoryId
-                    Divider()
-                    LazyVGrid(columns: Self.columns, spacing: 6) {
-                        ForEach(kids) { kid in
-                            CategoryChip(category: kid.category, selected: kid.id == selected, usesSystemSurface: true) {
-                                pick(kid, level: level + 1, in: path)
-                            }
-                        }
-                    }
-                }
-            }
-            }
-            #if os(macOS)
-            // A late suggestion must not move the category grid under the pointer.
-            suggestionBox
-            #endif
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(showAll ? Text("Aufgeklappt") : Text("Zugeklappt"))
+            if showAll { grid(path: path) }
             if !booking.parts.isEmpty {
                 SplitPartList(booking: booking)
             }
@@ -873,7 +862,96 @@ struct CategoryGridCard: View {
             }
         }
         .inspectorGroup()
-        .onChange(of: booking.id) { _, _ in openPath = nil; query = "" }
+        .onChange(of: booking.id) { _, _ in openPath = nil; query = ""; showAll = false }
+    }
+
+    /// The assigned category with its symbol, or the empty state.
+    @ViewBuilder private var currentValue: some View {
+        if let c = current {
+            HStack(spacing: 5) {
+                Image(systemName: c.sfSymbol)
+                    .foregroundStyle(Color.readable(hex: c.colorHex.isEmpty ? "#64748B" : c.colorHex))
+                    .accessibilityHidden(true)
+                Text(c.path).sensitive(.labels)
+            }
+        } else {
+            Text("Ohne Kategorie").foregroundStyle(Theme.secondary)
+        }
+    }
+
+    /// Matches of the search as rows: symbol, name, the branch above it, a check on the current one.
+    @ViewBuilder private var resultList: some View {
+        let found = Self.matches(model.categoryTree, query: query)
+        if found.isEmpty {
+            Text("Keine Treffer").appFont(.caption).foregroundStyle(Theme.secondary)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(found.prefix(Self.resultLimit).enumerated()), id: \.element.id) { index, node in
+                    if index > 0 { InspectorRowDivider() }
+                    resultRow(node)
+                }
+            }
+            if found.count > Self.resultLimit {
+                Text("\(found.count - Self.resultLimit) weitere – Suche eingrenzen")
+                    .appFont(.caption2).foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    private static let resultLimit = 8
+
+    private func resultRow(_ node: CategoryNode) -> some View {
+        let c = node.category
+        let parent = c.path == c.name ? "" : c.path
+        return Button { pickMatch(node) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: c.sfSymbol)
+                    .foregroundStyle(Color.readable(hex: c.colorHex.isEmpty ? "#64748B" : c.colorHex))
+                    .frame(minWidth: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(c.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
+                    if !parent.isEmpty {
+                        Text(parent).appFont(.caption2).foregroundStyle(Theme.secondary).sensitive(.labels)
+                    }
+                }
+                Spacer(minLength: 0)
+                if node.id == booking.categoryId {
+                    Image(systemName: "checkmark").foregroundStyle(Theme.accent).accessibilityHidden(true)
+                } else if node.children != nil {
+                    Image(systemName: "chevron.right").appFont(.caption2).foregroundStyle(Theme.tertiary).accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(node.id == booking.categoryId ? .isSelected : [])
+    }
+
+    /// Top level, then one grid per opened level (#101).
+    @ViewBuilder private func grid(path: [Int64]) -> some View {
+        LazyVGrid(columns: Self.columns, spacing: 6) {
+            ForEach(model.categoryTree) { node in
+                CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
+                    pick(node, level: 0, in: path)
+                }
+            }
+        }
+        ForEach(Array(path.enumerated()), id: \.element) { level, id in
+            if let kids = model.categoryTree.node(id)?.children {
+                let selected = level + 1 < path.count ? path[level + 1] : booking.categoryId
+                Divider()
+                LazyVGrid(columns: Self.columns, spacing: 6) {
+                    ForEach(kids) { kid in
+                        CategoryChip(category: kid.category, selected: kid.id == selected, usesSystemSurface: true) {
+                            pick(kid, level: level + 1, in: path)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private var suggestionBox: some View {

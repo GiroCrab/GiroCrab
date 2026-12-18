@@ -13,7 +13,7 @@ Im macOS-Standardlayout folgen auf den Buchungskopf die kompakte Händler-Histor
 | Tags | Zugewiesene Tags, Eingabefeld und Vorschläge zum Hinzufügen. |
 | Gehalt / Rente | Einordnung von Zuflüssen als Gehalt oder Rente. |
 | Wiederkehrend | Erkannte Serie oder Aktion zum Markieren der Buchung als wiederkehrend. |
-| Kategorie | Aktuelle Kategorie, Vorschlag aus der Historie, Auswahl bis zur Unterkategorie, Splitbuchung und Regel. Auf dem Mac öffnen `C` und `R` aus der Buchungsliste die Kategorieauswahl und den Regeleditor. |
+| Kategorie | Aktuelle Kategorie als Zeile mit Symbol, Vorschlag aus der Historie, Suchfeld mit Trefferliste (Symbol, Name, übergeordneter Zweig; höchstens 8 Treffer), hinter „Alle Kategorien“ das Raster bis zur Unterkategorie, Splitbuchung und Regel. Ein Treffer mit Unterkategorien klappt das Raster an seinem Zweig auf. Auf dem Mac öffnen `C` und `R` aus der Buchungsliste die Kategorieauswahl und den Regeleditor. |
 | Belege & Abrechnungen | Verknüpfte Dokumente und Aktionen zur Zuordnung. |
 | Händler-Historie | Anzahl, Beträge und Zeitraum bisheriger Buchungen beim Händler. |
 | SEPA & Bank-Rohdaten | Aufklappbare Originalangaben der Bank. |
