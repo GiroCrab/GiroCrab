@@ -17943,6 +17943,17 @@
         }
       }
     },
+    "Erstattung zuordnen (%lld Buchungen) …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link refund (%lld bookings)…"
+          }
+        }
+      }
+    },
     "Erstattung zuordnen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30896,6 +30907,17 @@
         }
       }
     },
+    "Nicht verknüpft, weil kein Betrag mehr offen war: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not linked because no amount was left open: %lld"
+          }
+        }
+      }
+    },
     "Nicht wiederkehrend" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40313,6 +40335,17 @@
         }
       }
     },
+    "Verknüpft: %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linked: %lld"
+          }
+        }
+      }
+    },
     "Verknüpfte Buchung anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43466,6 +43499,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Allocated %1$@ of %2$@ · still open %3$@"
+          }
+        }
+      }
+    },
+    "Zugeordnet wird nach Datum, die älteste Buchung zuerst. Reicht der offene Betrag nicht für alle, bleiben die übrigen offen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bookings are linked by date, oldest first. If the open amount does not cover all of them, the rest stay open."
           }
         }
       }

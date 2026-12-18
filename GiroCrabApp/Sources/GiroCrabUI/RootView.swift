@@ -989,6 +989,9 @@ struct MainSplitView: View {
                 RefundPickerSheet(booking: booking).environment(model).id("\(model.vaultRevision)|\(booking.id)")
             }
         }
+        .capturableSheet(isPresented: Binding(get: { model.refundGroupIDs != nil }, set: { if !$0 { model.refundGroupIDs = nil } })) {
+            if let ids = model.refundGroupIDs { RefundGroupSheet(ids: ids).environment(model).id(model.vaultRevision) }
+        }
         .capturableSheet(item: $model.payeeCheck) { _ in
             PayeeCheckSheet()
                 .environment(model)

@@ -7,6 +7,54 @@ extension AppModel {
         refundPickerBooking = booking
     }
 
+    /// „Erstattung zuordnen“ on a row of a multiple selection (#3399): the whole selection.
+    func openRefundGroup() {
+        refundGroupIDs = selectedBookings.map(\.id)
+    }
+
+    /// The group's bookings as the list shows them now (one that left the list is not shown).
+    var refundGroupBookings: [Booking] { refundGroupIDs?.compactMap(booking(withID:)) ?? [] }
+
+    /// Counterparts for bookings assigned together; nil when the vault or the links changed meanwhile.
+    func refundGroupCandidates(_ ids: [Int64], query: String) async throws -> [RefundCandidate]? {
+        let generation = listGeneration, vaultRevision = vaultRevision, revision = refundRevision
+        let rows = try await vaultOffMain { try $0.refundGroupCandidates(transactionIds: ids, query: query, limit: 200) }
+        guard !Task.isCancelled, generation == listGeneration, vaultRevision == self.vaultRevision,
+              revision == refundRevision else { return nil }
+        return rows
+    }
+
+    /// Links `candidate` to every booking of the group (`link_refunds`): one undo step removes
+    /// exactly the links this call created, never an earlier one.
+    func linkRefundGroup(_ ids: [Int64], to candidate: RefundCandidate) async -> RefundGroupLink? {
+        guard !refundBusy, let pin = pinVault() else { return nil }
+        refundHistoryPending += 1
+        refundBusy = true
+        defer { refundHistoryPending -= 1; refundBusy = refundHistoryPending > 0 }
+        do {
+            let result = try await pin.run {
+                try $0.linkRefunds(transactionIds: ids, counterpartId: candidate.transactionId, counterpartPart: candidate.part)
+            }
+            guard isCurrent(pin) else { return nil }
+            guard !result.linked.isEmpty else { return result }
+            // the group's bookings are refunds when the counterpart is an expense
+            let paysBack = candidate.amountCents < 0
+            // registered in one pass of the run loop: the window's manager (`groupsByEvent`) makes
+            // them one undo step, as for a single link
+            for id in result.linked {
+                let pair = RefundEndpointPair(bookingID: id, ownPart: "", paysBack: paysBack, candidate: candidate)
+                registerRefundHistory(RefundHistoryStep(.unlink(pair)), pin: pin)
+            }
+            windowUndoManager?.setActionName(String(localized: "Erstattung zuordnen"))
+            refundUndo = nil
+            await refundLinksChanged()
+            return result
+        } catch {
+            if isCurrent(pin) { errorMessage = describe(error) }
+            return nil
+        }
+    }
+
     func refundSnapshot(for key: RefundLoadKey, booking: Booking) async throws -> RefundSnapshot? {
         let generation = listGeneration
         guard key.vaultRevision == vaultRevision, key.revision == refundRevision, key.bookingID == booking.id else { return nil }
@@ -249,7 +297,7 @@ extension AppModel {
     func prepareRefundDemo(_ name: String) async {
         guard demoActive, let pin = pinVault() else { return }
         do {
-            let result = try await pin.run { vault -> (account: Int64, selected: Int64) in
+            let result = try await pin.run { vault -> (account: Int64, selected: Int64, group: [Int64]) in
                 let account = try vault.createOfflineAccount(name: String(localized: "Erstattungen"), kind: .checking, currency: "EUR", openingCents: 0)
                 let category = try vault.createCategory(name: String(localized: "Einkäufe"), parentId: nil, sfSymbol: "bag", colorHex: "#4C9A2A")
                 let date = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
@@ -259,8 +307,7 @@ extension AppModel {
                             purpose: purpose, categoryId: category, note: ""))
                 }
                 let first = try booking(-1500, String(localized: "Rückgabe"))
-                _ = try booking(-5000, String(localized: "Bestellung"))
-                _ = try booking(-3500, String(localized: "Bestellung"))
+                let group = try [booking(-5000, String(localized: "Bestellung")), booking(-3500, String(localized: "Bestellung"))]
                 _ = try booking(-4000, String(localized: "Bestellung"))
                 _ = try booking(-9000, String(localized: "Bestellung"))
                 let negative = try booking(-7500, String(localized: "Einkauf"))
@@ -274,12 +321,19 @@ extension AppModel {
                 _ = try vault.linkRefund(refundId: refund, refundPart: part.uuid, originalId: first, originalPart: "")
                 let second = try booking(2500, String(localized: "Weitere Teilerstattung"))
                 _ = try vault.linkRefund(refundId: second, refundPart: "", originalId: negative, originalPart: "")
-                return (account, name == "refund-negative" ? negative : refund)
+                return (account, name == "refund-negative" ? negative : refund, group)
             }
             guard demoActive, isCurrent(pin) else { return }
             reloadAccounts()
             sidebarSelection = .account(result.account)
             reloadAll()
+            if name == "refund-group" {
+                // two orders selected, the sheet for both open (#3399)
+                selectedBookingIDs = Set(result.group)
+                selectedBookingID = result.group[0]
+                refundGroupIDs = result.group
+                return
+            }
             selectedBookingID = result.selected
             if name != "refund-linked", let row = booking(withID: result.selected) { openRefundPicker(for: row) }
         } catch { if isCurrent(pin), demoActive { errorMessage = describe(error) } }

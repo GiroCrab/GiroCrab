@@ -28,7 +28,7 @@ public final class AppModel {
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
             // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
-            refundPickerBookingID = nil; splitBookingID = nil; customRecurringBookingID = nil
+            refundPickerBookingID = nil; refundGroupIDs = nil; splitBookingID = nil; customRecurringBookingID = nil
             heldBookings = [:]; goneBookingIDs = []
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
@@ -1117,6 +1117,8 @@ public final class AppModel {
     var splitPresetPercent: Int64?
     /// The booking whose refund picker is open (its id; `refundPickerBooking`, #2710).
     var refundPickerBookingID: Booking.ID? { didSet { pruneHeldBookings() } }
+    /// The bookings of a multiple selection assigned to one refund together (#3399), in list order.
+    var refundGroupIDs: [Booking.ID]?
     var refundUndo: RefundUndo?
     weak var refundUndoHistoryStep: RefundHistoryStep?
     var refundBusy = false
@@ -1420,7 +1422,7 @@ public final class AppModel {
         case "sync-run", "sync-run-done":
             // "Alle abrufen" window (docs/ABRUF_UI.md) with every status, or its end
             presentDemoSyncRun(finished: name == "sync-run-done")
-        case "refund-split", "refund-negative", "refund-linked":
+        case "refund-split", "refund-negative", "refund-linked", "refund-group":
             guard demoActive else { return }
             Task { await prepareRefundDemo(name) }
         case "mandate", "collection", "collection-files", "mandate-select":
@@ -2153,7 +2155,7 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil
+            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil || refundGroupIDs != nil
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil

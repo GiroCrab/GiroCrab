@@ -26,6 +26,17 @@ gleicher Betrag, gleicher Händler oder gleiche Referenz. Bereits zugeordnete
 Gegenstellen werden nicht erneut angeboten. Ausgeschöpfte Zeilen sind nicht
 auswählbar. Eine leere Suche wird ausdrücklich angezeigt.
 
+Mehrere Buchungen gemeinsam (#3399): Gehört die Zeile des Kontextmenüs zu einer
+Mehrfachauswahl, heißt der Eintrag unter macOS „Erstattung zuordnen (n Buchungen) …“ und
+wirkt auf die ganze Auswahl. Das Blatt zeigt die ausgewählten Buchungen (bis zu vier, dann
+„und n weitere“) mit ihrer Summe, wenn alle dieselbe Währung haben, und die möglichen
+Gegenbuchungen. Ein Klick verknüpft die gewählte mit allen Buchungen der Auswahl; die
+Zuteilung macht der Kern (`link_refunds`): älteste Buchung zuerst, jede nimmt, was auf
+beiden Seiten noch offen ist. Das Blatt bleibt offen und nennt, wie viele verknüpft und
+wie viele mangels offenen Betrags übersprungen wurden. Ein Widerrufen entfernt genau die
+neu angelegten Verknüpfungen in einem Schritt. Gemeinsam zuordnen lassen sich nur ganze
+Buchungen einer Richtung und Währung; sonst nennt das Blatt den Grund des Kerns.
+
 ## Teile und Richtung
 
 Die Auswahl trägt Kategorie, Notiz und Betrag. Ihre Identität ist die stabile
@@ -125,6 +136,7 @@ skalierte Schrift und lässt Namen umbrechen, ohne Beträge zu verkleinern.
 Mit der macOS-Oberfläche (eigener Pull Request) erzeugen nur im Demo-Tresor `--demo-sheet refund-split`, `refund-negative` und
 `refund-linked` fiktive Buchungen und Teilverknüpfungen. Die ersten beiden
 öffnen das Blatt, die dritte Variante lässt die markierte Buchungsliste offen.
+`refund-group` wählt zwei Bestellungen aus und öffnet das Blatt für beide.
 `--text-size larger` und `--redact` prüfen Schriftgröße und Berichtsschutz.
 
 ### Linux
