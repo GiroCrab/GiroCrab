@@ -5,13 +5,14 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import java.io.File
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 
 /** What the lock screen has to show after asking for the device key. */
 sealed interface UnlockResult {
     /** The device key was unwrapped and the vault is open. Caller owns the handle. */
-    class Opened(val vault: OwnVault) : UnlockResult
+    class Opened(val vault: OwnVault, val recoveryKey: String? = null) : UnlockResult
 
     /** Nothing is stored on this device yet — the vault has to be restored from a backup (2.6). */
     data object NoVaultOnDevice : UnlockResult
@@ -267,7 +268,11 @@ class VaultUnlocker(
                 onResult(UnlockResult.Unavailable)
                 return
             }
-            onResult(UnlockResult.Opened(vault))
+            // Der Schlüssel existiert nur bei diesem einen Anlege-Vorgang roh (#1472). Er wird
+            // Base64-kodiert genau einmal an die UI gegeben und danach wie jeder Rohschlüssel
+            // überschrieben. Die UI zeigt ihn in einem nicht wegklickbaren Dialog zum Sichern.
+            val recovery = Base64.getEncoder().encodeToString(key)
+            onResult(UnlockResult.Opened(vault, recoveryKey = recovery))
         } catch (e: Exception) {
             // Der Kern ist daran gescheitert, die Datei anzulegen: ohne ihn ist der neue
             // Schlüssel nutzlos, also zurück auf „nicht eingerichtet“ statt `VaultMissing`.

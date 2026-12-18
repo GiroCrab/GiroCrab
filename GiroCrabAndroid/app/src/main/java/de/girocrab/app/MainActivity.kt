@@ -262,6 +262,9 @@ fun GiroCrabRoot(
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
     var offerSetup by remember { mutableStateOf(false) }
+    // Einmalig: der bei der Ersteinrichtung erzeugte Schlüssel (#1472). Nicht persistieren,
+    // nicht loggen — der Dialog gibt ihn nur in die Zwischenablage und verwirft den Zustand.
+    var recoveryKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
@@ -643,6 +646,7 @@ fun GiroCrabRoot(
                     request.setup { result ->
                         unlockMessage = if (result is UnlockResult.Opened) {
                             offerSetup = false
+                            recoveryKey = result.recoveryKey
                             // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
                             // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
                             tab = MainTab.Bookings
@@ -687,7 +691,79 @@ fun GiroCrabRoot(
             )
         }
         }
+        recoveryKey?.let { key ->
+            RecoveryKeyDialog(
+                key = key,
+                onCopied = { copyRecoveryKey(context, key) },
+                onDone = { recoveryKey = null },
+            )
+        }
     }
+}
+
+/** Nicht wegklickbar: der Schlüssel wird genau einmal gezeigt und muss aktiv bestätigt werden. */
+@Composable
+private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> Unit) {
+    androidx.compose.material3.Dialog(
+        onDismissRequest = {},
+        properties = androidx.compose.ui.window.DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        androidx.compose.material3.Card(
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+            shape = MaterialTheme.shapes.medium,
+        ) {
+            Column(
+                Modifier.padding(24.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Tresor-Schlüssel jetzt sichern", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Dieser Schlüssel ist die einzige Möglichkeit, den Tresor wieder zu öffnen, " +
+                        "wenn das Gerät oder die Biometrie verloren geht. Die App zeigt ihn " +
+                        "nur dieses eine Mal. Speichern Sie ihn jetzt in Ihrem Passwort-Safe.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Nicht teilen, nicht in einem Notizfeld oder Chat ablegen. Ohne Schlüssel " +
+                        "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(onClick = onCopied) {
+                        Text("Schlüssel kopieren")
+                    }
+                    androidx.compose.material3.TextButton(onClick = onDone) {
+                        Text("Ich habe ihn sicher gespeichert")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Kopiert den Schlüssel und löscht die Zwischenablage nach 60 s, falls sie unverändert blieb. */
+private fun copyRecoveryKey(context: android.content.Context, key: String) {
+    val manager = context.getSystemService(android.content.ClipboardManager::class.java)
+    val clip = android.content.ClipData.newPlainText("GiroCrab Tresor-Schlüssel", key)
+    manager.setPrimaryClip(clip)
+    var changed = false
+    val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        changed = true
+        manager.removePrimaryClipChangedListener(this)
+    }
+    manager.addPrimaryClipChangedListener(listener)
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        manager.removePrimaryClipChangedListener(listener)
+        if (!changed && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            manager.clearPrimaryClip()
+        }
+    }, 60_000L)
 }
 
 enum class ManagementDialog { AddBank, Rules, Tags, Categories }
