@@ -520,6 +520,8 @@ struct MainSplitView: View {
     @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
     #if os(macOS)
     @State private var columns: NavigationSplitViewVisibility = .all
+    /// Per window: two main windows can have different sidebar states.
+    @State private var toolbarGeometry = MacToolbarGeometry()
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
     /// Booking column while the inspector splitter is dragged: it keeps its width (cut off at the
@@ -617,16 +619,17 @@ struct MainSplitView: View {
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .toolbar(removing: .sidebarToggle)
         .toolbar {
-            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 38).accessibilityHidden(true) }
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: max(38, 38 * textScale)).accessibilityHidden(true) }
         }
         .background {
-            MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown) {
-                MacWindowToolbar(columns: $columns)
+            MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown,
+                                 height: max(38, 38 * textScale), geometry: toolbarGeometry) {
+                MacWindowToolbar(columns: $columns, geometry: toolbarGeometry)
             }
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         }
-        .sidebarDividerToTop(minimumSidebarWidth: sidebarMinimumWidth)
+        .sidebarDividerToTop(minimumSidebarWidth: sidebarMinimumWidth, geometry: toolbarGeometry)
     }
 
     /// Draggable grip between the booking column and the inspector; the system

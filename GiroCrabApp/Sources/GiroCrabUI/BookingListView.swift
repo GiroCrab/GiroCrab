@@ -2621,6 +2621,8 @@ struct MainToolbar: ViewModifier {
 /// A leading title-bar accessory sits next to the window buttons and stays outside AppKit's toolbar overflow.
 struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     let showsToolbar: Bool
+    let height: CGFloat
+    let geometry: MacToolbarGeometry
     @ViewBuilder let content: () -> Content
 
     final class Host: NSView {
@@ -2628,6 +2630,8 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
         private let hostingView = NSHostingView(rootView: AnyView(EmptyView()))
         private weak var installedWindow: NSWindow?
         private var showsToolbar = true
+        private var height: CGFloat = 38
+        private var geometry: MacToolbarGeometry?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -2650,9 +2654,11 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
                                                   name: NSWindow.didResizeNotification, object: window)
         }
 
-        func update(content: AnyView, showsToolbar: Bool) {
+        func update(content: AnyView, showsToolbar: Bool, height: CGFloat, geometry: MacToolbarGeometry) {
             hostingView.rootView = content
             self.showsToolbar = showsToolbar
+            self.height = height
+            self.geometry = geometry
             resizeAccessory()
         }
 
@@ -2671,14 +2677,14 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
 
         private func resizeAccessory() {
             guard let window = installedWindow else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                MacToolbarGeometry.shared.accessoryStart = hostingView.convert(NSPoint.zero, to: nil).x
+            // After the layout pass; not for an accessory that has left its window by then.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, installedWindow === window else { return }
+                geometry?.accessoryStart = hostingView.convert(NSPoint.zero, to: nil).x
             }
             let zoom = window.standardWindowButton(.zoomButton)
             let trafficLightEdge = zoom.map { $0.convert($0.bounds, to: nil).maxX } ?? 80
             let width = showsToolbar ? max(40, window.frame.width - trafficLightEdge - 28) : 40
-            let height = max(38, hostingView.frame.height)
             if hostingView.frame.width != width || hostingView.frame.height != height {
                 hostingView.setFrameSize(NSSize(width: width, height: height))
             }
@@ -2688,7 +2694,8 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Host { Host(frame: .zero) }
 
     func updateNSView(_ host: Host, context: Context) {
-        host.update(content: AnyView(content().environment(\.self, context.environment)), showsToolbar: showsToolbar)
+        host.update(content: AnyView(content().environment(\.self, context.environment)), showsToolbar: showsToolbar,
+                    height: height, geometry: geometry)
     }
 
     static func dismantleNSView(_ host: Host, coordinator: ()) {
@@ -2699,8 +2706,8 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
 /// Keep the sidebar switch in front of the scrollable controls.
 struct MacWindowToolbar: View {
     @Binding var columns: NavigationSplitViewVisibility
+    let geometry: MacToolbarGeometry
     @State private var buttonWidth: CGFloat = 30
-    private let geometry = MacToolbarGeometry.shared
 
     var body: some View {
         let layout = ToolbarLayoutStore.shared.layout

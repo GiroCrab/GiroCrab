@@ -3,11 +3,10 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 
-/// Where the main column starts, in window coordinates (0: sidebar hidden), and where the title-bar
+/// Per main window: where the main column starts, in window coordinates (0: sidebar hidden), and where the title-bar
 /// accessory starts. The toolbar in the accessory begins at the main column like in v0.9.3.
 @MainActor @Observable
 final class MacToolbarGeometry {
-    static let shared = MacToolbarGeometry()
     var columnStart: CGFloat = 0
     var accessoryStart: CGFloat = 0
 }
@@ -22,9 +21,11 @@ final class MacToolbarGeometry {
 /// found by shape; if AppKit draws them differently, nothing is changed.
 private struct ToolbarBackgroundTrim: NSViewRepresentable {
     let minimumSidebarWidth: CGFloat?
+    var geometry: MacToolbarGeometry?
 
     final class Probe: NSView {
         var minimumSidebarWidth: CGFloat?
+        var geometry: MacToolbarGeometry?
         private weak var splitView: NSSplitView?
         private weak var background: NSView?
         private var observers: [NSObjectProtocol] = []
@@ -53,8 +54,7 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
             }
             guard let splitView, let sidebar = splitView.arrangedSubviews.first,
                   !sidebar.isHidden, !splitView.isSubviewCollapsed(sidebar) else {
-                // Only the main window's probe (it passes a minimum) places the toolbar.
-                if minimumSidebarWidth != nil { MacToolbarGeometry.shared.columnStart = 0 }
+                geometry?.columnStart = 0
                 return
             }
             applying = true
@@ -72,7 +72,7 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
             // Window coordinates: the title bar sits in its own window in full screen.
             let edge = sidebar.convert(NSPoint(x: sidebar.bounds.maxX, y: 0), to: nil).x
             let start = titlebar.convert(NSPoint(x: edge, y: 0), from: nil).x + splitView.dividerThickness
-            if minimumSidebarWidth != nil { MacToolbarGeometry.shared.columnStart = edge + splitView.dividerThickness }
+            geometry?.columnStart = edge + splitView.dividerThickness
             if let background, let frame = Self.trimmed(background.frame, to: start) {
                 background.frame = frame
             }
@@ -228,14 +228,15 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ nsView: Probe, context: Context) {
         nsView.minimumSidebarWidth = minimumSidebarWidth
+        nsView.geometry = geometry
         nsView.apply()
     }
 }
 
 extension View {
     /// Lets the sidebar divider run up through the toolbar to the window's top edge. No-op on iOS.
-    func sidebarDividerToTop(minimumSidebarWidth: CGFloat? = nil) -> some View {
-        background(ToolbarBackgroundTrim(minimumSidebarWidth: minimumSidebarWidth)
+    func sidebarDividerToTop(minimumSidebarWidth: CGFloat? = nil, geometry: MacToolbarGeometry? = nil) -> some View {
+        background(ToolbarBackgroundTrim(minimumSidebarWidth: minimumSidebarWidth, geometry: geometry)
             .frame(width: 0, height: 0).accessibilityHidden(true))
     }
 }
