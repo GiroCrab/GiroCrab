@@ -24,7 +24,6 @@ import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Lock
@@ -223,7 +222,6 @@ fun DemoBanner(
 @Composable
 fun EmptyVaultCard(
     onAddBank: () -> Unit,
-    onImport: () -> Unit,
     onRestore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -244,7 +242,6 @@ fun EmptyVaultCard(
             SetupStep(3, "Kategorisieren", "Regeln und Kategorien sortieren deine Ausgaben automatisch.")
             Spacer(Modifier.height(4.dp))
             ActionButton(Icons.Default.AccountBalance, "Bank suchen und hinzufügen …", primary = true, onClick = onAddBank)
-            ActionButton(Icons.Default.FileDownload, "Vorhandene Daten importieren", primary = false, onClick = onImport)
             ActionButton(Icons.Default.CloudDownload, "Aus Cloud/Backup wiederherstellen", primary = false, onClick = onRestore)
         }
     }

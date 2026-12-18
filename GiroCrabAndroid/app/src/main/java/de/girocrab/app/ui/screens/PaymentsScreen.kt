@@ -444,6 +444,10 @@ fun PaymentsScreen(
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
     // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
     var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
+    var pasteProblem by remember { mutableStateOf<String?>(null) }
+    // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
+    // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
+    var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
     LaunchedEffect(state.transferDone) {
@@ -476,8 +480,18 @@ fun PaymentsScreen(
                 0 -> TransferHome(
                     onNew = { prefill = null; showTransfer = true },
                     onQuickFill = {
-                        if (onScanQr != null) onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
-                        else onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                        if (onScanQr != null) {
+                            onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                        } else {
+                            val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                            if (parsed != null) {
+                                prefill = parsed
+                                pasteRevision++
+                                showTransfer = true
+                            } else {
+                                pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                            }
+                        }
                     },
                 )
                 1 -> FixedCostsTab(state, today, masked)
@@ -499,12 +513,21 @@ fun PaymentsScreen(
         TransferSheet(
             state = state,
             prefill = prefill,
+            revision = pasteRevision,
             initial = retained,
             today = today,
             onDismiss = { showTransfer = false },
             onSubmit = { draft, pin -> retained = draft; onSubmitTransfer(draft, pin); showTransfer = false },
             onScanQr = onScanQr?.let { scan -> { scan { raw -> parsePaymentInput(raw)?.let { prefill = it } } } },
-            onPaste = { onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it } } },
+            onPaste = {
+                val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                if (parsed != null) {
+                    prefill = parsed
+                    pasteRevision++
+                } else {
+                    pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                }
+            },
         )
     }
 
@@ -517,6 +540,15 @@ fun PaymentsScreen(
         onCancel = onCancelTransfer,
         onDismiss = onDismissTransfer,
     )
+
+    pasteProblem?.let { message ->
+        AlertDialog(
+            onDismissRequest = { pasteProblem = null },
+            title = { Text("Zwischenablage") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { pasteProblem = null }) { Text("OK") } },
+        )
+    }
 }
 
 /** Demo hint: nothing is sent to a bank while the demo vault is active. */
@@ -838,6 +870,7 @@ private fun AccountDropdown(accounts: List<Account>, selectedId: String?, allowA
 private fun TransferSheet(
     state: AppUiState,
     prefill: EpcPayload?,
+    revision: Int,
     initial: SepaTransferDraft?,
     today: LocalDate,
     onDismiss: () -> Unit,
@@ -850,15 +883,17 @@ private fun TransferSheet(
     // nur an `state.data`, bliebe sie beim Öffnen des Formulars leer, wenn der Tresor noch liest.
     val known = remember(state.data, state.knownRecipients, state.vaultState) { knownRecipients(state) }
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
-    var recipient by remember(prefill, initial) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
-    var iban by remember(prefill, initial) {
+    // `revision` im Schlüssel: derselbe eingefügte Inhalt erneut eingefügt (nach Bearbeitung)
+    // muss die Felder neu setzen, obwohl `prefill` gleich bleibt.
+    var recipient by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    var iban by remember(prefill, initial, revision) {
         mutableStateOf(prefill?.iban?.let(::formatIban) ?: initial?.iban?.let(::formatIban).orEmpty())
     }
-    var amount by remember(prefill, initial) {
+    var amount by remember(prefill, initial, revision) {
         val cents = prefill?.amountCents ?: initial?.amountCents
         mutableStateOf(cents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
     }
-    var purpose by remember(prefill, initial) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
+    var purpose by remember(prefill, initial, revision) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
     var instant by remember(initial) { mutableStateOf(initial?.instant == true) }
     var date by remember(initial) { mutableStateOf(initial?.executionDate) }
     var pickDate by remember { mutableStateOf(false) }
@@ -887,7 +922,7 @@ private fun TransferSheet(
                 OutlinedButton(onClick = { onScanQr?.invoke() ?: onPaste() }) {
                     Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("GiroCode / Rechnung einlesen")
+                    Text("GiroCode / Rechnung einfügen")
                 }
             }
             Text("Von Konto", style = MaterialTheme.typography.labelMedium)
@@ -913,7 +948,7 @@ private fun TransferSheet(
                 supportingText = {
                     when {
                         iban.isBlank() -> {}
-                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig (#571)")
+                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig")
                         else -> Text("✗ IBAN-Prüfsumme ungültig – bitte Tippfehler prüfen")
                     }
                 },
@@ -1257,13 +1292,13 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Die IBAN wird live per Prüfsumme (#571) kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
+            "Die IBAN wird live per Prüfsumme kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedButton(onClick = onQuickFill, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("GiroCode / Rechnung einlesen")
+            Text("GiroCode / Rechnung einfügen")
         }
         Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
     }
@@ -1286,7 +1321,7 @@ private fun FixedCostsTab(state: AppUiState, today: LocalDate, masked: Boolean) 
                 }
             }
         }
-        item { Text("Noch bis Monatsende (Prognose, #550)", style = MaterialTheme.typography.titleSmall) }
+        item { Text("Noch bis Monatsende (Prognose)", style = MaterialTheme.typography.titleSmall) }
         if (upcoming.isEmpty()) item { Text("Keine weiteren Abbuchungen in diesem Monat.", style = MaterialTheme.typography.bodySmall) }
         items(upcoming) { c ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

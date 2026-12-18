@@ -3,11 +3,7 @@ package de.girocrab.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -29,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -212,7 +207,7 @@ fun BookingDetailSheet(
             }
             }
 
-            // Geprüft + Wiederkehrend (#253)
+            // Geprüft
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = booking.checked,
@@ -221,8 +216,6 @@ fun BookingDetailSheet(
                     leadingIcon = { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
                 )
             }
-            RecurringSection(booking.id)
-
             transferCause?.let { cause ->
                 TransferBanner(
                     cause = cause,
@@ -296,8 +289,6 @@ fun BookingDetailSheet(
 
             NoteField(booking = booking, onSave = { vm.setNote(booking.id, it) })
 
-            DocumentSection(bookingId = booking.id)
-
             HorizontalDivider()
 
             SplitEditor(
@@ -308,33 +299,6 @@ fun BookingDetailSheet(
             )
 
             Spacer(Modifier.size(16.dp))
-        }
-    }
-}
-
-/** #253: recurrence marker (UI state only; interval + "auf 12 Monate umlegen"). */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RecurringSection(bookingId: String) {
-    var interval by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
-    var spread by rememberSaveable(bookingId) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel("Wiederkehrend")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Monatlich", "Vierteljährlich", "Jährlich").forEach { l ->
-                FilterChip(
-                    selected = interval == l,
-                    onClick = { interval = if (interval == l) null else l; if (interval == null) spread = false },
-                    label = { Text(l) },
-                )
-            }
-        }
-        if (interval != null) {
-            FilterChip(
-                selected = spread,
-                onClick = { spread = !spread },
-                label = { Text("Auf 12 Monate umlegen") },
-            )
         }
     }
 }
@@ -505,66 +469,6 @@ private fun NoteField(booking: Booking, onSave: (String) -> Unit) {
             minLines = 2,
             placeholder = { Text("Notiz hinzufügen …") },
         )
-    }
-}
-
-@Composable
-private fun DocumentSection(bookingId: String) {
-    val ctx = LocalContext.current
-    val docs = remember(bookingId) { mutableStateListOf<Pair<Uri, String>>() }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-            } ?: uri.lastPathSegment ?: "Beleg"
-            docs.add(uri to name)
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel("Belege")
-        docs.forEach { (uri, name) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = {
-                        val i = android.content.Intent(android.content.Intent.ACTION_VIEW)
-                            .setData(uri)
-                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        runCatching { ctx.startActivity(i) }
-                    },
-                    modifier = Modifier.weight(1f),
-                ) { Icon(Icons.Filled.AttachFile, null); Spacer(Modifier.size(6.dp)); Text(name, maxLines = 1) }
-                IconButton(onClick = { docs.remove(uri to name) }) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Beleg entfernen")
-                }
-            }
-        }
-        OutlinedButton(onClick = { picker.launch(arrayOf("application/pdf", "image/*")) }) {
-            Icon(Icons.Filled.Add, null)
-            Spacer(Modifier.size(6.dp))
-            Text("Beleg hinzufügen")
-        }
-        var link by remember { mutableStateOf("") }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = link,
-                onValueChange = { link = it },
-                singleLine = true,
-                label = { Text("Link (z. B. paperless-ngx)") },
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(
-                enabled = link.startsWith("http"),
-                onClick = {
-                    val u = Uri.parse(link.trim())
-                    docs.add(u to (u.host ?: "Link"))
-                    link = ""
-                },
-            ) { Icon(Icons.Filled.Add, contentDescription = "Link hinzufügen") }
-        }
     }
 }
 

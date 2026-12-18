@@ -88,6 +88,8 @@ data class Account(
     val includeInTotal: Boolean = true,
     /** Account holder (#587). */
     val holder: String = "",
+    /** Connector of this account's connection (`CoreAccount.connector`); null for offline accounts. */
+    val connector: ConnectorKind? = null,
 )
 
 /** Eine Einstellung, wie der Kern sie führt (`SettingEntry`, `Vault::list_settings`). */

@@ -2178,6 +2178,20 @@ class AppViewModel(
         }
     }
 
+    /**
+     * „Abrufen“ im Umsatz-Kopf: ein Zugang läuft über den interaktiven Weg (PIN-Abfrage wie an der
+     * Konto-Zeile), mehrere über den Stillabruf aller Zugänge, der Zugänge mit Rückfrage als
+     * eigene Warnzeile meldet. Ohne Zugang gibt es eine ehrliche Meldung statt eines No-Ops.
+     */
+    fun requestSyncAll() {
+        val connections = _state.value.bankConnections
+        if (connections.isEmpty()) {
+            _state.update { it.copy(error = "Kein Bankzugang im Tresor.") }
+            return
+        }
+        if (connections.size == 1) requestSync(connections.single()) else startQuietSyncAll()
+    }
+
     fun dismissSyncPrompt() = _state.update { it.copy(syncPinFor = null) }
 
     /**

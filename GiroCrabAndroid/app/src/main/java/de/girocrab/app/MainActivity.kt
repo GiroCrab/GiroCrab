@@ -92,6 +92,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.VaultState
+import de.girocrab.app.model.Scope
 import de.girocrab.app.security.AndroidCipherPrompt
 import de.girocrab.app.security.ImportResult
 import de.girocrab.app.security.NativeVaultOpener
@@ -115,21 +116,6 @@ enum class MainTab(val label: String, val icon: ImageVector) {
     Payments("Zahlungen", Icons.Default.Payments),
     Portfolio("Depot", Icons.Default.Savings),
     More("Mehr", Icons.Default.MoreHoriz),
-}
-
-/** Prominent segmented toggle at the top of Konten: accounts vs. Depot / Vermögen. */
-@androidx.compose.runtime.Composable
-private fun AccountsWealthToggle(portfolio: Boolean, onSelect: (portfolio: Boolean) -> Unit) {
-    val labels = listOf("Konten", "Depot / Vermögen")
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        labels.forEachIndexed { i, label ->
-            SegmentedButton(
-                selected = (i == 1) == portfolio,
-                onClick = { onSelect(i == 1) },
-                shape = SegmentedButtonDefaults.itemShape(index = i, count = labels.size),
-            ) { Text(label, maxLines = 1) }
-        }
-    }
 }
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt requires it. */
@@ -384,7 +370,7 @@ fun GiroCrabRoot(
             if (state.demoActive) {
                 DemoBanner(
                     vaultMayHoldRealData = state.vaultMayHoldRealData,
-                    onCreateOwnAccount = { vm.showOwnVault(); tab = MainTab.Accounts },
+                    onCreateOwnAccount = { vm.showOwnVault() },
                     onBackToOwnVault = vm::showOwnVault,
                     onTestLockScreen = { lockPreview = true },
                 )
@@ -393,9 +379,13 @@ fun GiroCrabRoot(
                 val ownEmpty = state.vaultState == VaultState.Own && state.data.accounts.isEmpty()
                 when {
                     ownEmpty && tab == MainTab.Bookings -> EmptyVaultCard(
-                        onAddBank = { tab = MainTab.Accounts },
-                        onImport = { tab = MainTab.More },
-                        onRestore = { tab = MainTab.More },
+                        // iOS EmptyVaultCard: „Bank suchen und hinzufügen“ öffnet den Anlege-Dialog
+                        // direkt (AddBankSheet), nicht erst die leere Kontoübersicht.
+                        onAddBank = { dialog = ManagementDialog.AddBank },
+                        onRestore = {
+                            tab = MainTab.More
+                            settingsTab = 3
+                        },
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                     else -> when (tab) {
@@ -404,12 +394,38 @@ fun GiroCrabRoot(
                             bookings = visible,
                             onSearch = vm::setSearch,
                             onFilter = vm::setFilter,
+                            onFetch = {
+                                val accountId = (state.scope as? Scope.OneAccount)?.accountId
+                                if (accountId != null) vm.startAccountSync(accountId) else vm.requestSyncAll()
+                            },
                             onNewTransfer = { tab = MainTab.Payments },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
-                          AccountsWealthToggle(portfolio = false, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
+                          // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
+                          // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
+                          // ausgeblendet, wie in den Einstellungen.
+                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
+                            Card(
+                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (state.syncBusy) "Abruf läuft …" else "Abruf abgeschlossen",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                state.syncWarnings.forEach { warning ->
+                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                if (!state.syncBusy) {
+                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Fertig") }
+                                }
+                              }
+                            }
+                          }
                           AccountsAndWealthScreen(
                             modifier = Modifier.weight(1f),
                             state = state,
@@ -422,28 +438,13 @@ fun GiroCrabRoot(
                             onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
                             onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
                             onSync = { vm.startAccountSync(it.id) },
+                            onOpenWealth = {
+                                // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
+                                // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
+                                vm.selectAll()
+                                tab = MainTab.Portfolio
+                            },
                           )
-                          // Ergebnis des letzten Abrufs auch auf dem Konten-Reiter zeigen (#2809
-                          // review): Die Schaltflächen zum Abrufen leben hier — die Meldung darf
-                          // nicht nur im Mehr-Reiter stehen. Im Privatsphäre-Modus bleibt sie
-                          // ausgeblendet, wie in den Einstellungen.
-                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
-                            Card(
-                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (state.syncBusy) Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
-                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                                state.syncWarnings.forEach { warning ->
-                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                                }
-                                if (!state.syncBusy) {
-                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Meldung schließen") }
-                                }
-                              }
-                            }
-                          }
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
                         MainTab.Payments -> if (locked) {
@@ -458,9 +459,15 @@ fun GiroCrabRoot(
                             onConfirmTransferPayee = vm::confirmTransferPayee,
                             onCancelTransfer = vm::cancelTransfer,
                             onDismissTransfer = vm::dismissTransfer,
+                            onPasteClipboard = {
+                                runCatching {
+                                    context.getSystemService(android.content.ClipboardManager::class.java)
+                                        ?.primaryClip?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)?.coerceToText(context)?.toString()
+                                }.getOrNull()
+                            },
                         )
                         MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
-                          AccountsWealthToggle(portfolio = true, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
                           PortfolioAndAssetsScreen(
                             state = state,
                             onUpsertLoan = vm::upsertLoan,
@@ -480,6 +487,9 @@ fun GiroCrabRoot(
                             onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
+                            onStartQuietSync = vm::startQuietSyncAll,
+                            onSaveSetting = vm::setVaultSetting,
+                            onRevealSetting = { key -> vm.revealSetting(key) },
                             backupBusy = backupBusy,
                             onOpenRules = { dialog = ManagementDialog.Rules },
                             onOpenTags = { dialog = ManagementDialog.Tags },
@@ -618,6 +628,9 @@ fun GiroCrabRoot(
                     request.setup { result ->
                         unlockMessage = if (result is UnlockResult.Opened) {
                             offerSetup = false
+                            // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
+                            // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
+                            tab = MainTab.Bookings
                             adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
                         } else {
                             describe(result)
