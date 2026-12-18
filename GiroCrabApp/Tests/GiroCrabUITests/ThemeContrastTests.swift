@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -38,17 +39,12 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
-    /// The style's header band is light in light mode and dark in dark mode; its text reaches AA.
-    func testStyleHeaderBandKeepsBandTextReadable() {
-        for style in AppSurfaceStyle.allCases {
-            let band = Theme.surfaces(style).headerBand
-            for (hex, dark) in [(band.light, false), (band.dark, true)] {
-                XCTAssertEqual(HeaderBand.isDark(hex: hex, scheme: .light), dark, "\(style) \(hex)")
-                let fill = ReadableColor.bandFill(hex: hex, darkBand: dark)
-                for text in ReadableColor.bandTexts(darkBand: dark) {
-                    XCTAssertGreaterThanOrEqual(ReadableColor.contrast(text, fill), minimum, "\(style) \(text) on \(fill)")
-                }
-            }
+    /// Without a choice of its own the header band follows the list's colour style.
+    func testSurfaceStyleSuppliesBothBandDefaults() {
+        for (surface, scheme, style) in [(AppSurfaceStyle.neutral, AppSurfaceScheme.graphite, AppHeaderStyle.subdued),
+                                         (.tinted, .slate, .accent)] {
+            XCTAssertEqual(AppSurfaceScheme(surfaceStyle: surface), scheme)
+            XCTAssertEqual(AppHeaderStyle(surfaceStyle: surface), style)
         }
     }
 

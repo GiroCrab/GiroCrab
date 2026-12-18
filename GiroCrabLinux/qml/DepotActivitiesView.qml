@@ -13,6 +13,10 @@ ColumnLayout {
     /// DepotActivityFilter; the host owns it (`filterRequested`).
     property string filter: "all"
     signal filterRequested(string filter)
+    /// Calendar year (null: all years) and the years with activities in the period, newest first.
+    property var year: null
+    property var years: []
+    signal yearRequested(var year)
     property string query: ""
     property string periodTitle: ""
     property bool wide: true
@@ -91,6 +95,36 @@ ColumnLayout {
                 ToolTip.visible: kindHover.hovered; ToolTip.delay: 600
                 ToolTip.text: qsTr("Kosten: eigene Gebühren- und Steuerzeilen sowie Aktivitäten mit Gebühren oder Steuern")
             }
+            // DepotActivitiesView.swift year picker: only when there is a choice
+            // focusable like the sort button: Tab, then Space/Return opens the menu
+            Item {
+                id: yearButton
+                visible: av.years.length > 1 || av.year !== null
+                implicitWidth: yearRow.implicitWidth; implicitHeight: yearRow.implicitHeight
+                activeFocusOnTab: true
+                Keys.onSpacePressed: yearMenu.popup()
+                Keys.onReturnPressed: yearMenu.popup()
+                Keys.onEnterPressed: yearMenu.popup()
+                Rectangle { visible: yearButton.activeFocus; anchors.fill: parent; anchors.margins: -2
+                            radius: 4; color: "transparent"; border.width: 2; border.color: Theme.accent }
+                RowLayout { id: yearRow
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Text { text: av.year === null ? qsTr("Alle Jahre") : String(av.year); font.pixelSize: Theme.body; color: Theme.text }
+                    SFIcon { symbol: "chevron.down"; size: 9 } }
+                TapHandler { onTapped: yearMenu.popup() }
+                HoverHandler { id: yearHover }
+                ToolTip.visible: yearHover.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Nur Aktivitäten dieses Kalenderjahres")
+                Accessible.role: Accessible.ButtonMenu
+                Accessible.name: qsTr("Jahr")
+                Accessible.onPressAction: yearMenu.popup()
+                AppMenu { id: yearMenu
+                    AppMenuItem { text: qsTr("Alle Jahre"); checkable: true; checked: av.year === null; onTriggered: av.yearRequested(null) }
+                    Repeater { model: av.years
+                        AppMenuItem { required property var modelData; text: String(modelData); checkable: true; checked: av.year === modelData
+                                      onTriggered: av.yearRequested(modelData) } } }
+            }
             Item { Layout.fillWidth: true }
             // DepotActivitiesView.swift `export`: without room only the icon
             DepotCSVButton {
@@ -102,6 +136,7 @@ ColumnLayout {
         }
         Text {
             text: [qsTr("%1 von %2 Aktivitäten").arg(av.shown.length).arg(av.all.length), qsTr("Zeitraum: %1").arg(av.periodTitle)]
+                .concat(av.year !== null ? [qsTr("Jahr: %1").arg(String(av.year))] : [])
                 .concat(av.firstRecorded !== "" ? [qsTr("erfasst ab %1").arg(Fmt.medium(av.firstRecorded))] : []).join(" · ")
             font.pixelSize: Theme.caption; color: Theme.secondary
         }

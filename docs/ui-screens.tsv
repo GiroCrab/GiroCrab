@@ -1,28 +1,28 @@
 kind	view	source	launch	platforms	test	rank	title	focus
 main	bookings	BookingListView.swift	--view alle	macos,ios,ipados	NavigationTests/testBookingListOpens	1	Alle Buchungen	list
 main	new-bookings	BookingListView.swift	--view neu	macos,ios,ipados	-	1	Neue Umsätze	list
-main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	-	1	Alltag & Konsum	list
+main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	NavigationTests/testEverydayBand	1	Alltag & Konsum	list
 main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1	Suche & Filter	list
 main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1	Buchungsdetails (Inspektor)	inspector
 main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1	Kontoübersicht	header
 main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	sidebar
-main	navigation-toolbar	NavigationToolbar.swift	--view alle	macos,ipados	-	1	Vor/Zurück & Kopfbereich	header
+main	navigation-toolbar	NavigationToolbar.swift	--view alle	macos,ios,ipados	NavigationTests/testWealthDiagramSwitchKeepsBandAndFilters	1	Diagramm und Navigation	header
 main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1	Belege & Postbox	window
 main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1	Geplante Zahlungen	window
 main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1	Lastschriften	window
 main	subscriptions	SubscriptionsView.swift	--view abos	macos,ios,ipados	NavigationTests/testSubscriptionsOpen	1	Abos & Verträge	window
-main	wealth	WealthView.swift	--view vermoegen	macos,ios,ipados	NavigationTests/testWealthOpens	1	Vermögen	window
-main	wealth-cash	WealthView.swift	--view vermoegen-cash	macos,ios,ipados	-	1	Vermögen: Bargeld & Konten	window
-main	wealth-securities	WealthView.swift	--view vermoegen-wertpapiere	macos,ios,ipados	-	1	Vermögen: Wertpapiere	window
-main	wealth-distributions	DistributionsView.swift	--view vermoegen-ausschuettungen	macos,ios,ipados	-	1	Vermögen: Ausschüttungen	window
-main	wealth-tangibles	WealthView.swift	--view vermoegen-sachwerte	macos,ios,ipados	-	1	Vermögen: Sachwerte	window
-main	savings-plans	InvestmentDashboardView.swift	--view sparplaene	macos,ios,ipados	-	1	Sparpläne	window
+main	wealth	WealthView.swift	--view vermoegen	macos,ios,ipados	NavigationTests/testWealthOpens	1	Vermögen – Alles	window
+main	wealth-cash	WealthView.swift	--view vermoegen-cash	macos,ios,ipados	NavigationTests/testWealthCashBand	1	Vermögen – Cash	window
+main	wealth-securities	WealthView.swift	--view vermoegen-wertpapiere	macos,ios,ipados	NavigationTests/testWealthSecuritiesBand	1	Vermögen – Wertpapiere	window
+main	wealth-distributions	DistributionsView.swift	--view vermoegen-ausschuettungen	macos,ios,ipados	NavigationTests/testWealthDistributionsBand	1	Vermögen – Ausschüttungen	window
+main	wealth-tangibles	WealthView.swift	--view vermoegen-sachwerte	macos,ios,ipados	NavigationTests/testWealthTangiblesBand	1	Vermögen – Sachwerte	window
+main	savings-plans	InvestmentDashboardView.swift	--view sparplaene	macos,ios,ipados	NavigationTests/testSavingsPlanBand	1	Sparpläne	window
 main	depot-detail	DepotDetailView.swift	--select welt-depot	macos,ios,ipados	-	1	Depot-Detail	window
 main	depot-activities	DepotActivitiesView.swift	--select einzeltitel --depot-tab activities	macos,ios,ipados	-	1	Depot: Aktivitäten	window
 main	depot-distributions	DepotDetailView.swift	--select einzeltitel --depot-tab distributions	macos,ios,ipados	-	1	Depot: Ausschüttungen	window
 main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,ios,ipados	-	1	Sachwert-Konto	window
 settings	general	SettingsView.swift	--demo-settings general	macos,ios,ipados	-	1	Einstellungen: Allgemein	window
-settings	appearance	SettingsView.swift	--demo-settings appearance	macos,ios,ipados	NavigationTests/testBookingListMenuOpensSettings	1	Einstellungen: Darstellung	window
+settings	appearance	SettingsView.swift	--demo-settings appearance	macos,ios,ipados	NavigationTests/testBookingListMenuOpensSettings	1	Einstellungen: Darstellung, Farbstil und Kopfband	window
 settings	banks	SettingsView.swift	--demo-settings banks	macos,ios,ipados	-	1	Einstellungen: Banken	window
 settings	merchants	SettingsView.swift	--demo-settings merchants	macos,ios,ipados	-	1	Einstellungen: Händler	window
 settings	documents	SettingsView.swift	--demo-settings documents	macos!	-	1	Einstellungen: Dokumente	window

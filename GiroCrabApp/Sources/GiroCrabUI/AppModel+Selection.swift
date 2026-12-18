@@ -26,6 +26,21 @@ extension AppModel {
         }
     }
 
+    #if os(macOS)
+    /// Only reveal a branch if the booking drag is still over it after the
+    /// delay. Never toggle it shut, select a row or assign a booking here.
+    func expandCategoryForBookingDrag(
+        _ id: Int64, hoveredPayload: () -> String?,
+        wait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
+        guard !expandedCategories.contains(id) else { return }
+        do { try await wait(.milliseconds(500)) } catch { return }
+        guard !Task.isCancelled, hoveredPayload()?.hasPrefix(BookingDrag.prefix) == true,
+              categoryTree.node(id)?.children != nil else { return }
+        expandedCategories.insert(id)
+    }
+    #endif
+
     /// Toggles the „Kategorien“ section; with `recursive` (Option-click), expands or
     /// collapses every category branch inside it as well.
     func toggleCategoriesCollapsed(recursive: Bool = false) {

@@ -1196,3 +1196,10 @@ extension Vault {
             tagIds: filter.tagIDs, untaggedOnly: filter.untaggedOnly)
     }
 }
+
+/// The one figure of the booking list's header band (`docs/KOPFBAND_UI.md`).
+struct BandFigure: Equatable {
+    var value: String
+    var caption: String
+    var extra: String?
+}

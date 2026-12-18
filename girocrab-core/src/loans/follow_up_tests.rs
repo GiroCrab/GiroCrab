@@ -270,6 +270,29 @@ fn an_increase_after_the_payoff_is_rejected_but_a_plain_follow_up_is_skipped() {
 }
 
 #[test]
+fn an_increase_after_a_follow_up_paid_off_in_the_same_month_is_rejected() {
+    let second = |start: &str| LoanFollowUp {
+        balance_cents: Some(5_000_00),
+        ..follow(Some(start), None, 400_00)
+    };
+    let first = LoanFollowUp {
+        balance_cents: Some(0),
+        ..follow(Some("2027-04-16"), None, 400_00)
+    };
+    // Before the same payment day as the first one, and a month later.
+    for start in ["2027-04-17", "2027-05-16"] {
+        let i = base(
+            0,
+            500_00,
+            Some("2027-04-15"),
+            vec![first.clone(), second(start)],
+        );
+        let e = compute_schedule(&i).unwrap_err();
+        assert!(e.to_string().contains("Aufstockung"), "{start}");
+    }
+}
+
+#[test]
 fn without_a_start_payment_a_follow_up_does_not_start_the_plan() {
     let mut i = base(0, 0, Some("2027-04-15"), vec![follow(None, None, 400_00)]);
     i.payment_cents = None;

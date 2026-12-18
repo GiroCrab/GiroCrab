@@ -906,8 +906,11 @@ impl BankConnector for FinTsConnector {
             result.account_inventory = Some(labels.iter().cloned().collect());
         }
         for ((acc, upd), label) in accounts.iter().zip(&labels) {
-            // the depot half of one bank entry is read with its cash half
-            let with_cash = |o: &str| splits.iter().any(|s| s.cash == o && s.depot == *label);
+            // the depot half of one bank entry is read with its cash half, unless switched off
+            let with_cash = |o: &str| {
+                !ctx.skipped_accounts.contains(label)
+                    && splits.iter().any(|s| s.cash == o && s.depot == *label)
+            };
             if only.is_some_and(|o| o != label && !with_cash(o)) {
                 continue;
             }

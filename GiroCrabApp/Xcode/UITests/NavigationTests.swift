@@ -8,7 +8,50 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10))
     }
 
-    func testWealthOpens() { assertTitle("Vermögen", in: "vermoegen") }
+    func testEverydayBand() { assertTitle("Alltag & Konsum", in: "alltag") }
+    func testSavingsPlanBand() { assertTitle("Sparpläne & Perks", in: "sparplaene") }
+    func testWealthOpens() { assertWealthTitle("Vermögen, Alles", in: "vermoegen") }
+    func testWealthCashBand() { assertWealthTitle("Vermögen, Cash", in: "vermoegen-cash") }
+    func testWealthSecuritiesBand() { assertWealthTitle("Vermögen, Wertpapiere", in: "vermoegen-wertpapiere") }
+    func testWealthDistributionsBand() { assertWealthTitle("Vermögen, Ausschüttungen", in: "vermoegen-ausschuettungen") }
+    func testWealthTangiblesBand() { assertWealthTitle("Vermögen, Sachwerte", in: "vermoegen-sachwerte") }
+
+    func testTangiblesGroupingIsAvailableWithoutDiagram() {
+        let app = launchApp(view: "vermoegen-sachwerte")
+        XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["header.diagram"].isEnabled)
+        let grouping = app.buttons["wealth.grouping"].firstMatch
+        XCTAssertTrue(grouping.waitForExistence(timeout: 5))
+        grouping.tap()
+        let byClass = app.buttons["Nach Anlageklasse"].firstMatch
+        XCTAssertTrue(byClass.waitForExistence(timeout: 5))
+        byClass.tap()
+        grouping.tap()
+        let byPosition = app.buttons["Nach Position"].firstMatch
+        XCTAssertTrue(byPosition.waitForExistence(timeout: 5))
+        byPosition.tap()
+    }
+
+    func testWealthDiagramSwitchKeepsBandAndFilters() {
+        let app = launchApp(view: "vermoegen")
+        let switcher = app.buttons["header.diagram"].firstMatch
+        let band = app.staticTexts["wealth.band.title"].firstMatch
+        let diagram = app.descendants(matching: .any)["wealth.diagram"].firstMatch
+        let filters = app.descendants(matching: .any)["wealth.filters"].firstMatch
+        XCTAssertTrue(band.waitForExistence(timeout: 10))
+        XCTAssertTrue(filters.exists)
+        XCTAssertTrue(switcher.isEnabled)
+        if !diagram.exists {
+            switcher.tap()
+        }
+        XCTAssertTrue(diagram.waitForExistence(timeout: 5))
+        switcher.tap()
+        XCTAssertTrue(diagram.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(band.exists)
+        XCTAssertTrue(filters.exists)
+        switcher.tap()
+        XCTAssertTrue(diagram.waitForExistence(timeout: 5))
+    }
     func testDocumentsOpen() { assertTitle("Belege & Postbox", in: "belege") }
     func testPlannedOpens() { assertTitle("Geplant", in: "geplant") }
     func testDirectDebitsOpen() { assertTitle("Lastschriften", in: "lastschriften") }
@@ -51,10 +94,11 @@ final class NavigationTests: XCTestCase {
         appearance.tap()
 
         XCTAssertFalse(app.buttons["Informationen zu Erscheinungsbild"].exists)
+        XCTAssertTrue(app.buttons["Informationen zu Kopfband-Farbschema"].exists)
         let info = app.buttons["Informationen zu Farbstil"]
         XCTAssertTrue(info.waitForExistence(timeout: 5))
         info.tap()
-        let help = app.staticTexts["Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten."]
+        let help = app.staticTexts["Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich."]
         XCTAssertTrue(help.waitForExistence(timeout: 5))
         appearance.tap()
         XCTAssertTrue(info.waitForExistence(timeout: 5))
@@ -94,18 +138,16 @@ final class NavigationTests: XCTestCase {
         // mit offener Seitenleiste wird die Buchungsspalte zu schmal für ‹ ›
         app.buttons["Seitenleiste ausblenden"].firstMatch.tap()
         XCTAssertTrue(previous.waitForExistence(timeout: 5) && previous.isEnabled, "„Zurück“ bleibt deaktiviert")
-        attachScreenshot(of: app, name: "vermoegen")
         previous.tap()
         XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10), "„Zurück“ führt nicht zurück")
         XCTAssertTrue(next.isEnabled, "„Vor“ bleibt deaktiviert")
-        attachScreenshot(of: app, name: "alle-konten")
     }
 
-    private func attachScreenshot(of app: XCUIApplication, name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
+    private func assertWealthTitle(_ title: String, in view: String, file: StaticString = #filePath, line: UInt = #line) {
+        let app = launchApp(view: view, file: file, line: line)
+        let band = app.staticTexts["wealth.band.title"].firstMatch
+        XCTAssertTrue(band.waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertEqual(band.label, title, file: file, line: line)
     }
 
     private func assertTitle(_ title: String, in view: String, file: StaticString = #filePath, line: UInt = #line) {

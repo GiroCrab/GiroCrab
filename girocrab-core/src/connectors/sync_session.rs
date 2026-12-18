@@ -351,7 +351,7 @@ impl SyncSession {
                             && summary.history_incomplete)
                     {
                         let db = self.vault.db()?;
-                        super::history::finish(&db, f.connection_id, history)?;
+                        super::history::finish(&db, f.connection_id, self.kind, history)?;
                     }
                     return Ok(SyncStep::Finished { summary });
                 }

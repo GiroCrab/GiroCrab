@@ -803,7 +803,8 @@ struct SidebarView: View {
                 return model.dropCategory(items, onto: node.id, place: edge == .into ? .into : edge == .below ? .after : .before)
             }
             return takesBookings && model.dropBookings(items, onCategory: node.id)
-        }, freeLeading: chevron ? indent + DisclosureChevron.width : 0, takesBookings: takesBookings, takesCategories: true)
+        }, freeLeading: chevron ? indent + DisclosureChevron.width : 0, takesBookings: takesBookings, takesCategories: true,
+           bookingBranch: chevron ? node.id : nil)
     }
     #endif
 
@@ -1687,6 +1688,7 @@ private struct DropLine: Equatable {
 /// pointer; the drops go through `MoveStringDrop` (a `DropDelegate` that
 /// proposes `.move`, so no green "+" shows, #659).
 private struct DropSlot: ViewModifier {
+    @Environment(AppModel.self) private var model
     let key: String
     /// Where the line starts, so it lines up with the row's content.
     let inset: CGFloat
@@ -1705,6 +1707,10 @@ private struct DropSlot: ViewModifier {
     var takesBookings = false
     /// Also mark a category drag (#977; category rows).
     var takesCategories = false
+    /// A collapsed branch hides all its drop targets. Open it after a short
+    /// hover, without assigning anything to the branch itself (#3368).
+    var bookingBranch: Int64?
+    @State private var bookingHover: Set<DropLine.Edge> = []
 
     /// Whether the drag in progress is one this row marks: bookings only on
     /// `takesBookings` rows, categories only on `takesCategories` rows, else only
@@ -1726,6 +1732,17 @@ private struct DropSlot: ViewModifier {
                     zone(.below)
                 }
                 .padding(.leading, freeLeading)
+                #if os(macOS)
+                .background {
+                    if !bookingHover.isEmpty, let bookingBranch {
+                        Color.clear.task {
+                            await model.expandCategoryForBookingDrag(bookingBranch, hoveredPayload: {
+                                bookingHover.isEmpty ? nil : GroupDrag.draggedString
+                            })
+                        }
+                    }
+                }
+                #endif
             }
             .background {
                 // dropping into the row: a highlight, like Finder on a folder
@@ -1765,6 +1782,10 @@ private struct DropSlot: ViewModifier {
     }
 
     private func setTargeted(_ targeted: Bool, _ half: DropLine.Edge) {
+        if bookingBranch != nil {
+            if targeted && BookingDrag.isDragged { bookingHover.insert(half) }
+            else { bookingHover.remove(half) }
+        }
         // SwiftUI reports a quick off/on while the pointer moves within a
         // zone: write only real changes and clear a tick later, unless the
         // zone came back meanwhile, so the mark doesn't flicker.

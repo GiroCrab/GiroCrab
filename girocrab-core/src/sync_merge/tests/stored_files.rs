@@ -2,25 +2,45 @@
 //! a vault (#2124). Invented data only.
 use std::sync::Arc;
 
+use rusqlite::params;
+
 use crate::test_support::TempDir;
 use crate::vault::{MergeStats, Vault};
 
 const KEY: [u8; 32] = [9u8; 32];
 
+const SETUP: &str = "INSERT INTO account_groups(name) VALUES ('G');
+     INSERT INTO accounts(group_id, external_ref, name)
+         VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A1', 'Konto');
+     INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+         SELECT a.id, b.column1, '2026-01-02', -500 FROM accounts a,
+                (VALUES ('T1'), ('T2'), ('T3')) b WHERE a.external_ref = 'A1';";
+
 /// A vault with the account `A1` and the bookings `T1` to `T3`, as every device has them.
 fn device(dir: &TempDir, file: &str) -> Arc<Vault> {
     let v = Vault::open(dir.join(file).to_string_lossy().into(), KEY.to_vec()).unwrap();
-    v.db()
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO account_groups(name) VALUES ('G');
-             INSERT INTO accounts(group_id, external_ref, name)
-                 VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A1', 'Konto');
-             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
-                 SELECT a.id, b.column1, '2026-01-02', -500 FROM accounts a,
-                        (VALUES ('T1'), ('T2'), ('T3')) b WHERE a.external_ref = 'A1';",
-        )
+    v.db().unwrap().execute_batch(SETUP).unwrap();
+    v
+}
+
+/// The same, after an account `A0` and two bookings only this device has: every id of
+/// `A1`, `T1` to `T3` differs from the one on a `device`.
+fn device_with_other_ids(dir: &TempDir, file: &str) -> Arc<Vault> {
+    let v = Vault::open(dir.join(file).to_string_lossy().into(), KEY.to_vec()).unwrap();
+    let db = v.db().unwrap();
+    db.execute_batch(
+        "INSERT INTO account_groups(name) VALUES ('G');
+         INSERT INTO accounts(group_id, external_ref, name)
+             VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A0', 'Anderes');
+         INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+             SELECT a.id, b.column1, '2026-01-01', -100 FROM accounts a,
+                    (VALUES ('X1'), ('X2')) b WHERE a.external_ref = 'A0';",
+    )
+    .unwrap();
+    // the group exists already: the setup must not add it a second time
+    db.execute_batch(&SETUP.replace("INSERT INTO account_groups(name) VALUES ('G');", ""))
         .unwrap();
+    drop(db);
     v
 }
 
@@ -69,6 +89,25 @@ fn merge(into: &Vault, from: &Vault) -> MergeStats {
         .unwrap()
 }
 
+/// What the user sees of each document: file, booking, account, read; sorted.
+fn documents(v: &Vault) -> Vec<(String, String, String, bool)> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT CAST(d.pdf_bytes AS TEXT), IFNULL(t.external_id, '-'),
+                    IFNULL(a.external_ref, '-'), d.seen_at IS NOT NULL
+               FROM booking_documents d
+               LEFT JOIN transactions t ON t.id = d.booking_id
+               LEFT JOIN accounts a ON a.id = d.account_id
+              ORDER BY 1, 2",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
 /// Each document as `file/booking`, sorted.
 fn files(v: &Vault) -> Vec<String> {
     let db = v.db().unwrap();
@@ -89,6 +128,17 @@ fn on_both(a: &Vault, b: &Vault, ext: &str, bytes: &str, source: &str) -> i64 {
         id
     });
     ids[0]
+}
+
+fn uuids(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT uuid FROM booking_documents ORDER BY 1")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
 }
 
 #[test]
@@ -139,6 +189,78 @@ fn a_deletion_reaches_a_copy_the_other_device_fetched_itself_but_not_a_new_one()
     );
     add(&b, Some("T1"), "statement", "bank:1");
     merge(&a, &b);
+    merge(&b, &a);
+    assert_eq!(files(&b), ["statement/T1"]);
+}
+
+#[test]
+fn a_document_comes_over_with_booking_account_and_file() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    add(&a, None, "letter", "");
+    assert_eq!(merge(&b, &a).documents_updated, 2);
+    assert_eq!(documents(&b), documents(&a));
+    assert_eq!(uuids(&b), uuids(&a));
+    // nothing left to do
+    let again = merge(&b, &a);
+    assert_eq!((again.documents_updated, again.changes), (0, 0));
+}
+
+#[test]
+fn a_document_lands_on_its_own_booking_and_account_when_the_ids_differ() {
+    // the ids of bookings and accounts are the ones of each device: only the identity
+    // (account reference, booking id of the bank) says where a document belongs
+    let dir = TempDir::new("girocrab-document-merge-ids");
+    let a = device(&dir, "a.db");
+    let b = device_with_other_ids(&dir, "b.db");
+    assert_ne!(booking(&a, "T2"), booking(&b, "T2"));
+    add(&a, Some("T2"), "statement", "bank:1");
+    add(&b, Some("T3"), "letter", "");
+    merge(&b, &a);
+    merge(&a, &b);
+    let expected = [
+        (
+            "letter".to_string(),
+            "T3".to_string(),
+            "A1".to_string(),
+            false,
+        ),
+        (
+            "statement".to_string(),
+            "T2".to_string(),
+            "A1".to_string(),
+            false,
+        ),
+    ];
+    assert_eq!(documents(&a), expected);
+    assert_eq!(documents(&b), expected);
+}
+
+#[test]
+fn a_bank_document_each_device_fetched_itself_becomes_one() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    add(&b, Some("T1"), "statement", "bank:1");
+    merge(&a, &b);
+    merge(&b, &a);
+    assert_eq!(files(&a), ["statement/T1"]);
+    assert_eq!(files(&b), ["statement/T1"]);
+    assert_eq!(uuids(&a), uuids(&b));
+}
+
+#[test]
+fn a_vault_from_before_the_schema_step_is_merged_too() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    exec(
+        &a,
+        "UPDATE booking_documents SET uuid = NULL, content_sha256 = ''",
+    );
+    a.db()
+        .unwrap()
+        .execute("UPDATE booking_documents SET seen_at = ?1", params![1])
+        .unwrap();
+    exec(&a, "PRAGMA user_version = 69");
     merge(&b, &a);
     assert_eq!(files(&b), ["statement/T1"]);
 }

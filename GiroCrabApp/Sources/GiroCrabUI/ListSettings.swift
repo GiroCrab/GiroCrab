@@ -12,7 +12,7 @@ extension EnvironmentValues {
     @Entry var negativeAmountStyle: NegativeAmountStyle = .neutral
     /// Accounts whose booking rows hide the category chip (GitHub #336).
     @Entry var hiddenCategoryChipAccounts: Set<Int64> = []
-    /// The view sits on the booking list's slate header band (macOS, `Theme.headerBand`).
+    /// The view sits on a dark header band and needs a white chart.
     @Entry var onHeaderBand = false
     /// Colour scheme around the header band; sheets and popovers opened from the band go back to it
     /// (`ReportDialogContent`), since their own background is not the band's.
@@ -20,6 +20,8 @@ extension EnvironmentValues {
     /// Inside the header band: whether it is dark (light text) or light (dark text); nil elsewhere.
     /// `BandText` picks its text colours by it.
     @Entry var headerBandTone: HeaderBandTone? = nil
+    /// Resolved band colour for chart overlays that need to blend into the band.
+    @Entry var headerBandFill: Color? = nil
     /// The view is part of a booking row that sits on the solid selection colour (macOS, #2594).
     /// `RowText` turns white by it.
     @Entry var onSelectedBookingRow = false
