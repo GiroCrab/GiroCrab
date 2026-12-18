@@ -12,21 +12,26 @@ weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links stehen 
 
 ## Kopfbereich (macOS)
 
-Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen; `StreamHeaderCard`) liegt auf einem
-farbigen Band (`HeaderBand.swift`, `.headerBand()`). Die Filterzeile darunter ist ein eigener Bereich: eine dezente Tönung in der
-Akzentfarbe (`Theme.accent`, 10 %), unabhängig von der Bandfarbe und bei ein- wie ausgeblendetem Kopfbereich gleich.
-Die Karten Cashflow und Monatsbudgets liegen auf dem neutralen Seitengrund. Trennlinien setzen die Bereiche ab. Die Buchungsliste schließt direkt an die Analysen an. Sind die Analysen ausgeblendet, beginnt die Liste direkt unter der Kopfleiste. Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
+Über der Liste steht das Kopfband (`KOPFBAND_UI.md`) mit Name, Hauptzahl und höchstens einer Zusatzzeile. Darunter folgen das Diagramm
+und die Filterzeile (`StreamHeaderCard`). Die Filterzeile trägt eine dezente Tönung in der Akzentfarbe (`Theme.accent`, 10 %)
+und bleibt beim Ausblenden des Diagramms sichtbar. Die Kennzahlenreihe gehört zum Inhalt und scrollt mit der Liste.
+Die Karten Cashflow und Monatsbudgets liegen auf dem neutralen Seitengrund. Trennlinien setzen die Bereiche ab. Die Buchungsliste
+schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblendet, beginnt die Liste direkt unter der Kopfleiste.
+Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
 | Element | Verhalten |
 | --- | --- |
-| Farbe | Der Standard folgt dem Farbstil und verwendet auf macOS dieselbe Grundfläche wie Seitenleiste, Buchungszeilen und Inspektor. Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
-| Schrift | Dunkles Band (relative Leuchtdichte < 0,18): Inhalt in den dunklen Theme-Farben, weiße Schrift. Helles Band: normale Farben, dunkle Schrift. Neben-, Dritt- und grüner Text nehmen auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`); außerhalb des Bands die normalen Farben. |
-| Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
-| Saldo-Diagramm | Auf dunklem Band Linie, Fläche und Balken weiß (`EnvironmentValues.onHeaderBand`), negative Balken rot. Das Wertekästchen ist dunkelgrau (`Theme.bandBarHover`). Auf hellem Band das normale blaue Diagramm. Auf beiden behält der hervorgehobene Balken (unter dem Mauszeiger, sonst der des obersten Tags der Liste) seine Farbe; dabei blendet ein Schleier in der Bandfarbe die übrigen ab (`HeaderBand.chartSurface`), die Diagrammfläche selbst bleibt unsichtbar. Der Wertverlauf der Depot- und Sachwerte-Ansicht liegt auf demselben Band und ist dort ebenso weiß (`DepotValueChart`); die Vermögensansicht hat kein Band. |
-| Dialoge | Sheets und Popovers aus dem Band (Monatsbudget, Betrag, Tags, Farbauswahl …) kehren zur Darstellung außerhalb des Bands zurück (`schemeOutsideHeaderBand` in `ReportDialogContent`). |
-| Menüs | Ausklapp- und Kontextmenüs, die über dem Band geöffnet werden, übernehmen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`, Bandfläche aus `HeaderBandFrames`); andere Menüs der App und die Menüleiste bleiben unberührt. |
-| Demo-Hinweis | Liegt als deckende Karte in der normalen Darstellung auf dem Band (`OffBandCard`). |
+| Farbschema | Einstellungen › Darstellung › „Kopfband-Farbschema“: **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |
+| Kopfband-Stil | **Akzent** (Standard) hebt das Kopfband mit weißer Schrift und weißem Diagramm ab. Die Ausgangstöne Hell/Dunkel sind für Schiefer `#365686` / `#34639F` und für Graphit `#494641` / `#626262`. Mit „Kontrast erhöhen“ verwendet Akzent in Dunkel `#395387` bzw. `#505050`. **Dezent** verwendet für Schiefer `#E4EEFC` in Hell und `#172746` in Dunkel. Bei Graphit gelten `#F3EFEA` und `#252321`. |
+| Schrift | Neben-, Dritt- und grüner Text verwenden auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`). Im dunklen Erscheinungsbild verwendet Akzent hellere Schrift- und Statusfarben, damit das Band selbst heller sein kann. Auf einem hellen Band erscheint dunkle Schrift. |
+| Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen. Mit „Kontrast erhöhen“ verwendet die Berechnung 5,5:1 für die Band-Textfarben (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
+| Saldo-Diagramm | macOS: liegt unter dem Band auf dem neutralen Grund, mit der gewohnten blauen Linie bzw. den Balken; der hervorgehobene Balken (unter dem Mauszeiger, sonst der des obersten Tags der Liste) behält seine Farbe, die übrigen werden abgeblendet. |
+| Dialoge | Sheets und Popovers aus dem Band (Monatsbudget, Betrag, Tags …) kehren zur Darstellung außerhalb des Bands zurück (`schemeOutsideHeaderBand` in `ReportDialogContent`). |
+| Menüs (macOS) | Ausklapp- und Kontextmenüs, die über dem Band geöffnet werden, übernehmen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`, Bandfläche aus `HeaderBandFrames`); andere Menüs der App und die Menüleiste bleiben unberührt. |
+| Demo-Hinweis | macOS: Karte direkt unter dem Band. |
+
+Ohne eigene Wahl folgt das Kopfband dem Farbstil: `neutral` ergibt Graphit + Dezent, `tinted` (auch ohne gespeicherten Wert) Schiefer + Akzent. Die bisherige eigene Kopfbandfarbe (`list.headerBandColor`) wird ignoriert.
 
 ## Tagesüberschrift (`DayHeader`)
 

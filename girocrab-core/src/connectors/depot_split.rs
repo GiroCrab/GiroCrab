@@ -1,6 +1,6 @@
 //! A bank entry that is a cash account and a depot in one (HypoVereinsbank, #2997). The
 //! connector delivers it as two accounts; what the one stored account held is shared out here.
-use super::FetchResult;
+use super::{FetchResult, account_selection};
 use crate::{error::CoreResult, models::AccountKind, vault::Vault};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -12,8 +12,9 @@ pub struct DepotSplit {
     pub depot: String,
 }
 
-/// An entry the user archived, deleted or switched off does not come back as its depot half.
-pub(super) fn leave_out_skipped(
+/// The depot half is no new account: until the login knows it, it follows the cash half. Left
+/// out when the user archived, deleted or switched that off, accepted when it is in use.
+pub(super) fn follow_cash_half(
     db: &Connection,
     connection_id: i64,
     data: &mut FetchResult,
@@ -21,72 +22,90 @@ pub(super) fn leave_out_skipped(
     if data.depot_splits.is_empty() {
         return Ok(());
     }
-    let skipped = super::account_selection::skipped_refs(db, connection_id)?;
+    let skipped = account_selection::skipped_refs(db, connection_id)?;
     for split in data.depot_splits.clone() {
-        let known: bool = db.query_row(
-            // includes soft-deleted rows
-            "SELECT EXISTS (SELECT 1 FROM accounts WHERE connection_id = ?1 AND external_ref = ?2)",
-            params![connection_id, split.depot],
-            |r| r.get(0),
-        )?;
-        if !known && skipped.contains(&split.cash) {
+        if stored(db, connection_id, &split.depot)?
+            || account_selection::has_choice(db, connection_id, &split.depot)?
+        {
+            continue;
+        }
+        if skipped.contains(&split.cash) {
             data.retain_accounts(|r| r != split.depot);
+        } else if stored(db, connection_id, &split.cash)?
+            && let Some(depot) = data.accounts.iter().find(|a| a.external_ref == split.depot)
+        {
+            account_selection::accept(db, connection_id, depot)?;
         }
     }
     Ok(())
 }
 
-/// An account stored before the split becomes the cash account: holdings, trades and value
-/// history go to the depot. It is recognised by its holdings, or by a depot kind nobody
-/// picked, so a kind picked after the split stays (#2164).
+/// Archived and deleted accounts count.
+fn stored(db: &Connection, connection_id: i64, reference: &str) -> CoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE connection_id = ?1 AND external_ref = ?2)",
+        params![connection_id, reference],
+        |r| r.get(0),
+    )?)
+}
+
+/// An account stored before the split becomes the cash account: holdings and value history go
+/// to the depot. It is recognised by its holdings, by a depot kind nobody picked, so a kind
+/// picked after the split stays (#2164), or as a cash account with a value history (one a vault
+/// merge or an older version brought back: only depots get one). All of it in one fetch.
 pub(super) fn share_out(tx: &Connection, connection_id: i64, data: &FetchResult) -> CoreResult<()> {
     for split in &data.depot_splits {
         let Some(acc) = data.accounts.iter().find(|a| a.external_ref == split.cash) else {
             continue;
         };
-        let stored: Option<(i64, bool, bool, bool)> = tx
+        let stored: Option<(i64, bool, bool, bool, bool)> = tx
             .query_row(
                 "SELECT a.id, a.kind = 'brokerage', a.kind_ms > 0,
-                        EXISTS (SELECT 1 FROM holdings h WHERE h.account_id = a.id)
+                        EXISTS (SELECT 1 FROM holdings h WHERE h.account_id = a.id),
+                        EXISTS (SELECT 1 FROM depot_observations o WHERE o.account_id = a.id)
                    FROM accounts a
                   WHERE a.connection_id = ?1 AND a.external_ref = ?2
                     AND a.deleted_ms IS NULL AND a.archived_unix IS NULL",
                 params![connection_id, split.cash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((cash, is_depot, picked, has_holdings)) = stored else {
+        let Some((cash, is_depot, picked, has_holdings, has_history)) = stored else {
             continue;
         };
-        if !has_holdings && (!is_depot || picked) {
+        let before_split = has_holdings || if is_depot { !picked } else { has_history };
+        if !before_split {
             continue;
         }
-        // none while the user has not accepted it yet: what it gets waits for the next fetch
+        // also one the user archived or deleted: it is the same depot, its past belongs there
         let depot: Option<i64> = tx
             .query_row(
-                "SELECT id FROM accounts
-                  WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
+                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
                 params![connection_id, split.depot],
                 |r| r.get(0),
             )
             .optional()?;
-        if let Some(depot) = depot {
-            // positions the depot already has (synced from another device) are the newer ones
-            tx.execute(
-                "DELETE FROM holdings WHERE account_id = ?1
-                    AND EXISTS (SELECT 1 FROM holdings WHERE account_id = ?2)",
-                params![cash, depot],
+        let Some(depot) = depot else {
+            continue;
+        };
+        if has_holdings {
+            let depot_holds: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
+                [depot],
+                |r| r.get(0),
             )?;
-            tx.execute(
-                "UPDATE holdings SET account_id = ?2 WHERE account_id = ?1",
-                params![cash, depot],
-            )?;
-            tx.execute(
-                "UPDATE OR IGNORE security_transactions SET account_id = ?2 WHERE account_id = ?1",
-                params![cash, depot],
-            )?;
-            crate::depot_values::move_account(tx, cash, depot)?;
+            if depot_holds {
+                // read alone since: its positions are the newer ones, they take only the prices
+                super::persist::take_purchase_prices(tx, cash, depot)?;
+                tx.execute("DELETE FROM holdings WHERE account_id = ?1", [cash])?;
+            } else {
+                tx.execute(
+                    "UPDATE holdings SET account_id = ?2 WHERE account_id = ?1",
+                    params![cash, depot],
+                )?;
+            }
         }
+        crate::depot_values::move_account(tx, cash, depot)?;
         if is_depot {
             // a picked kind is stamped again, or the old one would come back from other devices
             Vault::apply_account_kind(tx, cash, AccountKind::Checking, (!picked).then_some(0))?;
@@ -122,10 +141,13 @@ mod tests {
         let dir = crate::test_support::TempDir::new(name);
         let path = dir.join("v.db").to_string_lossy().to_string();
         let v = Vault::open(path, vec![7u8; 32]).unwrap();
-        let id = v
-            .add_bank_connection(KIND, "user".into(), "Bank".into())
-            .unwrap();
+        let id = login(&v, "one");
         (dir, v, id)
+    }
+
+    fn login(v: &Vault, name: &str) -> i64 {
+        v.add_bank_connection_with_bank_code(KIND, "70020270".into(), "Bank".into(), name.into())
+            .unwrap()
     }
 
     fn account(reference: &str, name: &str, kind: AccountKind, cents: i64) -> RemoteAccount {
@@ -265,6 +287,113 @@ mod tests {
         store_fetch(&v, KIND, id, two).unwrap();
         assert_eq!(stored(&v)[0].balance_cents, 0);
         assert_eq!(stored(&v)[1].balance_cents, 5_000);
+    }
+
+    #[test]
+    fn the_depot_is_not_held_back_when_another_login_has_it_too() {
+        // the account was accepted before the split: one fetch splits it, whole
+        let (_d, v, id) = open("girocrab-split-two-logins");
+        let other = login(&v, "two");
+        store_fetch(&v, KIND, id, as_one()).unwrap();
+        let depot = account(NUMBER, "Depot", AccountKind::Brokerage, 5_000);
+        store_fetch(&v, KIND, other, fetch(vec![depot], NUMBER)).unwrap();
+        // the user takes it there as well
+        assert!(v.connection_account_choices(other).unwrap()[0].pending);
+        v.clone()
+            .set_connection_account_choices(other, vec![NUMBER.into()])
+            .unwrap();
+
+        store_fetch(&v, KIND, id, as_two()).unwrap();
+        let own: Vec<Account> = stored(&v)
+            .into_iter()
+            .filter(|a| a.connection_id == Some(id))
+            .collect();
+        assert_eq!(own.len(), 2);
+        assert_eq!(own[0].kind, AccountKind::Checking);
+        assert_eq!(v.list_holdings(own[1].id).unwrap().len(), 1);
+        assert_eq!(history_days(&v, own[1].id), 1);
+    }
+
+    #[test]
+    fn a_depot_accepted_without_the_cash_account_is_stored() {
+        let (_d, v, id) = open("girocrab-split-depot-only");
+        let other = login(&v, "two");
+        store_fetch(&v, KIND, id, as_two()).unwrap();
+        store_fetch(&v, KIND, other, as_two()).unwrap();
+        let held_back = v.connection_account_choices(other).unwrap();
+        assert!(held_back.len() == 2 && held_back.iter().all(|c| c.pending));
+        v.clone()
+            .set_connection_account_choices(other, vec![NUMBER.into()])
+            .unwrap();
+
+        store_fetch(&v, KIND, other, as_two()).unwrap();
+        let mut own = stored(&v);
+        own.retain(|a| a.connection_id == Some(other));
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].kind, AccountKind::Brokerage);
+    }
+
+    #[test]
+    fn a_stored_purchase_price_survives_a_depot_that_was_read_first() {
+        let (_d, v, id) = open("girocrab-split-price");
+        let mut one = as_one();
+        one.holdings[0].holding.purchase_price_cents = 800;
+        store_fetch(&v, KIND, id, one).unwrap();
+        // the depot came from another device and is refreshed alone: no purchase price
+        let mut alone = as_two();
+        alone.keep_only(NUMBER);
+        store_fetch(&v, KIND, id, alone).unwrap();
+
+        store_fetch(&v, KIND, id, as_two()).unwrap();
+        let held = v.list_holdings(stored(&v)[1].id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].purchase_price_cents, 800);
+    }
+
+    #[test]
+    fn a_depot_read_first_keeps_its_positions_when_the_next_read_fails() {
+        let (_d, v, id) = open("girocrab-split-unread-depot");
+        let mut one = as_one();
+        one.holdings[0].holding.purchase_price_cents = 800;
+        store_fetch(&v, KIND, id, one).unwrap();
+        let mut alone = as_two();
+        alone.holdings[0].holding.quantity = 7.0;
+        alone.keep_only(NUMBER);
+        store_fetch(&v, KIND, id, alone).unwrap();
+        // no positions this time (HKWPD failed)
+        let mut two = as_two();
+        two.holdings.clear();
+
+        store_fetch(&v, KIND, id, two).unwrap();
+        assert!(v.list_holdings(stored(&v)[0].id).unwrap().is_empty());
+        let held = v.list_holdings(stored(&v)[1].id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].quantity, held[0].purchase_price_cents), (7.0, 800));
+    }
+
+    #[test]
+    fn value_history_that_comes_back_to_the_cash_account_goes_on_to_the_depot() {
+        // a vault merge with a device that has not split yet
+        let (_d, v, id) = open("girocrab-split-merge");
+        store_fetch(&v, KIND, id, as_one()).unwrap();
+        store_fetch(&v, KIND, id, as_two()).unwrap();
+        let (cash, depot) = (stored(&v)[0].id, stored(&v)[1].id);
+        crate::depot_values::move_account(&v.db().unwrap(), depot, cash).unwrap();
+
+        store_fetch(&v, KIND, id, as_two()).unwrap();
+        let observed = |account: i64| -> i64 {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM depot_observations WHERE account_id = ?1",
+                    [account],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(observed(cash), 0);
+        assert!(observed(depot) > 0);
+        assert_eq!(stored(&v)[0].kind, AccountKind::Checking);
     }
 
     #[test]

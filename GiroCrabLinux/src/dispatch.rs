@@ -84,7 +84,11 @@ fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R 
     write()
 }
 
-fn pin_refund_target(v: &Arc<Vault>) -> String {
+/// Tests that pin a vault (`REFUND_TARGET` is global) run one at a time.
+#[cfg(test)]
+pub(crate) static PIN_SERIAL: Mutex<()> = Mutex::new(());
+
+pub(crate) fn pin_refund_target(v: &Arc<Vault>) -> String {
     let mut target = REFUND_TARGET.lock().unwrap();
     if let Some((token, current)) = &*target
         && current
@@ -2532,7 +2536,7 @@ mod tests {
     use super::*;
 
     /// The tests share the process-wide vault slots.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    use super::PIN_SERIAL as SERIAL;
 
     #[test]
     fn refund_mutation_rejects_replaced_vault_and_superseded_pin() {

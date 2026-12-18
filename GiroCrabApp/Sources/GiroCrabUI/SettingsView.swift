@@ -140,9 +140,18 @@ struct AppearanceSettings: View {
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(AppSurfaceScheme.defaultsKey) private var surfaceScheme: AppSurfaceScheme?
+    @AppStorage(AppHeaderStyle.defaultsKey) private var headerStyle: AppHeaderStyle?
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
+
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var stackSurfaceStyle: Bool { sizeClass == .compact }
+    #else
+    private let stackSurfaceStyle = false
+    #endif
 
     var body: some View {
         Form {
@@ -150,9 +159,26 @@ struct AppearanceSettings: View {
                 Picker("Erscheinungsbild", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
-                SettingsInfoRow("Farbstil", help: Text("Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten.")) {
+                SettingsInfoRow("Farbstil", help: Text("Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich."),
+                                stackControl: stackSurfaceStyle) {
                     Picker("Farbstil", selection: $surfaceStyle) {
                         ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Kopfband-Farbschema", help: Text("Schiefer färbt das Kopfband bläulich, Graphit grau. Der Kopfband-Stil bestimmt, wie deutlich sich diese Farbe abhebt.")) {
+                    Picker("Kopfband-Farbschema", selection: Binding(
+                        get: { surfaceScheme ?? AppSurfaceScheme(surfaceStyle: surfaceStyle) },
+                        set: { surfaceScheme = $0 }
+                    )) {
+                        ForEach(AppSurfaceScheme.allCases) { Text($0.title).appFont(.body).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Kopfband-Stil", help: Text("Akzent hebt das Kopfband farblich ab. Dezent ist ruhiger.")) {
+                    Picker("Kopfband-Stil", selection: Binding(
+                        get: { headerStyle ?? AppHeaderStyle(surfaceStyle: surfaceStyle) },
+                        set: { headerStyle = $0 }
+                    )) {
+                        ForEach(AppHeaderStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
                     }
                 }
                 SettingsInfoRow("Transparenz reduzieren", help: Text("Schaltet durchscheinende Hintergründe aus. Die Bedienungshilfe des Systems hat Vorrang.")) {
@@ -245,15 +271,17 @@ struct SettingsInfoRow<Control: View>: View {
     private let title: LocalizedStringKey
     private let help: Text
     private let control: Control
+    private let stackControl: Bool
 
-    init(_ title: LocalizedStringKey, help: Text, @ViewBuilder control: () -> Control) {
+    init(_ title: LocalizedStringKey, help: Text, stackControl: Bool = false, @ViewBuilder control: () -> Control) {
         self.title = title
         self.help = help
+        self.stackControl = stackControl
         self.control = control()
     }
 
     var body: some View {
-        if typeSize.isAccessibilitySize {
+        if stackControl || typeSize.isAccessibilitySize {
             stackedRow
         } else {
             ViewThatFits(in: .horizontal) {

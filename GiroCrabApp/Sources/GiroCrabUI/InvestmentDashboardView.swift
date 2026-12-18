@@ -10,20 +10,16 @@ struct InvestmentDashboardView: View {
 
     var body: some View {
         if let d = model.dashboard {
+            let totalInBand = model.shownSelection != .newBookings && model.shownSelection != .uncategorized
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 8) {
-                    KPI(title: "Monatlich investiert", subtitle: "\(d.plans.filter(\.active).count) aktive Sparpläne", value: Money.format(d.totalMonthlyCents), tint: Theme.invest)
-                    if d.hasPerks {
-                        KPI(title: "Saveback (1 %)", subtitle: "\(d.savebackCount)× gutgeschrieben", value: Money.format(d.savebackEarnedCents), tint: Theme.inflow)
-                        KPI(title: "Round up", subtitle: "\(d.roundupCount)× investiert", value: Money.format(d.roundupInvestedCents), tint: Theme.invest)
-                    }
+                if !totalInBand {
+                    let active = d.plans.filter(\.active).count
+                    Text("\(active) aktive Sparpläne").appFont(.caption).foregroundStyle(Theme.secondary)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                PlanGrid(dashboard: d)
+                PlanGrid(dashboard: d, showsTotal: !totalInBand)
                 if d.hasPerks {
                     PerksCard(dashboard: d)
                 }
-                FlowChartCard(dashboard: d)
                 Text("Investment-Buchungen").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.secondary).padding(.top, 4)
             }
         }
@@ -42,6 +38,7 @@ struct PlanGrid: View {
     var currency = "EUR"
     /// "Ausführungen der letzten n Monate" (off when the host names the months itself).
     var showsCaption = true
+    var showsTotal = true
     @Environment(\.reportRedaction) private var redaction
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -104,13 +101,15 @@ struct PlanGrid: View {
                     }
                     .padding(.vertical, 7)
                 }
-                Divider().gridCellUnsizedAxes(.horizontal)
-                GridRow {
-                    Text("Summe aktive Pläne").appFont(.callout, weight: .semibold).lineLimit(compact ? 2 : 1)
-                    ForEach(shownMonths, id: \.self) { _ in Color.clear.frame(width: cell, height: 1) }
-                    Text(Money.format(dashboard.totalMonthlyCents, currency: currency)).sensitive(.amounts).appFont(.callout, weight: .semibold, monospacedDigit: true).lineLimit(1).fixedSize(horizontal: true, vertical: false).frame(minWidth: compact ? 64 : nil, alignment: .trailing)
+                if showsTotal {
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        Text("Summe aktive Pläne").appFont(.callout, weight: .semibold).lineLimit(compact ? 2 : 1)
+                        ForEach(shownMonths, id: \.self) { _ in Color.clear.frame(width: cell, height: 1) }
+                        Text(Money.format(dashboard.totalMonthlyCents, currency: currency)).sensitive(.amounts).appFont(.callout, weight: .semibold, monospacedDigit: true).lineLimit(1).fixedSize(horizontal: true, vertical: false).frame(minWidth: compact ? 64 : nil, alignment: .trailing)
+                    }
+                    .padding(.top, 8)
                 }
-                .padding(.top, 8)
             }
         }
         .card()
@@ -165,7 +164,8 @@ struct PerksCard: View {
     }
 }
 
-struct FlowChartCard: View {
+struct InvestmentFlowChart: View {
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
     let dashboard: InvestmentDashboard
 
     private struct Bar: Identifiable {
@@ -204,7 +204,8 @@ struct FlowChartCard: View {
                     AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
                 }
             }
-            .frame(height: 140)
+            .frame(height: chartAreaHeight)
+            .chartArea()
             .accessibilityLabel("Konsum vs. Investition")
             .accessibilityChartDescriptor(BarChartDescriptor(
                 title: String(localized: "Konsum vs. Investition"),

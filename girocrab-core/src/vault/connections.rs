@@ -830,6 +830,18 @@ impl Vault {
         }
         // Accounts: re-adoptable by IBAN (`adopt_account` takes over
         // `moneymoney-db:*` refs of the same login on the next fetch).
+        let marked: Vec<(String, String)> = tx
+            .prepare(
+                // includes soft-deleted rows: the update below marks them too
+                "SELECT external_ref, ?2 || external_ref FROM accounts
+                  WHERE connection_id = ?1 AND external_ref NOT LIKE 'moneymoney-db:%'
+                    AND external_ref NOT LIKE 'switch-stale-%'",
+            )?
+            .query_map(params![connection_id, SWITCH_MARK], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        crate::connectors::account_selection::forget_for_switch(&tx, connection_id, &marked)?;
         tx.execute(
             "UPDATE accounts SET external_ref = ?2 || external_ref
               WHERE connection_id = ?1 AND external_ref NOT LIKE 'moneymoney-db:%'

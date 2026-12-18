@@ -1,6 +1,6 @@
 # 0007 – Application log outside the vault
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-30\
 **Discussion** · [#2171](https://github.com/GiroCrab/GiroCrab/issues/2171), [#2206](https://github.com/GiroCrab/GiroCrab/pull/2206)
 
