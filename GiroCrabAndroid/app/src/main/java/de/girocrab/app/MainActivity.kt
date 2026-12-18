@@ -761,7 +761,7 @@ private fun copyRecoveryKey(context: android.content.Context, key: String) {
     val clip = android.content.ClipData.newPlainText("GiroCrab Tresor-Schlüssel", key)
     // Ohne diesen Extra zeigt Android 13+ den Schlüssel in der Clipboard-Vorschau (#3465).
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        clip.description.setExtras(android.os.Bundle().apply {
+        clip.description.setExtras(android.os.PersistableBundle().apply {
             putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
         })
     }
