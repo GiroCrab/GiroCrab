@@ -1117,7 +1117,7 @@ fun SettingsScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Händler erkennen")
-                        Text("Zeigt Händlernamen anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich.", style = MaterialTheme.typography.bodySmall)
+                        Text("Steuert die Händlererkennung im Tresor anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich.", style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(
                         checked = merchantEnabled,

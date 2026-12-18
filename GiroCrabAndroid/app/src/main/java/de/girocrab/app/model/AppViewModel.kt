@@ -2679,11 +2679,11 @@ class AppViewModel(
             return
         }
         merchantLoad = viewModelScope.launch(Dispatchers.IO) {
-            val read = runCatching { vault.merchantRecognition() }
             // Lesen und Veröffentlichen unter derselben Sperre wie Schreibzugriffe: sonst kann ein
             // alter Lesewert einen schon gespeicherten und angezeigten Schalter überschreiben.
             writeLock.withLock {
                 if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                val read = runCatching { vault.merchantRecognition() }
                 read.onSuccess { r ->
                     _state.update {
                         it.copy(
