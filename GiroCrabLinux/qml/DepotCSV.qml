@@ -13,13 +13,14 @@ QtObject {
         return s
     }
 
-    /// Default file name: account, what is exported and the day ("Welt-Depot-ETF_Positionen_2026-12-17").
-    /// Spaces and characters a file name cannot carry become hyphens.
-    function filename(account, kind, date) {
+    /// Default file name: account, what is exported, the year filter if one is set, and the day
+    /// ("Welt-Depot-ETF_Aktivitaeten_2026_2026-12-17"). Spaces and characters a file name cannot carry
+    /// become hyphens.
+    function filename(account, kind, year, date) {
         const cleaned = String(account || "").split(/[\/\\:\n\r\t ]/).filter(x => x !== "").join("-")
         const d = date || new Date()
         const day = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-")
-        return [cleaned === "" ? "Depot" : cleaned, kind, day].join("_")
+        return [cleaned === "" ? "Depot" : cleaned, kind].concat(year !== null && year !== undefined ? [String(year)] : []).concat([day]).join("_")
     }
 
     /// `-1234,56`: German decimal comma, no grouping.

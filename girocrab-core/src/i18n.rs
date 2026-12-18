@@ -1534,6 +1534,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Enable Banking kennt diese Kombination aus Application-ID und Schlüssel nicht. Bitte die .pem-Datei der Anwendung wählen." => {
             "Enable Banking doesn’t recognise this combination of application ID and key. Please choose the application’s .pem file."
         }
+        "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage." => {
+            "Enable Banking: Unexpected response to the transactions request."
+        }
         "Automatischer PSD2-Abruf (Stunden)" => "Automatic PSD2 sync (hours)",
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus." => {
             "While GiroCrab is running, PSD2 bank connections (Enable Banking) are synced every N hours without a TAN as long as the consent is valid. Banks usually allow only 4 syncs per day. 0 = off."

@@ -235,6 +235,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
       - name: Test the bank-login filter of the Linux documents list (#2816)
         run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
+      - name: Test the archive switch of the Linux booking list (#3378)
+        run: node --test GiroCrabLinux/scripts/test-archived-scope.mjs
       - name: Test the possible duplicates of the Linux app (#1497)
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the tags of split bookings in the Linux app (#2773)
@@ -307,6 +309,8 @@ jobs:
         run: scripts/lint-ffi-exports.sh
       - name: Every schema step is described in schema.rs and docs/ARCHITECTURE.md
         run: scripts/lint-schema-docs.sh
+      - name: Every local API write toggle is wired in ApiInfo, macOS, Linux and docs (#2886)
+        run: scripts/lint-local-api-permissions.sh
       # Payment-path integrity (CODEOWNERS, bypass patterns, PR checklist) runs in
       # pr-checklist.yml: it must rerun when the PR description is edited.
       - name: Install lychee (offline Markdown link checker)

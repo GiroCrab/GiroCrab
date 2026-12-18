@@ -1,6 +1,6 @@
 # 0001 – Bank connector architecture
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-21\
 **Discussion** · [#1402](https://github.com/GiroCrab/GiroCrab/issues/1402), [#2860](https://github.com/GiroCrab/GiroCrab/discussions/2860)
 

@@ -100,7 +100,7 @@ private struct ToolbarItemLabel: View {
     var body: some View {
         switch item {
         case .navigation: ToolbarRowLabel(title: "Navigation", systemImage: "arrow.left.and.right")
-        case .header: ToolbarRowLabel(title: "Kopfbereich", systemImage: "rectangle.topthird.inset.filled")
+        case .header: ToolbarRowLabel(title: "Diagramm", systemImage: "chart.xyaxis.line")
         case .scope: ToolbarRowLabel(title: "Ansichtsfilter", systemImage: "line.3.horizontal.decrease")
         case .direction: ToolbarRowLabel(title: "Buchungsart-Filter", systemImage: "arrow.up.arrow.down")
         case .search: ToolbarRowLabel(title: "Suche", systemImage: "magnifyingglass")
