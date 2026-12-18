@@ -74,7 +74,7 @@ Rectangle {
                     Button {
                         id: collectButton
                         anchors.fill: parent
-                        text: qsTr("Einzug vorbereiten …"); icon.name: SF.icon("arrow.down.doc"); highlighted: true
+                        text: qsTr("Einzug vorbereiten …"); icon.name: SF.icon("arrow.down.doc"); icon.color: palette.buttonText; highlighted: true
                         enabled: DirectDebits.activeCount > 0 && DirectDebits.creditorID !== ""
                         onClicked: DirectDebits.openCollection()
                     }
