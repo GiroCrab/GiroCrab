@@ -130,6 +130,8 @@ class AppViewModelWriteTest {
         override fun seedDemoData(): Int = 0
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) =
             write("setTransactionCategory($bookingId, ${categoryId ?: "null"})")
+        override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?) =
+            write("replaceSplitWithCategory($bookingId, ${categoryId ?: "null"})")
         override fun updateTransactionNote(bookingId: Long, note: String) =
             write("updateTransactionNote($bookingId, $note)")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) =
@@ -1792,6 +1794,28 @@ class AppViewModelWriteTest {
             vault.calls.filter { it.startsWith("setCategoryBudget") },
         )
     }
+    /** #3148: eine Kategorie auf einer Splitbuchung geht über den Kern-Stummel, nicht über den einfachen Pfad. */
+    @Test
+    fun theCategoryOnASplitBookingReplacesTheSplitInTheCore() {
+        val vm = AppViewModel()
+        val splitBooking = booking(id = "7", categoryId = null).copy(
+            splits = listOf(SplitPart(categoryId = "5", amountCents = -4_00, note = "A")),
+        )
+        val vault = RecordingVault(answer = { VaultSnapshot(bookings = listOf(splitBooking)) })
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(splitBooking)), vault)
+        await(vm)
+
+        vm.setCategory("7", "9")
+        await(vm)
+
+        assertEquals(
+            listOf("replaceSplitWithCategory(7, 9)"),
+            vault.calls.filter { it.startsWith("replaceSplitWithCategory") || it.startsWith("setTransactionCategory") },
+        )
+        assertTrue("the local projection drops the removed splits", vm.state.value.data.bookings.first().splits.isEmpty())
+        assertEquals("9", vm.state.value.data.bookings.first().categoryId)
+    }
+
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
     private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
         override val nativeAvailable: Boolean get() = false

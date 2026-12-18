@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -133,6 +134,12 @@ fun BookingDetailSheet(
     val masked = state.privacyMode
     val account = state.data.accounts.firstOrNull { it.id == booking.accountId }
     val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
+    // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
+    var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
+    val chooseCategory: (String?) -> Unit = { id ->
+        if (booking.splits.isEmpty()) vm.setCategory(booking.id, id)
+        else pendingSplitCategory = PendingSplitCategory(id)
+    }
 
     // #2211: the core says whether and why a booking is a transfer. The sheet renders that
     // cause and only resolves the account *name* for display — it no longer decides anything.
@@ -272,13 +279,13 @@ fun BookingDetailSheet(
 
             HorizontalDivider()
 
-            CategorySuggestion(booking, state) { vm.setCategory(booking.id, it) }
+            CategorySuggestion(booking, state, chooseCategory)
 
             CategorySelector(
                 categories = state.data.categories,
                 selectedId = booking.categoryId,
                 byRule = booking.categoryByRule,
-                onSelect = { vm.setCategory(booking.id, it) },
+                onSelect = chooseCategory,
             )
 
             TagSection(
@@ -288,6 +295,27 @@ fun BookingDetailSheet(
             )
 
             NoteField(booking = booking, onSave = { vm.setNote(booking.id, it) })
+            pendingSplitCategory?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = { pendingSplitCategory = null },
+                    title = { Text("Aufteilung entfernen?") },
+                    text = {
+                        Text(
+                            "Diese Buchung ist aufgeteilt. Eine Kategorie zu setzen löscht alle " +
+                                "Teile und speichert die Kategorie für die ganze Buchung.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            vm.setCategory(booking.id, pending.id)
+                            pendingSplitCategory = null
+                        }) { Text("Kategorie setzen") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingSplitCategory = null }) { Text("Abbrechen") }
+                    },
+                )
+            }
 
             HorizontalDivider()
 
@@ -374,6 +402,8 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
+private data class PendingSplitCategory(val id: String?)
+
 private fun CategorySelector(
     categories: List<Category>,
     selectedId: String?,

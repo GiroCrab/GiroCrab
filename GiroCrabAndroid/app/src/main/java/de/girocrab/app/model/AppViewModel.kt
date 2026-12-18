@@ -1120,16 +1120,32 @@ class AppViewModel(
         "$what: gespeichert, aber die Liste ist veraltet — " +
             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
 
-    fun setCategory(bookingId: String, categoryId: String?) = writeThrough(
-        "Kategorie speichern",
-        local = { d ->
-            d.copy(
-                bookings = d.bookings.map {
-                    if (it.id == bookingId) it.copy(categoryId = categoryId, categoryByRule = false) else it
-                },
-            )
-        },
-    ) { v -> v.setTransactionCategory(coreId(bookingId), categoryId?.let(::coreId)) }
+    fun setCategory(bookingId: String, categoryId: String?) {
+        // Eine Splitbuchung hat keine eigene Kategorie: der Kern entfernt die Teile und setzt
+        // die Kategorie atomar (#3148). Die UI fragt vorher nach, hier wird nur der richtige
+        // Kernpfad gewählt — niemals `setTransactionCategory` auf eine Splitbuchung.
+        val split = _state.value.data.bookings.firstOrNull { it.id == bookingId }
+            ?.splits?.isNotEmpty() == true
+        writeThrough(
+            "Kategorie speichern",
+            local = { d ->
+                d.copy(
+                    bookings = d.bookings.map {
+                        if (it.id == bookingId) {
+                            it.copy(
+                                categoryId = categoryId, categoryByRule = false,
+                                splits = if (split) emptyList() else it.splits,
+                            )
+                        } else it
+                    },
+                )
+            },
+        ) { v ->
+            val coreCategoryId = categoryId?.let(::coreId)
+            if (split) v.replaceSplitWithCategory(coreId(bookingId), coreCategoryId)
+            else v.setTransactionCategory(coreId(bookingId), coreCategoryId)
+        }
+    }
 
     fun setCategoryBudget(categoryId: String, budgetCents: Long?) {
         writeThrough(

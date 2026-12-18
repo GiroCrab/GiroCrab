@@ -84,6 +84,12 @@ data class CoreRecurringSeries(
 )
 
 interface OwnVault : AutoCloseable {
+    /**
+     * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
+     * #3148): der Kern prüft die Kategorie und stellt Kreditverknüpfungen wieder her.
+     */
+    fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit =
+        throw UnsupportedOperationException("replaceSplitWithCategory läuft hier nicht über den Kern")
     val accountCount: Int
     val accountNames: List<String>
 
@@ -780,6 +786,9 @@ class NativeVaultOpener {
                 "'$name' ist kein anlegbarer Bankzugang (nur FinTS, Comdirect, TradeRepublic, " +
                     "EnableBanking, PayPal)",
             )
+        }
+        override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit {
+            callWith("replaceSplitWithCategory", bookingId, categoryId)
         }
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
