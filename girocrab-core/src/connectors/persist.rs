@@ -1631,24 +1631,33 @@ pub(crate) fn store_fetch_with_portal_context(
                     if !data.adjust_balances {
                         // Check the previous balance before this fetch changes its date,
                         // currency or origin. A placeholder must not revive an old zero (#3419).
-                        let unknown = data.balances_unknown.contains(&acc.external_ref);
-                        let placeholder = !unknown
+                        let mut keep = data.balances_unknown.contains(&acc.external_ref);
+                        if !keep
                             && acc.balance_cents == 0
                             && !data.balances_reported.contains(&acc.external_ref)
-                            && kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard;
-                        if placeholder
-                            && tx.query_row(
+                            && kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
+                        {
+                            // Two empty fetches can advance a plain placeholder's date.
+                            // Preserve a derived balance for reconciliation below and
+                            // never re-date a stored zero to match a stale observation.
+                            let (preserve, reported): (bool, bool) = tx.query_row(
                                 &format!(
-                                    "SELECT a.currency = ?2 AND {} FROM accounts a WHERE a.id = ?1",
+                                    "SELECT a.balance_cents <> 0 OR a.card_balance_derived <> 0
+                                         OR EXISTS (SELECT 1 FROM bank_balance_observations b
+                                                    WHERE b.account_id = a.id AND b.balance_cents = 0),
+                                            a.currency = ?2 AND {}
+                                     FROM accounts a WHERE a.id = ?1",
                                     crate::bank_balance::REPORTED_CARD_ZERO
                                 ),
                                 params![id, acc.currency],
-                                |r| r.get::<_, bool>(0),
-                            )?
-                        {
-                            reported_card_zeros.insert(id);
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )?;
+                            keep = preserve;
+                            if reported {
+                                reported_card_zeros.insert(id);
+                            }
                         }
-                        if unknown || placeholder {
+                        if keep {
                             tx.execute(
                                 "UPDATE accounts SET currency = ?1 WHERE id = ?2",
                                 params![acc.currency, id],

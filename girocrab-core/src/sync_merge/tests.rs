@@ -1211,6 +1211,38 @@ fn fetch_card_zero(v: &Vault, day: &str, id: &str, reported: bool) {
 }
 
 #[test]
+fn empty_card_fetch_updates_only_a_placeholder_date() {
+    let v = open(&temp_dir("empty-card"), "a.db");
+    let connection = v
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let fetch = |day: &str, reported: bool| {
+        let mut card = remote_account("card");
+        card.kind = crate::models::AccountKind::CreditCard;
+        card.balance_date = day.into();
+        let mut data = crate::connectors::FetchResult {
+            accounts: vec![card],
+            ..Default::default()
+        };
+        if reported {
+            data.balances_reported.push("card".into());
+        }
+        crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, connection, data).unwrap();
+        let card = v.list_accounts().unwrap().remove(0);
+        assert_eq!(card.balance_cents, 0);
+        card.balance_date
+    };
+    // No bookings, no bank balance: a placeholder can replace another placeholder.
+    assert_eq!(fetch("2026-11-10", false), "2026-11-10");
+    assert_eq!(fetch("2026-11-11", false), "2026-11-11");
+    assert_eq!(n(&v, "SELECT count(*) FROM bank_balance_observations"), 0);
+    // Once the bank actually reports zero, an empty fetch must leave its date alone.
+    assert_eq!(fetch("2026-11-12", true), "2026-11-12");
+    assert_eq!(fetch("2026-11-13", false), "2026-11-12");
+    assert_eq!(n(&v, "SELECT count(*) FROM bank_balance_observations"), 1);
+}
+
+#[test]
 fn reported_card_zero_survives_merge_and_a_fetch_without_a_balance() {
     let dir = temp_dir("reported-card-zero");
     let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
