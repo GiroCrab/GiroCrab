@@ -9,7 +9,7 @@ enum HeaderBand {
     static let darkCardVeil = 0.07
     static let controlInk = ThemeShade(light: "#1E3A8A", dark: "#D6E4FF")
 
-    static func appearance(surfaceScheme: AppSurfaceScheme, style: AppHeaderStyle, scheme: ColorScheme,
+    static func appearance(surfaceScheme: HeaderBandScheme, style: HeaderBandEmphasis, scheme: ColorScheme,
                            contrast: ColorSchemeContrast) -> (fill: String, tone: HeaderBandTone) {
         let shades = switch (surfaceScheme, style) {
         case (.slate, .accent): ThemeShade(light: "#365686", dark: "#34639F", darkHighContrast: "#395387")

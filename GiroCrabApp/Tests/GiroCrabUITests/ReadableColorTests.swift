@@ -82,7 +82,7 @@ final class ReadableColorTests: XCTestCase {
         for appearance in [ColorScheme.light, .dark] {
             for contrast in [ColorSchemeContrast.standard, .increased] {
                 var fills = Set<String>()
-                for surfaceScheme in AppSurfaceScheme.allCases {
+                for surfaceScheme in HeaderBandScheme.allCases {
                     let band = HeaderBand.appearance(surfaceScheme: surfaceScheme, style: .accent,
                                                      scheme: appearance, contrast: contrast)
                     XCTAssertTrue(band.tone.isDark)
@@ -112,7 +112,7 @@ final class ReadableColorTests: XCTestCase {
 
     func testSubduedBandsUseTheirSchemeInBothAppearances() {
         for contrast in [ColorSchemeContrast.standard, .increased] {
-            for (surfaceScheme, lightFill, darkFill) in [(AppSurfaceScheme.slate, "#E4EEFC", "#172746"),
+            for (surfaceScheme, lightFill, darkFill) in [(HeaderBandScheme.slate, "#E4EEFC", "#172746"),
                                                           (.graphite, "#F3EFEA", "#252321")] {
                 let light = HeaderBand.appearance(surfaceScheme: surfaceScheme, style: .subdued,
                                                   scheme: .light, contrast: contrast)
@@ -127,8 +127,8 @@ final class ReadableColorTests: XCTestCase {
     }
 
     func testHeaderTextAndChartContrastInEveryCombination() {
-        for surfaceScheme in AppSurfaceScheme.allCases {
-            for style in AppHeaderStyle.allCases {
+        for surfaceScheme in HeaderBandScheme.allCases {
+            for style in HeaderBandEmphasis.allCases {
                 for appearance in [ColorScheme.light, .dark] {
                     for contrast in [ColorSchemeContrast.standard, .increased] {
                         let band = HeaderBand.appearance(surfaceScheme: surfaceScheme, style: style,
@@ -175,8 +175,8 @@ final class ReadableColorTests: XCTestCase {
     /// The highlighted bar dims the others with the colour under the chart: a white veil showed
     /// as a box on a light band.
     func testChartVeilTakesTheBandColour() {
-        for scheme in AppSurfaceScheme.allCases {
-            for style in AppHeaderStyle.allCases {
+        for scheme in HeaderBandScheme.allCases {
+            for style in HeaderBandEmphasis.allCases {
                 for appearance in [ColorScheme.light, .dark] {
                     let band = HeaderBand.appearance(surfaceScheme: scheme, style: style,
                                                      scheme: appearance, contrast: .standard)

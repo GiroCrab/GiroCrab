@@ -182,8 +182,7 @@ public struct GiroCrabRootView: View {
 
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
-    @AppStorage(AppSurfaceScheme.defaultsKey) private var surfaceScheme: AppSurfaceScheme?
-    @AppStorage(AppHeaderStyle.defaultsKey) private var headerStyle: AppHeaderStyle?
+    @AppStorage(HeaderBandEmphasis.defaultsKey) private var headerStyle: HeaderBandEmphasis = .defaultValue
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     public init() {}
@@ -262,10 +261,9 @@ public struct GiroCrabRootView: View {
         ))
         .environment(\.surfaceStyle, surfaceStyle.effective)
         // `--surface-style` also decides the band, over a saved choice
-        .environment(\.surfaceScheme, (LaunchOptions.current.surfaceStyle == nil ? surfaceScheme : nil)
-                     ?? AppSurfaceScheme(surfaceStyle: surfaceStyle.effective))
-        .environment(\.headerStyle, (LaunchOptions.current.surfaceStyle == nil ? headerStyle : nil)
-                     ?? AppHeaderStyle(surfaceStyle: surfaceStyle.effective))
+        .environment(\.surfaceScheme, HeaderBandScheme(surfaceStyle: surfaceStyle.effective))
+        .environment(\.headerStyle, LaunchOptions.current.surfaceStyle == nil
+                     ? headerStyle : HeaderBandEmphasis(surfaceStyle: surfaceStyle.effective))
         .environment(\.appReduceTransparency, reduceTransparency)
         .animation(.easeOut(duration: 0.35), value: splashHold)
         .task {

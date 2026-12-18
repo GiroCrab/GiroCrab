@@ -38,8 +38,8 @@ final class ChartAreaTests: XCTestCase {
 
 final class ChartColorsTests: XCTestCase {
     private var all: [(ChartColors, ColorScheme)] {
-        [AppSurfaceScheme.slate, .graphite].flatMap { surface in
-            [AppHeaderStyle.accent, .subdued].flatMap { style in
+        [HeaderBandScheme.slate, .graphite].flatMap { surface in
+            [HeaderBandEmphasis.accent, .subdued].flatMap { style in
                 [ColorScheme.light, .dark].map { (ChartColors.appearance(surfaceScheme: surface, style: style, scheme: $0), $0) }
             }
         }

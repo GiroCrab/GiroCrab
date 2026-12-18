@@ -16,7 +16,7 @@ struct ChartColors: Equatable {
         LinearGradient(colors: [ink.opacity(areaOpacity), ink.opacity(areaOpacity / 6)], startPoint: .top, endPoint: .bottom)
     }
 
-    static func appearance(surfaceScheme: AppSurfaceScheme, style: AppHeaderStyle, scheme: ColorScheme) -> ChartColors {
+    static func appearance(surfaceScheme: HeaderBandScheme, style: HeaderBandEmphasis, scheme: ColorScheme) -> ChartColors {
         let (ink, surface) = switch (surfaceScheme, style) {
         case (.slate, .accent): (ThemeShade(light: "#2A4F93", dark: "#93BBF5"), ThemeShade(light: "#DCE5F6", dark: "#1C2F55"))
         case (.graphite, .accent): (ThemeShade(light: "#4F4942", dark: "#D2CBC0"), ThemeShade(light: "#E9E4DC", dark: "#33302C"))
