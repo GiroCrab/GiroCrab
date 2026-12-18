@@ -118,6 +118,34 @@ fun groupByMonth(bookings: List<Booking>): List<MonthGroup> =
         }
 
 /**
+ * Statuskarte des Abrufs (Fortschritt, Meldung, Warnungen), identisch im Konten- und
+ * Umsätze-Tab: ein Klick auf „Abrufen" im Umsätze-Tab zeigt dessen Fortschritt und Fehler
+ * dort, wo sie ausgelöst wurden.
+ */
+@Composable
+fun SyncNoticeCard(state: AppUiState, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    if (state.privacyMode || !(state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) return
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                if (state.syncBusy) "Abruf läuft …" else "Abruf abgeschlossen",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            state.syncWarnings.forEach { warning ->
+                Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (!state.syncBusy) {
+                TextButton(onClick = onDismiss) { Text("Fertig") }
+            }
+        }
+    }
+}
+
+/**
  * Booking stream: balance header, filter bar and month-grouped list.
  *
  * @param bookings pre-filtered by scope/search/filter (AppViewModel.visibleBookings)
@@ -132,6 +160,7 @@ fun BookingStreamScreen(
     onNewTransfer: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
+    onDismissSyncNotice: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -162,6 +191,9 @@ fun BookingStreamScreen(
                 onFetch = onFetch,
                 onNewTransfer = onNewTransfer,
             )
+        }
+        item {
+            SyncNoticeCard(state, onDismissSyncNotice)
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
         // BookingsPaging: saying so is the point, because a silently cut list looks like the

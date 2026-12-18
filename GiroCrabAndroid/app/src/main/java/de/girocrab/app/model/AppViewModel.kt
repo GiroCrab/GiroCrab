@@ -2203,6 +2203,22 @@ class AppViewModel(
     }
 
     /**
+     * „<Konto> abrufen" aus der Oberfläche: kennt das Konto seinen Bankzugang, öffnet der
+     * interaktive Weg die PIN-Abfrage ([requestSync]) — der Kern nimmt eine gespeicherte PIN,
+     * sonst muss der Nutzer sie eingeben. Ohne zugehörigen Zugang gibt es eine ehrliche Meldung.
+     */
+    fun requestAccountSync(accountId: String) {
+        val s = _state.value
+        val account = s.data.accounts.firstOrNull { it.id == accountId }
+        val connection = account?.connectionId?.let { cid -> s.bankConnections.firstOrNull { it.id == cid } }
+        if (connection != null) {
+            requestSync(connection)
+        } else {
+            _state.update { it.copy(error = "Zu diesem Konto ist kein Bankzugang hinterlegt.") }
+        }
+    }
+
+    /**
      * „<Konto> abrufen" (Stufe 3, `begin_account_sync` — der Weg des Apple-Clients): nur dieses
      * Konto wird abgerufen, die übrigen des Logins bleiben wie sie sind. Die PIN kommt aus dem
      * Tresor ([OwnVault.beginAccountSync], leerer `secret`); der Kern entscheidet selbst, ob das
@@ -2836,9 +2852,11 @@ class AppViewModel(
                 }
                 .filter { f.minCents == null || kotlin.math.abs(it.amountCents) >= f.minCents }
                 .filter { f.maxCents == null || kotlin.math.abs(it.amountCents) <= f.maxCents }
-                .filter { f.categoryId == null || it.categoryId == f.categoryId }
+                // Ein gesplitteter Umsatz trägt seine Kategorien in den Teilen; die
+                // Kategorie-/Ohne-Kategorie-Filter entsprechen dem, was die Auswertung zählt.
+                .filter { f.categoryId == null || (if (it.splits.isEmpty()) it.categoryId == f.categoryId else it.splits.any { p -> p.categoryId == f.categoryId }) }
                 .filter { f.tagId == null || f.tagId in it.tagIds }
-                .filter { !f.uncategorizedOnly || it.categoryId == null }
+                .filter { !f.uncategorizedOnly || (if (it.splits.isEmpty()) it.categoryId == null else it.splits.any { p -> p.categoryId == null }) }
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
                 .filter { f.to == null || !it.bookingDate.isAfter(f.to) }
                 .filter { b ->

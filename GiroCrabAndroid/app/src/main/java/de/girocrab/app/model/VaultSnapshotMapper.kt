@@ -174,6 +174,7 @@ object VaultSnapshotMapper {
         holder = row.owner,
         includeInTotal = row.inTotal,
         connector = row.connector?.let(::connector),
+        connectionId = row.connectionId,
     )
 
     private fun booking(row: CoreBooking): Booking = Booking(

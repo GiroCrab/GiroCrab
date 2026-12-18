@@ -36,6 +36,7 @@ import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
+import de.girocrab.app.ui.screens.SyncNoticeCard
 import de.girocrab.app.ui.screens.CategoryManagerDialog
 import de.girocrab.app.ui.screens.PaymentsScreen
 import de.girocrab.app.ui.screens.RuleEditorDialog
@@ -396,36 +397,18 @@ fun GiroCrabRoot(
                             onFilter = vm::setFilter,
                             onFetch = {
                                 val accountId = (state.scope as? Scope.OneAccount)?.accountId
-                                if (accountId != null) vm.startAccountSync(accountId) else vm.requestSyncAll()
+                                if (accountId != null) vm.requestAccountSync(accountId) else vm.requestSyncAll()
                             },
                             onNewTransfer = { tab = MainTab.Payments },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
+                            onDismissSyncNotice = vm::dismissSyncNotice,
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
                           // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
                           // ausgeblendet, wie in den Einstellungen.
-                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
-                            Card(
-                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    if (state.syncBusy) "Abruf läuft …" else "Abruf abgeschlossen",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                                state.syncWarnings.forEach { warning ->
-                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                                }
-                                if (!state.syncBusy) {
-                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Fertig") }
-                                }
-                              }
-                            }
-                          }
+                          SyncNoticeCard(state, vm::dismissSyncNotice)
                           AccountsAndWealthScreen(
                             modifier = Modifier.weight(1f),
                             state = state,
@@ -437,7 +420,7 @@ fun GiroCrabRoot(
                             ),
                             onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
                             onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
-                            onSync = { vm.startAccountSync(it.id) },
+                            onSync = { vm.requestAccountSync(it.id) },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -508,7 +491,10 @@ fun GiroCrabRoot(
                                 vm.dismissSyncPrompt()
                                 vm.dismissSyncNotice()
                             },
-                            onOpenPortfolio = { tab = MainTab.Portfolio },
+                            onOpenPortfolio = {
+                                vm.selectAll()
+                                tab = MainTab.Portfolio
+                            },
                         )
                     }
                 }

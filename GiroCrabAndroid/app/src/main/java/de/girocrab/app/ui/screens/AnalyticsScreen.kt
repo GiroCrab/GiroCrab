@@ -317,6 +317,7 @@ fun AnalyticsScreen(
                             fraction = if (total > 0) c.cents.toFloat() / total else 0f,
                             amount = formatEur(-c.cents, hide),
                             onClick = {
+                                vm.setSearch("")
                                 vm.setFilter(
                                     BookingFilter(
                                         direction = Direction.Expense,
@@ -338,9 +339,6 @@ fun AnalyticsScreen(
             var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var categoryMissing by remember { androidx.compose.runtime.mutableStateOf(false) }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
-            val month = YearMonth.from(today)
-            val monthStart = month.atDay(1)
-            val monthEnd = month.atEndOfMonth()
             Card(
                 Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
@@ -358,13 +356,17 @@ fun AnalyticsScreen(
                         // Wie in iOS: Tippen auf die Zeile zeigt die Buchungen des Monats in
                         // dieser Kategorie, der Stift bearbeitet das Budget.
                         Column(Modifier.clickable {
+                            // Monatsgrenzen erst beim Tippen aus der Uhr: der Screen kann über
+                            // einen Monatswechsel hinweg offen bleiben.
+                            val month = YearMonth.now()
+                            vm.setSearch("")
                             vm.setFilter(
                                 BookingFilter(
                                     direction = Direction.Expense,
                                     categoryId = c.id,
                                     uncategorizedOnly = c.id == null,
-                                    from = monthStart,
-                                    to = monthEnd,
+                                    from = month.atDay(1),
+                                    to = month.atEndOfMonth(),
                                 ),
                             )
                             onShowBookings()
@@ -500,6 +502,7 @@ fun AnalyticsScreen(
             val totalOut = tags.sumOf { it.expenseCents }
             Card(
                 Modifier.fillMaxWidth().clickable {
+                    vm.setSearch("")
                     vm.setFilter(BookingFilter(tagId = t.id, from = periodStart))
                     onShowBookings()
                 },
