@@ -12,7 +12,7 @@ impl Vault {
     // includes soft-deleted rows: the merge reads and matches every row of
     // both vaults, deleted ones too
     /// `legacy`: the other vault was written by a v7 build (no uuids).
-    /// Returns also how many stored documents were added.
+    /// Returns also how many stored documents were added or changed.
     fn merge_attached(conn: &Connection, legacy: bool) -> CoreResult<(MergeStats, u32)> {
         let mut st = MergeStats::default();
         let tx = conn.unchecked_transaction()?;
@@ -116,8 +116,8 @@ pub struct MergeStats {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub refund_links_updated: u32,
-    /// Stored documents the merge added, and linked receipts (#590) whose row was
-    /// added or changed, by the merge or by a fold after it. A receipt that only lost its booking to a deletion
+    /// Stored documents the merge added or changed, and linked receipts (#590)
+    /// whose row was added or changed, by the merge or by a fold after it. A receipt that only lost its booking to a deletion
     /// is not among them: views reload on [`MergeStats::changes`], which
     /// counts the deleted booking.
     #[uniffi(default = 0)]
