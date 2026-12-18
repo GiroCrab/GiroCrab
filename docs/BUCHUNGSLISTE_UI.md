@@ -60,6 +60,12 @@ wenn sein Feld breiter als die gesamte Zeile ist. In der aufgeklappten Kompaktze
 unter dem Händlernamen und die Kategorie im Zeilenkopf. Eine bereits im Titel oder am Anfang des Verwendungszwecks sichtbare Umsatzart entfällt im Detailbereich. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Entfällt auch das Symbol aus Platzgründen, bleibt die Kategorie in den aufgeklappten Details bedienbar. Amazon-Gutschriften zeigen den Block
 „Erstattung zu“ in der Buchungsliste, wenn die zugehörige Bestellung Artikeldaten enthält.
 
+Die Detailfelder beginnen in Kompakt ebenfalls unter dem Händlernamen. Brauchen sie dort mindestens vier
+sichtbare Zeilen und sparen sie unter dem Datum mindestens eine ganze Zeile, beginnt der gesamte Block
+bündig mit der ersten Datumsziffer. Ein etwas größerer Abstand trennt ihn vom Verwendungszweck.
+Umbrüche innerhalb eines Feldes zählen mit. Kopfzeile und Verwendungszweck bleiben an ihrer Position
+und zählen nicht mit. Bei jeder Größenänderung ist die Breite unter dem Händlernamen der Ausgangspunkt.
+
 In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist die aufgeklappte Buchung höher als der sichtbare Bereich, bleibt ihr Titel oben.
 
 ### Zeilenfarben

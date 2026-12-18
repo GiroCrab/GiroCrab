@@ -508,7 +508,7 @@ Sheet {
                     visible: sheet.kind === "Finpension"
                     Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                            text: qsTr("Finpension hat keine Schnittstelle: Laden Sie in Ihrem Finpension-Konto den Export (CSV oder JSON) mit Positionen und Cash-Buchungen herunter und lesen Sie ihn hier ein. Säule 3a, Freizügigkeit und 1e werden gleich behandelt. Es gibt keine Anmeldung und keinen Netzwerkzugriff.") }
-                    Button { text: qsTr("Finpension-Export importieren …"); icon.name: SF.icon("doc.badge.plus"); highlighted: true
+                    Button { text: qsTr("Finpension-Export importieren …"); icon.name: SF.icon("doc.badge.plus"); icon.color: palette.buttonText; highlighted: true
                              onClicked: finpensionDialog.open() }
                 }
                 SettingsFormSection {

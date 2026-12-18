@@ -48,6 +48,8 @@ test("numbers: decimal comma without grouping, quantities without trailing zeros
 test("file name: account cleaned, kind and day", () => {
     assert.equal(ctx.filename("Welt Depot/ETF", "Positionen", null, new Date(2026, 11, 7)), "Welt-Depot-ETF_Positionen_2026-12-07");
     assert.equal(ctx.filename(" / ", "Aktivitaeten", 2025, new Date(2026, 0, 31)), "Depot_Aktivitaeten_2025_2026-01-31");
+    // the name becomes part of a file URL: "#" would cut it off there
+    assert.equal(ctx.filename("Depot #2 50%?", "Positionen", null, new Date(2026, 0, 31)), "Depot-2-50_Positionen_2026-01-31");
 });
 
 test("activities: kind, fee and tax figures, the account currency where the row has none", () => {
@@ -81,4 +83,10 @@ test("ISIN and WKN come from the bank: they get the formula guard too", () => {
     const out = lines(ctx.activities([{ booking_date: "2026-01-02", name: "X", isin: "=1+1", wkn: "@A", direction: "Buy", quantity: 1, price_cents: 100,
                                         currency: "EUR", value_cents: 100, fees_cents: 0, taxes_cents: 0, booking_text: "" }], "EUR"));
     assert.equal(out[1], "2026-01-02;X;'=1+1;'@A;Kauf;1;1,00;1,00;0,00;0,00;EUR;");
+});
+
+test("currencies come from the bank as well: guarded like every other text", () => {
+    const out = lines(ctx.activities([{ booking_date: "2026-01-02", name: "X", isin: "", wkn: "", direction: "Buy", quantity: 1, price_cents: 100,
+                                        currency: "=CMD", value_cents: 100, fees_cents: 0, taxes_cents: 0, booking_text: "" }], "EUR"));
+    assert.equal(out[1], "2026-01-02;X;;;Kauf;1;1,00;1,00;0,00;0,00;'=CMD;");
 });

@@ -1348,7 +1348,19 @@ pub(crate) fn store_fetch(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
+    data: FetchResult,
+) -> CoreResult<SyncSummary> {
+    store_fetch_with_portal_context(vault, kind, connection_id, data, false)
+}
+
+/// A keyed portal card can also have the login's base reference. Only the
+/// capture knows whether the portal actually supplied a key.
+pub(crate) fn store_fetch_with_portal_context(
+    vault: &Vault,
+    kind: ConnectorKind,
+    connection_id: i64,
     mut data: FetchResult,
+    unkeyed_capture: bool,
 ) -> CoreResult<SyncSummary> {
     {
         let db = vault.db()?;
@@ -1486,7 +1498,7 @@ pub(crate) fn store_fetch(
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
-            let existing: Option<i64> = tx
+            let stored: Option<i64> = tx
                 .query_row(
                     // includes soft-deleted rows
                     "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
@@ -1498,7 +1510,7 @@ pub(crate) fn store_fetch(
             // unconnected imported account with the same IBAN (its bookings are
             // then adopted via the import fingerprint) instead of a second account.
             let mut ambiguous = false;
-            let existing = match existing {
+            let existing = match stored {
                 Some(id) => Some(id),
                 None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
@@ -1580,7 +1592,26 @@ pub(crate) fn store_fetch(
                         [id],
                         |r| r.get(0),
                     )?;
-                    existing = None;
+                    existing = if unkeyed_capture
+                        && stored == Some(id)
+                        && acc.kind == AccountKind::CreditCard
+                        && acc.iban.is_empty()
+                        && acc.account_number.is_empty()
+                        && data.accounts.len() == 1
+                        && acc.external_ref
+                            == crate::importers::portal_import::account_ref(kind, connection_id)
+                    {
+                        crate::importers::moneymoney_db::adopt_reimported_portal_card(
+                            &tx,
+                            connection_id,
+                            id,
+                            &acc.external_ref,
+                            &acc.currency,
+                            retired_after,
+                        )?
+                    } else {
+                        None
+                    };
                 }
             }
             if let Some(id) = existing {

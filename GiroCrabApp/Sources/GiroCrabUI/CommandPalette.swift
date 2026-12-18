@@ -219,6 +219,30 @@ struct CommandPaletteView: View {
     }
 }
 
+/// The sheet needs only the balance per currency, independent of the async KPI shares.
+struct CategorizerAmounts: View {
+    @Environment(\.reportRedaction) private var redaction
+    let amounts: [String]
+
+    init(_ bookings: [Booking]) {
+        amounts = SelectionTotal.grouped(bookings, shares: [:]).map {
+            Money.format($0.cents, currency: $0.currency)
+        }
+    }
+
+    var body: some View {
+        TagFlow(spacing: 8) {
+            ForEach(amounts.indices, id: \.self) { index in
+                // Keep mask widths and line breaks independent of the hidden values.
+                Text(redaction.masking(amounts[index], .amounts))
+                    .appFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(Theme.secondary)
+                    .sensitive(.amounts)
+            }
+        }
+    }
+}
+
 /// "C": pick a category for the selected booking (type to filter).
 struct CategorizerSheet: View {
     @Environment(AppModel.self) private var model
@@ -310,16 +334,14 @@ struct CategorizerSheet: View {
                 let many = model.selectedBookings
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(many.count) Buchungen kategorisieren").appFont(.headline)
-                    Text(Money.format(many.reduce(0) { $0 + $1.amountCents })).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                        .sensitive(.amounts)
+                    CategorizerAmounts(many)
                 }
             } else if let b = model.selectedBooking {
                 HStack(spacing: 10) {
                     MerchantSignet(merchant: b.merchant, categorySymbol: b.categorySymbol)
                     VStack(alignment: .leading) {
                         Text(b.merchant.name).appFont(.headline).sensitive()
-                        Text(Money.format(b.amountCents)).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                            .sensitive(.amounts)
+                        CategorizerAmounts([b])
                     }
                     Spacer()
                 }
@@ -328,10 +350,12 @@ struct CategorizerSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 #if os(macOS)
-                .onKeyPress(keys: [.downArrow, .upArrow]) { press in
+                .onKeyPress(keys: [.downArrow, .upArrow, .leftArrow, .rightArrow]) { press in
                     guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
                           !choices.isEmpty else { return .ignored }
-                    highlighted = Choice.target(from: highlighted, by: press.key == .downArrow ? 1 : -1, in: choices)
+                    if !query.isEmpty && (press.key == .leftArrow || press.key == .rightArrow) { return .ignored }
+                    let forward = press.key == .downArrow || press.key == .rightArrow
+                    highlighted = Choice.target(from: highlighted, by: forward ? 1 : -1, in: choices)
                     return .handled
                 }
                 .onChange(of: query) { _, _ in highlighted = nil }

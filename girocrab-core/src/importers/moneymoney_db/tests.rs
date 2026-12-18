@@ -3911,6 +3911,171 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, curre
     );
 }
 
+fn sync_amazon_visa(v: &Arc<Vault>, login: i64) {
+    // The portal has the imported subscription plus one more purchase, but no IBAN.
+    let body = r#"{"elements":[
+        {"id":"T1","date":"2024-02-29","description":"Streaming AG","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+        {"id":"T2","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}]}
+    ],"cards":[{"currentBalance":-25.49}]}"#;
+    v.clone()
+        .import_portal_capture(login, vec![body.into()], "[]".into())
+        .unwrap();
+}
+
+/// #2817: deleting the only card also deletes the login. Importing the same
+/// database restores that login, so the portal reports the same account key.
+fn reimported_amazon_visa() -> (Arc<Vault>, i64, i64) {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'Openbank', bankcode = '50034200', username = 'card-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '50034200', bic = 'OPENDEFF',
+            iban = 'DE12 5003 4200 0000 0000 01', account = '', name = 'Amazon Visa' WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amazon Visa");
+        assert_eq!(card.connector, Some(ConnectorKind::AmazonVisa));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    let (login, first) = import();
+    sync_amazon_visa(&v, login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    (v, login, card)
+}
+
+#[test]
+fn amazon_visa_portal_adopts_the_reimported_card_after_deletion() {
+    let (v, login, card) = reimported_amazon_visa();
+    sync_amazon_visa(&v, login);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(accounts[0].balance_cents, -2549);
+    let txs = bookings(&v, card);
+    assert_eq!(txs.len(), 2);
+    assert_eq!((txs[0].amount_cents, txs[1].amount_cents), (-550, -1999));
+}
+
+#[test]
+fn amex_portal_adopts_the_reimported_card_after_deletion() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'American Express', bankcode = '', username = 'amex-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '', account = 'xxxx-31003',
+            name = 'Amex Aktiv', refresh = 3 WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amex Aktiv");
+        assert_eq!(card.connector, Some(ConnectorKind::AmericanExpress));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    // The single-card capture carries neither a card key nor a number.
+    let sync = |login| {
+        let body = r#"{"summary":{"total_balance":{"amount":"32,33"}},"transactions":[{"post_date":"2026-11-01","billing_amount":"12,34","description":"Shop","reference_number":"R1"}]}"#;
+        v.clone()
+            .import_portal_capture(login, vec![body.into()], "[]".into())
+            .unwrap();
+    };
+    let (login, first) = import();
+    sync(login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    sync(restored);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(bookings(&v, card).len(), 2);
+}
+
+#[test]
+fn amazon_visa_portal_does_not_adopt_for_a_key_without_a_card_number() {
+    let (v, login, card) = reimported_amazon_visa();
+    let body = r#"{"elements":[{"id":"other","date":"2024-03-01","description":"Other","amounts":[{"currency":"EUR","totalAmount":-5.50}]}]}"#;
+    v.clone()
+        .import_portal_capture_cards(
+            login,
+            vec![body.into()],
+            vec!["other-card".into()],
+            vec![],
+            "[]".into(),
+        )
+        .unwrap();
+    assert_eq!(bookings(&v, card).len(), 1);
+}
+
+#[test]
+fn amazon_visa_portal_skips_mismatched_or_switched_cards() {
+    for change in [
+        "UPDATE accounts SET iban = 'DE12 5003 4200 0000 0000 02' WHERE id = ?1",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN 'xxxx-12345' ELSE 'xxxx-98765' END",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN '5232 xxxx 1234' ELSE '4254 xxxx 1234' END",
+        "UPDATE accounts SET currency = 'USD' WHERE id = ?1",
+        "UPDATE accounts SET external_ref = 'moneymoney-db:switch:other' WHERE id = ?1",
+    ] {
+        let (v, login, card) = reimported_amazon_visa();
+        v.db().unwrap().execute(change, [card]).unwrap();
+        sync_amazon_visa(&v, login);
+        assert_eq!(bookings(&v, card).len(), 1, "{change}");
+    }
+}
+
+#[test]
+fn amazon_visa_portal_does_not_guess_between_two_imported_cards() {
+    let (v, login, card) = reimported_amazon_visa();
+    let other = v.db().unwrap().query_row(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, currency, kind, name)
+         SELECT connection_id, group_id, 'moneymoney-db:other', currency, kind, 'Other' FROM accounts WHERE id = ?1
+         RETURNING id",
+        [card],
+        |r| r.get::<_, i64>(0),
+    ).unwrap();
+    sync_amazon_visa(&v, login);
+    assert_eq!(bookings(&v, card).len(), 1);
+    assert!(bookings(&v, other).is_empty());
+}
+
+#[test]
+fn amazon_visa_portal_leaves_another_logins_import_alone() {
+    let (v, login, card) = reimported_amazon_visa();
+    let other = v
+        .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "other".into())
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+            params![other, card],
+        )
+        .unwrap();
+    sync_amazon_visa(&v, login);
+    assert_eq!(account_by_id(&v, card).connection_id, Some(other));
+    assert_eq!(bookings(&v, card).len(), 1);
+}
+
 #[test]
 fn starter_categories_are_replaced_in_an_empty_vault() {
     let v = vault();
