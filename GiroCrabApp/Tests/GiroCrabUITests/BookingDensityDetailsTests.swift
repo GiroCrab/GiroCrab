@@ -36,6 +36,7 @@ final class BookingDensityDetailsTests: XCTestCase {
     func testCompactDetailsOnlyMoveForFourLinesAndAnActualSaving() {
         let cases: [([CGFloat], Int, Int)] = [
             ([60, 60, 95], 3, 2),
+            ([35, 35, 60, 95], 3, 2), // Four fields but only three rows under the merchant.
             ([95, 95, 95, 95], 4, 4),
             ([60, 60, 95, 95], 4, 3),
             ([60, 60, 95, 60, 60, 95], 6, 4)
@@ -47,13 +48,13 @@ final class BookingDensityDetailsTests: XCTestCase {
             XCTAssertEqual(date, 20 * scale + 8, accuracy: 0.01)
             let indent = merchant - date
             let unit = indent / 60
-            let flow = BookingDetailFlow(horizontalSpacing: 10 * unit, verticalSpacing: 4 * scale,
-                                         merchantIndent: indent, hasPurpose: true)
             for (widths, normal, wide) in cases {
                 let fields = widths.map { CGSize(width: $0 * unit, height: 15 * scale) }
-                func layout(_ width: CGFloat) -> BookingDetailFlow.Arrangement {
-                    flow.arrangement(width: width * unit, ideal: fields, lineAdvance: 15 * scale,
-                                     sampleHeight: 30 * scale) { index, _ in
+                func layout(_ width: CGFloat, hasPurpose: Bool = true) -> BookingDetailFlow.Arrangement {
+                    let flow = BookingDetailFlow(horizontalSpacing: 10 * unit, verticalSpacing: 4 * scale,
+                                                 merchantIndent: indent, hasPurpose: hasPurpose)
+                    return flow.arrangement(width: width * unit, ideal: fields, lineAdvance: 15 * scale,
+                                            sampleHeight: 30 * scale) { index, _ in
                         XCTFail("Each field fits on its own")
                         return fields[index]
                     }
@@ -64,6 +65,14 @@ final class BookingDensityDetailsTests: XCTestCase {
                 XCTAssertEqual(result.frames.first?.minX, moves ? 0 : indent)
                 XCTAssertEqual(result.frames.first?.minY, moves ? 4 * scale : 0)
                 XCTAssertTrue(result.frames.allSatisfy { $0.maxX <= result.size.width })
+                let withoutPurpose = layout(160, hasPurpose: false)
+                let gap = moves ? 4 * scale : 0
+                XCTAssertEqual(withoutPurpose.frames.count, fields.count)
+                for (field, original) in zip(withoutPurpose.frames, result.frames) {
+                    XCTAssertEqual(field.minX, original.minX)
+                    XCTAssertEqual(field.minY, original.minY - gap, accuracy: 0.01)
+                }
+                XCTAssertEqual(withoutPurpose.size.height, result.size.height - gap, accuracy: 0.01)
                 XCTAssertEqual(layout(600).frames.first?.minX, indent)
                 XCTAssertEqual(layout(160).frames, result.frames)
             }
