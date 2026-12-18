@@ -646,16 +646,18 @@ fun GiroCrabRoot(
                 } else {
                     unlockMessage = null
                     request.setup { result ->
-                        unlockMessage = if (result is UnlockResult.Opened) {
+                        val opened = result as? UnlockResult.Opened
+                        unlockMessage = if (opened != null) {
                             offerSetup = false
                             // Erst NACH der Übernahme setzen: adoptOwnSnapshot ruft closeOwnVault,
                             // und das löscht den pending Key (#3465 review).
-                            val newKey = result.recoveryKey
+                            val newKey = opened.recoveryKey
                             // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
                             // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
                             tab = MainTab.Bookings
-                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
-                            if (newKey != null) vm.setRecoveryKey(newKey)
+                            adoptOwnSnapshot(vm, opened.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                            vm.setRecoveryKey(newKey)
+                            Unit
                         } else {
                             describe(result)
                         }
