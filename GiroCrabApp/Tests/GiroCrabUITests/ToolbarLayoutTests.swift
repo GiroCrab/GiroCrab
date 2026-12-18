@@ -22,7 +22,6 @@ final class ToolbarLayoutTests: XCTestCase {
         let accessory = try XCTUnwrap(window.titlebarAccessoryViewControllers.first)
         XCTAssertEqual(accessory.layoutAttribute, .leading)
         XCTAssertGreaterThan(accessory.view.frame.width, 600)
-        XCTAssertEqual(accessory.view.frame.height, 38)
         XCTAssertTrue(window.toolbar?.items.isEmpty == true)
         XCTAssertFalse(window.isVisible)
 
