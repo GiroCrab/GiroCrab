@@ -222,6 +222,7 @@ struct BookingDetailFlow: Layout {
             var end: CGFloat = 0
             var y = top
             var height: CGFloat = 0
+            var rows: [[Int]] = [[]]
             // Fields sharing a row occupy as many lines as the tallest field.
             func lines() -> Int {
                 guard lineAdvance > 0 else { return 1 }
@@ -235,13 +236,41 @@ struct BookingDetailFlow: Layout {
                     x = 0
                     y += height + verticalSpacing
                     height = 0
+                    rows.append([])
                 }
                 result.frames.append(CGRect(origin: CGPoint(x: indent + x, y: y), size: size))
+                rows[rows.count - 1].append(index)
                 end = x + size.width
                 height = max(height, size.height)
                 result.size.width = max(result.size.width, indent + end)
             }
             if !ideal.isEmpty { result.lines += lines() }
+            // Align the second field of consecutive multi-field rows only when
+            // every following field still fits at its original measured width.
+            var start = 0
+            while start < rows.count {
+                guard rows[start].count >= 2 else { start += 1; continue }
+                var endRow = start + 1
+                var column = result.frames[rows[start][1]].minX
+                while available.isFinite, endRow < rows.count, rows[endRow].count >= 2 {
+                    let candidate = max(column, result.frames[rows[endRow][1]].minX)
+                    let fits = rows[start...endRow].allSatisfy { row in
+                        result.frames[row.last!].maxX + candidate - result.frames[row[1]].minX <= available
+                    }
+                    guard fits else { break }
+                    column = candidate
+                    endRow += 1
+                }
+                if endRow - start >= 2 {
+                    for row in rows[start..<endRow] {
+                        let shift = column - result.frames[row[1]].minX
+                        for index in row.dropFirst() { result.frames[index].origin.x += shift }
+                    }
+                    start = endRow
+                } else {
+                    start += 1
+                }
+            }
             if available.isFinite { result.size.width = available }
             result.size.height = y + height
             return result

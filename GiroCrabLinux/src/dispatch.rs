@@ -2155,7 +2155,8 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         })()),
         "refund_sheet" => Some(crate::refunds::sheet(v, a)),
         "refund_card" => Some(crate::refunds::card(v, a)),
-        "seed_refund_demo" | "edit_refund" => Some((|| {
+        "refund_group_sheet" => Some(crate::refunds::group_sheet(v, a)),
+        "seed_refund_demo" | "edit_refund" | "edit_refund_group" => Some((|| {
             let identity: String = arg(a, "vault_identity")?;
             let refund_target = REFUND_TARGET.lock().unwrap();
             let active = VAULT.lock().unwrap();
@@ -2174,10 +2175,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
             {
                 return Err(crate::i18n::tr("Tresor ist gesperrt"));
             }
-            if method == "seed_refund_demo" {
-                crate::refunds::seed(v, a)
-            } else {
-                crate::refunds::edit(v, a)
+            match method {
+                "seed_refund_demo" => crate::refunds::seed(v, a),
+                "edit_refund_group" => crate::refunds::edit_group(v, a),
+                _ => crate::refunds::edit(v, a),
             }
         })()),
         // Regeln und Tags als Datei (RuleTagExchangeUI.swift, #1057); the file is read and
@@ -2553,6 +2554,21 @@ mod tests {
         let new = vault().unwrap();
         assert!(dispatch_vault(&new, "edit_refund", &args).unwrap().is_err());
         assert!(dispatch_vault(&old, "edit_refund", &args).unwrap().is_err());
+        // the group link of a multiple selection (#3399) is bound the same way
+        let mut group = json!({"action":"link", "vault_identity":args["vault_identity"],
+            "transaction_ids":[fixture["original"]], "counterpart_id":fixture["refund"],
+            "counterpart_part":fixture["part"]});
+        assert!(
+            dispatch_vault(&old, "edit_refund_group", &group)
+                .unwrap()
+                .is_err()
+        );
+        group["vault_identity"] = json!(pin_refund_target(&new));
+        assert!(
+            dispatch_vault(&old, "edit_refund_group", &group)
+                .unwrap()
+                .is_err()
+        );
         args["vault_identity"] = json!(pin_refund_target(&new));
         assert!(dispatch_vault(&old, "edit_refund", &args).unwrap().is_err());
         args.as_object_mut().unwrap().remove("vault_identity");

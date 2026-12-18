@@ -138,6 +138,7 @@ extension StreamHeaderCard {
                 headerChart
                 HeaderChartControls(styles: DepotGroupChart.chartStyles(model)) { chartUnitMenu }
             }
+            .onPreferenceChange(DepotChartDayCount.self) { depotChartDays = $0 }
             .chartArea()
             .accessibilityIdentifier("bookings.diagram")
             .padding(.horizontal, ViewLayout.sectionInset)

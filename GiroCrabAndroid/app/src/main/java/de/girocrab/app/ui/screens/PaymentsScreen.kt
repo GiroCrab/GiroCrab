@@ -370,8 +370,10 @@ private fun DirectDebitMandate.einziehbar(): Boolean = active && !(oneOff && las
 fun DirectDebitMandate.collectableFrom(accountId: String?): Boolean = this.accountId == accountId && einziehbar()
 
 /**
- * Minimal pain.008.001.02 skeleton for a collection (preview/export). One payment block per scheme
- * and sequence type: SEPA does not allow CORE and B2B collections in the same `PmtInf`.
+ * Minimal pain.008.001.02 skeleton for a collection. Kept as a tested helper for the future
+ * core-backed submit path; it is deliberately **not** wired to any UI action — a local XML file
+ * has no way to reach a bank (#3441). One payment block per scheme and sequence type: SEPA does
+ * not allow CORE and B2B collections in the same `PmtInf`.
  */
 fun buildPain008(
     creditorName: String, creditorIban: String, creditorId: String,
@@ -444,6 +446,10 @@ fun PaymentsScreen(
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
     // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
     var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
+    var pasteProblem by remember { mutableStateOf<String?>(null) }
+    // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
+    // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
+    var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
     LaunchedEffect(state.transferDone) {
@@ -476,8 +482,18 @@ fun PaymentsScreen(
                 0 -> TransferHome(
                     onNew = { prefill = null; showTransfer = true },
                     onQuickFill = {
-                        if (onScanQr != null) onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
-                        else onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                        if (onScanQr != null) {
+                            onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                        } else {
+                            val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                            if (parsed != null) {
+                                prefill = parsed
+                                pasteRevision++
+                                showTransfer = true
+                            } else {
+                                pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                            }
+                        }
                     },
                 )
                 1 -> FixedCostsTab(state, today, masked)
@@ -499,12 +515,21 @@ fun PaymentsScreen(
         TransferSheet(
             state = state,
             prefill = prefill,
+            revision = pasteRevision,
             initial = retained,
             today = today,
             onDismiss = { showTransfer = false },
             onSubmit = { draft, pin -> retained = draft; onSubmitTransfer(draft, pin); showTransfer = false },
             onScanQr = onScanQr?.let { scan -> { scan { raw -> parsePaymentInput(raw)?.let { prefill = it } } } },
-            onPaste = { onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it } } },
+            onPaste = {
+                val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                if (parsed != null) {
+                    prefill = parsed
+                    pasteRevision++
+                } else {
+                    pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                }
+            },
         )
     }
 
@@ -517,6 +542,15 @@ fun PaymentsScreen(
         onCancel = onCancelTransfer,
         onDismiss = onDismissTransfer,
     )
+
+    pasteProblem?.let { message ->
+        AlertDialog(
+            onDismissRequest = { pasteProblem = null },
+            title = { Text("Zwischenablage") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { pasteProblem = null }) { Text("OK") } },
+        )
+    }
 }
 
 /** Demo hint: nothing is sent to a bank while the demo vault is active. */
@@ -677,33 +711,27 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
 
 @Composable
 private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean) {
-    var oneOff by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var pain by remember { mutableStateOf<String?>(null) }
-    var showCollect by remember { mutableStateOf(false) }
     val mandates = state.data.mandates
-    val collectableIds = mandates.filter { it.einziehbar() }.map { it.id }.toSet()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
-                // Privacy mode locks the collection: the dialog shows debtors and references unmasked.
-                OutlinedButton(onClick = { showCollect = true }, enabled = mandates.isNotEmpty() && !masked) { Text("Einzug (pain.008)") }
-            }
+            Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Die Mandate kommen aus dem Tresor. Einzüge lassen sich in dieser Version noch nicht " +
+                    "aus der App auslösen — es gibt hier keinen wirkungslosen XML-Export.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(mandates, key = { it.id }) { m ->
-            val seq = sequenceTypeFor(m, oneOff)
+            // Der Kern nennt die nächste Sequenz; eine lokale Umschaltung gäbe nur vor, etwas zu ändern.
+            val seq = sequenceTypeFor(m, emptySet())
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (masked) "••••••" else m.debtorName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        FilterChip(
-                            selected = seq == SequenceType.OOFF,
-                            onClick = { oneOff = if (m.id in oneOff) oneOff - m.id else oneOff + m.id },
-                            label = { Text(seq.code) },
-                        )
+                        Text(seq.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall)
                     Text(
@@ -723,91 +751,6 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
         }
     }
 
-    if (showCollect) {
-        CollectionDialog(
-            mandates = mandates, selected = selected.filter { it in collectableIds }.toSet(), onSelected = { selected = it },
-            seqOf = { sequenceTypeFor(it, oneOff) },
-            accounts = state.data.accounts,
-            today = today,
-            onDismiss = { showCollect = false },
-            onBuild = { pain = it; showCollect = false },
-        )
-    }
-    pain?.let { xml ->
-        AlertDialog(
-            onDismissRequest = { pain = null },
-            confirmButton = { TextButton(onClick = { pain = null }) { Text("Schließen") } },
-            title = { Text("pain.008 Vorschau") },
-            text = { Text(xml, style = MaterialTheme.typography.bodySmall, modifier = Modifier.verticalScroll(rememberScrollState())) },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CollectionDialog(
-    mandates: List<DirectDebitMandate>,
-    selected: Set<String>,
-    onSelected: (Set<String>) -> Unit,
-    seqOf: (DirectDebitMandate) -> SequenceType,
-    accounts: List<Account>,
-    today: LocalDate,
-    onDismiss: () -> Unit,
-    onBuild: (String) -> Unit,
-) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var creditorId by rememberSaveable { mutableStateOf("") }
-    var accountId by rememberSaveable { mutableStateOf(accounts.firstOrNull { it.kind == AccountKind.Giro }?.id) }
-    var amounts by remember { mutableStateOf(mapOf<String, String>()) }
-    val acc = accounts.firstOrNull { it.id == accountId }
-    val chosen = mandates.filter { it.id in selected && it.collectableFrom(accountId) }
-    val items = chosen.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
-    // Every chosen mandate needs a valid amount: otherwise it would drop out of the file unnoticed,
-    // and the file's count and sum would no longer match the selection.
-    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true &&
-        items.isNotEmpty() && items.size == chosen.size
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Lastschrifteinzug") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name des Gläubigers") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(creditorId, { creditorId = it.uppercase(Locale.ROOT) }, label = { Text("Gläubiger-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                AccountDropdown(accounts, accountId, allowAll = false, onSelect = { accountId = it })
-                mandates.forEach { m ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(m.id in selected, { c -> onSelected(if (c) selected + m.id else selected - m.id) }, enabled = m.collectableFrom(accountId))
-                        Column(Modifier.weight(1f)) {
-                            Text(m.debtorName, maxLines = 1)
-                            Text(
-                                when {
-                                    m.collectableFrom(accountId) -> "${seqOf(m).code} · ${m.reference}"
-                                    !m.active -> "inaktiv"
-                                    m.einziehbar() -> "anderes Konto"
-                                    else -> "bereits eingezogen"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        OutlinedTextField(
-                            amounts[m.id].orEmpty(), { amounts = amounts + (m.id to it) }, label = { Text("€") }, singleLine = true,
-                            enabled = m.collectableFrom(accountId) && m.id in selected, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = m.collectableFrom(accountId) && m.id in selected &&
-                                amounts[m.id].orEmpty().isNotBlank() && parseCents(amounts[m.id].orEmpty()) == null,
-                            modifier = Modifier.width(100.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = {
-                onBuild(buildPain008(name, acc!!.iban!!, creditorId, items, today.plusDays(5)))
-            }) { Text("Erzeugen") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -838,6 +781,7 @@ private fun AccountDropdown(accounts: List<Account>, selectedId: String?, allowA
 private fun TransferSheet(
     state: AppUiState,
     prefill: EpcPayload?,
+    revision: Int,
     initial: SepaTransferDraft?,
     today: LocalDate,
     onDismiss: () -> Unit,
@@ -850,15 +794,17 @@ private fun TransferSheet(
     // nur an `state.data`, bliebe sie beim Öffnen des Formulars leer, wenn der Tresor noch liest.
     val known = remember(state.data, state.knownRecipients, state.vaultState) { knownRecipients(state) }
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
-    var recipient by remember(prefill, initial) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
-    var iban by remember(prefill, initial) {
+    // `revision` im Schlüssel: derselbe eingefügte Inhalt erneut eingefügt (nach Bearbeitung)
+    // muss die Felder neu setzen, obwohl `prefill` gleich bleibt.
+    var recipient by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    var iban by remember(prefill, initial, revision) {
         mutableStateOf(prefill?.iban?.let(::formatIban) ?: initial?.iban?.let(::formatIban).orEmpty())
     }
-    var amount by remember(prefill, initial) {
+    var amount by remember(prefill, initial, revision) {
         val cents = prefill?.amountCents ?: initial?.amountCents
         mutableStateOf(cents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
     }
-    var purpose by remember(prefill, initial) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
+    var purpose by remember(prefill, initial, revision) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
     var instant by remember(initial) { mutableStateOf(initial?.instant == true) }
     var date by remember(initial) { mutableStateOf(initial?.executionDate) }
     var pickDate by remember { mutableStateOf(false) }
@@ -887,7 +833,7 @@ private fun TransferSheet(
                 OutlinedButton(onClick = { onScanQr?.invoke() ?: onPaste() }) {
                     Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("GiroCode / Rechnung einlesen")
+                    Text("GiroCode / Rechnung einfügen")
                 }
             }
             Text("Von Konto", style = MaterialTheme.typography.labelMedium)
@@ -913,7 +859,7 @@ private fun TransferSheet(
                 supportingText = {
                     when {
                         iban.isBlank() -> {}
-                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig (#571)")
+                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig")
                         else -> Text("✗ IBAN-Prüfsumme ungültig – bitte Tippfehler prüfen")
                     }
                 },
@@ -1257,13 +1203,13 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Die IBAN wird live per Prüfsumme (#571) kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
+            "Die IBAN wird live per Prüfsumme kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedButton(onClick = onQuickFill, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("GiroCode / Rechnung einlesen")
+            Text("GiroCode / Rechnung einfügen")
         }
         Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
     }
@@ -1286,7 +1232,7 @@ private fun FixedCostsTab(state: AppUiState, today: LocalDate, masked: Boolean) 
                 }
             }
         }
-        item { Text("Noch bis Monatsende (Prognose, #550)", style = MaterialTheme.typography.titleSmall) }
+        item { Text("Noch bis Monatsende (Prognose)", style = MaterialTheme.typography.titleSmall) }
         if (upcoming.isEmpty()) item { Text("Keine weiteren Abbuchungen in diesem Monat.", style = MaterialTheme.typography.bodySmall) }
         items(upcoming) { c ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

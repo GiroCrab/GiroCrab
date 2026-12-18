@@ -47,7 +47,6 @@ function setup(rows) {
         UndoManager: { register(name, fn) { calls.push(["undo", String(name)]); ctx.undo = fn } },
         reload() { calls.push(["reload"]) },
         tagNamed(name) { calls.push(["tagNamed", name]); return ctx.tags[0] },
-        showTag(tagID, ids) { calls.push(["showTag", ids]) },
         rank(t) { return ctx.tags.findIndex(x => x.id === t.id) },
     };
     ctx.tm = ctx;
@@ -77,7 +76,8 @@ test("a change for whole bookings shows what the core left out", () => {
     // the whole selection goes to the core, which decides
     assert.equal(json(ctx.calls[0]), json(["add_tag_to_bookings", { booking_ids: [7, 8], tag_id: 1 }]));
     assert.equal(String(ctx.AppModel.toast), "1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags.");
-    assert.equal(json(only(ctx.calls, "showTag")), json([["showTag", [8]]]));
+    // the list is read again once (its rows come from BookingListModel)
+    assert.equal(only(ctx.calls, "reloadBookings").length, 1);
     ctx.undo();
     assert.equal(json(only(ctx.calls, "remove_tag_from_bookings")),
         json([["remove_tag_from_bookings", { booking_ids: [8], tag_id: 1 }]]));
@@ -87,7 +87,7 @@ test("a split booking alone changes nothing, the toast points to its parts", () 
     const ctx = setup([split, plain]);
     ctx.changeTag(1, [7], true);
     assert.match(String(ctx.AppModel.toast), /an den Teilen/);
-    assert.equal(only(ctx.calls, "showTag").length + only(ctx.calls, "undo").length, 0);
+    assert.equal(only(ctx.calls, "reloadBookings").length + only(ctx.calls, "undo").length, 0);
 });
 
 test("a part's change writes that part, reads the list again and can be undone", () => {
@@ -144,8 +144,8 @@ test("a typed name goes to the core in one call, which creates no tag for split 
 test("a typed new tag is shown and undone with the id the core gave it", () => {
     const ctx = setup([split, plain]);
     ctx.addTagNamed("Neu", [plain]);
-    // the new tag is in the list before the row shows it
-    assert.equal(json(ctx.calls.slice(1, 3)), json([["reload"], ["showTag", [8]]]));
+    // the list and the tag list (with the new tag) are read again
+    assert.equal(json(ctx.calls.slice(1, 3)), json([["reloadBookings"], ["reload"]]));
     ctx.undo();
     assert.equal(json(only(ctx.calls, "remove_tag_from_bookings")),
         json([["remove_tag_from_bookings", { booking_ids: [8], tag_id: 3 }]]));

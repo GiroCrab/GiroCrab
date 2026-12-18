@@ -143,8 +143,18 @@ Datenschutzmasken schützen Namen, Beträge und Kategorien getrennt, auch in der
 geöffneten Teileauswahl. Banktexte werden als einfacher Text angezeigt.
 Aufheben und tokenbasiertes Rückgängig ändern keine Benutzersplits.
 
+Mehrere Buchungen gemeinsam (#3399): Gehört die Zeile des Kontextmenüs zu einer Mehrfachauswahl,
+heißt der Eintrag „Erstattung zuordnen (n Buchungen) …“ und öffnet `RefundGroupSheet.qml` für die
+ganze Auswahl: die Buchungen (bis zu vier, dann „und n weitere“), ihre Summe, wenn alle dieselbe
+Währung haben, und die Gegenbuchungen, die der Kern für alle anbietet. Ein Klick verknüpft alle in
+einem Kernschritt (`link_refunds`, älteste zuerst); das Blatt bleibt offen und nennt, wie viele
+verknüpft und wie viele mangels offenen Betrags übersprungen wurden. Rückgängig hebt genau die
+neuen Verknüpfungen in einem Schritt auf, Wiederholen stellt sie an ihrem Platz in der
+Zuteilungsreihenfolge wieder her. Lehnt der Kern die Auswahl ab, nennt das Blatt den Grund.
+
 Mit der Linux-Oberfläche (eigener Pull Request) zeigen im Demo-Tresor `--demo-sheet refund`, `refund-reverse`, `refund-before`
-und `refund-linked` fiktive Zuordnungen. `--privacy=all` prüft den Datenschutz.
+und `refund-linked` fiktive Zuordnungen; `refund-group` wählt zwei Bestellungen aus und öffnet das Blatt für beide.
+`--privacy=all` prüft den Datenschutz.
 
 ### Windows
 

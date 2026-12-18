@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, params, params_from_iter};
 
 use super::PENDING_SQL;
+use crate::bank_balance::REPORTED_CARD_ZERO;
 use crate::error::CoreError;
 use crate::models::{Booking, BookingBalance, DailyBalance};
 use crate::opening_balance::DERIVED_SQL;
@@ -171,7 +172,7 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
         "SELECT a.id, a.kind = 'credit_card', a.currency = 'EUR', a.balance_cents, a.balance_date,
                 {DERIVED_SQL}, o.opening_cents IS NOT NULL,
                 CASE WHEN {DERIVED_SQL} THEN IFNULL(o.opening_date, '') ELSE '' END,
-                {IN_TOTAL_SQL}, a.user_group_uuid, a.card_balance_derived
+                {IN_TOTAL_SQL}, a.user_group_uuid, a.card_balance_derived OR {REPORTED_CARD_ZERO}
            FROM accounts a
            LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL
            LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
@@ -193,13 +194,12 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
         if !wanted || !(single || r.get::<_, bool>(2)?) {
             continue;
         }
-        let (derived, has_opening, card_derived): (bool, bool, bool) =
+        let (derived, has_opening, dated_card_balance): (bool, bool, bool) =
             (r.get(5)?, r.get(6)?, r.get(10)?);
         let mut balance: i64 = r.get(3)?;
-        // as `list_accounts`: a card stored with balance 0 shows its open amount, unless
-        // `store_fetch` already derived a dated zero (`card_balance_derived = 1`) which
-        // `booked_after` below moves forward from `balance_date`.
-        if r.get::<_, bool>(1)? && balance == 0 && !card_derived && !(derived && has_opening) {
+        // A dated zero (derived or reported) moves forward from its date below.
+        if r.get::<_, bool>(1)? && balance == 0 && !dated_card_balance && !(derived && has_opening)
+        {
             balance = crate::connectors::card_open_balance(db, id)?.unwrap_or(0);
         }
         if !derived {

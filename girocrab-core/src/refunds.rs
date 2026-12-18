@@ -81,6 +81,17 @@ pub struct RefundSuggestion {
     pub reason: RefundMatch,
 }
 
+/// What `link_refunds` did with the bookings assigned together (#3399). `linked`: the links
+/// this call created, in allocation order (an undo removes exactly these); `skipped`: bookings
+/// left unlinked because nothing was open on them or on the counterpart any more. A booking
+/// already linked to the counterpart is in neither list.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RefundGroupLink {
+    pub linked: Vec<i64>,
+    pub skipped: Vec<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Endpoint(pub i64, pub String);
 
@@ -234,6 +245,33 @@ pub(crate) struct Resolved {
 
 fn invalid() -> CoreError {
     CoreError::invalid(tr("Diese Erstattungszuordnung ist nicht möglich."))
+}
+
+/// The whole-booking endpoints of bookings assigned together (#3399), oldest first (then by
+/// sync identity, the same on every device): all live, unsplit, of one sign and one currency.
+fn group_endpoints(state: &State, ids: &[i64]) -> CoreResult<Vec<Endpoint>> {
+    let mut books = Vec::new();
+    for id in ids.iter().collect::<HashSet<_>>() {
+        let book = state.books.get(id).filter(|b| b.live).ok_or_else(invalid)?;
+        book.check_capacity()?;
+        books.push(book);
+    }
+    let first = books.first().ok_or_else(invalid)?;
+    if books.iter().any(|b| {
+        !b.parts.is_empty()
+            || b.amount == 0
+            || (b.amount > 0) != (first.amount > 0)
+            || b.currency != first.currency
+    }) {
+        return Err(CoreError::invalid(tr(
+            "Mehrere Buchungen lassen sich nur gemeinsam zuordnen, wenn alle Ausgaben oder alle Eingänge in derselben Währung sind und keine aufgeteilt ist.",
+        )));
+    }
+    books.sort_by(|a, b| (&a.date, &a.identity).cmp(&(&b.date, &b.identity)));
+    Ok(books
+        .into_iter()
+        .map(|b| Endpoint(b.id, String::new()))
+        .collect())
 }
 
 /// Link rows by key, for the move-chain walks of `move_blocked`.

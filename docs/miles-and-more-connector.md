@@ -81,6 +81,11 @@ The SEPA account list (`HKSPA`) is empty ("keine Einträge").
    `0010`/`0020` together with the data.
 5. **`9210` is a generic code at this bank.** Besides the missing TAN medium it is also
    used for "no data for this order reference".
+6. **Not every login gets a list of allowed TAN methods.** Some answer both dialog
+   initialisations with `3075` and `HITANS` (902/903 photoTAN, 920/921 BestSign) but
+   without `3920`. Signed one-step, every order is then rejected with
+   `9960 Kein aktives TAN Verfahren ermittelt` (#1023). Only BestSign takes a TAN medium
+   name (`HITANS`: required = 2).
 
 ## Implementation
 
@@ -92,6 +97,7 @@ The SEPA account list (`HKSPA`) is empty ("keine Einträge").
 | Pending approval: success code required, timeout is an error | `approval_pending`, `request` in `fints/dialog.rs` |
 | `9210` without a TAN medium: message telling the user what to enter | `open_dialog` in `fints/dialog.rs` |
 | `SO:` prefix tried once if the plain medium name is rejected | `open_dialog`, `has_so_prefix` in `fints/dialog.rs` |
+| No `3920` but `3075`: two-step function from `HITANS`, with a TAN medium those that take its name | `learn_bpd`, `hitans_functions` in `fints/bpd.rs` |
 | TAN medium editable on an existing connection | `ConnectionsUI.swift` |
 | Directory row, search words | `data/fints_directory.tsv`, `bank_directory.rs` |
 | Add-form hints, required TAN medium, colour and monogram | `FinTsAddForm.swift`, `Formatting.swift` |
@@ -143,3 +149,6 @@ in the live test: every booking group returned was parsed (63 of 63 and 162 of 1
   "Miles & More Credit Card" are connected through this bank code; logins of the former
   issuer keep no connector. Several cards on one login are matched by card number on
   the first fetch.
+- 2026-12-18 – Logins without `3920` (#1023): the two-step function comes from `HITANS`
+  when the bank answers `3075`; with a TAN medium entered, BestSign (921 with approval
+  in the app) instead of one-step. Unit-tested on the reported answer, not yet live.

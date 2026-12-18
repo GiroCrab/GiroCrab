@@ -1249,6 +1249,61 @@ fn automatic_after_a_chosen_process_variant_one_method_picks_another() {
     assert_eq!(next.st.sec_func, "907");
 }
 
+/// Deutsche Bank Miles & More (#1023): the init replies carry no 3920, only 3075 and HITANS with
+/// 902/903 photoTAN and 920/921 BestSign; only BestSign takes the name of a TAN medium.
+const MM_INIT: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0020::Auftrag ausgeführt.+3075::Starke Authentifizierung erforderlich.'HITANS:3:6:4+1+1+1+N:N:0:902:2:MS1.0.0:::photoTAN-Verfahren:7:1:Freigabe durch photoTAN:999:N:1:N:0:2:N:J:00:0:N:8:920:2:BestSign:BestSign::BestSign:6:2:BestSign:999:N:1:N:0:2:N:J:00:2:N:9'HITANS:4:7:4+1+1+1+N:N:0:903:2:photoTAN-Push:Decoupled::photoTAN-Push:::photoTAN-Push:999:N:1:N:0:2:N:J:00:0:N:8:60:5:5:N:J:921:2:BestSign-Push:Decoupled::BestSign-Push:::BestSign-Push:999:N:1:N:0:2:N:J:00:2:N:9:60:5:5:N:J'";
+
+#[test]
+fn without_3920_strong_authentication_logs_in_with_a_hitans_function() {
+    let mut c = FinTsConnector::new("50070439");
+    c.st.tan_medium = "Telefon".into();
+    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    // not one-step: the bank refuses that with 9960 "Kein aktives TAN Verfahren ermittelt"
+    assert_eq!(c.sec(), "921");
+    assert_eq!(c.st.tan_method_name, "BestSign-Push");
+    // the user can choose among them (#2047)
+    let offered: Vec<&str> = c.st.tan_functions.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(offered, ["902", "920", "903", "921"]);
+}
+
+#[test]
+fn hitans_functions_without_3920_only_when_strong_authentication_is_asked_for() {
+    // without a TAN medium every function is a candidate: an app approval first
+    let mut c = FinTsConnector::new("50070439");
+    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    assert_eq!(c.sec(), "903");
+    // without 3075 the login stays as it was
+    let mut quiet = FinTsConnector::new("50070439");
+    quiet.learn_bpd(&reply(MM_INIT.replace("+3075::", "+3060::").as_bytes()));
+    assert_eq!(quiet.sec(), "999");
+    assert!(quiet.st.tan_functions.is_empty());
+}
+
+#[test]
+fn a_function_from_3920_is_kept_by_a_later_reply_without_it() {
+    let mut c = FinTsConnector::new("50070439");
+    c.learn_bpd(&reply(
+        format!("{MM_INIT}HIRMS:5:2:4+3920::Zugelassene Zwei-Schritt-Verfahren:920'").as_bytes(),
+    ));
+    assert_eq!(c.sec(), "920");
+    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    assert_eq!(c.sec(), "920");
+    assert_eq!(
+        c.st.tan_functions,
+        [("920".to_string(), "BestSign".to_string())]
+    );
+}
+
+#[test]
+fn the_users_choice_among_hitans_functions_is_taken() {
+    let mut c = FinTsConnector::new("50070439");
+    c.st.tan_medium = "Telefon".into();
+    c.tan_function_override = "903".into();
+    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    assert_eq!(c.sec(), "903");
+    assert!(c.st.tan_function_chosen);
+}
+
 #[tokio::test]
 async fn dialog_init_9200_on_hktan_tries_the_other_function() {
     const REJECT_9200: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+9200::[HKTAN #5] Gewähltes Zwei-Schritt-Verfahren nicht unterstüzt.'";
@@ -4393,6 +4448,29 @@ async fn a_login_tan_the_bank_asks_again_for_does_not_approve_the_dialog() {
         c.respond(&test_ctx(), tan).await.unwrap();
         assert_eq!(c.sca_in_dialog, approved, "{answer}");
     }
+}
+
+#[tokio::test]
+async fn the_account_list_that_comes_with_the_login_approval_is_learned() {
+    // #3131: a bank that wants a TAN at the dialog init (Commerzbank) sends the changed user
+    // parameter data (3050 "UPD nicht mehr aktuell") with the answer to the approval, not with
+    // the init. Without it no account has a HIUPD: credit cards (which need HKKKU/DKKKU there)
+    // were never fetched, and every account came from HKSPA alone.
+    let reply: &'static str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'HIRMS:3:2:3+3050::UPD nicht mehr aktuell, aktuelle UPD wird mitgesandt.+0020::Auftrag ausgefuehrt.'HIUPA:4:4:4+KUNDE+3+0'HIUPD:5:6:4+0532013000::280:50010517+DE89370400440532013000+KUNDE+1+EUR+Muster+Alex+Girokonto++HKSAL:1+HKKAZ:1'HIUPD:6:6:4+4000123456789012::280:50010517++KUNDE+3+EUR+Muster+Alex+Kreditkarte++DKKKU:1+HKKKU:1'";
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKTAN": [6]}, "tan_required": {}});
+    let (url, _seen) = mock_bank(vec![reply]);
+    let mut c = two_step_connector(&url, state);
+    c.task_reference = Some("TASK1".into());
+    assert!(c.upd.is_empty());
+    let tan = ChallengeResponse::Code(SecretString::new("123456".into()));
+    c.respond(&test_ctx(), tan).await.unwrap();
+    let numbers: Vec<&str> = c.upd.iter().map(|a| a.account_number.as_str()).collect();
+    assert_eq!(numbers, ["0532013000", "4000123456789012"]);
+    assert!(
+        c.upd[1].allowed.iter().any(|j| j == "DKKKU"),
+        "{:?}",
+        c.upd[1].allowed
+    );
 }
 
 #[tokio::test]

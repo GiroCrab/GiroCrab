@@ -52,7 +52,9 @@ jobs:
       windows-app: ${{ steps.f.outputs.windows_app }}
       windows-pkg: ${{ steps.f.outputs.windows_pkg }}
       linux: ${{ steps.f.outputs.linux }}
+      deb: ${{ steps.f.outputs.deb }}
       flatpak: ${{ steps.f.outputs.flatpak }}
+      deps: ${{ steps.f.outputs.deps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,6 +89,9 @@ jobs:
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
           ci='^\.github/workflows/ci\.yml$'
+          # PRs and the merge queue pay only for what a change can break; main and manual runs
+          # keep the full set (the .deb and the Flatpak are packaging checks, not code checks)
+          full_run() { [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; }
           # a new compiler can break any build, lint or test that compiles Rust
           toolchain='^rust-toolchain\.toml$'
           workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml)$'
@@ -105,13 +110,24 @@ jobs:
             flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && [ \"$EVENT\" != \"merge_group\" ] && touched '^GiroCrabWindows/|$toolchain') || touched '^scripts/package-windows\.ps1$|$ci'"
             # Linux port (Qt, Debian): its sources, the core and the shared string catalog
             flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'"
-            # Flatpak: packaging and dependencies; core sources are built by the Debian job
-            flag flatpak "touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci'"
+            # .deb (6 min of the Debian job): on PRs only when its inputs change (build script,
+            # desktop file, metainfo, lockfile); main and manual runs always
+            flag deb "(full_run && { core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'; }) || touched '^(GiroCrabLinux/(packaging/(build-deb\.sh|de\.girocrab\.GiroCrab\.)|Cargo\.(toml|lock)|build\.rs))|$toolchain|$ci'"
+            # Flatpak (25 min): on PRs only packaging, dependencies and the C++ glue (a different
+            # Qt than Debian); main and manual runs on every Linux change. Core sources are built
+            # by the Debian job.
+            flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$)|$ci'"
+            # Advisories, licenses and lockfile consistency (cargo audit / deny): on PRs only a lockfile,
+            # a manifest or the policy files can change the result; main keeps checking every push
+            flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
           } >> "$GITHUB_OUTPUT"
 
   # Known vulnerabilities / unmaintained crates in Cargo.lock (RustSec). Warnings fail the job;
   # accepted exceptions live in `.cargo/audit.toml` with a reason.
   audit:
+    needs: changes
+    # No `needs.changes` result on the weekly run (the job is skipped there): run anyway.
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -131,6 +147,8 @@ jobs:
   # and Windows front ends are separate workspaces with their own lockfiles (cxx-qt, Slint):
   # they get the same policy, cargo-deny finds the root `deny.toml` in the manifest's parent.
   deny:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -243,6 +261,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
       - name: Test the tags of split bookings in the Linux app (#2773)
         run: node --test GiroCrabLinux/scripts/test-part-tags.mjs
+      - name: Test that a tag change reads the Linux booking list again
+        run: node --test GiroCrabLinux/scripts/test-tag-rows.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
       - name: Test the category editor of the Linux app (#2596)
@@ -582,9 +602,11 @@ jobs:
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
       - name: Build .deb
+        if: needs.changes.outputs.deb == 'true'
         working-directory: GiroCrabLinux
         run: ./packaging/build-deb.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: needs.changes.outputs.deb == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-debian13-${{ matrix.arch }}
           path: GiroCrabLinux/target/debian/*.deb

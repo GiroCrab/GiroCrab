@@ -969,8 +969,12 @@ struct BookingRow: View {
     /// below the row; collapsed rows keep the uniform list height.
     @State private var amazonExpanded = false
     @Environment(\.hiddenCategoryChipAccounts) private var hiddenCategoryChipAccounts
+    @Environment(\.showsCategoryChips) private var showsCategoryChips
 
-    private var showsCategoryChip: Bool { !hiddenCategoryChipAccounts.contains(booking.accountId) }
+    private var showsCategoryChip: Bool {
+        ViewLayout.showsCategoryChip(enabled: showsCategoryChips, hiddenAccounts: hiddenCategoryChipAccounts,
+                                     accountID: booking.accountId)
+    }
     #if os(macOS)
     @Environment(\.compactBookingWidth) private var compactBookingWidth
 

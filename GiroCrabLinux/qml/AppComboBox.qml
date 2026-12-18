@@ -23,6 +23,7 @@ ComboBox {
             rightPadding: 4 - control.padding
             topPadding: 4; bottomPadding: 4
             text: control.displayText
+            textFormat: Text.PlainText   // a name like "<b>Miete</b>" is shown literally
             font: control.font
             color: control.palette.buttonText
             verticalAlignment: Text.AlignVCenter

@@ -44,6 +44,8 @@ Ohne eigene Wahl folgt das Kopfband dem Farbstil: `neutral` ergibt Graphit + Dez
 
 ## Buchungszeile (`BookingRow`)
 
+Die Kategorie der Buchung steht in der Zeile, solange **Einstellungen › Darstellung › Kategorie in Buchungen anzeigen** an ist und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
+
 | Element | Anzeige auf dem Mac |
 | --- | --- |
 | Buchungsdatum | Im Tageskopf. In Ansichten ohne datierten Tageskopf steht das Datum in der Buchungszeile, etwa in „Kompakt“ oder „Neue Umsätze“. |

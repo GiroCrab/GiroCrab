@@ -620,6 +620,7 @@ QtObject {
         revealTimer.request++
         cancelLoad("revealBooking")
         refundBookingID = null
+        refundGroupIDs = null
         refundEditing = false
         // held ids belong to the previous vault (#2710): their sheets close, their reads go
         splitBookingID = null; customRecurringBookingID = null
@@ -4557,6 +4558,8 @@ QtObject {
     readonly property var splitShares: [7, 19, 50]
     /// The booking whose RefundSheet is open; the sheet reads it from the core (`refund_sheet`).
     property var refundBookingID: null
+    /// The bookings of a multiple selection whose RefundGroupSheet is open (#3399).
+    property var refundGroupIDs: null
     property int refundLinksRevision: 0
     property bool refundEditing: false
 
@@ -4588,6 +4591,38 @@ QtObject {
                 if (vaultGeneration === generation) changeRefundLink(inversePair, inverse, undoToken)
             }, phase, branch)
             // without the setting documentation only (#714): sums stay, only the list markers change
+            refundLinksRevision++
+            if (netRefundsInStats) reloadStatistics()
+            else reloadBookings()
+        }, failed) } catch (e) { failed(e.message) }
+    }
+    /// RefundGroupSheet (#3399): `link` assigns the selection to one counterpart in one core
+    /// step; the undo step it registers unlinks exactly the pairs it created, its redo restores
+    /// them. `done(result)` gets the core's answer (`linked`, `skipped`).
+    function changeRefundGroup(request, action, done) {
+        if (refundEditing || !isUnlocked || !vaultLoaded) return
+        const phase = UndoManager.phase, branch = UndoManager.branch, generation = vaultGeneration
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        refundEditing = true
+        UndoManager.busy = true
+        const failed = message => {
+            if (generation !== vaultGeneration) return
+            refundEditing = false; UndoManager.busy = false
+            errorMessage = message
+            refundLinksRevision++
+        }
+        try { coreAsync("edit_refund_group", Object.assign({}, request, { action: action, vault_identity: identity }), result => {
+            if (generation !== vaultGeneration) return
+            refundEditing = false; UndoManager.busy = false
+            // a pair that failed stops the run: the pairs done before it stay undoable
+            if (result.error) errorMessage = result.error
+            if (done) done(result)
+            if (!result.pairs.length) return
+            const inverse = action === "unlink" ? "restore" : "unlink"
+            UndoManager.register(action === "unlink" ? qsTr("Verknüpfung aufheben") : qsTr("Erstattung zuordnen"), () => {
+                if (vaultGeneration === generation) changeRefundGroup({ pairs: result.pairs }, inverse)
+            }, phase, branch)
             refundLinksRevision++
             if (netRefundsInStats) reloadStatistics()
             else reloadBookings()
@@ -6241,7 +6276,7 @@ QtObject {
     function presentDemoSheet(name) {
         const top = categories.find(c => c.depth === 0)
         switch (name) {
-        case "refund": case "refund-reverse": case "refund-before": case "refund-linked": {
+        case "refund": case "refund-reverse": case "refund-before": case "refund-linked": case "refund-group": {
             // fictional bookings only ever go into the demo vault
             if (!demoActive) break
             const vaultIdentity = core("refund_vault_identity")
@@ -6250,6 +6285,13 @@ QtObject {
                 sidebarSelection = "account:" + r[0].account
                 reloadBookings()
                 if (name === "refund" || name === "refund-reverse") refundBookingID = name === "refund" ? r[0].refund : r[0].original
+                if (name === "refund-group") {
+                    // two orders of the multiple selection, assigned together (#3399)
+                    const ids = {}
+                    for (const id of r[0].others.slice(1, 3)) ids[id] = true
+                    selectedBookingIDs = ids; selectedBookingID = r[0].others[2]
+                    refundGroupIDs = r[0].others.slice(1, 3)
+                }
             }, undefined, true)
             break
         }
