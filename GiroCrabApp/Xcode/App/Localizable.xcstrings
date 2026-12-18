@@ -3543,6 +3543,17 @@
         }
       }
     },
+    "1.234,56 €" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "€1,234.56"
+          }
+        }
+      }
+    },
     "12 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4961,28 +4972,6 @@
         }
       }
     },
-    "Akzent (Schieferblau)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Accent (slate blue)"
-          }
-        }
-      }
-    },
-    "Akzent hebt das Kopfband farblich ab. Dezent ist ruhiger." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Accent makes the header band stand out. Subdued is calmer."
-          }
-        }
-      }
-    },
     "Alle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6211,6 +6200,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Other File…"
+          }
+        }
+      }
+    },
+    "Andere Farbstile" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other colour styles"
           }
         }
       }
@@ -7838,6 +7838,17 @@
         }
       }
     },
+    "Ausgewählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected"
+          }
+        }
+      }
+    },
     "Ausgewählte Regel exportieren …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9284,6 +9295,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Example: %@"
+          }
+        }
+      }
+    },
+    "Beispielkonto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sample account"
           }
         }
       }
@@ -19373,6 +19395,17 @@
         }
       }
     },
+    "Färbt Kopfband, Seitenleiste, Zeilen und die Auswahl. Schiefer ist bläulich, Graphit grau; der Unterschied ist nur im dunklen Erscheinungsbild sichtbar. Akzent hebt das Kopfband deutlich ab, Dezent kaum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colours the header band, sidebar, rows and selection. Slate is bluish, graphite grey; the difference shows only in the dark appearance. Accent sets the header band clearly apart, Subdued barely."
+          }
+        }
+      }
+    },
     "Fügen Sie z. B. Goldmünzen, Barren oder ein Auto hinzu." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21215,6 +21248,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Graphite"
+          }
+        }
+      }
+    },
+    "Graphit · Akzent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Graphite · Accent"
+          }
+        }
+      }
+    },
+    "Graphit · Dezent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Graphite · Subdued"
           }
         }
       }
@@ -26571,28 +26626,6 @@
         }
       }
     },
-    "Kopfband-Farbschema" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Header band colour scheme"
-          }
-        }
-      }
-    },
-    "Kopfband-Stil" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Header band style"
-          }
-        }
-      }
-    },
     "Kopfbereich" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30610,17 +30643,6 @@
         }
       }
     },
-    "Neutral (Graphit / Papier)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Neutral (graphite / paper)"
-          }
-        }
-      }
-    },
     "Nicht aktiv (kein Prüfschlüssel in diesem Build)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30694,6 +30716,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Not detected as recurring. Mark this transaction so it shows up in upcoming fixed costs."
+          }
+        }
+      }
+    },
+    "Nicht ausgewählt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not selected"
           }
         }
       }
@@ -35436,18 +35469,24 @@
         }
       }
     },
-    "Schiefer färbt das Kopfband bläulich, Graphit grau. Der Kopfband-Stil bestimmt, wie deutlich sich diese Farbe abhebt." : {
+    "Schiefer · Akzent" : {
+      "extractionState" : "manual",
       "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Schiefer färbt das Kopfband bläulich, Graphit grau. Der Kopfband-Stil bestimmt, wie deutlich sich diese Farbe abhebt."
-          }
-        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Slate gives the header band a blue tint, while Graphite makes it gray. Header Style controls how strongly that color stands out."
+            "value" : "Slate · Accent"
+          }
+        }
+      }
+    },
+    "Schiefer · Dezent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slate · Subdued"
           }
         }
       }
@@ -41388,6 +41427,17 @@
         }
       }
     },
+    "Vorschau des Farbstils" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Colour style preview"
+          }
+        }
+      }
+    },
     "Vorschau des Screenshots" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45454,17 +45504,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Change…"
-          }
-        }
-      }
-    },
-    "Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Changes the colour of the transaction list, sidebar and inspector."
           }
         }
       }

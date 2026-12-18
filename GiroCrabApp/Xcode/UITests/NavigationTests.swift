@@ -94,11 +94,11 @@ final class NavigationTests: XCTestCase {
         appearance.tap()
 
         XCTAssertFalse(app.buttons["Informationen zu Erscheinungsbild"].exists)
-        XCTAssertTrue(app.buttons["Informationen zu Kopfband-Farbschema"].exists)
+        XCTAssertFalse(app.buttons["Informationen zu Kopfband-Farbschema"].exists, "Farbe und Stil des Kopfbands sind im Farbstil aufgegangen")
         let info = app.buttons["Informationen zu Farbstil"]
         XCTAssertTrue(info.waitForExistence(timeout: 5))
         info.tap()
-        let help = app.staticTexts["Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich."]
+        let help = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Färbt Kopfband")).firstMatch
         XCTAssertTrue(help.waitForExistence(timeout: 5))
         appearance.tap()
         XCTAssertTrue(info.waitForExistence(timeout: 5))
