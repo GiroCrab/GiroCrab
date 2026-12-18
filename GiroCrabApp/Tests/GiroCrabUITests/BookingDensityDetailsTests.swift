@@ -33,6 +33,28 @@ final class BookingDensityDetailsTests: XCTestCase {
 
     #if os(macOS)
     @MainActor
+    func testDetailColumnsAlignOnlyWhenEveryFieldStillFits() {
+        let flow = BookingDetailFlow(horizontalSpacing: 10, verticalSpacing: 4)
+        func layout(_ widths: [CGFloat], width: CGFloat) -> BookingDetailFlow.Arrangement {
+            let sizes = widths.map { CGSize(width: $0, height: 15) }
+            return flow.arrangement(width: width, ideal: sizes, lineAdvance: 15, sampleHeight: 30) { index, _ in sizes[index] }
+        }
+        let aligned = layout([80, 30, 50, 30], width: 140)
+        XCTAssertEqual(aligned.frames.map(\.minX), [0, 90, 0, 90])
+        XCTAssertEqual(aligned.lines, 2)
+
+        // Moving the second field would push the third field off its row.
+        let tooNarrow = layout([80, 30, 50, 20, 40], width: 140)
+        XCTAssertEqual(tooNarrow.frames.map(\.minX), [0, 90, 0, 60, 90])
+        XCTAssertEqual(tooNarrow.lines, 2)
+
+        // A later pair can still align when the preceding pair does not fit.
+        let laterPair = layout([100, 20, 50, 20, 20, 70, 30], width: 140)
+        XCTAssertEqual(laterPair.frames.map(\.minX), [0, 110, 0, 80, 110, 0, 80])
+        XCTAssertEqual(laterPair.lines, 3)
+    }
+
+    @MainActor
     func testCompactDetailsOnlyMoveForFourLinesAndAnActualSaving() {
         let cases: [([CGFloat], Int, Int)] = [
             ([60, 60, 95], 3, 2),
