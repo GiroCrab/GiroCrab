@@ -1622,7 +1622,8 @@ struct BookingRow: View {
         #else
         let purpose = visiblePurpose
         #endif
-        if (showsDetails || density == .standard), amazonRef == nil, !purpose.isEmpty {
+        let hasPurpose = amazonRef == nil && !purpose.isEmpty
+        if (showsDetails || density == .standard), hasPurpose {
             BookingRowText(purpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
                 .fixedSize(horizontal: false, vertical: true)
                 .bookingNoteOccupied()
@@ -1632,15 +1633,18 @@ struct BookingRow: View {
             #if os(macOS)
             let typeShown = isLedger || BookingInlineDetails.compactShowsType(
                 for: booking, purpose: amazonRef == nil ? purpose : "")
+            let start = isLedger ? detailInset : CompactBookingColumns.dateInset(scale: textScale)
             #else
             let typeShown = false
+            let start = detailInset
             #endif
             BookingInlineDetails(booking: booking, showsCategoryDropdown: showsCategoryChip,
                                  categoryInSummary: categoryInSummary || booking.splitCount > 0,
                                  typeInSummary: typeShown,
+                                 merchantIndent: detailInset - start, hasPurpose: hasPurpose,
                                  onTextSingleClick: onTextSingleClick)
                 .padding(.top, 4)
-                .padding(.leading, detailInset)
+                .padding(.leading, start)
         }
         if !isLedger, showsDetails, !booking.parts.isEmpty { splitParts }
         if (amazonExpanded && density != .compact) || showsDetails, let ref = amazonRef {
@@ -2410,8 +2414,12 @@ struct BookingLedgerColumns {
 /// Shared width budget for the compact list, including its selected row.
 struct CompactBookingColumns {
     static let signetSize: CGFloat = 26
+    static func dateInset(scale: CGFloat) -> CGFloat {
+        BookingLedgerColumns.statusSlotWidth * scale + 8
+    }
+
     static func textInset(scale: CGFloat) -> CGFloat {
-        (BookingLedgerColumns.statusSlotWidth + 80 + signetSize) * scale + 3 * 8
+        dateInset(scale: scale) + (80 + signetSize) * scale + 2 * 8
     }
 
     static let balanceWidth: CGFloat = 84

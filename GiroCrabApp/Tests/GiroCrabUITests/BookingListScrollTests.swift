@@ -25,9 +25,11 @@ final class BookingListScrollTests: XCTestCase {
         window.alphaValue = 0 // nothing flashes up on the developer's screen
     }
 
-    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious) async throws {
+    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious,
+                            textSize: AppTextSize = .standard) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
+            .appTextSize(textSize)
             .environment(model)
             .environment(\.bookingDensity, density)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
@@ -130,6 +132,26 @@ final class BookingListScrollTests: XCTestCase {
         }
         try await scrollSettles()
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
+    }
+
+    func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
+        window.setContentSize(NSSize(width: 1240, height: 850))
+        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
+        let picked = try XCTUnwrap(model.selectedBookingID)
+        model.moveSelection(0)
+        try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
+        try await scrollSettles()
+        model.moveSelection(1)
+        try await scrollSettles()
+        let next = try XCTUnwrap(model.selectedBookingID)
+        XCTAssertNotEqual(next, picked)
+        XCTAssertTrue(visibleIDs.contains(next))
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await scrollSettles()
+        model.moveSelection(-1)
+        try await scrollSettles()
+        XCTAssertEqual(model.selectedBookingID, picked)
+        XCTAssertTrue(visibleIDs.contains(picked))
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
