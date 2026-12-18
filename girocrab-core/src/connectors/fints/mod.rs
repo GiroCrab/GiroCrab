@@ -1434,11 +1434,13 @@ impl BankConnector for FinTsConnector {
 
     /// A bank that wants a TAN for every job fails the whole fetch (nothing was read), and the
     /// next automatic sync would send the same jobs again: the jobs this fetch found out about
-    /// are kept (#1828). Receipt codes and e-Postfach document ids that are new since `begin`
-    /// are dropped: their PDFs went with the error, so they must never be acknowledged or
-    /// marked known.
+    /// are kept (#1828). So are the TAN methods the login learned: after a failed first fetch
+    /// the user can choose another one before the next (#2047, #1023). Receipt codes and
+    /// e-Postfach document ids that are new since `begin` are dropped: their PDFs went with
+    /// the error, so they must never be acknowledged or marked known.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
-        if !self.sca_seen_changed && !self.postfach_changed {
+        let tan_functions_changed = self.st.tan_functions != self.stored.tan_functions;
+        if !self.sca_seen_changed && !self.postfach_changed && !tan_functions_changed {
             return None;
         }
         let mut kept = self.st.clone();
