@@ -13,6 +13,7 @@ import de.girocrab.app.model.Booking
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.OwnVault
+import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferCancel
 import de.girocrab.app.security.TransferChallenge
@@ -208,6 +209,8 @@ private class LockVault(
         throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
     override fun snapshot(): VaultSnapshot = snapshot
+    // setCategory liest den aktuellen Split-Status im Kern (#3148); der Fake hat keine Teile.
+    override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = emptyList()
 
     private inner class Run : TransferRun {
         private fun next(): TransferStep =
