@@ -266,9 +266,15 @@ struct StreamHeaderCard: View {
     private var headerChartHeight: CGFloat { chartAreaHeight }
 
     /// The days the balance bars are built from: a folder of only depots draws its value days
-    /// (`DepotGroupChart`), everything else the balance history.
-    private var barDayCount: Int {
-        DepotGroupChart.depotIDs(model) == nil ? model.history.count : (depotChartDays ?? 0)
+    /// (`DepotGroupChart`), everything else the balance history. Nil while a depot folder draws no
+    /// bars yet (loading, error): the menu then says only „Auto“, not a width nobody sees.
+    static func barDayCount(depotFolder: Bool, historyCount: Int, depotDays: Int?) -> Int? {
+        depotFolder ? depotDays : historyCount
+    }
+
+    private var barDayCount: Int? {
+        Self.barDayCount(depotFolder: DepotGroupChart.depotIDs(model) != nil, historyCount: model.history.count,
+                         depotDays: depotChartDays)
     }
 
     /// Bar width next to the chart type: category sums (line or bars), balance bars.
@@ -281,7 +287,7 @@ struct StreamHeaderCard: View {
                             units: BalanceBarUnit.categoryCases)
             } else if chartStyle == .bars {
                 BarUnitMenu(selection: $barUnit, units: BalanceBarUnit.balanceCases,
-                            resolved: barUnit == .automatic ? barUnit.resolved(dayCount: barDayCount) : nil)
+                            resolved: barUnit == .automatic ? barDayCount.map { barUnit.resolved(dayCount: $0) } : nil)
             }
         }
     }

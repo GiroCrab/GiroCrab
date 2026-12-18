@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import GiroCrabUI
 import GiroCrabCore
@@ -26,5 +27,28 @@ import GiroCrabCore
 
     @Test func noPointsGiveNoDays() {
         #expect(DepotGroupChart.dailyValues([]).isEmpty)
+    }
+
+    /// The bar width menu resolves „Auto“ from the same days the depot bars are drawn from
+    /// (`StreamHeaderCard.barDayCount`), not from the booking balance history.
+    @MainActor @Test func theMenuResolvesAutoFromTheDrawnDays() {
+        // three years of weekly valuations: monthly bars
+        let points = stride(from: 0, to: 3 * 365, by: 7).compactMap { offset -> DepotValuePoint? in
+            guard let day = Calendar.current.date(byAdding: .day, value: offset, to: DateText.parseISODay("2023-01-02")!) else { return nil }
+            return Self.point(DateText.iso(day), Int64(10_000 + offset))
+        }
+        let drawn = DepotGroupChart.dailyValues(points)
+        let drawnUnit = BalanceBarUnit.automatic.resolved(dayCount: drawn.count) // what BalanceChart draws
+        #expect(drawnUnit == .month)
+
+        // a short, flat booking history would have said „days“
+        let menu = StreamHeaderCard.barDayCount(depotFolder: true, historyCount: 30, depotDays: drawn.count)
+        #expect(menu.map { BalanceBarUnit.automatic.resolved(dayCount: $0) } == drawnUnit)
+    }
+
+    /// While a depot folder draws no bars yet (loading, error) the menu names no width.
+    @MainActor @Test func noBarsYetMeansNoResolvedWidth() {
+        #expect(StreamHeaderCard.barDayCount(depotFolder: true, historyCount: 400, depotDays: nil) == nil)
+        #expect(StreamHeaderCard.barDayCount(depotFolder: false, historyCount: 400, depotDays: nil) == 400)
     }
 }

@@ -103,6 +103,8 @@ struct DepotGroupChart: View {
                 guard let result = try await model.vaultOffMain({ try $0.depotValueHistory(accountIds: ids, days: days) }) else { return }
                 guard !Task.isCancelled else { return }
                 load = .loaded(key: key, points: result)
+                // new points under the same key (e.g. a new day after midnight): rebuild the bars
+                daily.key = ""
             } catch {
                 guard !Task.isCancelled else { return }
                 load = .failed(key: key, message: error.localizedDescription)
