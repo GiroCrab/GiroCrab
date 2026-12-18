@@ -1078,6 +1078,23 @@ fn card_open_balance_since_settlement() {
     assert_eq!(open_card_balance(&[]), None);
 }
 
+#[test]
+fn consors_card_settlement_ends_a_partially_fetched_cycle() {
+    // The fetch starts mid-cycle: the credit covers more than the visible purchases (#3270).
+    let row = |day: &str, cents, text: &str| (day.to_string(), cents, text.to_string());
+    let settlement = "Monatliche Abrechnung Hauptkreditkarte Ueberweisungsgutschrift";
+    let rows = [
+        row("2026-10-28", -40_00, "Shop"),
+        row("2026-11-01", 60_00, settlement),
+        row("2026-11-02", -12_00, "Cafe"),
+        row("2026-11-03", 5_00, "Retoure Ueberweisungsgutschrift"),
+    ];
+    assert_eq!(open_card_balance(&rows[..2]), Some(0));
+    assert_eq!(open_card_balance(&rows), Some(-7_00));
+    assert!(!is_card_settlement(-60_00, settlement));
+    assert!(!is_card_settlement(5_00, "Monatliche Abrechnung Telefon"));
+}
+
 fn demo_vault() -> (Arc<Vault>, std::path::PathBuf) {
     let path_dir = crate::test_support::TempDir::new("girocrab-sync");
     let path = path_dir.join("v.db");

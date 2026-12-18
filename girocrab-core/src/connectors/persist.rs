@@ -4694,7 +4694,7 @@ pub(crate) fn card_open_balance_until(
 /// Words of a credit on a card account that pays the card's bill. Only for credits on card
 /// accounts: elsewhere these words mean other things. No bare „Zahlung erhalten“: a
 /// merchant refund can read so and must not end the open billing cycle.
-const CARD_SETTLEMENT_WORDS: [&str; 6] = [
+const CARD_SETTLEMENT_WORDS: [&str; 7] = [
     "KARTENABRECHNUNG",
     "LASTSCHRIFT",
     "AUSGLEICH",
@@ -4703,6 +4703,8 @@ const CARD_SETTLEMENT_WORDS: [&str; 6] = [
     "ZAHLUNG/UEBERWEISUNG ERHALTEN",
     // comdirect until 2025: „SUMME MONATSABRECHNUNG VISA“ (#3112)
     "MONATSABRECHNUNG VISA",
+    // Consorsbank (#3270)
+    "MONATLICHE ABRECHNUNG HAUPTKREDITKARTE",
 ];
 
 /// A booking on a credit card account that settles the card's bill: a credit with one of
