@@ -151,7 +151,8 @@ struct DocumentsCard: View {
                     Text("\(docs.count)").appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
                 }
             }
-            ForEach(docs) { d in
+            ForEach(Array(docs.enumerated()), id: \.element.id) { index, d in
+                if index > 0 { InspectorRowDivider() }
                 HStack(spacing: 8) {
                     Image(systemName: docSymbol(d)).foregroundStyle(Theme.accent).frame(width: 18)
                     VStack(alignment: .leading, spacing: 1) {
