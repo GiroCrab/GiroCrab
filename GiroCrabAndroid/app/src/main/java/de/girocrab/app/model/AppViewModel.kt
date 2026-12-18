@@ -134,6 +134,12 @@ data class AppUiState(
      */
     val knownRecipients: List<KnownRecipient> = emptyList(),
     /**
+     * Einmalig angebotener recovery key nach dem Anlegen eines Tresors (#1472). Nur im
+     * ViewModel-Speicher, nie im Bundle — Activity-Rekreation darf den Dialog nicht verlieren,
+     * aber auch keine Schlüsselkopie in saved state schreiben. ACK löscht ihn.
+     */
+    val recoveryKey: String? = null,
+    /**
      * Die Periodensummen der Auswertung über den Kern (`cashflow_by_period`), eine Zeile pro
      * Monat im Format `JJJJ-MM`; leer im Demo-Modus — dort rechnet die Oberfläche selbst aus den
      * Demodaten.
@@ -652,6 +658,7 @@ class AppViewModel(
                     bankConnections = emptyList(), tanChoice = null,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
+                    recoveryKey = null,
                     // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
                     settings = emptyList(), useOwnFintsId = false,
                     // Die Händlererkennung gehört zum eigenen Tresor, nicht in die Demo (#3432 review).
@@ -954,6 +961,7 @@ class AppViewModel(
                 it.copy(
                     knownRecipients = emptyList(),
                     recurring = emptyList(),
+                    recoveryKey = null,
                     recurringError = null,
                     recurringEpoch = it.recurringEpoch + 1,
                 )
@@ -991,6 +999,7 @@ class AppViewModel(
     fun selectGroup(groupId: String) = _state.update { it.copy(scope = Scope.Group(groupId)) }
     fun selectAccount(accountId: String) = _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
     fun setSearch(text: String) = _state.update { it.copy(search = text) }
+    fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
     fun setFilter(filter: BookingFilter) = _state.update { it.copy(filter = filter) }
     fun resetFilter() = _state.update { it.copy(filter = BookingFilter(), search = "") }
 

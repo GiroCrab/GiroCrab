@@ -49,6 +49,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -262,9 +265,8 @@ fun GiroCrabRoot(
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
     var offerSetup by remember { mutableStateOf(false) }
-    // Einmalig: der bei der Ersteinrichtung erzeugte Schlüssel (#1472). Nicht persistieren,
-    // nicht loggen — der Dialog gibt ihn nur in die Zwischenablage und verwirft den Zustand.
-    var recoveryKey by remember { mutableStateOf<String?>(null) }
+    // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
+    // verlieren, aber ein Bundle darf den Schlüssel nie enthalten.
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
@@ -646,7 +648,7 @@ fun GiroCrabRoot(
                     request.setup { result ->
                         unlockMessage = if (result is UnlockResult.Opened) {
                             offerSetup = false
-                            recoveryKey = result.recoveryKey
+                            vm.setRecoveryKey(result.recoveryKey)
                             // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
                             // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
                             tab = MainTab.Bookings
@@ -691,12 +693,16 @@ fun GiroCrabRoot(
             )
         }
         }
-        recoveryKey?.let { key ->
-            RecoveryKeyDialog(
-                key = key,
-                onCopied = { copyRecoveryKey(context, key) },
-                onDone = { recoveryKey = null },
-            )
+        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
+        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
+        if (!locked) {
+            state.recoveryKey?.let { key ->
+                RecoveryKeyDialog(
+                    key = key,
+                    onCopied = { copyRecoveryKey(context, key) },
+                    onDone = { vm.setRecoveryKey(null) },
+                )
+            }
         }
     }
 }
@@ -719,7 +725,9 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
             shape = MaterialTheme.shapes.medium,
         ) {
             Column(
-                Modifier.padding(24.dp),
+                Modifier.padding(24.dp)
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
             ) {
                 Text("Tresor-Schlüssel jetzt sichern", style = MaterialTheme.typography.headlineSmall)
@@ -751,12 +759,22 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
 private fun copyRecoveryKey(context: android.content.Context, key: String) {
     val manager = context.getSystemService(android.content.ClipboardManager::class.java)
     val clip = android.content.ClipData.newPlainText("GiroCrab Tresor-Schlüssel", key)
+    // Ohne diesen Extra zeigt Android 13+ den Schlüssel in der Clipboard-Vorschau (#3465).
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        clip.description.setExtras(android.os.Bundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        })
+    }
     manager.setPrimaryClip(clip)
     var changed = false
+    // Ein Klassifizierungs-Callback für denselben Clip ist keine Änderung (#3465).
     val listener = object : android.content.ClipboardManager.OnPrimaryClipChangedListener {
         override fun onPrimaryClipChanged() {
-            changed = true
-            manager.removePrimaryClipChangedListener(this)
+            val current = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+            if (current != key) {
+                changed = true
+                manager.removePrimaryClipChangedListener(this)
+            }
         }
     }
     manager.addPrimaryClipChangedListener(listener)
