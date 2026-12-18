@@ -45,11 +45,6 @@ fn last_months_ending(n: u32, offset: u32) -> Vec<String> {
     out
 }
 
-fn lower_contains(b: &Booking, needles: &[&str]) -> bool {
-    let t = format!("{} {} {}", b.counterparty, b.purpose, b.booking_text).to_lowercase();
-    needles.iter().any(|n| t.contains(n))
-}
-
 #[uniffi::export]
 impl Vault {
     /// "Händler-Historie": how often and how much at this merchant.
@@ -124,7 +119,6 @@ impl Vault {
     pub fn investment_dashboard(&self, months: u32) -> Result<InvestmentDashboard, CoreError> {
         let months_list = last_months(months);
         let first_month = months_list.first().cloned().unwrap_or_default();
-        let this_month = months_list.last().cloned().unwrap_or_default();
         // Overall money figure (#337): only accounts of the effective total set
         // contribute — own switch, group and archiving, like the KPI tiles and
         // the cashflow card. The booking list itself is never narrowed by this.
@@ -177,7 +171,6 @@ impl Vault {
                     match flow {
                         FlowKind::Consumption => mf.consumption_cents += -amount,
                         FlowKind::Investment => mf.investment_cents += -amount,
-                        FlowKind::Perk if amount < 0 => mf.investment_cents += -amount,
                         FlowKind::Income => mf.income_cents += amount,
                         _ => {}
                     }
@@ -185,35 +178,15 @@ impl Vault {
             }
         }
 
-        // Savings plans & perks: euro only, like the monthly flows above; bookings in other
+        // Savings plans: euro only, like the monthly flows above; bookings in other
         // currencies never enter these sums (#569). Repeated one-off buys of a security are no
         // plan (#1811).
         let mut plans: HashMap<String, (crate::merchants::MerchantInfo, Vec<&Booking>)> =
             HashMap::new();
         let mut executions: Vec<&Booking> = Vec::new();
         let mut marked_buys: HashMap<String, Vec<&Booking>> = HashMap::new();
-        let (mut sb_earned, mut sb_count, mut ru_inv, mut ru_count, mut perks_month) =
-            (0i64, 0u32, 0i64, 0u32, 0i64);
         for b in &all {
             if !crate::planning::counts_in_sums(0, &b.currency) {
-                continue;
-            }
-            if b.flow == FlowKind::Perk {
-                if lower_contains(b, &["saveback"]) {
-                    if b.amount_cents > 0 {
-                        sb_earned += b.amount_cents;
-                        sb_count += 1;
-                        if month_key(&b.booking_date) == this_month {
-                            perks_month += b.amount_cents;
-                        }
-                    }
-                } else if b.amount_cents < 0 {
-                    ru_inv += -b.amount_cents;
-                    ru_count += 1;
-                    if month_key(&b.booking_date) == this_month {
-                        perks_month += -b.amount_cents;
-                    }
-                }
                 continue;
             }
             if b.flow == FlowKind::Investment
@@ -307,11 +280,6 @@ impl Vault {
             months: months_list,
             plans: out_plans,
             total_monthly_cents: total_monthly,
-            saveback_earned_cents: sb_earned,
-            saveback_count: sb_count,
-            roundup_invested_cents: ru_inv,
-            roundup_count: ru_count,
-            perks_this_month_cents: perks_month,
             monthly: monthly.into_values().collect(),
         })
     }
@@ -355,11 +323,6 @@ impl Vault {
             months: months_list,
             plans,
             total_monthly_cents: total_monthly,
-            saveback_earned_cents: 0,
-            saveback_count: 0,
-            roundup_invested_cents: 0,
-            roundup_count: 0,
-            perks_this_month_cents: 0,
             monthly: Vec::new(),
         })
     }
@@ -1539,40 +1502,6 @@ mod dashboard_plan_tests {
         let d = v.investment_dashboard(6).unwrap();
         assert_eq!(d.plans.len(), 1);
         assert_eq!(d.total_monthly_cents, 100_00);
-        // perks (Saveback and Round up) in other currencies also stay out of the euro totals (#2335)
-        book(0, "Trade Republic", "Saveback Bonus", "Saveback", 15_00);
-        book(0, "Trade Republic", "Round up", "Round up", -4_50);
-        let before_usd_perks = v.investment_dashboard(6).unwrap();
-        assert_eq!(
-            (
-                before_usd_perks.saveback_earned_cents,
-                before_usd_perks.saveback_count,
-                before_usd_perks.roundup_invested_cents,
-                before_usd_perks.roundup_count,
-                before_usd_perks.perks_this_month_cents,
-            ),
-            (15_00, 1, 4_50, 1, 19_50)
-        );
-        book(0, "Foreign Perk", "Saveback USD", "Saveback", 99_00);
-        book(0, "Foreign Perk", "Round up USD", "Round up", -25_00);
-        v.db()
-            .unwrap()
-            .execute(
-                "UPDATE transactions SET currency = 'USD' WHERE counterparty = 'Foreign Perk'",
-                [],
-            )
-            .unwrap();
-        let after_usd_perks = v.investment_dashboard(6).unwrap();
-        assert_eq!(
-            (
-                after_usd_perks.saveback_earned_cents,
-                after_usd_perks.saveback_count,
-                after_usd_perks.roundup_invested_cents,
-                after_usd_perks.roundup_count,
-                after_usd_perks.perks_this_month_cents,
-            ),
-            (15_00, 1, 4_50, 1, 19_50)
-        );
     }
 
     #[test]

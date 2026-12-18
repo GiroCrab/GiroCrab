@@ -140,6 +140,8 @@
 //! - 69: cover list amounts and currencies in `tx_date_id` (#3090).
 //! - 70: `booking_documents` gets what a merge between devices needs (#2124): `uuid`,
 //!   `content_sha256`, `updated_ms`, `seen_ms`; table `document_tombstones`.
+//! - 71: tighten untouched "Saveback & Round up" starter rule to anchored regex
+//!   and re-evaluate its `category_source = 'rule'` bookings (#3247).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -226,6 +228,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::tags::part_tags), // 68 (#2773)
     Step::Sql(TX_DATE_ID_AMOUNTS), // 69 (#3090)
     Step::Hook(crate::documents::sync::schema), // 70 (#2124)
+    Step::Hook(tighten_saveback_starter_rule), // 71 (#3247)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -233,6 +236,52 @@ DROP INDEX IF EXISTS categories_unique_name;
 CREATE INDEX IF NOT EXISTS categories_sibling_name
     ON categories(parent_id, name COLLATE NOCASE) WHERE deleted_ms IS NULL;
 ";
+
+/// Step 71 (#3247): narrows the untouched "Saveback & Round up" starter rule so it only matches
+/// bookings whose whole purpose is "Saveback" or "Round up" (not card payments carrying a
+/// Saveback/Round-up rate note), then re-evaluates only bookings placed by that rule
+/// (`category_source = 'rule'`). Keeps `updated_ms = 0` and passes `category_ms = 0` so manual
+/// categories and user-edited rules stay untouched across iCloud merges.
+fn tighten_saveback_starter_rule(conn: &Connection) -> CoreResult<()> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT r.id
+               FROM rules r
+               JOIN categories c ON c.id = r.category_id
+              WHERE r.deleted_ms IS NULL
+                AND r.name = 'Saveback & Round up'
+                AND r.field = 'any'
+                AND r.match_kind = 'keyword'
+                AND r.pattern = 'Saveback|Round up'
+                AND r.enabled = 1
+                AND r.case_sensitive = 0
+                AND r.min_amount_cents IS NULL
+                AND r.max_amount_cents IS NULL
+                AND r.account_id IS NULL
+                AND r.updated_ms = 0
+                AND r.tag_uuids = ''
+                AND r.merged_into IS NULL
+                AND c.builtin_role = 'Saveback & Round up'
+                AND c.deleted_ms IS NULL
+                AND NOT EXISTS (SELECT 1 FROM rule_accounts ra WHERE ra.rule_id = r.id)",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for &id in &ids {
+        conn.execute(
+            "UPDATE rules SET field = 'any', match_kind = 'regex', pattern = ?1 WHERE id = ?2",
+            rusqlite::params![crate::demo::SAVEBACK_STARTER_PATTERN, id],
+        )?;
+    }
+    let rules = crate::vault::Vault::load_rules(conn)?;
+    for id in ids {
+        crate::vault::Vault::refresh_rule_categories(conn, &rules, id, 0)?;
+    }
+    Ok(())
+}
 
 /// Step 63 (#931, ADR 0003): categories that took in more than they paid out start as income
 /// (`Vault::seed_income_roles`), so the role works from the start once it has an effect. Stamp 0:
@@ -1652,7 +1701,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 70);
+        assert_eq!(SCHEMA_VERSION, 71);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2111,5 +2160,120 @@ pub(crate) mod tests {
             .query_row("SELECT count(*) FROM account_groups", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    /// Step 71 (#3247): narrows the untouched "Saveback & Round up" starter rule, re-evaluates
+    /// only its `category_source = 'rule'` bookings without bumping `category_ms`, leaves manual
+    /// bookings and user-edited rules untouched, and keeps `is_untouched_starter` true for both
+    /// old and new starter forms.
+    #[test]
+    fn step_71_tightens_untouched_saveback_starter_rule_and_preserves_manual_and_edited() {
+        let mut conn = schema_at(70);
+        crate::demo::seed_starter_on(&conn).unwrap();
+        // Rewind the starter rule back to the pre-#3247 form.
+        conn.execute(
+            "UPDATE rules SET field = 'any', match_kind = 'keyword', pattern = 'Saveback|Round up',
+                              updated_ms = 0
+              WHERE name = 'Saveback & Round up'",
+            [],
+        )
+        .unwrap();
+        assert!(crate::demo::is_untouched_starter(&conn).unwrap());
+
+        let (rule_id, cat_id): (i64, i64) = conn
+            .query_row(
+                "SELECT id, category_id FROM rules WHERE name = 'Saveback & Round up'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO account_groups(id, name, sort_order) VALUES (1, 'Giro', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts(id, group_id, name, iban, kind, currency, balance_cents, include_in_total)
+             VALUES (1, 1, 'Giro', 'DE02120300000000202051', 'checking', 'EUR', 0, 1)",
+            [],
+        )
+        .unwrap();
+        // 1: Rewe card payment with Saveback note placed by old rule -> leaves Saveback & Round up
+        //    and gets re-categorised into Supermarkt by the Supermarkt starter rule
+        // 2: real Saveback execution placed by old rule -> stays in Saveback & Round up
+        // 3: card payment with Saveback note placed manually -> stays in Saveback & Round up
+        // 4: unknown merchant card payment with Saveback note placed by old rule -> becomes uncategorised
+        conn.execute(
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, value_date,
+                amount_cents, currency, counterparty, purpose, booking_text, category_id,
+                rule_id, category_source, category_ms)
+             VALUES
+                (1, 1, 'e1', '2026-10-01', '2026-10-01', -3200, 'EUR', 'Rewe',
+                 'Saveback · 1%: 0,32 €', 'Saveback · 1%: 0,32 €', ?1, ?2, 'rule', 0),
+                (2, 1, 'e2', '2026-10-02', '2026-10-02', -32, 'EUR', 'Trade Republic',
+                 'Saveback', 'Saveback', ?1, ?2, 'rule', 0),
+                (3, 1, 'e3', '2026-10-03', '2026-10-03', -1500, 'EUR', 'Rewe',
+                 'Saveback · 1%: 0,15 €', 'Saveback · 1%: 0,15 €', ?1, NULL, 'manual', 12345),
+                (4, 1, 'e4', '2026-10-04', '2026-10-04', -1000, 'EUR', 'Buchhandlung',
+                 'Saveback · 1%: 0,10 €', 'Saveback · 1%: 0,10 €', ?1, ?2, 'rule', 0)",
+            rusqlite::params![cat_id, rule_id],
+        )
+        .unwrap();
+
+        migrate_to_latest(&mut conn);
+
+        let (field, kind, pattern, updated_ms): (String, String, String, i64) = conn
+            .query_row(
+                "SELECT field, match_kind, pattern, updated_ms FROM rules WHERE id = ?1",
+                [rule_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(field, "any");
+        assert_eq!(kind, "regex");
+        assert_eq!(pattern, crate::demo::SAVEBACK_STARTER_PATTERN);
+        assert_eq!(updated_ms, 0);
+
+        let supermarkt_id: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name = 'Supermarkt' AND deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let state = |id: i64| -> (Option<i64>, String, i64) {
+            conn.query_row(
+                "SELECT category_id, category_source, category_ms FROM transactions WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(state(1), (Some(supermarkt_id), "rule".into(), 0));
+        assert_eq!(state(2), (Some(cat_id), "rule".into(), 0));
+        assert_eq!(state(3), (Some(cat_id), "manual".into(), 12345));
+        assert_eq!(state(4), (None, "none".into(), 0));
+
+        // A user-edited starter rule (updated_ms > 0) is NOT modified by Step 71.
+        let mut edited = schema_at(70);
+        crate::demo::seed_starter_on(&edited).unwrap();
+        edited
+            .execute(
+                "UPDATE rules SET field = 'any', match_kind = 'keyword',
+                                  pattern = 'Saveback|Round up', updated_ms = 999
+                  WHERE name = 'Saveback & Round up'",
+                [],
+            )
+            .unwrap();
+        migrate_to_latest(&mut edited);
+        let (field, pattern): (String, String) = edited
+            .query_row(
+                "SELECT field, pattern FROM rules WHERE name = 'Saveback & Round up'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(field, "any");
+        assert_eq!(pattern, "Saveback|Round up");
     }
 }

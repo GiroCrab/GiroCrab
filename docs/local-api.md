@@ -84,7 +84,7 @@ auch die der Teile einer Splitbuchung).
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
 
-Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `perk`, `transfer` oder
+Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `transfer` oder
 `loan`. Eine aufgeteilte Buchung hat keine eigene Art, sie nennt `split` und listet in `parts` jeden Teil
 mit `uuid`, `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow`, seinen `tags` und
 optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelassen), so wie
