@@ -1136,6 +1136,77 @@ fn card_settlement_day_keeps_pending_amounts_outside_the_bill() {
 }
 
 #[test]
+fn card_settlement_day_history_counts_a_hold_only_from_its_booking_day() {
+    let (v, _path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let today = crate::dates::today();
+    let day = |ago| crate::dates::iso(today - crate::dates::days(ago));
+    let id = {
+        let db = v.db().unwrap();
+        // The bank sent no balance. The open amount stored by the sync includes the hold.
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind,
+                                  balance_date, balance_cents, card_balance_derived, balance_derived)
+             VALUES (?1, (SELECT min(id) FROM account_groups), 'card', 'Visa', 'credit_card',
+                     ?2, -500, 1, 0)",
+            params![conn, day(0)],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        for (ago, key, cents, purpose) in [
+            (3, "purchase", -60_00, "Shop"),
+            (2, "pending-hold", -5_00, "Hotel"),
+            (1, "settlement", 60_00, "KARTENABRECHNUNG"),
+            (-1, "advanzia-hold-future", -2_00, "Bus"),
+        ] {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, key, day(ago), cents, purpose],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            card_open_balance_until(&db, id, Some(&day(0))).unwrap(),
+            Some(-5_00)
+        );
+        id
+    };
+    let history = v.balance_history(vec![id], 4).unwrap();
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![id],
+            with_balances: true,
+            ..Default::default()
+        })
+        .unwrap();
+    // The list extends to tomorrow's hold. Walking it back must agree with today's balance.
+    let listed = |date: &str| {
+        page.day_balances
+            .iter()
+            .find(|p| p.date == date)
+            .unwrap()
+            .balance_cents
+    };
+    assert_eq!(listed(&day(-1)), -7_00);
+    for (ago, expected) in [(3, -60_00), (2, -65_00), (1, -5_00), (0, -5_00)] {
+        let date = day(ago);
+        let point = history.iter().find(|p| p.date == date).unwrap();
+        assert_eq!(point.balance_cents, expected, "history on {date}");
+        let snap = v.wealth_snapshot_on(date.clone(), vec![id]).unwrap();
+        assert_eq!(
+            snap.accounts[0].balance_cents, expected,
+            "snapshot on {date}"
+        );
+        if ago > 0 {
+            assert_eq!(listed(&date), expected, "transaction list on {date}");
+        }
+    }
+}
+
+#[test]
 fn card_settlement_day_can_close_a_cycle_with_large_intermediate_sums() {
     let rows = [
         ("2026-10-28".into(), -i64::MAX, "Shop".into()),
