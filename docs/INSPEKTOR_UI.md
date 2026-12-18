@@ -24,7 +24,8 @@ Auf dem Mac öffnet ein Klick auf die Kategorie in der Buchungszeile eine scroll
 
 ## Darstellung und Prüfung
 
-- Auf macOS haben Abschnitte und Anpassen-Leiste dieselbe Grundfläche wie die übrigen Hauptspalten. Die Inhalte stehen 16 pt von der Spaltenkante entfernt; ein zusätzlicher Außenabstand entfällt (#932). Abschnitte werden durch Trennlinien gegliedert. Hervorhebungen kennzeichnen eine Auswahl oder einen Vorschlag.
+- Jeder Abschnitt steht in einer abgerundeten Gruppe (`.inspectorGroup()`, `InspectorGroups.swift`): auf dem Mac wie in den Systemeinstellungen auf einer leicht abgedunkelten Grundfläche, auf iPhone und iPad mit den Farben gruppierter Listen. Im Anpassen-Modus bleiben die Abschnitte flach, damit sie nicht doppelt gerahmt sind. Hervorhebungen kennzeichnen eine Auswahl oder einen Vorschlag.
+- Der Buchungskopf zeigt Händler, Betrag, Datum und Flussart. Konto, Zahlungsart, Gegenkonto und Verwendungszweck stehen darunter als Label/Wert-Zeilen. „Geprüft“ ist ein Schalter, „Aufteilen …“ und „Regel erstellen“ behalten ihre Symbole. Auf dem Mac haben Kopf und Zeilen eine feste Höhe (300 pt × Schriftfaktor) und scrollen bei langen Texten darin, damit die Abschnitte darunter beim Wechsel der Buchung nicht springen; „Geprüft“ und die Aktionen stehen darunter.
 - IBANs sind gleichbreit gesetzt. Bei einem eigenen Gegenkonto bleibt dessen Name proportional gesetzt.
 - Händlername, Kontoname, IBAN, Zweck, Notiz und Beträge sind sensibel. Auch der Sheet-Titel wird bei der Schwärzung berücksichtigt.
 - Änderungen mit Demo-Daten auf dem Mac und iPhone prüfen. Dazu gehören Hell- und Dunkelmodus, ein schmales Fenster, große Schrift und „Problem melden“ mit Schwärzung.

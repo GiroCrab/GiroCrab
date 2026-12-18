@@ -93,8 +93,8 @@ Dialoge) stehen in [`CLAUDE.md`](CLAUDE.md); diese Datei verweist darauf und wie
 Charakter **Operate**: ein ruhiges, dichtes Arbeitswerkzeug mit nativen Plattformmustern, ein blauer Akzent,
 Farbe nur dort, wo sie etwas bedeutet. Der Mac ist die Hauptplattform: drei Spalten
 (Seitenleiste, Buchungsliste, Inspektor), viel Information auf wenig Fläche, Bedienung auch per Tastatur.
-Die Hauptspalten (Übersicht, Kennzahlen, Buchungsliste, Inspektor) sind flach wie klassische Mac-Apps:
-Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Andere Ansichten (Vermögen, Depots,
+Die Hauptspalten (Übersicht, Kennzahlen, Buchungsliste) sind flach wie klassische Mac-Apps:
+Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Der Inspektor nutzt Gruppen wie die Systemeinstellungen (siehe „Inspector Groups“). Andere Ansichten (Vermögen, Depots,
 Konto-Ansichten, Einrichtung) nutzen noch Karten auf `canvas` (Schiefer-Grautöne, „Daylight“ / „Nightfall“).
 Auf dem iPhone dieselben Inhalte im Navigationsstapel, der Inspektor als Sheet.
 
@@ -172,7 +172,7 @@ Systemschrift (SF Pro), gesetzt über `.appFont`, damit sie der Schriftgröße f
 ## Layout
 
 - macOS: `NavigationSplitView` mit Seitenleiste, Buchungsliste (nach Tagen gruppiert) und Inspektor.
-  Der Inspektor ist eine Folge flacher Abschnitte mit Trennlinien; Reihenfolge und Sichtbarkeit sind einstellbar.
+  Der Inspektor ist eine Folge abgerundeter Gruppen auf leicht abgedunkelter Grundfläche; Reihenfolge und Sichtbarkeit sind einstellbar.
 - iOS: Navigationsstapel. Auf dem iPhone öffnet sich der Inspektor als Sheet (`.medium`, `.large`), bei Bedienungshilfen-Schriftgrößen in voller Höhe (`.large`).
 - Abstände der Hauptspalten: `ViewLayout.sectionInset` (12 pt) seitlich, `sectionPadding` (8 pt) oben und
   unten, `sectionSpacing` (4 pt) zwischen Elementen; `cardGap` (4 pt) zwischen den Blöcken der Buchungsliste.
@@ -206,7 +206,15 @@ Bewegung ist knapp und funktional (meist 0,15–0,25 s). Animationen laufen übe
 
 `.flatSection()` (`Formatting.swift`): kein Hintergrund, kein Rahmen, `sectionInset` / `sectionPadding` als
 Innenabstand. Abschnitte stehen untereinander und werden durch `Divider()` getrennt. Standard für Übersicht,
-Buchungsliste, Inspektor und Planung.
+Buchungsliste und Planung.
+
+### Inspector Groups
+
+`.inspectorGroup()` (`InspectorGroups.swift`): eine Gruppe mit 10 pt Radius, Systemfläche, Haarlinie und
+12 pt Innenabstand, 12 pt Abstand zur Spaltenkante (iOS 8 pt plus 4 pt Scroll-Inset), 6 pt Luft darüber und darunter. Auf
+macOS ist die Grundfläche des Inspektors um 3,5 % abgedunkelt, auf iOS ist sie `systemGroupedBackground` mit
+`secondarySystemGroupedBackground` als Gruppenfläche. Im Layout-Editor bleibt es `.flatSection()`. Label/Wert-Zeilen:
+`InspectorValueRow` mit `InspectorRowDivider`; lange Werte (Verwendungszweck) stehen unter dem Label.
 
 ### Cards / Containers
 
