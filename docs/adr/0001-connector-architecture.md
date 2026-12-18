@@ -104,5 +104,7 @@ Core and UI code. Use synthetic or anonymised fixtures to test each connector's 
 Each connector collects at least one anonymised booking pattern per bank and per heuristic
 it feeds (savings plans, transfers, card holds) as a fixed regression test. A fix for one
 bank then cannot silently break another one's pattern, as with the savings plans in #2762.
+[ADR 0009](0009-bank-data-fixtures.md) decides where these patterns live, how they are
+anonymised and who reviews a changed result.
 The connector audit records live results for repeated fetches, balances and currency,
 error isolation in “Sync all” and test coverage.

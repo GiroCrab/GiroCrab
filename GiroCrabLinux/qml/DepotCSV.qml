@@ -15,9 +15,10 @@ QtObject {
 
     /// Default file name: account, what is exported, the year filter if one is set, and the day
     /// ("Welt-Depot-ETF_Aktivitaeten_2026_2026-12-17"). Spaces and characters a file name cannot carry
-    /// become hyphens.
+    /// become hyphens, also `#`, `%` and `?`: the name goes into the save dialog as part of a URL,
+    /// where they would end or change it.
     function filename(account, kind, year, date) {
-        const cleaned = String(account || "").split(/[\/\\:\n\r\t ]/).filter(x => x !== "").join("-")
+        const cleaned = String(account || "").split(/[\/\\:\n\r\t #%?]/).filter(x => x !== "").join("-")
         const d = date || new Date()
         const day = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-")
         return [cleaned === "" ? "Depot" : cleaned, kind].concat(year !== null && year !== undefined ? [String(year)] : []).concat([day]).join("_")
@@ -46,7 +47,7 @@ QtObject {
             field(t.booking_date, false), field(t.name), field(t.isin), field(t.wkn),
             field(DepotMetrics.kindTitle(t), false), quantity(t.quantity), amount(t.price_cents),
             amount(t.value_cents), amount(DepotMetrics.feeCents(t)), amount(DepotMetrics.taxCents(t)),
-            field(t.currency !== "" ? t.currency : currency, false), field(t.booking_text)
+            field(t.currency !== "" ? t.currency : currency), field(t.booking_text)
         ]))
     }
 
@@ -60,11 +61,11 @@ QtObject {
             const h = p.holding, price = priceColumns(p, currency), c = p.asset.classification
             return [field(p.displayName), field(h.isin), field(h.wkn), quantity(h.quantity),
                     field(p.basis === "percentOfNominal" ? qsTr("Nominal") : qsTr("Stück"), false),
-                    price.purchase, price.current, field(price.unit, false),
+                    price.purchase, price.current, field(price.unit),
                     amount(h.value_cents), p.gain ? amount(p.gain.cents) : "",
                     p.gain && p.gain.percent !== null ? percent(p.gain.percent) : "",
                     field(AssetClassification.classTitle(c.asset_class), false),
-                    field(AssetClassification.instrumentTitle(c.instrument), false), currency]
+                    field(AssetClassification.instrumentTitle(c.instrument), false), field(currency)]
         }))
     }
 

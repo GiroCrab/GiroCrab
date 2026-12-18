@@ -1597,9 +1597,9 @@ Rectangle {
                     Text { text: modelData; font.pixelSize: Theme.callout + 1; color: Theme.text; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 }
             }
-            Button { text: qsTr("Bank suchen und hinzufügen …"); icon.name: SF.icon("magnifyingglass"); highlighted: true
+            Button { text: qsTr("Bank suchen und hinzufügen …"); icon.name: SF.icon("magnifyingglass"); icon.color: palette.buttonText; highlighted: true
                      Layout.fillWidth: true; implicitHeight: 34; onClicked: AppModel.showAddBank = true }
-            Button { text: qsTr("Vorhandene Daten importieren …"); icon.name: SF.icon("square.and.arrow.down.on.square"); highlighted: true
+            Button { text: qsTr("Vorhandene Daten importieren …"); icon.name: SF.icon("square.and.arrow.down.on.square"); icon.color: palette.buttonText; highlighted: true
                      Layout.fillWidth: true; implicitHeight: 34; onClicked: AppModel.openMoneyMoneyImport() }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             RowLayout {

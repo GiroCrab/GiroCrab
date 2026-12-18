@@ -137,7 +137,7 @@ Rectangle {
                     }
                     // MultiSelectionTags (#228)
                     TagsSection { Layout.fillWidth: true; enabled: AppModel.selectionComplete; bookings: multi.visible ? AppModel.selectedBookings : [] }
-                    Button { text: qsTr("Kategorisieren …"); icon.name: SF.icon("tag"); highlighted: true; Layout.fillWidth: true
+                    Button { text: qsTr("Kategorisieren …"); icon.name: SF.icon("tag"); icon.color: palette.buttonText; highlighted: true; Layout.fillWidth: true
                              enabled: AppModel.selectionComplete; onClicked: AppModel.showCategorizer = true }
                     Button { text: qsTr("Auswahl aufheben"); onClicked: AppModel.selectBooking(AppModel.selectedBookingID) }
                     Text { text: qsTr("Strg-Klick fügt eine Buchung hinzu oder entfernt sie, ⇧-Klick wählt einen Bereich, Strg+A alle.")
@@ -731,7 +731,7 @@ Rectangle {
             Text { readonly property string blocked: AppModel.splitBlockReason(cg.booking)
                    visible: blocked !== ""; text: blocked; wrapMode: Text.Wrap; Layout.fillWidth: true
                    font.pixelSize: Theme.caption2; color: Theme.tertiary }
-            Button { Layout.fillWidth: true; text: qsTr("Regel für diesen Händler erstellen …"); icon.name: SF.icon("wand.and.stars"); highlighted: true
+            Button { Layout.fillWidth: true; text: qsTr("Regel für diesen Händler erstellen …"); icon.name: SF.icon("wand.and.stars"); icon.color: palette.buttonText; highlighted: true
                      onClicked: AppModel.openRuleEditor(cg.booking) }
             Text { text: qsTr("In der Liste: C kategorisieren · R Regel erstellen"); font.pixelSize: Theme.caption2; color: Theme.tertiary }
         }
@@ -775,7 +775,7 @@ Rectangle {
                 Button {
                     id: takeButton
                     Layout.fillWidth: true
-                    text: qsTr("Übernehmen"); icon.name: SF.icon("checkmark"); highlighted: true
+                    text: qsTr("Übernehmen"); icon.name: SF.icon("checkmark"); icon.color: palette.buttonText; highlighted: true
                     onClicked: if (sb.category) AppModel.setCategory(sb.booking, sb.category.id)
                 }
                 Button {

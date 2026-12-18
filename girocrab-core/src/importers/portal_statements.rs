@@ -12,6 +12,7 @@ use rusqlite::params;
 
 use super::portal_import::account_ref;
 use crate::error::CoreError;
+use crate::i18n::tr;
 use crate::vault::Vault;
 
 /// One statement PDF from a card portal.
@@ -418,44 +419,49 @@ fn german_date(date: &str) -> String {
     }
 }
 
-/// The account a card's statements belong to, as the booking import maps the
-/// card (#243): the card's own account (key from the card switcher), else the
-/// account whose number ends in the card's digits (at least four, e.g. an
-/// account taken over from an import), else the login's first card account.
+/// A statement belongs to exactly one active card. The booking import can
+/// identify a card by its bookings, but a statement has no such evidence.
+/// Include archived accounts when checking for ambiguity, never as targets.
 fn card_account(
     db: &rusqlite::Connection,
     connection_id: i64,
     base_ref: &str,
     card_key: &str,
     card_number: &str,
-) -> Result<Option<i64>, CoreError> {
+) -> Result<i64, CoreError> {
+    let no_match = || {
+        CoreError::invalid(tr(
+            "Kein eindeutiges aktives Konto für diese Karte. Bitte zuerst die Umsätze der Karte übernehmen.",
+        ))
+    };
     let own = format!("{base_ref}-{card_key}");
     let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
     let number = digits(card_number);
+    let unidentified = card_key.is_empty() && card_number.is_empty();
     let mut st = db.prepare(
-        "SELECT id, external_ref, IFNULL(account_number, '') FROM accounts
-          WHERE connection_id = ?1 AND deleted_ms IS NULL AND archived_unix IS NULL
-          ORDER BY id",
+        "SELECT id, external_ref, IFNULL(account_number, ''), archived_unix IS NULL
+           FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL",
     )?;
-    let rows = st
-        .query_map([connection_id], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .iter()
-        .find(|(_, r, _)| !card_key.is_empty() && *r == own)
-        .or_else(|| {
-            rows.iter()
-                .find(|(_, _, n)| number.len() >= 4 && digits(n).ends_with(&number))
-        })
-        .or_else(|| rows.iter().find(|(_, r, _)| r == base_ref))
-        .or_else(|| rows.first())
-        .map(|(id, _, _)| *id))
+    let mut rows = st.query([connection_id])?;
+    let mut account = None;
+    while let Some(row) = rows.next()? {
+        let by_key = !card_key.is_empty() && row.get::<_, String>(1)? == own;
+        let stored = digits(&row.get::<_, String>(2)?);
+        let by_number = number.len() >= 4 && stored.ends_with(&number);
+        // The switcher shows four or five digits. With a matching key, only
+        // the digits known on both sides must agree.
+        if by_key && !stored.ends_with(&number) && !number.ends_with(&stored) {
+            return Err(no_match());
+        }
+        // Without either identifier (e.g. Amazon Visa), only a single account is safe.
+        if by_key || by_number || unidentified {
+            if account.is_some() || !row.get::<_, bool>(3)? {
+                return Err(no_match());
+            }
+            account = Some(row.get(0)?);
+        }
+    }
+    account.ok_or_else(no_match)
 }
 
 /// Shared storage for a validated portal PDF associated with an explicit account.
@@ -496,10 +502,7 @@ impl Vault {
         let (kind, _) = self.portal_connection(connection_id)?;
         let base_ref = account_ref(kind, connection_id);
         let db = self.db()?;
-        let Some(account) = card_account(&db, connection_id, &base_ref, &card_key, &card_number)?
-        else {
-            return Ok(Vec::new());
-        };
+        let account = card_account(&db, connection_id, &base_ref, &card_key, &card_number)?;
         let mut st = db.prepare(
             "SELECT doc_date FROM booking_documents WHERE account_id = ?1 AND source_url LIKE ?2",
         )?;
@@ -526,10 +529,7 @@ impl Vault {
         let (kind, name) = self.portal_connection(connection_id)?;
         let base_ref = account_ref(kind, connection_id);
         let db = self.db()?;
-        let Some(account) = card_account(&db, connection_id, &base_ref, &card_key, &card_number)?
-        else {
-            return Ok(0);
-        };
+        let account = card_account(&db, connection_id, &base_ref, &card_key, &card_number)?;
         let tx = db.unchecked_transaction()?;
         let mut added = 0;
         for s in &statements {
@@ -553,6 +553,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::importers::portal_import::PortalCard;
     use crate::models::ConnectorKind;
 
     #[test]
@@ -622,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_reaches_the_account_with_its_digits() {
+    fn statement_dates_and_import_require_one_matching_active_card() {
         let dir = crate::test_support::TempDir::new("girocrab-portal-statements-digits");
         let v = Vault::open(
             dir.join("v.db").to_string_lossy().to_string(),
@@ -632,8 +633,56 @@ mod tests {
         let conn = v
             .add_bank_connection(ConnectorKind::AmericanExpress, String::new(), "Amex".into())
             .unwrap();
-        // the login's first card and a card taken over from an import (another ref)
-        for (r, number) in [("portal-x", "11111"), ("mm:business", "XXXX-XXXXXX-22222")] {
+        let dates =
+            |key: &str, number: &str| v.portal_statement_dates(conn, key.into(), number.into());
+        let store = |key: &str, number: &str, date: &str| {
+            v.import_portal_statements(
+                conn,
+                key.into(),
+                number.into(),
+                vec![PortalStatement {
+                    date: date.into(),
+                    bytes: format!("%PDF-1.4 {date}").into_bytes(),
+                }],
+            )
+        };
+        let refused = |key: &str, number: &str| {
+            assert!(matches!(
+                (dates(key, number), store(key, number, "2026-11-25")),
+                (
+                    Err(CoreError::InvalidInput { .. }),
+                    Err(CoreError::InvalidInput { .. })
+                )
+            ));
+        };
+        // A legacy account without a number cannot be assumed to be card B.
+        let tx = r#"{"transactions":[{"charge_date":"2026-11-03","amount":10,"description":"Shop","identifier":"A1"}]}"#;
+        v.clone()
+            .import_portal_capture(conn, vec![tx.into()], "[]".into())
+            .unwrap();
+        assert_eq!(store("", "", "2026-10-25").unwrap(), 1);
+        refused("bbbb", "22222");
+        refused("bbbb", "");
+        refused("", "••••");
+        // The next booking import fills in A's number. Its key may change.
+        v.clone()
+            .import_portal_capture_cards(
+                conn,
+                vec![tx.into()],
+                vec!["aaaa".into()],
+                vec![PortalCard {
+                    key: "aaaa".into(),
+                    name: "Karte A".into(),
+                    number: "11111".into(),
+                }],
+                "[]".into(),
+            )
+            .unwrap();
+        refused("bbbb", "22222");
+        refused("", "22222");
+        assert_eq!(dates("new-a", "••••11111").unwrap(), ["2026-10-25"]);
+
+        let add_card = |r: &str, number: &str| {
             let id = v
                 .create_offline_account(
                     "Karte".into(),
@@ -649,30 +698,31 @@ mod tests {
                     rusqlite::params![conn, r, number, id],
                 )
                 .unwrap();
-        }
-        let db = v.db().unwrap();
-        let id_of = |r: &str| -> i64 {
-            db.query_row(
-                "SELECT id FROM accounts WHERE external_ref = ?1",
-                [r],
-                |x| x.get(0),
-            )
-            .unwrap()
+            id
         };
         let base = account_ref(ConnectorKind::AmericanExpress, conn);
-        assert_eq!(
-            card_account(&db, conn, &base, "kkkk", "••••22222").unwrap(),
-            Some(id_of("mm:business"))
-        );
-        // too few digits, or none: the first card account
-        assert_eq!(
-            card_account(&db, conn, &base, "kkkk", "222").unwrap(),
-            Some(id_of("portal-x"))
-        );
-        assert_eq!(
-            card_account(&db, conn, &base, "", "").unwrap(),
-            Some(id_of("portal-x"))
-        );
+        let b = add_card(&format!("{base}-bbbb"), "XXXX-XXXXXX-22222");
+        assert!(dates("bbbb", "").unwrap().is_empty());
+        assert_eq!(store("bbbb", "22222", "2026-09-25").unwrap(), 1);
+        assert_eq!(dates("bbbb", "2222").unwrap(), ["2026-09-25"]);
+        assert_eq!(dates("new-b", "••••22222").unwrap(), ["2026-09-25"]);
+        refused("", "");
+        refused("unknown", "222");
+        refused("bbbb", "11111");
+        refused("bbbb", "33333");
+        v.set_account_archived(b, true).unwrap();
+        refused("bbbb", "22222");
+        refused("", "");
+        add_card("mm:business", "32222");
+        refused("new-b", "2222"); // suffix also matches the archived card
+        assert_eq!(dates("", "11111").unwrap(), ["2026-10-25"]);
+        assert!(dates("", "32222").unwrap().is_empty());
+        v.set_account_archived(b, false).unwrap();
+        refused("new-b", "2222");
+        assert_eq!(dates("bbbb", "").unwrap(), ["2026-09-25"]);
+        add_card(&format!("{base}-dddd"), "4444");
+        assert!(dates("dddd", "54444").unwrap().is_empty());
+        refused("dddd", "54445");
     }
 }
 

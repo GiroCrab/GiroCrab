@@ -28,7 +28,7 @@ pub(crate) fn schema(conn: &Connection) -> CoreResult<()> {
     for (column, definition) in [
         ("uuid", "TEXT"),
         ("content_sha256", "TEXT NOT NULL DEFAULT ''"),
-        // newest edit of booking, account, type and date wins; read status on its own
+        // newest assignment of booking and account wins; read status on its own
         ("updated_ms", "INTEGER NOT NULL DEFAULT 0"),
         ("seen_ms", "INTEGER NOT NULL DEFAULT 0"),
     ] {

@@ -3092,6 +3092,46 @@ fn find_connection(
         .map(|(id, _)| id))
 }
 
+/// #2817: the restored login kept its portal key, so the deleted row hid the
+/// fresh import from normal adoption. Only the sole active card on that
+/// login can take the released key, and only if its identifiers agree.
+pub(crate) fn adopt_reimported_portal_card(
+    conn: &Connection,
+    connection_id: i64,
+    retired: i64,
+    external_ref: &str,
+    currency: &str,
+    retired_after: i64,
+) -> CoreResult<Option<i64>> {
+    // Both numbers came from the import. Matching only the last four digits
+    // could hide a different prefix on a partially masked card.
+    let candidate: Option<i64> = conn.query_row(
+        "SELECT a.id
+           FROM accounts a JOIN accounts old ON old.connection_id = a.connection_id
+           JOIN bank_connections c ON c.id = a.connection_id
+          WHERE old.id = ?1 AND old.deleted_ms <= c.created_ms AND old.kind = 'credit_card'
+            AND upper(old.currency) = upper(?3)
+            AND a.id = (SELECT min(id) FROM accounts WHERE connection_id = ?2
+                         AND kind = 'credit_card' AND upper(currency) = upper(?3)
+                         AND deleted_ms IS NULL AND archived_unix IS NULL HAVING count(*) = 1)
+            AND a.external_ref LIKE 'moneymoney-db:%' AND a.external_ref NOT LIKE ?4 || '%'
+            AND (IFNULL(a.account_number, '') = '' OR IFNULL(old.account_number, '') = ''
+                 OR a.account_number = old.account_number)
+            AND (a.iban_ms > 0 OR old.iban_ms > 0 OR IFNULL(a.iban, '') = '' OR IFNULL(old.iban, '') = ''
+                 OR upper(replace(a.iban, ' ', '')) = upper(replace(old.iban, ' ', '')))",
+        params![retired, connection_id, currency, crate::vault::connections::SWITCH_MARK],
+        |r| r.get(0),
+    ).optional()?;
+    let Some(id) = candidate else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE accounts SET external_ref = ?1, created_ms = max(created_ms, ?2) WHERE id = ?3",
+        params![external_ref, retired_after, id],
+    )?;
+    Ok(Some(id))
+}
+
 /// [`adopt_account_checked`] without the ambiguity flag (tests only).
 #[cfg(test)]
 pub(crate) fn adopt_account(
