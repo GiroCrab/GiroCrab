@@ -70,6 +70,10 @@ pub struct ShareScope {
     /// Clients may set the category and tags of bookings on shared accounts
     /// (`set_category`, `set_tags`). Off = strictly read-only.
     pub allow_edits: bool,
+    /// Clients may replace or remove splits of bookings on shared accounts
+    /// (`set_splits`, #2770, #2886). Off by default.
+    #[uniffi(default)]
+    pub allow_split_edits: bool,
     /// Clients may add rules limited to shared accounts (`create_rule`, #3101).
     #[uniffi(default)]
     pub allow_rule_edits: bool,
@@ -88,6 +92,7 @@ impl Default for ShareScope {
             share_purpose: true,
             share_notes: false,
             allow_edits: false,
+            allow_split_edits: false,
             allow_rule_edits: false,
             token_sha256: String::new(),
         }
@@ -107,6 +112,8 @@ pub struct ApiInfo {
     pub shares_notes: bool,
     /// `set_category` and `set_tags` are allowed.
     pub allows_edits: bool,
+    /// `set_splits` is allowed (#2770, #2886).
+    pub allows_split_edits: bool,
     /// `create_rule` is allowed.
     pub allows_rule_edits: bool,
     /// Newest successful bank sync of a shared account (Unix seconds), single-account
@@ -195,6 +202,8 @@ pub struct ApiTransaction {
 /// One part of a split booking: it counts by its own category and flow (#1662).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ApiPart {
+    /// Stable identifier of the part (pass back in `set_splits` to keep its identity, #2770).
+    pub uuid: String,
     /// Negative = outflow; the parts add up to the booking's `amount_cents`.
     pub amount_cents: i64,
     pub category_id: Option<i64>,
@@ -203,6 +212,9 @@ pub struct ApiPart {
     pub flow: String,
     /// Names of the part's own tags (#2773); the booking's `tags` are those of all parts.
     pub tags: Vec<String>,
+    /// Part note (#2770): shared only with `share_notes`, omitted when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -293,6 +305,7 @@ enum ApiMethod {
     Summary,
     SetCategory,
     SetTags,
+    SetSplits,
     CreateRule,
 }
 
@@ -300,6 +313,7 @@ enum ApiMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteArea {
     CategoriesAndTags,
+    Splits,
     Rules,
 }
 
@@ -321,6 +335,7 @@ impl ApiMethod {
         Self::Summary,
         Self::SetCategory,
         Self::SetTags,
+        Self::SetSplits,
         Self::CreateRule,
     ];
 
@@ -336,6 +351,7 @@ impl ApiMethod {
             Self::Summary => "summary",
             Self::SetCategory => "set_category",
             Self::SetTags => "set_tags",
+            Self::SetSplits => "set_splits",
             Self::CreateRule => "create_rule",
         }
     }
@@ -351,6 +367,7 @@ impl ApiMethod {
             "summary" => Ok(Self::Summary),
             "set_category" => Ok(Self::SetCategory),
             "set_tags" => Ok(Self::SetTags),
+            "set_splits" => Ok(Self::SetSplits),
             "create_rule" => Ok(Self::CreateRule),
             other => Err(ApiError::new(
                 ApiErrorCode::UnknownMethod,
@@ -369,6 +386,7 @@ impl ApiMethod {
             | Self::Transactions
             | Self::Summary => MethodAccess::Read,
             Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
+            Self::SetSplits => MethodAccess::Write(WriteArea::Splits),
             Self::CreateRule => MethodAccess::Write(WriteArea::Rules),
         }
     }
@@ -381,6 +399,7 @@ impl MethodAccess {
         };
         let (allowed, what) = match area {
             WriteArea::CategoriesAndTags => (scope.allow_edits, "changing categories and tags"),
+            WriteArea::Splits => (scope.allow_split_edits, "changing splits"),
             WriteArea::Rules => (scope.allow_rule_edits, "creating rules"),
         };
         if !allowed {
@@ -398,6 +417,7 @@ impl WriteArea {
     fn scope_field(self) -> &'static str {
         match self {
             Self::CategoriesAndTags => "allow_edits",
+            Self::Splits => "allow_split_edits",
             Self::Rules => "allow_rule_edits",
         }
     }
@@ -632,6 +652,10 @@ impl Vault {
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
             }
+            ApiMethod::SetSplits => {
+                let (tx, changed) = self.api_set_splits(&scope, params(req.params)?)?;
+                return Ok((to_value(tx), changed));
+            }
         };
         Ok((value, false))
     }
@@ -684,6 +708,7 @@ impl Vault {
             shares_purpose: scope.share_purpose,
             shares_notes: scope.share_notes,
             allows_edits: scope.allow_edits,
+            allows_split_edits: scope.allow_split_edits,
             allows_rule_edits: scope.allow_rule_edits,
             last_sync_unix: last_sync,
         })
@@ -1134,11 +1159,13 @@ fn api_transaction(
             .parts
             .iter()
             .map(|p| ApiPart {
+                uuid: p.uuid.clone(),
                 amount_cents: p.amount_cents,
                 category_id: p.category_id,
                 category_path: p.category_path.clone(),
                 flow: flow_str(part_flow(&p.uuid)).into(),
                 tags: p.tags.iter().map(|g| g.name.clone()).collect(),
+                note: shared_text(scope, scope.share_notes, &p.note).filter(|n| !n.is_empty()),
             })
             .collect(),
     }

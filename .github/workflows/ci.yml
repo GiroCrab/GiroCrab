@@ -235,6 +235,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
       - name: Test the bank-login filter of the Linux documents list (#2816)
         run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
+      - name: Test the statement fetch in the Linux documents view (#3137)
+        run: node --test GiroCrabLinux/scripts/test-document-statements.mjs
       - name: Test the archive switch of the Linux booking list (#3378)
         run: node --test GiroCrabLinux/scripts/test-archived-scope.mjs
       - name: Test the possible duplicates of the Linux app (#1497)

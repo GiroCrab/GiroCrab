@@ -6,8 +6,8 @@
 //! forwards, and whatever the socket refuses (locked, turned off, wrong key)
 //! comes back as a tool error the assistant can explain to the user.
 //!
-//! Read-only, except `set_category` and `set_tags`, which the app answers only
-//! while the user allows edits (else `read_only`).
+//! Read-only, except `set_category`, `set_tags`, `set_splits` and `create_rule`,
+//! which the app answers only while the user allows each kind of edit (else `read_only`).
 //!
 //! Only the subset of MCP a tool server needs: `initialize`, `ping`,
 //! `tools/list`, `tools/call`; notifications are accepted and ignored.
@@ -66,8 +66,11 @@ struct Tool {
 enum Access {
     Read,
     /// Changes bookings (category, tags): destructive, since `set_category` can
-    /// replace a category the user set by hand; the same call again changes nothing.
+    /// replace a category the user set by hand; the same call again leaves the same state.
     Edit,
+    /// Replaces or removes splits: destructive and not safely idempotent across retries
+    /// (omitted `category_id` inherits the booking's category only while unsplit).
+    EditNonIdempotent,
     /// Adds something (a rule): not destructive, but every call adds another one.
     Create,
 }
@@ -160,6 +163,22 @@ const TOOLS: &[Tool] = &[
             unchanged, split (the tags belong to its parts) or not_found.",
         schema: set_tags_schema,
         access: Access::Edit,
+    },
+    Tool {
+        name: "set_splits",
+        method: "set_splits",
+        description: "Replaces the split parts of one booking (id from list_transactions), \
+            or removes the split when parts is empty (leaving the booking uncategorized; call \
+            set_category afterwards if needed). Only works while the user allows changing \
+            splits in GiroCrab (allows_split_edits). Part amounts must be non-zero and add up \
+            to the booking's amount_cents (at least two parts when non-empty). Pass a part's \
+            uuid from list_transactions to keep its identity (and part tags/links); omit \
+            category_id on a part to inherit the booking's category before splitting, or pass \
+            null for uncategorized; omit note on a retained part to preserve its existing note, \
+            or pass null to clear it. Bookings with a manually set category require \
+            overwrite_manual: true. Returns the updated booking in list_transactions format.",
+        schema: set_splits_schema,
+        access: Access::EditNonIdempotent,
     },
     Tool {
         name: "list_rules",
@@ -278,6 +297,51 @@ fn set_tags_schema() -> Value {
             "remove": names("Tag names to remove; unknown names are ignored")
         },
         "required": ["transaction_ids"],
+        "additionalProperties": false
+    })
+}
+
+fn set_splits_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "transaction_id": {
+                "type": "integer",
+                "description": "Id of one booking on a shared account (from list_transactions)"
+            },
+            "parts": {
+                "type": "array",
+                "description": "Replacement parts (at least two, summing to the booking's amount_cents); empty array removes the split",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "uuid": {
+                            "type": ["string", "null"],
+                            "description": "Existing part uuid to retain; omit or null for a new part"
+                        },
+                        "amount_cents": {
+                            "type": "integer",
+                            "description": "Signed part amount in cents (non-zero; negative = outflow)"
+                        },
+                        "category_id": {
+                            "type": ["integer", "null"],
+                            "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
+                        },
+                        "note": {
+                            "type": ["string", "null"],
+                            "description": "Optional note for this part; omit on a retained uuid to preserve its existing note, pass null to clear"
+                        }
+                    },
+                    "required": ["amount_cents"],
+                    "additionalProperties": false
+                }
+            },
+            "overwrite_manual": {
+                "type": "boolean",
+                "description": "Also replace a whole-booking category the user set by hand (default false)"
+            }
+        },
+        "required": ["transaction_id", "parts"],
         "additionalProperties": false
     })
 }
@@ -627,11 +691,18 @@ impl Adapter {
                 Ok(_) => return Err(ToolError::other(format!("{UNREADABLE}."))),
                 Err(NoAnswer::Fail(e)) => return Err(e),
                 // The app may have stored it before the connection closed: sending a
-                // create again could add it twice (`busy` comes before reading, so it may).
+                // non-idempotent write again can duplicate or alter state (`busy` comes
+                // before reading, so it may still retry).
                 Err(NoAnswer::Retry) if creates(method) => {
                     return Err(ToolError::other(
                         "GiroCrab closed the connection without an answer; the rule may have \
                          been created. Check list_rules before trying again.",
+                    ));
+                }
+                Err(NoAnswer::Retry) if non_idempotent_edit(method) => {
+                    return Err(ToolError::other(
+                        "GiroCrab closed the connection without an answer; the booking may \
+                         already have been changed. Check list_transactions before trying again.",
                     ));
                 }
                 Err(NoAnswer::Retry) => {
@@ -654,6 +725,13 @@ fn creates(method: &str) -> bool {
         .any(|t| t.method == method && t.access == Access::Create)
 }
 
+/// Whether the socket method is a non-idempotent edit that must not be retried after EOF/reset.
+fn non_idempotent_edit(method: &str) -> bool {
+    TOOLS
+        .iter()
+        .any(|t| t.method == method && t.access == Access::EditNonIdempotent)
+}
+
 fn tool_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
@@ -671,11 +749,12 @@ fn initialize(params: &Value) -> (Value, &'static str) {
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "girocrab-mcp", "title": "GiroCrab", "version": env!("CARGO_PKG_VERSION") },
         "instructions": "Access to the accounts, bookings, categories, tags and totals the \
-            user shares in GiroCrab. Reading only, except set_category and set_tags, which \
-            work only while the user allows edits; nothing else can be changed, and nothing \
-            can be paid. Keep categories the user set by hand (category_source manual) unless \
-            asked to change them. Amounts are in cents. If a tool reports that GiroCrab is \
-            locked or not reachable, ask the user to unlock or start GiroCrab."
+            user shares in GiroCrab. Reading only, except set_category, set_tags, set_splits and \
+            create_rule, which work only while the user allows each kind of change; nothing else \
+            can be changed, and nothing can be paid. Keep categories the user set by hand \
+            (category_source manual) unless asked to change them. Amounts are in cents. If a tool \
+            reports that GiroCrab is locked or not reachable, ask the user to unlock or start \
+            GiroCrab."
     });
     (result, version)
 }
@@ -692,6 +771,8 @@ fn tools_list() -> Value {
                     Access::Read => json!({ "readOnlyHint": true, "openWorldHint": false }),
                     Access::Edit => json!({ "readOnlyHint": false, "destructiveHint": true,
                                             "idempotentHint": true, "openWorldHint": false }),
+                    Access::EditNonIdempotent => json!({ "readOnlyHint": false, "destructiveHint": true,
+                                                         "idempotentHint": false, "openWorldHint": false }),
                     Access::Create => json!({ "readOnlyHint": false, "destructiveHint": false,
                                               "idempotentHint": false, "openWorldHint": false }),
                 }

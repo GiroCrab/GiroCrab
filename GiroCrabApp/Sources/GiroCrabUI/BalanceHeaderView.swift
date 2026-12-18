@@ -281,7 +281,11 @@ struct StreamHeaderCard: View {
     /// Chart of the header in the chosen type (#634); a category's sums, else the balance history.
     @ViewBuilder
     var headerChart: some View {
-        if chartStyle == .pie {
+        if let depots = DepotGroupChart.depotIDs(model) {
+            // only securities depots: their value history, not the flat balance walked back from bookings
+            DepotGroupChart(ids: depots)
+                .frame(height: headerChartHeight)
+        } else if chartStyle == .pie {
             Group {
                 if case .category(let id) = model.shownSelection {
                     HeaderPieChart(
@@ -1483,7 +1487,7 @@ struct BalanceChart: View {
 
     /// Right click (long press on iOS): switch between line and bars right at the chart.
     @ViewBuilder private var styleMenu: some View {
-        ChartStyleInlinePicker()
+        ChartStyleInlinePicker(styles: DepotGroupChart.chartStyles(model))
         if drawStyle == .bars {
             Picker("Balken je", selection: $barUnit) {
                 ForEach(BalanceBarUnit.balanceCases) { Text($0.title).tag($0) }

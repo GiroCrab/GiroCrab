@@ -166,7 +166,7 @@ ScrollView {
                 checked: !!pane.scope && pane.scope.enabled
                 onToggled: pane.setField("enabled", checked)
             }
-            Note { text: qsTr("Programme auf diesem Rechner, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist.") }
+            Note { text: qsTr("Programme auf diesem Rechner, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen, Aufteilungen ändern und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist.") }
             IconNote { text: qsTr("Programme wie KI-Assistenten können die geteilten Daten an einen Cloud-Dienst übertragen. Teilen Sie nur, was dort verarbeitet werden darf.") }
             Note { text: qsTr("Beim Ausschalten wird der Zugangsschlüssel widerrufen. Zum erneuten Einschalten erzeugen Sie einen neuen.") }
             SettingsFormRow {
@@ -250,6 +250,12 @@ ScrollView {
                 onToggled: pane.setField("allow_edits", checked)
             }
             Note { text: qsTr("Programme können dann Buchungen der geteilten Konten eine Kategorie zuweisen und Tags hinzufügen oder entfernen, auch neue Tags anlegen. So gesetzte Kategorien gelten als von Ihnen gesetzt: Regeln ändern sie nicht mehr, außer Sie wenden eine Regel mit „Speichern & anwenden › Alle Buchungen“ an. Kategorien, die Sie selbst gesetzt haben, bleiben, außer das Programm verlangt ausdrücklich das Überschreiben. Beträge, Texte, Konten und Regeln bleiben unverändert.") }
+            CheckBox {
+                text: qsTr("Aufteilungen ändern erlauben")
+                checked: !!pane.scope && pane.scope.allow_split_edits
+                onToggled: pane.setField("allow_split_edits", checked)
+            }
+            Note { text: qsTr("Programme können dann Buchungen der geteilten Konten aufteilen, Teile ändern (einschließlich ihrer Notizen) oder Aufteilungen aufheben. Von Hand gesetzte Kategorien bleiben, außer das Programm verlangt ausdrücklich das Überschreiben. Nicht geteilte Teil-Notizen bleiben erhalten, wenn das Programm keine Notiz mitgibt.") }
             CheckBox {
                 text: qsTr("Regeln anlegen erlauben")
                 checked: !!pane.scope && pane.scope.allow_rule_edits
