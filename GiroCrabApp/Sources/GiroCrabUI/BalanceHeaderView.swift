@@ -106,6 +106,8 @@ struct StreamHeaderCard: View {
     /// Where the tag button sits in the filter row: the tag popover points at it (#228).
     @State private var tagButtonFrame: CGRect = .zero
     @State private var showAmountFilter = false
+    /// Days behind the bars of a folder of only depots (`DepotChartDayCount`); nil elsewhere.
+    @State var depotChartDays: Int?
     @AppStorage(ViewLayout.statisticsKey) var showStatistics: Bool = true
     @AppStorage(ViewLayout.compactHeaderKey) var diagramHidden = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch: Bool = false
@@ -263,6 +265,12 @@ struct StreamHeaderCard: View {
 
     private var headerChartHeight: CGFloat { chartAreaHeight }
 
+    /// The days the balance bars are built from: a folder of only depots draws its value days
+    /// (`DepotGroupChart`), everything else the balance history.
+    private var barDayCount: Int {
+        DepotGroupChart.depotIDs(model) == nil ? model.history.count : (depotChartDays ?? 0)
+    }
+
     /// Bar width next to the chart type: category sums (line or bars), balance bars.
     @ViewBuilder
     var chartUnitMenu: some View {
@@ -273,7 +281,7 @@ struct StreamHeaderCard: View {
                             units: BalanceBarUnit.categoryCases)
             } else if chartStyle == .bars {
                 BarUnitMenu(selection: $barUnit, units: BalanceBarUnit.balanceCases,
-                            resolved: barUnit == .automatic ? barUnit.resolved(dayCount: model.history.count) : nil)
+                            resolved: barUnit == .automatic ? barUnit.resolved(dayCount: barDayCount) : nil)
             }
         }
     }
