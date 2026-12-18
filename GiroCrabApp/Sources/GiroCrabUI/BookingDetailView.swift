@@ -268,7 +268,7 @@ struct ReceiptCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 InspectorValueRow("Konto") { Text(booking.accountName).sensitive() }
                 InspectorRowDivider()
-                InspectorValueRow("Zahlungsart") { Text(booking.paymentMethod) }
+                InspectorValueRow("Zahlungsart") { Text(booking.paymentMethod).sensitive() }
                 if !booking.counterpartyIban.isEmpty {
                     InspectorRowDivider()
                     InspectorValueRow("Gegenkonto") {
@@ -868,7 +868,8 @@ struct CategoryGridCard: View {
                 SplitPartList(booking: booking)
             }
             if InspectorLayout(storageValue: layoutValue).hiddenSections.contains(.receipt) {
-                ReceiptControls(booking: booking)
+                // inside this group already: no second frame
+                ReceiptControls(booking: booking, grouped: false)
             }
         }
         .inspectorGroup()
@@ -1145,6 +1146,8 @@ struct MultiSelectionCard: View {
 struct ReceiptControls: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
+    /// false inside a group that already frames it (the category group's fallback).
+    var grouped = true
 
     @ViewBuilder private var pendingBadge: some View {
         if booking.isPending {
@@ -1197,6 +1200,6 @@ struct ReceiptControls: View {
             .buttonBorderShape(.roundedRectangle(radius: 8))
             .appFont(.callout)
         }
-        .inspectorGroup()
+        .inspectorGroup(if: grouped)
     }
 }

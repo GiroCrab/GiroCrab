@@ -58,6 +58,11 @@ enum InspectorGroupSurface {
 extension View {
     /// One inspector section as a group (macOS) or a flat section (iOS, layout editor).
     func inspectorGroup() -> some View { modifier(InspectorGroupBackground()) }
+
+    /// The group only when `on`; otherwise the content as it is.
+    @ViewBuilder func inspectorGroup(if on: Bool) -> some View {
+        if on { inspectorGroup() } else { self }
+    }
 }
 
 /// Label on the left, value on the right; a long value wraps below the label (`stacked`).
