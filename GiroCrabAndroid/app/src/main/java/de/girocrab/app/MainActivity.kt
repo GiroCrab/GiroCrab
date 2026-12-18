@@ -704,7 +704,7 @@ fun GiroCrabRoot(
 /** Nicht wegklickbar: der Schlüssel wird genau einmal gezeigt und muss aktiv bestätigt werden. */
 @Composable
 private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> Unit) {
-    androidx.compose.material3.Dialog(
+    androidx.compose.ui.window.Dialog(
         onDismissRequest = {},
         properties = androidx.compose.ui.window.DialogProperties(
             dismissOnBackPress = false,
@@ -734,7 +734,7 @@ private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> U
                         "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.Button(onClick = onCopied) {
                         Text("Schlüssel kopieren")
                     }
@@ -753,9 +753,11 @@ private fun copyRecoveryKey(context: android.content.Context, key: String) {
     val clip = android.content.ClipData.newPlainText("GiroCrab Tresor-Schlüssel", key)
     manager.setPrimaryClip(clip)
     var changed = false
-    val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
-        changed = true
-        manager.removePrimaryClipChangedListener(this)
+    val listener = object : android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        override fun onPrimaryClipChanged() {
+            changed = true
+            manager.removePrimaryClipChangedListener(this)
+        }
     }
     manager.addPrimaryClipChangedListener(listener)
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
