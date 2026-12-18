@@ -381,7 +381,7 @@ struct NoteCard: View {
                     if draft.isEmpty && !focused {
                         Text("Notiz hinzufügen …")
                             .appFont(.callout).foregroundStyle(Theme.tertiary)
-                            .padding(.leading, 5).padding(.top, 1)
+                            .padding(.leading, 9).padding(.top, 5) // 5/1 plus the field's 4 pt padding
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
