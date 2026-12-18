@@ -29,9 +29,9 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// Colour style of the main column surfaces (rows, day bands, sidebar, inspector, header band),
-/// in light and dark: neutral graphite/paper or the slate-blue accent. A header band colour the
-/// user picked (`HeaderBand.defaultsKey`) still wins over the style's.
+/// Colour style of the main column surfaces (rows, day bands, sidebar, inspector),
+/// in light and dark: neutral graphite/paper or the slate-blue accent. It also supplies the defaults
+/// of the two header band settings below.
 enum AppSurfaceStyle: String, CaseIterable, Identifiable {
     case neutral
     case tinted
@@ -52,8 +52,46 @@ enum AppSurfaceStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum AppSurfaceScheme: String, CaseIterable, Identifiable {
+    case slate, graphite
+
+    static let defaultsKey = "surfaceScheme"
+    var id: String { rawValue }
+
+    init(surfaceStyle: AppSurfaceStyle) {
+        self = surfaceStyle == .neutral ? .graphite : .slate
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .slate: "Schiefer"
+        case .graphite: "Graphit"
+        }
+    }
+}
+
+enum AppHeaderStyle: String, CaseIterable, Identifiable {
+    case accent, subdued
+
+    static let defaultsKey = "headerStyle"
+    var id: String { rawValue }
+
+    init(surfaceStyle: AppSurfaceStyle) {
+        self = surfaceStyle == .neutral ? .subdued : .accent
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .accent: "Akzent"
+        case .subdued: "Dezent"
+        }
+    }
+}
+
 extension EnvironmentValues {
     @Entry var surfaceStyle: AppSurfaceStyle = .tinted
+    @Entry var surfaceScheme: AppSurfaceScheme = .slate
+    @Entry var headerStyle: AppHeaderStyle = .accent
     /// The app's own „Transparenz reduzieren“ switch (`ViewLayout.reduceTransparencyKey`).
     @Entry var appReduceTransparency = false
     /// Opaque fills instead of materials: the system setting or the app's switch.

@@ -56,6 +56,8 @@ public struct GiroCrabScenes: Scene {
                 // open main window takes it instead of a new one being made for it.
                 .onOpenURL { model.openLink($0) }
                 .handlesExternalEvents(preferring: [PaymentLink.scheme], allowing: ["*"])
+                // inside `appTextSize`: the height rule reads the text scale
+                .modifier(ChartHeightFromWindow())
                 #if os(macOS)
                 .appTextSize(textSize.effective)
                 .modifier(MenuBarBridge(model: model))
@@ -180,6 +182,8 @@ public struct GiroCrabRootView: View {
 
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(AppSurfaceScheme.defaultsKey) private var surfaceScheme: AppSurfaceScheme?
+    @AppStorage(AppHeaderStyle.defaultsKey) private var headerStyle: AppHeaderStyle?
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     public init() {}
@@ -257,6 +261,11 @@ public struct GiroCrabRootView: View {
             vaultOpen: model.vaultState == .open, appearance: appearance.colorScheme
         ))
         .environment(\.surfaceStyle, surfaceStyle.effective)
+        // `--surface-style` also decides the band, over a saved choice
+        .environment(\.surfaceScheme, (LaunchOptions.current.surfaceStyle == nil ? surfaceScheme : nil)
+                     ?? AppSurfaceScheme(surfaceStyle: surfaceStyle.effective))
+        .environment(\.headerStyle, (LaunchOptions.current.surfaceStyle == nil ? headerStyle : nil)
+                     ?? AppHeaderStyle(surfaceStyle: surfaceStyle.effective))
         .environment(\.appReduceTransparency, reduceTransparency)
         .animation(.easeOut(duration: 0.35), value: splashHold)
         .task {
@@ -708,7 +717,8 @@ struct MainSplitView: View {
                 bookingColumn
                     .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
                     .toolbar {
-                        // ‹ › and the header switch need a wide column: in a narrower one they would push
+                        ToolbarItem(placement: .topBarLeading) { DiagramToolbarToggle() }
+                        // ‹ › need a wide column: in a narrower one they would push
                         // „Abrufen“ and „Mehr“ into an overflow menu. iPhone keeps the system back button.
                         if UIDevice.current.userInterfaceIdiom == .pad, navigationFits {
                             NavigationToolbar()

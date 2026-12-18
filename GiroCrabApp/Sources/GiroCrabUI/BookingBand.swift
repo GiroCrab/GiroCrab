@@ -1,0 +1,162 @@
+import SwiftUI
+import GiroCrabCore
+
+/// The booking list's head (`docs/KOPFBAND_UI.md`): the band, and below it the lines that
+/// do not belong on it, the diagram and the figure row. The filter row stays in `StreamHeaderCard`.
+extension StreamHeaderCard {
+    var band: some View {
+        let figure = model.bookingBandFigure
+        let amountHelp = model.showsInvestmentDashboard ? "" : availableHelp
+        let credit = bandCreditLine
+        return ViewBand {
+            accountTitle
+        } value: {
+            if let figure {
+                Text(figure.value)
+                    .sensitive(.amounts)
+                    .foregroundStyle(account?.kind == .loan ? BandText.loan : BandText.text)
+                    .help(amountHelp)
+                    .contextMenu {
+                        if model.exportAllowed, redaction.allowsWholeBookingCopy {
+                            Button("\(figure.caption) kopieren", systemImage: "doc.on.doc") {
+                                if model.exportAllowed, redaction.allowsWholeBookingCopy { copyToPasteboard(figure.value) }
+                            }
+                        }
+                    }
+            }
+        } caption: {
+            if let figure { Text(figure.caption).help(amountHelp) }
+        } extra: {
+            if let credit {
+                credit.sensitive(.amounts)
+            } else if let account {
+                accountIdentityLine(account)
+            } else if let extra = figure?.extra {
+                Text(extra).sensitive(.amounts)
+            } else if let overall = model.headerOverallTotal {
+                OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: false)
+            }
+        }
+    }
+
+    /// The credit line the issuer reports (#1143): available of the whole line; the bank's own figure
+    /// when it gave one, as it also deducts pending payments (#2626).
+    private var creditLine: Text? {
+        guard let account, let credit = CardAvailability(available: account.availableCreditCents,
+                                                        limit: account.creditLimitCents,
+                                                        balance: account.balanceCents) else { return nil }
+        let available = Money.format(credit.available, currency: account.currency)
+        if let limit = credit.limit {
+            let total = Money.format(limit, currency: account.currency)
+            #if os(macOS)
+            if credit.isEstimated { return Text("Verfügbar \(available) von \(total) (berechnet)") }
+            #endif
+            return Text("Verfügbar \(available) von \(total)")
+        }
+        return Text("Verfügbar \(available)")
+    }
+
+    private var bandCreditLine: Text? {
+        #if os(macOS)
+        creditPlacement == .trailing ? creditLine : nil
+        #else
+        creditLine
+        #endif
+    }
+
+    private var belowBandCreditLine: Text? {
+        #if os(macOS)
+        creditPlacement == .belowBalance ? creditLine : nil
+        #else
+        nil
+        #endif
+    }
+
+    /// Other currencies of the selection, never summed into the band's figure (#569).
+    private var otherCurrencies: (values: [(currency: String, cents: Int64)], orders: Bool) {
+        if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
+            return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
+        }
+        if account == nil, let split = model.headerTotalSplit { return (split.others.map { ($0.currency, $0.cents) }, false) }
+        if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
+        return ([], false)
+    }
+
+    /// Between the band and the diagram: what the band has no room for (last update, further
+    /// currencies).
+    @ViewBuilder
+    var details: some View {
+        let others = otherCurrencies
+        let cardIdentity = bandCreditLine == nil ? nil : account
+        let credit = belowBandCreditLine
+        let showsSync = account == nil && model.shownSelection != .newBookings
+        if showsSync || cardIdentity != nil || credit != nil || !others.values.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                if showsSync { Text(model.lastSyncText) }
+                if let cardIdentity { accountIdentityLine(cardIdentity) }
+                if let credit {
+                    credit.sensitive(.amounts)
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if !others.values.isEmpty {
+                    Text("Zusätzlich: \(others.values.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
+                        .sensitive(others.orders ? .personal : .amounts)
+                        .monospacedDigit()
+                        .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+                }
+            }
+            .appFont(.caption)
+            .foregroundStyle(Theme.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, ViewLayout.sectionInset)
+        }
+    }
+
+    @ViewBuilder
+    var loanProgress: some View {
+        if let account, account.kind == .loan {
+            LoanProgressCard(account: account, compact: true)
+                .padding(.horizontal, ViewLayout.sectionInset)
+        }
+    }
+
+    /// The header chart with its type switch; the toolbar's „Diagramm“ hides both.
+    @ViewBuilder
+    var diagram: some View {
+        if !diagramHidden, chartAreaFits, model.hasDiagram, model.showsInvestmentDashboard, let dashboard = model.dashboard {
+            InvestmentFlowChart(dashboard: dashboard)
+                .padding(.horizontal, ViewLayout.sectionInset)
+        } else if analysisShowsChart {
+            VStack(alignment: .leading, spacing: 4) {
+                headerChart
+                HeaderChartControls(styles: DepotGroupChart.chartStyles(model)) { chartUnitMenu }
+            }
+            .chartArea()
+            .accessibilityIdentifier("bookings.diagram")
+            .padding(.horizontal, ViewLayout.sectionInset)
+            .transition(Motion.slide(.top))
+        }
+    }
+
+    private var analysisShowsChart: Bool {
+        !diagramHidden && chartAreaFits && model.hasDiagram && model.scope != .investments
+    }
+
+    /// Figure row at the start of the content: order evidence or the money figures.
+    @ViewBuilder
+    var figureRow: some View {
+        if showStatistics {
+            Group {
+                if model.isOrderSelection {
+                    OrderAccountKPIView(summary: model.orderAccountSummary,
+                                        currency: model.orderSelectionCurrency ?? account?.currency ?? "EUR", period: model.periodSubtitle)
+                } else {
+                    kpis
+                }
+            }
+            .padding(.horizontal, ViewLayout.sectionInset)
+            .padding(.vertical, 6)
+        }
+    }
+}

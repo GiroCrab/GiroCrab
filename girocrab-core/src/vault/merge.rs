@@ -12,7 +12,8 @@ impl Vault {
     // includes soft-deleted rows: the merge reads and matches every row of
     // both vaults, deleted ones too
     /// `legacy`: the other vault was written by a v7 build (no uuids).
-    fn merge_attached(conn: &Connection, legacy: bool) -> CoreResult<MergeStats> {
+    /// Returns also how many stored documents were added.
+    fn merge_attached(conn: &Connection, legacy: bool) -> CoreResult<(MergeStats, u32)> {
         let mut st = MergeStats::default();
         let tx = conn.unchecked_transaction()?;
 
@@ -65,8 +66,8 @@ impl Vault {
         crate::offline::loan_payments::merge_attached(&tx, &booking_map)?;
         // linked receipts (by uuid, newest edit wins), after the bookings they hang on
         st.documents_updated = crate::document_links::merge_attached(&tx, &acc_map, &booking_map)?;
-        // deleted stored files stay deleted (#2124)
-        crate::documents::merge::merge_attached(&tx)?;
+        // stored files (#2124), after the accounts and bookings they hang on
+        let stored_files = crate::documents::merge::merge_attached(&tx, &acc_map, &booking_map)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
@@ -93,7 +94,8 @@ impl Vault {
             .unwrap_or(0);
         st.refund_links_changed = u64::try_from(refund_changes.max(0)).unwrap_or(0);
         tx.commit()?;
-        Ok(st)
+        st.documents_updated += stored_files;
+        Ok((st, stored_files))
     }
 }
 
@@ -114,8 +116,8 @@ pub struct MergeStats {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub refund_links_updated: u32,
-    /// Linked receipts (#590) whose row was added or changed, by the merge or
-    /// by a fold after it. A receipt that only lost its booking to a deletion
+    /// Stored documents the merge added, and linked receipts (#590) whose row was
+    /// added or changed, by the merge or by a fold after it. A receipt that only lost its booking to a deletion
     /// is not among them: views reload on [`MergeStats::changes`], which
     /// counts the deleted booking.
     #[uniffi(default = 0)]
@@ -144,8 +146,8 @@ impl Vault {
     /// external id, else import fingerprint) take the newest edit per field
     /// (category, note, checked, text, splits, tags). Permanent deletions remain
     /// deleted. Advanzia holds follow the newest reported open/withdrawn state.
-    /// Linked receipts (#590) come over with their bookings; files stored in
-    /// the vault do not.
+    /// Linked receipts (#590) and files stored in the vault (#2124) come over with
+    /// their bookings; a deleted one stays deleted.
     pub fn merge_other_vault(
         &self,
         other_path: String,
@@ -185,7 +187,7 @@ impl Vault {
         let detach_res = conn.execute_batch("DETACH DATABASE other");
         // MoneyMoney twins the merge brought in from a device that did not
         // fetch (best effort, like on open: the merge itself is committed)
-        let res = res.and_then(|mut st| {
+        let res = res.and_then(|(mut st, stored_files)| {
             detach_res?;
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
@@ -193,7 +195,7 @@ impl Vault {
             // linked receipts the merge took over and those a fold moved
             // after it, each once (best effort, like the folds)
             if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
-                st.documents_updated = n;
+                st.documents_updated = n + stored_files;
             }
             Ok(st)
         });
@@ -413,9 +415,10 @@ mod merge_tests {
                 };
                 let on_a: Vec<i64> = docs(&a).into_iter().map(|d| d.0).collect();
                 assert!(on_a.contains(&link) && on_a.contains(&file), "{case}");
-                // the link travels, the stored file stays on its device
-                let on_b: Vec<String> = docs(&b).into_iter().map(|d| d.1).collect();
-                assert_eq!(on_b, ["Beleg B"], "{case}");
+                // the link and the stored file travel (#2124)
+                let mut on_b: Vec<String> = docs(&b).into_iter().map(|d| d.1).collect();
+                on_b.sort();
+                assert_eq!(on_b, ["Beleg B", "b"], "{case}");
                 crate::sync_merge::assert_converged(&a, &b);
                 let _ = std::fs::remove_dir_all(dir);
             }

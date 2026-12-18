@@ -152,7 +152,6 @@ enum Theme {
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#282C33"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#18191C"),
                            inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#202226"),
-                           headerBand: ThemeShade(light: "#F6F8FA", dark: "#202227"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#0A58CA"))
         case .tinted:
             palette = SurfacePalette(row: ThemeShade(light: "#FFFFFF", dark: "#18202D"),
@@ -160,15 +159,14 @@ enum Theme {
                            dayBand: ThemeShade(light: "#F1F4F8", dark: "#222D3E"),
                            sidebar: ThemeShade(light: "#F2F3F6", dark: "#131923"),
                            inspectorBackground: ThemeShade(light: "#FBFCFD", dark: "#192230"),
-                           headerBand: ThemeShade(light: "#F6F8FA", dark: "#1D2636"),
                            rowSelection: ThemeShade(light: "#0058D0", dark: "#1D4ED8"))
         }
         #if os(macOS)
         // The three main columns share one base surface (#932). Zebra rows,
-        // day bands and an explicitly chosen header colour still provide structure.
+        // day bands and the header band still provide structure.
         return SurfacePalette(row: palette.row, rowAlternate: palette.rowAlternate,
                               dayBand: palette.dayBand, sidebar: palette.row,
-                              inspectorBackground: palette.row, headerBand: palette.row,
+                              inspectorBackground: palette.row,
                               rowSelection: palette.rowSelection)
         #else
         return palette
@@ -178,10 +176,9 @@ enum Theme {
     static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
 }
 
-/// Opaque surfaces of one `AppSurfaceStyle`. The header band is light in light mode and dark
-/// in dark mode, so its text follows the window's scheme (`HeaderBand.isDark`).
+/// Opaque surfaces of one `AppSurfaceStyle`.
 struct SurfacePalette {
-    let row, rowAlternate, dayBand, sidebar, inspectorBackground, headerBand: ThemeShade
+    let row, rowAlternate, dayBand, sidebar, inspectorBackground: ThemeShade
     /// Solid fill of a selected booking row; its text turns white (`BookingRow`).
     let rowSelection: ThemeShade
 
@@ -189,12 +186,6 @@ struct SurfacePalette {
     var textSurfaces: [(name: String, shade: ThemeShade)] {
         [("row", row), ("rowAlternate", rowAlternate), ("dayBand", dayBand),
          ("sidebar", sidebar), ("inspectorBackground", inspectorBackground)]
-    }
-
-    /// The band's fill, moved just enough that all band text reaches 4.5:1 (`ReadableColor.bandFill`).
-    var headerBandFill: Color {
-        Color(light: ReadableColor.bandFill(hex: headerBand.light, darkBand: false),
-              dark: ReadableColor.bandFill(hex: headerBand.dark, darkBand: true))
     }
 }
 
@@ -536,29 +527,39 @@ enum ReadableColor {
         return out
     }
 
-    /// Text colours on the header band, which shows them in increased contrast
-    /// (`HeaderBandStyle`): primary, secondary and tertiary text and the inflow green.
-    static func bandTexts(darkBand: Bool) -> [String] {
-        [Theme.textSpec, Theme.secondarySpec, Theme.tertiarySpec, Theme.inflowSpec].map {
-            darkBand ? ($0.darkHighContrast ?? $0.dark) : ($0.lightHighContrast ?? $0.light)
-        }
+    /// The text, status and control colours used on the header band.
+    static func bandTexts(tone: HeaderBandTone) -> [String] {
+        let specs = [Theme.textSpec, Theme.secondarySpec, Theme.tertiarySpec, Theme.inflowSpec,
+                     Theme.negativeSpec, Theme.warningSpec, Theme.loanSpec, HeaderBand.controlInk]
+        return specs.map { tone.ink(for: $0) } + [tone.isDark ? Theme.textSpec.dark : Theme.textSpec.light]
     }
 
     /// Fill of the header band: `hex` with its HSL lightness moved (darker under light text,
     /// lighter under dark text, hue and saturation unchanged) until every band text colour
     /// reaches `minContrast`; unchanged when it already does.
-    static func bandFill(hex: String, darkBand: Bool, minContrast: Double = 4.5) -> String {
-        let texts = bandTexts(darkBand: darkBand)
+    static func bandFill(hex: String, tone: HeaderBandTone, minContrast: Double = 4.5) -> String {
+        let texts = bandTexts(tone: tone)
+        let darkBand = tone.isDark
         let (r, g, b) = rgb(hex)
         let (h, s, l0) = hsl(r, g, b)
         var l = l0
         var out = hexString(r, g, b)
-        while texts.contains(where: { contrast($0, out) < minContrast }) && l > 0 && l < 1 {
+        while darkBand ? l > 0 : l < 1 {
+            let surface = bandTextSurface(hex: out, darkBand: darkBand)
+            guard texts.contains(where: { contrast($0, surface) < minContrast }) else { break }
             l = darkBand ? max(0, l - 0.01) : min(1, l + 0.01)
             let c = rgbFromHSL(h, s, l)
             out = hexString(c.0, c.1, c.2)
         }
         return out
+    }
+
+    /// On a dark band, translucent cards lighten its fill and have the weaker text contrast.
+    static func bandTextSurface(hex: String, darkBand: Bool) -> String {
+        guard darkBand else { return hex }
+        let (r, g, b) = rgb(hex)
+        func veil(_ component: Double) -> Double { component + (1 - component) * HeaderBand.darkCardVeil }
+        return hexString(veil(r), veil(g), veil(b))
     }
 
     // MARK: - conversions (components 0…1)

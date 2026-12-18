@@ -43,6 +43,8 @@ struct DistributionsView: View {
     /// The depot's search: narrows the payments of the months and the list by security. Figures, chart and
     /// table keep counting everything.
     var query = ""
+    /// Wealth shows the main figure in its view band.
+    var valueInBand = false
     /// The calendar year the user picked; nil: every year. Read it as `year`.
     @Binding var yearPick: Int?
     /// The year shown: never one after the day shown (a later pick shows that day's year). Derived, not set
@@ -124,7 +126,9 @@ struct DistributionsView: View {
 
     // MARK: loading
 
-    private var loadKey: String {
+    private var loadKey: String { dataKey(using: model) }
+
+    private func dataKey(using model: AppModel) -> String {
         let syncs = depots.map { d in model.connections.first { $0.id == d.connectionId }?.lastSyncUnix ?? 0 }
         return "\(accountIds)|\(year.map(String.init) ?? "all")|\(DateText.iso(today))|\(stamp)|\(syncs)|\(model.vaultRevision)"
     }
@@ -179,6 +183,17 @@ struct DistributionsView: View {
         year.map { String($0) } ?? String(localized: "Alle Jahre")
     }
 
+    func bandFigure(using model: AppModel) -> BandFigure? {
+        let key = dataKey(using: model)
+        guard state.loadedKey == key, state.failure?.key != key else { return nil }
+        return BandFigure(value: Money.format(data.primaryPeriod?.amounts.netCents ?? 0, currency: currency),
+                          caption: netCaption)
+    }
+
+    private var netCaption: String {
+        year.map { String(localized: "netto \(String($0))") } ?? String(localized: "netto, alle Jahre")
+    }
+
     /// The figures of the period at the top of the card: net in euro with the change against the year before,
     /// below gross, taxes, payments, the average per month and the yield; each figure once.
     private var summaryHeader: some View {
@@ -188,13 +203,17 @@ struct DistributionsView: View {
         let line = HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(Money.format(net, currency: currency)).sensitive(.amounts)
                 .appFont(.title2, weight: .semibold, monospacedDigit: true).fixedSize()
-            Text(year.map { String(localized: "netto \(String($0))") } ?? String(localized: "netto, alle Jahre"))
+            Text(netCaption)
                 .appFont(.callout).foregroundStyle(Theme.secondary)
         }
         return VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) { line; growthBadge(growth) }
-                VStack(alignment: .leading, spacing: 4) { line; growthBadge(growth) }
+            if valueInBand {
+                growthBadge(growth)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) { line; growthBadge(growth) }
+                    VStack(alignment: .leading, spacing: 4) { line; growthBadge(growth) }
+                }
             }
             Text(summaryDetails(a)).sensitive(.amounts)
                 .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
@@ -655,19 +674,18 @@ struct DistributionsView: View {
         let shownIds = Set(found.map(\.id))
         let payments = DistributionPayment.month(month, in: transactions).filter { shownIds.contains($0.id) }
         return VStack(alignment: .leading, spacing: 8) {
-            let title = VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Gewählter Monat: \(DateText.monthYear(month))").appFont(.headline)
                 Text("Jede Zahlung mit Stück, Brutto, Steuern und Gebühren").appFont(.caption).foregroundStyle(Theme.secondary)
             }
-            // a single payment shows its net in its own row
-            let sums = ForEach(Self.netByCurrency(payments.count > 1 ? payments.map(\.transaction) : []), id: \.currency) { c in
-                Text(monthSum(c.cents, currency: c.currency)).sensitive(.amounts)
-                    .appFont(.headline, monospacedDigit: true).fixedSize()
-                    .foregroundStyle(c.currency == currency ? Theme.text : Theme.secondary)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) { title.fixedSize(); Spacer(); sums }
-                VStack(alignment: .leading, spacing: 4) { title; TagFlow(spacing: 8) { sums } }
+            if !month.hasPrefix("\(tilesYear)-"), payments.count > 1 {
+                TagFlow(spacing: 8) {
+                    ForEach(Self.netByCurrency(payments.map(\.transaction)), id: \.currency) { sum in
+                        Text(monthSum(sum.cents, currency: sum.currency)).sensitive(.amounts)
+                            .appFont(.headline, monospacedDigit: true).fixedSize()
+                            .foregroundStyle(sum.currency == currency ? Theme.text : Theme.secondary)
+                    }
+                }
             }
             Divider()
             if payments.isEmpty, searching {

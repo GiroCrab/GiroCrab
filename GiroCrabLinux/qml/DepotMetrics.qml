@@ -520,6 +520,18 @@ QtObject {
         return all.filter(t => t.account_id === accountId && inPeriod(t.booking_date, from, to) && keepsActivity(filter, t)
                                && matches(query, [t.name, t.isin, t.wkn]))
     }
+    /// DepotActivities.inYear: the calendar year of the booking date (null: all years).
+    function inYear(items, year) { return year === null ? items : items.filter(t => t.booking_date.indexOf(year + "-") === 0) }
+    /// Years with at least one activity of the depot in the period, newest first: a year outside the
+    /// period would only give an empty table.
+    function activityYears(all, accountId, from, to) {
+        const seen = {}
+        for (const t of all) {
+            const y = parseInt(t.booking_date.slice(0, 4), 10)
+            if (t.account_id === accountId && isFinite(y) && inPeriod(t.booking_date, from, to)) seen[y] = true
+        }
+        return Object.keys(seen).map(Number).sort((a, b) => b - a)
+    }
     function activityTotals(transactions, currency, from, to) {
         const r = { distributionsCents: 0, distributionCount: 0, feesCents: 0, taxesCents: 0, count: 0, otherCurrencyCount: 0 }
         for (const t of transactions) {

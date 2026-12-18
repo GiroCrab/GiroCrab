@@ -58,7 +58,6 @@ enum CompactAccountLine {
     }
 }
 
-#if os(macOS)
 enum BookingHeaderCopyAccess {
     static func accountForMenu(_ account: Account?, unlocked: Bool, redaction: ReportRedaction) -> Account? {
         // The menu can copy bank details and balances.
@@ -66,7 +65,6 @@ enum BookingHeaderCopyAccess {
         return account
     }
 }
-#endif
 
 struct CardAvailability: Equatable {
     let available: Int64
@@ -88,16 +86,17 @@ struct CardAvailability: Equatable {
 }
 
 struct StreamHeaderCard: View {
-    /// macOS draws the card in two parts: the figures lie on the header band, the filter row below it.
-    enum Part { case all, figures, filters }
-    var part = Part.all
-    @Environment(AppModel.self) private var model
+    /// The band, the notes and diagram below it, the filter row and the figures (`BookingBand.swift`).
+    enum Part { case band, diagram, filters, figureRow }
+    var part: Part
+    @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
-    @Environment(\.reportRedaction) private var redaction
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
+    @Environment(\.chartAreaFits) var chartAreaFits
+    @Environment(\.reportRedaction) var redaction
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var accessibleBalanceChartHeight: CGFloat = 66
     #endif
     #if os(macOS)
     @State private var hoveredHeaderButton: HeaderHoverHint?
@@ -107,22 +106,25 @@ struct StreamHeaderCard: View {
     /// Where the tag button sits in the filter row: the tag popover points at it (#228).
     @State private var tagButtonFrame: CGRect = .zero
     @State private var showAmountFilter = false
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics: Bool = true
-    @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader: Bool = false
+    @AppStorage(ViewLayout.statisticsKey) var showStatistics: Bool = true
+    @AppStorage(ViewLayout.compactHeaderKey) var diagramHidden = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch: Bool = false
-    #if os(macOS)
     @AppStorage(ViewLayout.headerBankNameKey) private var showBankName = true
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    #if os(macOS)
     @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
     @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing
+
+    var creditPlacement: CardAvailabilityPlacement? {
+        showCardAvailability ? cardPlacement : nil
+    }
     #endif
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
-    @AppStorage(ViewLayout.headerChartCollapsedKey) private var chartCollapsed: Bool = false
     @AppStorage(BalanceBarUnit.defaultsKey) private var barUnit: BalanceBarUnit = .automatic
 
-    private var account: Account? {
+    var account: Account? {
         if case .account(let id) = model.shownSelection { return model.account(for: id) }
         return nil
     }
@@ -136,32 +138,20 @@ struct StreamHeaderCard: View {
         #endif
     }
 
-    /// "Offline note · bank · IBAN or account number" under the account name.
-    private func accountSubtitle(_ a: Account) -> String {
-        ([model.isOffline(a.id) ? OfflineAccountOptions.subtitle(a) : ""] + [a.bankName, accountIdentifier(a)])
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    /// The folded title row: the subtitle plus the account's own note on one line (#1621).
-    private func compactAccountLine(_ a: Account) -> String {
-        CompactAccountLine.text(subtitle: accountSubtitle(a), note: model.accountNote(for: a.id))
-    }
-
-    #if os(macOS)
     private enum AccountDetail: Hashable {
         case bank, identifier, holder, fetch, offline, note
     }
 
-    private func accountIdentityLine(_ account: Account) -> some View {
+    func accountIdentityLine(_ account: Account) -> some View {
         let fetch = showLastFetch && !redaction.contains(.personal)
             ? model.lastFetchText(for: account, absolute: true) : nil
         let details: [(id: AccountDetail, text: String)] = [
             (.bank, showBankName ? account.bankName : ""),
             (.identifier, showAccountIdentifier ? accountIdentifier(account) : ""),
-            (.holder, compactHeader && showAccountHolder ? accountHolderLine(account) ?? "" : ""),
+            (.holder, showAccountHolder ? accountHolderLine(account) ?? "" : ""),
             (.fetch, fetch?.text ?? ""),
             (.offline, model.isOffline(account.id) ? OfflineAccountOptions.subtitle(account) : ""),
-            (.note, compactHeader && showAccountNote
+            (.note, showAccountNote
                 ? CompactAccountLine.text(subtitle: "", note: model.accountNote(for: account.id)) : ""),
         ].filter { !$0.text.isEmpty }
 
@@ -211,8 +201,6 @@ struct StreamHeaderCard: View {
     private var headerSeparator: some View {
         Divider().frame(height: 20 * textScale).accessibilityHidden(true)
     }
-    #endif
-
     private func accountInfoText(_ text: String) -> some View {
         Text(text)
             .sensitive()
@@ -223,297 +211,44 @@ struct StreamHeaderCard: View {
     }
 
     @ViewBuilder
-    private var accountTitle: some View {
-        let title = Text(model.title)
+    var accountTitle: some View {
+        let title = Text(model.bookingBandTitle)
             .sensitive(account == nil ? .labels : .personal)
-            .appFont(compactHeader ? .subheadline : .title2, weight: .semibold)
             .foregroundStyle(Theme.text)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
             .contentShape(Rectangle())
-        #if os(macOS)
         accountCopyTarget(account) { title }
-        #else
-        title
-        #endif
-    }
-
-    private func accountHolder(_ account: Account) -> some View {
-        // Keep the row height when the account has no holder (#2612).
-        let holder = accountHolderLine(account)
-        return Text(holderLineText(holder))
-            .sensitive()
-            .appFont(.caption)
-            .foregroundStyle(BandText.secondary)
-            .lineLimit(1)
-            .help(holder.map { redaction.masking($0) } ?? "")
-            .opacity(holder == nil ? 0 : 1)
-            .accessibilityHidden(holder == nil)
-    }
-
-    @ViewBuilder
-    private func accountNote(_ account: Account) -> some View {
-        let note = model.accountNote(for: account.id)
-        if !note.isEmpty {
-            Text(note)
-                .sensitive()
-                .appFont(.caption)
-                .foregroundStyle(BandText.secondary)
-                .lineLimit(2)
-                .help(redaction.masking(note))
-        }
-    }
-
-    private var compactHeaderTitle: LocalizedStringKey {
-        compactHeader ? "Kopfbereich einblenden" : "Kopfbereich minimieren"
-    }
-
-    /// Chart and its controls follow only the chart fold; the KPI row follows
-    /// „Auswertungen anzeigen“ (GitHub #1760).
-    private var analysis: (chart: Bool, controls: Bool, kpis: Bool) {
-        ViewLayout.headerAnalysis(statistics: showStatistics, chartCollapsed: chartCollapsed, compact: compactHeader)
     }
 
     /// „Alle Konten“ (#2560): what „Verfügbar“ counts (tooltip of its amount and label); empty elsewhere.
     /// Points to the total below only while that row is shown.
-    private var availableHelp: String {
+    var availableHelp: String {
         switch model.shownSelection {
         case .allAccounts, .none:
             let counted = String(localized: "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite.")
-            guard !compactHeader, model.headerOverallTotal != nil else { return counted }
+            guard model.headerOverallTotal != nil else { return counted }
             return counted + " " + String(localized: "Die Summe aller Konten steht darunter.")
         default: return ""
         }
     }
 
-    @ViewBuilder
-    private func cardAvailabilityLine(stacked: Bool, markEstimate: Bool) -> some View {
-        if let a = account, let credit = CardAvailability(
-            available: a.availableCreditCents, limit: a.creditLimitCents, balance: a.balanceCents
-        ) {
-            let available = Money.format(credit.available, currency: a.currency)
-            Group {
-                if let limit = credit.limit {
-                    let total = Money.format(limit, currency: a.currency)
-                    if credit.isEstimated && markEstimate {
-                        Text("Verfügbar \(available) von \(total) (berechnet)")
-                    } else {
-                        Text("Verfügbar \(available) von \(total)")
-                    }
-                } else {
-                    Text("Verfügbar \(available)")
-                }
-            }
-            .sensitive(.amounts)
-            .appFont(.caption, monospacedDigit: true)
-            .foregroundStyle(BandText.secondary)
-            .lineLimit(stacked ? nil : 1)
-            .fixedSize(horizontal: false, vertical: stacked)
-        }
-    }
-
-    #if os(macOS)
-    @ViewBuilder
-    private func cardAvailability(at position: CardAvailabilityPlacement) -> some View {
-        if showCardAvailability && cardPlacement == position {
-            cardAvailabilityLine(stacked: false, markEstimate: true)
-                .minimumScaleFactor(0.75)
-        }
-    }
-    #endif
-
-    private func balanceSummary(_ hb: (label: String, cents: Int64), stacked: Bool) -> some View {
-        VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
-            Text(Money.format(hb.cents, currency: model.balanceCurrency))
-                .sensitive(.amounts)
-                .appFont(compactHeader ? .subheadline : .largeTitle, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(account?.kind == .loan ? Theme.loan : Theme.text)
-                .lineLimit(stacked ? nil : 1)
-                .minimumScaleFactor(stacked ? 1 : 0.6)
-                .fixedSize(horizontal: false, vertical: stacked)
-                .help(availableHelp)
-            if !compactHeader {
-                Text(hb.label).appFont(.caption).foregroundStyle(BandText.secondary)
-                    .help(availableHelp)
-                // „Alle Konten“: the sidebar's total beside „Verfügbar“ (#2560)
-                if let overall = model.headerOverallTotal {
-                    OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: stacked)
-                }
-                #if os(iOS)
-                cardAvailabilityLine(stacked: stacked, markEstimate: false)
-                if showLastFetch, let a = account, let fetch = model.lastFetchText(for: a) {
-                    Text(fetch.text)
-                        .sensitive()
-                        .appFont(.caption)
-                        .foregroundStyle(BandText.secondary)
-                        .lineLimit(1)
-                        .help(fetch.help ?? "")
-                }
-                #endif
-            }
-            #if os(macOS)
-            cardAvailability(at: .belowBalance)
-            #endif
-            if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
-                Text("Zusätzlich: \(model.categoryOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
-                    .sensitive(.amounts)
-                    .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(BandText.secondary)
-                    .lineLimit(stacked ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: stacked)
-                    .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-            }
-            if account == nil, let split = model.headerTotalSplit {
-                Text("Zusätzlich: \(split.others.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
-                    .sensitive(.amounts)
-                    .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(BandText.secondary)
-                    .lineLimit(stacked ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: stacked)
-                    .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-            } else if model.isOrderSelection, !model.orderSelectionExtraCurrencies.isEmpty {
-                // Order evidence in further currencies is listed without summing it (#337).
-                Text("Zusätzlich: \(model.orderSelectionExtraCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · "))")
-                    .sensitive()
-                    .appFont(.caption, monospacedDigit: true)
-                    .foregroundStyle(BandText.secondary)
-                    .lineLimit(stacked ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: stacked)
-                    .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
-            }
-        }
-        .contextMenu {
-            Button("\(hb.label) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(hb.cents)) }
-        }
-    }
-
     var body: some View {
-        if part == .filters {
-            // an area of its own: a soft accent tint, whatever colour the band above has
-            filterRow.flatSection(vertical: 8).background(Theme.accent.opacity(0.1))
-        } else {
-            figures
+        switch part {
+        case .band: band
+        case .diagram:
+            VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
+                details
+                diagram
+                loanProgress
+            }
+        case .filters:
+            filterRow.flatSection(vertical: 8)
+                .background(Theme.accent.opacity(0.1))
+                .accessibilityIdentifier("bookings.filters")
+        case .figureRow: figureRow
         }
     }
 
-    @ViewBuilder
-    private var figures: some View {
-        @Bindable var model = model
-        let balance = model.headerBalance
-        #if os(iOS)
-        let stackBalance = sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
-            && (model.shownSelection == .allAccounts || account != nil)
-        #else
-        let stackBalance = false
-        #endif
-        VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack(alignment: compactHeader ? .center : .top) {
-                // Minimise the header: more room for the booking list (GitHub #358).
-                CardChevron(collapsed: $compactHeader, customTitle: compactHeaderTitle)
-                VStack(alignment: .leading, spacing: 3) {
-                    if compactHeader, let a = account {
-                        // Folded: name and bank · IBAN side by side; the filters sit in the row
-                        // below, once (GitHub #1621).
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            accountTitle.layoutPriority(1)
-                            #if os(macOS)
-                            accountIdentityLine(a)
-                            #else
-                            accountInfoText(compactAccountLine(a))
-                            #endif
-                        }
-                    } else {
-                        accountTitle
-                    }
-                    if !compactHeader {
-                    Group {
-                        if let a = account {
-                            #if os(macOS)
-                            accountIdentityLine(a)
-                            #else
-                            Text(accountSubtitle(a)).sensitive()
-                            #endif
-                            #if os(macOS)
-                            if showAccountHolder { accountHolder(a) }
-                            if showAccountNote { accountNote(a) }
-                            #else
-                            accountHolder(a)
-                            accountNote(a)
-                            #endif
-                        } else {
-                            Text(model.lastSyncText)
-                        }
-                    }
-                    .appFont(.caption)
-                    .foregroundStyle(BandText.secondary)
-                    }
-                }
-                #if os(iOS)
-                .contextMenu {
-                    if let a = account { AccountCopyMenu(account: a) }
-                }
-                #endif
-                #if os(iOS)
-                // long-press is invisible on iPhone/iPad: show an explicit entry too
-                if let a = account {
-                    Menu { AccountCopyMenu(account: a) } label: {
-                        Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
-                    }
-                    .accessibilityLabel("In Zwischenablage kopieren")
-                }
-                #endif
-                Spacer()
-                #if os(macOS)
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    cardAvailability(at: .trailing)
-                    if let balance { balanceSummary(balance, stacked: false).layoutPriority(1) }
-                }
-                #else
-                if !stackBalance, let balance {
-                    balanceSummary(balance, stacked: false)
-                }
-                #endif
-            }
-
-            if stackBalance, let balance {
-                balanceSummary(balance, stacked: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if !compactHeader, let a = account, a.kind == .loan {
-                LoanProgressCard(account: a, compact: true)
-            }
-
-            if model.isOrderSelection {
-                // pure order selection (single account, group of order accounts):
-                // evidence tiles instead of chart and money KPIs (#337); like the
-                // money KPIs they follow „Auswertungen anzeigen“ (#1760)
-                if analysis.kpis {
-                    OrderAccountKPIView(summary: model.orderAccountSummary, currency: model.orderSelectionCurrency ?? account?.currency ?? "EUR", period: model.periodSubtitle)
-                }
-            } else if analysis.controls && model.scope != .investments {
-                VStack(alignment: .leading, spacing: 4) {
-                    if analysis.chart {
-                        headerChart
-                    }
-                    // below the chart, also while it is hidden (#634)
-                    HeaderChartControls(collapsed: $chartCollapsed,
-                                        styles: DepotGroupChart.depotIDs(model) == nil ? BalanceChartStyle.allCases : [.line, .bars]) { chartUnitMenu }
-                }
-            }
-
-            if analysis.kpis, !model.isOrderSelection {
-                kpis
-            }
-
-            if part == .all {
-                filterRow
-            }
-        }
-        .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
-    }
-
-    private var isCategory: Bool {
+    var isCategory: Bool {
         if case .category = model.shownSelection { return true }
         return false
     }
@@ -526,18 +261,11 @@ struct StreamHeaderCard: View {
         #endif
     }
 
-    private var headerChartHeight: CGFloat {
-        #if os(iOS)
-        // 44 pt is the minimum hit region. Room for the chart axes grows with their labels.
-        usesLargerBalanceAxes ? accessibleBalanceChartHeight : 44
-        #else
-        56
-        #endif
-    }
+    private var headerChartHeight: CGFloat { chartAreaHeight }
 
     /// Bar width next to the chart type: category sums (line or bars), balance bars.
     @ViewBuilder
-    private var chartUnitMenu: some View {
+    var chartUnitMenu: some View {
         if chartStyle != .pie {
             if isCategory {
                 BarUnitMenu(selection: Binding(get: { model.effectiveCategoryBarUnit },
@@ -552,7 +280,7 @@ struct StreamHeaderCard: View {
 
     /// Chart of the header in the chosen type (#634); a category's sums, else the balance history.
     @ViewBuilder
-    private var headerChart: some View {
+    var headerChart: some View {
         if let depots = DepotGroupChart.depotIDs(model) {
             // only securities depots: their value history, not the flat balance walked back from bookings
             DepotGroupChart(ids: depots)
@@ -587,7 +315,7 @@ struct StreamHeaderCard: View {
     }
 
     #if os(iOS)
-    private var kpis: some View {
+    var kpis: some View {
         let consumption = Text("Konsum \(kpiValue(-model.consumptionThisMonth))")
             .foregroundStyle(Theme.outflow).sensitive(.amounts)
         let income = Text("Einnahmen \(kpiValue(model.incomeThisMonth))")
@@ -609,7 +337,7 @@ struct StreamHeaderCard: View {
         .appFont(.caption, weight: .medium, monospacedDigit: true)
     }
     #else
-    private var kpis: some View {
+    var kpis: some View {
         ViewThatFits(in: .horizontal) {
             // Text ×1.3: straight to 2×2, four columns would cut titles and amounts.
             if textScale < 1.25 {
@@ -1164,7 +892,6 @@ struct StreamHeaderCard: View {
     }
 }
 
-#if os(macOS)
 /// Keep complete account details that fit, starting at the left. A divider belongs to the detail after it.
 struct BookingHeaderDetailsLayout: Layout {
     let spacing: CGFloat
@@ -1199,6 +926,7 @@ struct BookingHeaderDetailsLayout: Layout {
     }
 }
 
+#if os(macOS)
 private struct HeaderHoverHint {
     static let space = "booking-header-hover"
     let title: String
@@ -1246,7 +974,11 @@ private struct FilterPill: ViewModifier {
             : (active ? Theme.accent : Color(red: 128 / 255, green: 136 / 255, blue: 150 / 255).opacity(0.16))
         content
             .padding(.horizontal, 8)
+            #if os(iOS)
+            .mobileTouchTarget()
+            #else
             .padding(.vertical, 2)
+            #endif
             .tint(active || amber ? text : nil)
             .foregroundStyle(text)
             .background(shape.fill(fill))
@@ -1291,12 +1023,16 @@ struct PeriodMenuButton: View {
             // Single period control (GitHub #102): the menu is the only selector,
             // so it always shows the active range.
             let title = forDepot ? model.depotPeriodTitle : model.shownPeriod.title
-            if iconOnly {
-                Image(systemName: "calendar").accessibilityLabel(Text("Weitere Zeiträume, aktuell: \(title)"))
-            } else {
-                Label(title, systemImage: "calendar")
-                    .lineLimit(1)
+            Group {
+                if iconOnly {
+                    Image(systemName: "calendar").accessibilityLabel(Text("Weitere Zeiträume, aktuell: \(title)"))
+                } else {
+                    Label(title, systemImage: "calendar").lineLimit(1)
+                }
             }
+            #if os(iOS)
+            .mobileTouchTarget()
+            #endif
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -1370,10 +1106,9 @@ struct BalanceChart: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// On the list's slate header band the balance is drawn in white, like chalk on a board.
     @Environment(\.onHeaderBand) private var onBand
-    @Environment(\.headerBandTone) private var bandTone
-    @Environment(\.surfaceStyle) private var surfaceStyle
-    @AppStorage(HeaderBand.defaultsKey) private var bandHex = ""
-    private var ink: Color { onBand ? .white : Theme.accent }
+    @Environment(\.headerBandFill) private var bandFill
+    private var ink: Color { onBand ? .white : chartColors?.ink ?? Theme.accent }
+    @Environment(\.chartColors) private var chartColors
     let points: [DailyBalance]
     /// Currency of the points (the header chart: `AppModel.historyCurrency`).
     var currency = "EUR"
@@ -1752,7 +1487,7 @@ struct BalanceChart: View {
 
     /// Right click (long press on iOS): switch between line and bars right at the chart.
     @ViewBuilder private var styleMenu: some View {
-        ChartStyleInlinePicker(styles: DepotGroupChart.depotIDs(model) == nil ? BalanceChartStyle.allCases : [.line, .bars])
+        ChartStyleInlinePicker(styles: DepotGroupChart.chartStyles(model))
         if drawStyle == .bars {
             Picker("Balken je", selection: $barUnit) {
                 ForEach(BalanceBarUnit.balanceCases) { Text($0.title).tag($0) }
@@ -1826,12 +1561,12 @@ struct BalanceChart: View {
     /// and rejects it ("'buildPartialBlock(first:)' is unavailable"). Newer compilers accept that
     /// code, so a local build passing proves nothing. Here the plots are joined with an explicit
     /// call to the `buildBlock` of macOS 15.
-    private static func balanceSeries(_ cur: Prepared, onBand: Bool) -> AnyChartContent {
+    private static func balanceSeries(_ cur: Prepared, areaFill: LinearGradient, lineInk: Color) -> AnyChartContent {
         let area = AreaPlot(cur.plotted, x: .value("Tag", \.date), yStart: .value("Min", \.floor), yEnd: .value("Saldo", \.euros))
-            .foregroundStyle(onBand ? bandAreaFill : Theme.chartAreaFill)
+            .foregroundStyle(areaFill)
             .interpolationMethod(.monotone)
         let line = LinePlot(cur.plotted, x: .value("Tag", \.date), y: .value("Saldo", \.euros))
-            .foregroundStyle(onBand ? Color.white.opacity(0.95) : Theme.accent.opacity(0.8))
+            .foregroundStyle(lineInk)
             .lineStyle(lineStroke)
             .interpolationMethod(.monotone)
         return AnyChartContent(erasing: ChartContentBuilder.buildBlock(area, line))
@@ -1848,7 +1583,8 @@ struct BalanceChart: View {
                     .foregroundStyle(Theme.tertiary.opacity(0.5))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
             }
-            Self.balanceSeries(cur, onBand: onBand)
+            Self.balanceSeries(cur, areaFill: onBand ? Self.bandAreaFill : chartColors?.area ?? Theme.chartAreaFill,
+                               lineInk: ink.opacity(onBand ? 0.95 : (bandFill == nil && chartColors == nil ? 0.8 : 1)))
         }
         .chartXScale(domain: cur.xDomain)
         .chartYScale(domain: yDomain)
@@ -1984,7 +1720,7 @@ struct BalanceChart: View {
             let frame = geo[plot]
             // In the colour the chart sits on, so only the bars fade and the plot stays invisible:
             // a bar at 0.85 under this shows at about 0.35 (white ones on a dark band at about 0.4).
-            let veil = HeaderBand.chartSurface(tone: bandTone, hex: bandHex, style: surfaceStyle).opacity(0.59)
+            let veil = (chartColors?.surface ?? HeaderBand.chartSurface(fill: bandFill)).opacity(0.59)
             let gapStart = min(max(0, x0), frame.width)
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {

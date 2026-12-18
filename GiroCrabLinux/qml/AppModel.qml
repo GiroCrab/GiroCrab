@@ -291,7 +291,14 @@ QtObject {
     property string sidebarAccountSearch: ""
     property var expandedCategories: ({})
     property bool showArchivedAccounts: String(sidebarDefaults.value("showArchived", true)) !== "false"
-    onShowArchivedAccountsChanged: sidebarDefaults.setValue("showArchived", showArchivedAccounts)
+    onShowArchivedAccountsChanged: {
+        sidebarDefaults.setValue("showArchived", showArchivedAccounts)
+        if (!isUnlocked || !hasArchivedAccounts) return
+        // „Ohne Kategorie“ and „Alle Konten“ list only the shown accounts (#2317, #3378): there the list
+        // and badge reload, elsewhere just the sidebar sums with the badge
+        if (sidebarSelection === "all" || showsCategoryAccountFilter) reloadAfterFilterChange()
+        else reloadCategories()
+    }
     property bool showInspector: defaults.showInspector
     onShowInspectorChanged: defaults.showInspector = showInspector
     property bool showStatistics: defaults.showStatistics
@@ -822,15 +829,28 @@ QtObject {
     }
     /// uncategorizedCountFilter (#357): the query behind the filtered „Ohne Kategorie“ badge; null while
     /// no filter narrows the sums (the accounts' own counts apply). Not tied to the period.
+    /// While the sidebar hides archived accounts it counts like the list, without them (#2317, #3378).
     function uncategorizedCountCall() {
         const f = categorySumFilter()
-        if (!f.accounts.length && f.checked === null && f.direction === "All" && f.amountMin === null && f.amountMax === null) return null
-        const accounts = f.accounts.length ? f.accounts : allAccounts.filter(a => a.kind !== "Loan").map(a => a.id)
+        const shown = shownAccountScope(f.accounts, showArchivedAccounts, allAccounts)
+        if (!f.accounts.length && !shown.exclude && f.checked === null && f.direction === "All" && f.amountMin === null && f.amountMax === null) return null
+        const accounts = f.accounts.length ? f.accounts : (shown.exclude ? shown.ids : allAccounts.map(a => a.id))
+            .filter(id => !accountsByID[id] || accountsByID[id].kind !== "Loan")
         return ["count_transactions", { filter: {
             account_ids: accounts, category_id: null, include_subcategories: true, uncategorized_only: true,
             search: null, date_from: null, date_to: null, limit: 1, offset: 0, scope: "All",
             merchant_key: null, direction: f.direction, checked: f.checked, whole_days: false,
-            amount_min_cents: f.amountMin, amount_max_cents: f.amountMax } }]
+            amount_min_cents: f.amountMin, amount_max_cents: f.amountMax, exclude_archived_accounts: shown.exclude } }]
+    }
+    /// AppModel+Loading.swift › shownAccountScope: the accounts „Alle Konten“ and „Ohne Kategorie“ list
+    /// and count, `{ ids, exclude }`. The chosen ones; with none chosen, while the sidebar hides archived
+    /// accounts (switched off, no longer fetched), only the active ones, and the core also leaves out
+    /// archived bookings matched through an active loan (`exclude_archived_accounts`). Empty = all
+    /// accounts, as before, also when every account is archived.
+    function shownAccountScope(chosen, showArchived, accounts) {
+        if (chosen.length || showArchived || !accounts.some(a => a.archived_unix !== null)) return { ids: chosen, exclude: false }
+        const active = accounts.filter(a => a.archived_unix === null).map(a => a.id)
+        return { ids: active, exclude: active.length > 0 }
     }
     /// `count`: the filtered „Ohne Kategorie“ badge, null = the accounts' own counts.
     function applyCategories(list, count) {
@@ -1605,9 +1625,12 @@ QtObject {
             return ListFilters.applyTo({ account_ids: chosen, category_id: null, include_subcategories: true, uncategorized_only: false,
                      search: null, date_from: null, date_to: null, limit: listLimit, offset: 0, scope: "All",
                      merchant_key: null, direction: "All", checked: false, whole_days: true })
+        // „Alle Konten“ and „Ohne Kategorie“ follow the sidebar's archive switch (#2317, #3378)
+        const shown = sel === "all" || sel === "uncategorized" ? shownAccountScope(chosen, showArchivedAccounts, allAccounts) : null
         return ListFilters.applyTo(TagFilter.applyTo({   // + the tag filter (#228) and the amount range (#357)
             // AppModel+Loading.swift › currentFilter: the account menu (#406, #357)
-            account_ids: showsAccountFilter && chosen.length ? chosen : selectionAccountIDs(),
+            account_ids: shown ? shown.ids : showsAccountFilter && chosen.length ? chosen : selectionAccountIDs(),
+            exclude_archived_accounts: shown ? shown.exclude : false,
             category_id: sel.startsWith("category:") ? Number(sel.slice(9)) : null,
             include_subcategories: true,
             uncategorized_only: sel === "uncategorized",
@@ -2599,7 +2622,12 @@ QtObject {
         run(() => core("delete_bank_connection", { connection_id: id })); reloadAll()
     }
     /// comdirect: switch the login between FinTS and comdirect's own API (keeps accounts, categories, notes).
-    function switchComdirectAccess(id) { run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll() }
+    function switchComdirectAccess(id) {
+        // a fetch still running the old way could clear the full fetch the switch asks for (#3252)
+        if (syncingConnectionID !== null) { errorMessage = qsTr("Während eines Abrufs lässt sich der Abrufweg nicht umstellen."); return false }
+        run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
+        return true
+    }
     function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
     /// False when the vault did not take it (`errorMessage` says why).
     function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }

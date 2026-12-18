@@ -281,6 +281,128 @@ struct SummaryParams {
     date_to: String,
 }
 
+/// Every v1 local API method, parsed once so `access()` and dispatch stay exhaustive (#2886).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiMethod {
+    Info,
+    Accounts,
+    Categories,
+    Tags,
+    Rules,
+    Transactions,
+    Summary,
+    SetCategory,
+    SetTags,
+    CreateRule,
+}
+
+/// Which `ShareScope::allow_*` write area a write method requires (#2886 Decision 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteArea {
+    CategoriesAndTags,
+    Rules,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MethodAccess {
+    Read,
+    Write(WriteArea),
+}
+
+impl ApiMethod {
+    #[cfg(test)]
+    const ALL: &[Self] = &[
+        Self::Info,
+        Self::Accounts,
+        Self::Categories,
+        Self::Tags,
+        Self::Rules,
+        Self::Transactions,
+        Self::Summary,
+        Self::SetCategory,
+        Self::SetTags,
+        Self::CreateRule,
+    ];
+
+    #[cfg(test)]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Accounts => "accounts",
+            Self::Categories => "categories",
+            Self::Tags => "tags",
+            Self::Rules => "rules",
+            Self::Transactions => "transactions",
+            Self::Summary => "summary",
+            Self::SetCategory => "set_category",
+            Self::SetTags => "set_tags",
+            Self::CreateRule => "create_rule",
+        }
+    }
+
+    fn parse(name: &str) -> ApiResult<Self> {
+        match name {
+            "info" => Ok(Self::Info),
+            "accounts" => Ok(Self::Accounts),
+            "categories" => Ok(Self::Categories),
+            "tags" => Ok(Self::Tags),
+            "rules" => Ok(Self::Rules),
+            "transactions" => Ok(Self::Transactions),
+            "summary" => Ok(Self::Summary),
+            "set_category" => Ok(Self::SetCategory),
+            "set_tags" => Ok(Self::SetTags),
+            "create_rule" => Ok(Self::CreateRule),
+            other => Err(ApiError::new(
+                ApiErrorCode::UnknownMethod,
+                format!("unknown method: {other}"),
+            )),
+        }
+    }
+
+    fn access(self) -> MethodAccess {
+        match self {
+            Self::Info
+            | Self::Accounts
+            | Self::Categories
+            | Self::Tags
+            | Self::Rules
+            | Self::Transactions
+            | Self::Summary => MethodAccess::Read,
+            Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
+            Self::CreateRule => MethodAccess::Write(WriteArea::Rules),
+        }
+    }
+}
+
+impl MethodAccess {
+    fn check(self, scope: &ShareScope) -> ApiResult<()> {
+        let Self::Write(area) = self else {
+            return Ok(());
+        };
+        let (allowed, what) = match area {
+            WriteArea::CategoriesAndTags => (scope.allow_edits, "changing categories and tags"),
+            WriteArea::Rules => (scope.allow_rule_edits, "creating rules"),
+        };
+        if !allowed {
+            return Err(ApiError::new(
+                ApiErrorCode::ReadOnly,
+                format!("{what} is turned off in GiroCrab (Settings › Analysis)"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl WriteArea {
+    fn scope_field(self) -> &'static str {
+        match self {
+            Self::CategoriesAndTags => "allow_edits",
+            Self::Rules => "allow_rule_edits",
+        }
+    }
+}
+
 /// Error codes of the response (`error.code`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiErrorCode {
@@ -481,50 +603,34 @@ impl Vault {
             }
             serde_json::from_value(v).map_err(|e| ApiError::invalid(e.to_string()))
         }
-        let writes = matches!(req.method.as_str(), "set_category" | "set_tags");
-        if writes && !scope.allow_edits {
-            return Err(ApiError::new(
-                ApiErrorCode::ReadOnly,
-                "changing categories and tags is turned off in GiroCrab \
-                 (Settings › Analysis)",
-            ));
-        }
-        if req.method == "create_rule" && !scope.allow_rule_edits {
-            return Err(ApiError::new(
-                ApiErrorCode::ReadOnly,
-                "creating rules is turned off in GiroCrab (Settings › Analysis)",
-            ));
-        }
-        let value = match req.method.as_str() {
-            "info" => to_value(self.api_info(&scope)?),
-            "accounts" => to_value(self.shared_accounts(&scope)?),
-            "categories" => to_value(self.api_categories()?),
-            "tags" => to_value(self.api_tags(&scope)?),
-            "rules" => to_value(self.api_rules(&scope)?),
+        let method = ApiMethod::parse(&req.method)?;
+        method.access().check(&scope)?;
+        let value = match method {
+            ApiMethod::Info => to_value(self.api_info(&scope)?),
+            ApiMethod::Accounts => to_value(self.shared_accounts(&scope)?),
+            ApiMethod::Categories => to_value(self.api_categories()?),
+            ApiMethod::Tags => to_value(self.api_tags(&scope)?),
+            ApiMethod::Rules => to_value(self.api_rules(&scope)?),
             // a new rule changes the app's rule list even when it categorised nothing
-            "create_rule" => {
+            ApiMethod::CreateRule => {
                 return Ok((
                     to_value(self.api_create_rule(&scope, params(req.params)?)?),
                     true,
                 ));
             }
-            "transactions" => to_value(self.api_transactions(&scope, params(req.params)?)?),
-            "summary" => to_value(self.api_summary(&scope, params(req.params)?)?),
-            "set_category" => {
+            ApiMethod::Transactions => {
+                to_value(self.api_transactions(&scope, params(req.params)?)?)
+            }
+            ApiMethod::Summary => to_value(self.api_summary(&scope, params(req.params)?)?),
+            ApiMethod::SetCategory => {
                 let edit = self.api_set_category(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
             }
-            "set_tags" => {
+            ApiMethod::SetTags => {
                 let edit = self.api_set_tags(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
-            }
-            other => {
-                return Err(ApiError::new(
-                    ApiErrorCode::UnknownMethod,
-                    format!("unknown method: {other}"),
-                ));
             }
         };
         Ok((value, false))
@@ -1090,5 +1196,121 @@ mod newest_sync_tests {
     fn fetch_without_live_connection_counts() {
         assert_eq!(newest(&[5]), Some(300));
         assert_eq!(newest(&[6]), None);
+    }
+}
+
+#[cfg(test)]
+mod permission_guardrail_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    /// #2886 Decision 2 core guardrail: every `ApiMethod::Write` owns a dedicated `WriteArea`
+    /// (except the legacy `SetCategory`/`SetTags` pair) and returns `ReadOnly` when every *other*
+    /// `ShareScope::allow_*` toggle is on. Catches core-only write methods without an MCP tool.
+    #[test]
+    fn every_core_write_method_has_an_isolated_toggle() {
+        let default_json = serde_json::to_value(ShareScope::default()).unwrap();
+        let allow_keys: Vec<String> = default_json
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with("allow_"))
+            .map(|(k, v)| {
+                assert_eq!(v, false, "ShareScope::default().{k} must be false (#2886)");
+                k.clone()
+            })
+            .collect();
+
+        let mut owners: HashMap<&'static str, Vec<ApiMethod>> = HashMap::new();
+        for &m in ApiMethod::ALL {
+            assert_eq!(ApiMethod::parse(m.as_str()).unwrap(), m);
+            if let MethodAccess::Write(area) = m.access() {
+                let field = area.scope_field();
+                assert!(allow_keys.iter().any(|k| k == field), "missing {field}");
+                owners.entry(field).or_default().push(m);
+            }
+        }
+        for (field, methods) in &owners {
+            let legacy_pair = *field == "allow_edits"
+                && methods.len() == 2
+                && methods.contains(&ApiMethod::SetCategory)
+                && methods.contains(&ApiMethod::SetTags);
+            assert!(
+                methods.len() == 1 || legacy_pair,
+                "toggle {field:?} is shared by {methods:?}; each write area needs its own toggle (#2886)"
+            );
+        }
+
+        let dir = TempDir::new("local-api-perm-guardrail");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let base = ShareScope {
+            enabled: true,
+            ..Default::default()
+        };
+        for (field, methods) in &owners {
+            let mut val = serde_json::to_value(&base).unwrap();
+            let obj = val.as_object_mut().unwrap();
+            for key in &allow_keys {
+                obj.insert(key.clone(), json!(key != field));
+            }
+            let isolated: ShareScope = serde_json::from_value(val).unwrap();
+            v.set_local_api_scope(isolated).unwrap();
+            // `info` must report each `allows_*` field from its matching `ShareScope::allow_*`.
+            let (info, _) = v
+                .local_api_dispatch(r#"{"v":1,"method":"info"}"#, false)
+                .unwrap();
+            for key in &allow_keys {
+                let info_key = format!("allows_{}", key.strip_prefix("allow_").unwrap());
+                assert_eq!(
+                    info[&info_key],
+                    key != field,
+                    "ApiInfo.{info_key} did not reflect ShareScope.{key}"
+                );
+            }
+            for &m in methods {
+                let req = json!({ "v": 1, "method": m.as_str(), "params": {} }).to_string();
+                let err = v.local_api_dispatch(&req, false).unwrap_err();
+                assert_eq!(
+                    err.code,
+                    ApiErrorCode::ReadOnly,
+                    "{:?} must fail with ReadOnly when {field} is off",
+                    m
+                );
+            }
+        }
+
+        // `info` must also reflect every `share_*` read toggle on `ShareScope`.
+        let share_keys: Vec<String> = default_json
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with("share_"))
+            .cloned()
+            .collect();
+        assert!(!share_keys.is_empty());
+        for only_on in &share_keys {
+            let mut val = serde_json::to_value(&base).unwrap();
+            let obj = val.as_object_mut().unwrap();
+            for key in &share_keys {
+                obj.insert(key.clone(), json!(key == only_on));
+            }
+            let scope: ShareScope = serde_json::from_value(val).unwrap();
+            v.set_local_api_scope(scope).unwrap();
+            let (info, _) = v
+                .local_api_dispatch(r#"{"v":1,"method":"info"}"#, false)
+                .unwrap();
+            for key in &share_keys {
+                let info_key = format!("shares_{}", key.strip_prefix("share_").unwrap());
+                assert_eq!(
+                    info[&info_key],
+                    key == only_on,
+                    "ApiInfo.{info_key} did not reflect ShareScope.{key}"
+                );
+            }
+        }
     }
 }
