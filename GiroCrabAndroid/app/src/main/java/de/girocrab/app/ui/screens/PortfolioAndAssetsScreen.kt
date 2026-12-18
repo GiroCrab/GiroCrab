@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
 import java.text.NumberFormat
@@ -79,6 +80,8 @@ fun PortfolioAndAssetsScreen(
     onDeleteLoan: (String) -> Unit,
     onUpsertAsset: (TangibleAsset) -> Unit,
     onDeleteAsset: (String) -> Unit,
+    /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
+    onScope: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -90,7 +93,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state)
+            0 -> DepotTab(state, onScope)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -100,7 +103,7 @@ fun PortfolioAndAssetsScreen(
 // ---------------------------------------------------------------- Depot
 
 @Composable
-private fun DepotTab(state: AppUiState) {
+private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
     val m = state.privacyMode
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
@@ -115,6 +118,16 @@ private fun DepotTab(state: AppUiState) {
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { onScope(null) }) { Text("Alle Depots") }
+                state.data.accounts.filter { it.kind == AccountKind.Depot }.forEach { acc ->
+                    TextButton(onClick = { onScope(acc.id) }) {
+                        Text(if (acc.id == state.selectedAccountId) "✓ ${acc.name}" else acc.name)
+                    }
+                }
+            }
+        }
         item { WealthOverview(wealth, m) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

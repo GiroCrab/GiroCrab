@@ -2684,17 +2684,22 @@ class AppViewModel(
             writeLock.withLock {
                 if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
                 val read = runCatching { vault.merchantRecognition() }
-                read.onSuccess { r ->
-                    _state.update {
-                        it.copy(
-                            merchantEnabled = r.enabled,
-                            merchantBuiltin = r.builtin,
-                            merchantCustomNames = r.customNames,
-                            merchantError = null,
-                        )
+                // Moduswechsel (Demo/Sperre) laufen unter recipientLock — Prüfung und
+                // Veröffentlichung müssen atomar innerhalb derselben Sperre passieren.
+                synchronized(recipientLock) {
+                    if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    read.onSuccess { r ->
+                        _state.update {
+                            it.copy(
+                                merchantEnabled = r.enabled,
+                                merchantBuiltin = r.builtin,
+                                merchantCustomNames = r.customNames,
+                                merchantError = null,
+                            )
+                        }
+                    }.onFailure { e ->
+                        _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
                     }
-                }.onFailure { e ->
-                    _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
                 }
             }
         }
@@ -2719,27 +2724,37 @@ class AppViewModel(
     private suspend fun runMerchantWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
         writeLock.withLock {
             _state.update { it.copy(saving = true, error = null, merchantError = null) }
-            withContext(Dispatchers.IO) {
-                try {
-                    write(vault)
-                    val r = vault.merchantRecognition()
-                    if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
-                        _state.update {
-                            it.copy(
-                                saving = false,
-                                merchantEnabled = r.enabled,
-                                merchantBuiltin = r.builtin,
-                                merchantCustomNames = r.customNames,
-                            )
+            try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        write(vault)
+                        val r = vault.merchantRecognition()
+                        synchronized(recipientLock) {
+                            if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                                _state.update {
+                                    it.copy(
+                                        saving = false,
+                                        merchantEnabled = r.enabled,
+                                        merchantBuiltin = r.builtin,
+                                        merchantCustomNames = r.customNames,
+                                    )
+                                }
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        synchronized(recipientLock) {
+                            if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                                _state.update { it.copy(saving = false, merchantError = errorText(what, e)) }
+                            }
                         }
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
-                        _state.update { it.copy(saving = false, merchantError = errorText(what, e)) }
-                    }
                 }
+            } finally {
+                // `saving` gehört zur App, nicht zum Tresor: auch nach einem Moduswechsel darf
+                // kein hängendes Flag die Schalter dauerhaft sperren.
+                _state.update { it.copy(saving = false) }
             }
         }
 

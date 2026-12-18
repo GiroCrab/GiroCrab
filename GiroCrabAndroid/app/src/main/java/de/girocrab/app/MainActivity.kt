@@ -474,6 +474,7 @@ fun GiroCrabRoot(
                             onDeleteLoan = vm::deleteLoan,
                             onUpsertAsset = vm::upsertAsset,
                             onDeleteAsset = vm::deleteAsset,
+                            onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                           )
                         }
                         MainTab.More -> SettingsScreen(
