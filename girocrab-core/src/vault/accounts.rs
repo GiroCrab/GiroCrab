@@ -763,19 +763,9 @@ pub(crate) fn bank_balance_today(
             |r| r.get(0),
         )?;
         if stored == 0 {
-            let mut st = db.prepare_cached(
-                "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
-                 FROM transactions t JOIN accounts a ON a.id = t.account_id
-                 WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.booking_date <= ?2
-                   AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
-                 ORDER BY t.booking_date, t.id",
-            )?;
-            let rows: Vec<(String, i64, String)> = st
-                .query_map(params![a.id, today], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            return Ok(crate::connectors::open_card_balance(&rows).unwrap_or(0));
+            return Ok(
+                crate::connectors::card_open_balance_until(db, a.id, Some(today))?.unwrap_or(0),
+            );
         }
     }
     Ok(a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?)

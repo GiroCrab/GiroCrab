@@ -1037,6 +1037,118 @@ fn store_fetch_skips_archived_accounts() {
 }
 
 #[test]
+fn card_settlement_day_does_not_depend_on_insertion_order() {
+    let row = |day: &str, cents, text: &str| (day.to_string(), cents, text.to_string());
+    let mut rows = [
+        row("2026-10-28", -60_00, "Shop"),
+        row("2026-11-01", 60_00, "KARTENABRECHNUNG"),
+        row("2026-11-01", -12_00, "Cafe"),
+        row("2026-11-02", -8_00, "Bus"),
+    ];
+    for _ in 0..2 {
+        assert_eq!(open_card_balance(&rows[..3]), Some(-12_00));
+        assert_eq!(open_card_balance(&rows), Some(-20_00));
+        rows.swap(1, 2);
+    }
+
+    // A credit may also cover the entire day's spending.
+    let mut paid = [
+        row("2026-11-01", -50_00, "Shop"),
+        row("2026-11-01", 50_00, "KARTENABRECHNUNG"),
+    ];
+    assert_eq!(open_card_balance(&paid), Some(0));
+    paid.reverse();
+    assert_eq!(open_card_balance(&paid), Some(0));
+}
+
+#[test]
+fn card_settlement_day_keeps_refunds_and_closes_partial_history() {
+    let row = |day: &str, cents, text: &str| (day.to_string(), cents, text.to_string());
+    // The fetch starts mid-cycle. The missing 20 euros are not a credit.
+    let mut rows = [
+        row("2026-10-28", -40_00, "Shop"),
+        row("2026-11-01", 60_00, "KARTENABRECHNUNG"),
+        row("2026-11-01", -12_00, "Cafe"),
+        row("2026-11-01", 3_00, "Retoure"),
+        row("2026-12-01", 5_00, "KARTENABRECHNUNG"),
+        row("2026-12-01", -4_00, "Bus"),
+        row("2026-12-01", 8_00, "AUSGLEICH"),
+    ];
+    assert_eq!(open_card_balance(&rows[..2]), Some(0));
+    assert_eq!(open_card_balance(&rows[..4]), Some(-9_00));
+    // Both settlement credits together cover the previous balance and the new purchase.
+    assert_eq!(open_card_balance(&rows), Some(0));
+    rows[1..4].reverse();
+    rows[4..].rotate_left(1);
+    assert_eq!(open_card_balance(&rows[..4]), Some(-9_00));
+    assert_eq!(open_card_balance(&rows), Some(0));
+}
+
+#[test]
+fn card_settlement_day_keeps_pending_amounts_outside_the_bill() {
+    let dir = crate::test_support::TempDir::new("card-settlement");
+    let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![3; 32]).unwrap();
+    let db = v.db().unwrap();
+    db.execute("INSERT INTO account_groups(name) VALUES ('Cards')", [])
+        .unwrap();
+    let group = db.last_insert_rowid();
+    for reverse in [false, true] {
+        db.execute(
+            "INSERT INTO accounts(group_id, name, kind) VALUES (?1, 'Visa', 'credit_card')",
+            [group],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        let add = |key: &str, date: &str, cents: i64, currency: &str, text: &str| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, purpose)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, key, date, cents, currency, text],
+            )
+            .unwrap();
+        };
+        let balance = |date: &str| card_open_balance_until(&db, id, Some(date)).unwrap();
+        let day = "2026-11-01";
+        add("pending-fx", day, -90_00, "USD", "Shop");
+        add("pending-future", "2026-11-03", -8_00, "EUR", "Bus");
+        assert_eq!(balance(day), None);
+        add("pending-hold", day, -5_00, "EUR", "Hotel");
+        assert_eq!(balance(day), Some(-5_00));
+        add("old", "2026-10-28", -40_00, "EUR", "Shop");
+        let mut posted = [("buy", -20_00, "Cafe"), ("pay", 60_00, "KARTENABRECHNUNG")];
+        if reverse {
+            posted.reverse();
+        }
+        for (key, cents, text) in posted {
+            add(key, day, cents, "EUR", text);
+        }
+        assert_eq!(balance(day), Some(-5_00));
+        // Counting the hold towards the bill would now make the day look fully paid.
+        add("refund", day, 5_00, "EUR", "Retoure");
+        assert_eq!(balance(day), Some(-20_00));
+        // A later bill settles the booked 15 euros, not the older hold. A pending
+        // credit counts towards the balance but cannot itself settle a purchase.
+        add("next", "2026-11-02", 15_00, "EUR", "AUSGLEICH");
+        assert_eq!(balance("2026-11-02"), Some(-5_00));
+        add("advanzia-hold-1", "2026-11-03", 2_00, "EUR", "AUSGLEICH");
+        assert_eq!(card_open_balance(&db, id).unwrap(), Some(-11_00));
+    }
+}
+
+#[test]
+fn card_settlement_day_can_close_a_cycle_with_large_intermediate_sums() {
+    let rows = [
+        ("2026-10-28".into(), -i64::MAX, "Shop".into()),
+        ("2026-10-29".into(), -10, "Cafe".into()),
+        ("2026-11-01".into(), i64::MAX, "KARTENABRECHNUNG".into()),
+        ("2026-11-01".into(), 10, "AUSGLEICH".into()),
+        ("2026-11-02".into(), -700, "Bus".into()),
+    ];
+    assert_eq!(open_card_balance(&rows[..2]), Some(i64::MIN));
+    assert_eq!(open_card_balance(&rows), Some(-700));
+}
+
+#[test]
 fn card_open_balance_since_settlement() {
     let r = |d: &str, a: i64, t: &str| (d.to_string(), a, t.to_string());
     let rows = vec![

@@ -12,7 +12,7 @@ use crate::iban::{normalize_iban, validate_iban};
 use crate::importers::portal_import::{CARD_BOOKING_TEXT, CARD_SEPARATOR};
 use crate::models::{AccountKind, BatchTransferRequest, ConnectorKind, SepaTransferRequest};
 use crate::secret::{SecretJson, SecretString};
-use crate::vault::Vault;
+use crate::vault::{PENDING_SQL, Vault};
 
 use super::*;
 
@@ -4676,19 +4676,28 @@ pub(crate) fn card_open_balance_until(
     account_id: i64,
     until: Option<&str>,
 ) -> CoreResult<Option<i64>> {
-    let mut st = conn.prepare_cached(
-        "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
+    let mut st = conn.prepare_cached(&format!(
+        "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text,
+                {PENDING_SQL}
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND (?2 IS NULL OR t.booking_date <= ?2)
            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
-         ORDER BY t.booking_date, t.id",
-    )?;
-    let rows: Vec<(String, i64, String)> = st
-        .query_map(rusqlite::params![account_id, until], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(open_card_balance(&rows))
+         ORDER BY t.booking_date, t.id"
+    ))?;
+    let mut rows = st.query(params![account_id, until])?;
+    let mut booked = Vec::new();
+    let mut pending = None;
+    while let Some(row) = rows.next()? {
+        let amount: i64 = row.get(1)?;
+        if row.get::<_, bool>(3)? {
+            // Even older holds stay open until the sync clears them. They neither pay
+            // a bill nor belong to a settled cycle, regardless of their booking text.
+            *pending.get_or_insert(0) += i128::from(amount);
+        } else {
+            booked.push((row.get(0)?, amount, row.get(2)?));
+        }
+    }
+    Ok(open_card_balance_with_pending(&booked, pending))
 }
 
 /// Words of a credit on a card account that pays the card's bill. Only for credits on card
@@ -4713,21 +4722,43 @@ pub(crate) fn is_card_settlement(amount_cents: i64, text: &str) -> bool {
     amount_cents > 0 && CARD_SETTLEMENT_WORDS.iter().any(|w| t.contains(w))
 }
 
-/// Open card balance (negative = owed) from `(date, amount_cents, text)` rows
-/// sorted ascending: sum of everything after the latest settlement booking
-/// (`is_card_settlement`). Without a settlement, the sum of all bookings.
+/// Open card balance (negative = owed) from booked rows sorted by booking date.
 pub(crate) fn open_card_balance(rows: &[(String, i64, String)]) -> Option<i64> {
-    if rows.is_empty() {
+    open_card_balance_with_pending(rows, None)
+}
+
+/// Within a day, insertion order cannot tell which purchases the statement covers (#3420).
+/// Treat settlement credits as closing the previous days. Include the current day in
+/// that cycle only if the combined balance is exactly zero. Otherwise keep its entire
+/// non-settlement net open: the fetch may have missed part of the previous cycle.
+fn open_card_balance_with_pending(
+    rows: &[(String, i64, String)],
+    pending: Option<i128>,
+) -> Option<i64> {
+    if rows.is_empty() && pending.is_none() {
         return None;
     }
-    let is_settlement = |(_, amt, text): &(String, i64, String)| is_card_settlement(*amt, text);
-    let start = match rows.iter().rposition(is_settlement) {
-        Some(i) => i + 1,
-        // Billing cycles cross month boundaries and a refund is no settlement:
-        // without one, everything fetched belongs to the open cycle.
-        None => 0,
-    };
-    Some(rows[start..].iter().map(|r| r.1).sum())
+    let mut open = 0_i128;
+    for day in rows.chunk_by(|a, b| a.0 == b.0) {
+        let (mut settlements, mut net) = (0_i128, 0_i128);
+        for (_, amount, text) in day {
+            if *amount > 0 && is_card_settlement(*amount, text) {
+                settlements += i128::from(*amount);
+            } else {
+                net += i128::from(*amount);
+            }
+        }
+        open = if settlements == 0 {
+            open + net
+        } else if open + net + settlements == 0 {
+            0
+        } else {
+            net
+        };
+    }
+    open += pending.unwrap_or_default();
+    // Saturate only the final amount. Earlier cycles can exceed i64 and still settle in full.
+    Some(open.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
 }
 
 fn requires_full_account_sync(reference: &str) -> bool {
