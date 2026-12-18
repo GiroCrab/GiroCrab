@@ -1124,8 +1124,8 @@ class AppViewModel(
         // Eine Splitbuchung hat keine eigene Kategorie: der Kern entfernt die Teile und setzt
         // die Kategorie atomar (#3148). Die UI fragt vorher nach, hier wird nur der richtige
         // Kernpfad gewählt — niemals `setTransactionCategory` auf eine Splitbuchung.
-        val split = _state.value.data.bookings.firstOrNull { it.id == bookingId }
-            ?.splits?.isNotEmpty() == true
+        // Die Entscheidung fällt im queued Write unter writeLock: eine noch laufende
+        // Split-Speicherung kann sonst nach diesem Aufruf im Kern ankommen (#3471 review).
         writeThrough(
             "Kategorie speichern",
             local = { d ->
@@ -1134,7 +1134,7 @@ class AppViewModel(
                         if (it.id == bookingId) {
                             it.copy(
                                 categoryId = categoryId, categoryByRule = false,
-                                splits = if (split) emptyList() else it.splits,
+                                splits = emptyList(),
                             )
                         } else it
                     },
@@ -1142,7 +1142,8 @@ class AppViewModel(
             },
         ) { v ->
             val coreCategoryId = categoryId?.let(::coreId)
-            if (split) v.replaceSplitWithCategory(coreId(bookingId), coreCategoryId)
+            val splitNow = v.listTransactionSplits(coreId(bookingId)).isNotEmpty()
+            if (splitNow) v.replaceSplitWithCategory(coreId(bookingId), coreCategoryId)
             else v.setTransactionCategory(coreId(bookingId), coreCategoryId)
         }
     }

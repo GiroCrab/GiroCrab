@@ -51,6 +51,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -137,7 +138,10 @@ fun BookingDetailSheet(
     // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
     var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
     val chooseCategory: (String?) -> Unit = { id ->
-        if (booking.splits.isEmpty()) vm.setCategory(booking.id, id)
+        // Die Sheet-Buchung ist der Ursprungsstand; nach dem Speichern einer Aufteilung steht
+        // der aktuelle Stand im ViewModel (#3471 review).
+        val current = state.data.bookings.firstOrNull { it.id == booking.id } ?: booking
+        if (current.splits.isEmpty()) vm.setCategory(booking.id, id)
         else pendingSplitCategory = PendingSplitCategory(id)
     }
 
@@ -319,12 +323,16 @@ fun BookingDetailSheet(
 
             HorizontalDivider()
 
-            SplitEditor(
-                booking = booking,
-                categories = state.data.categories,
-                masked = masked,
-                onSave = { vm.setSplits(booking.id, it) },
-            )
+            // Nach dem Ersetzen einer Aufteilung müssen die gemerkten Entwurfszeilen weg;
+            // sonst speichert ein weiterer Tap gelöschte UUIDs (#3471 review).
+            key(booking.splits.size) {
+                SplitEditor(
+                    booking = booking,
+                    categories = state.data.categories,
+                    masked = masked,
+                    onSave = { vm.setSplits(booking.id, it) },
+                )
+            }
 
             Spacer(Modifier.size(16.dp))
         }

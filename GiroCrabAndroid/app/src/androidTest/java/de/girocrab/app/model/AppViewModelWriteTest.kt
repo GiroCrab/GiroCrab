@@ -146,7 +146,8 @@ class AppViewModelWriteTest {
                 } + ")",
             )
 
-        override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = notWired()
+        var splitRows: List<CoreSplit> = emptyList()
+        override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
@@ -1801,7 +1802,14 @@ class AppViewModelWriteTest {
         val splitBooking = booking(id = "7", categoryId = null).copy(
             splits = listOf(SplitPart(categoryId = "5", amountCents = -4_00, note = "A")),
         )
-        val vault = RecordingVault(answer = { VaultSnapshot(bookings = listOf(splitBooking)) })
+        // Der Fake spiegelt den Kern: die Teile liegen noch vor, bis der Stummel sie entfernt.
+        val vault = RecordingVault(answer = {
+            VaultSnapshot(bookings = listOf(splitBooking.copy(categoryId = "9", splits = emptyList())))
+        }).apply {
+            splitRows = listOf(
+                CoreSplit(1L, "teil-a", 7L, 5L, -400L, "A"),
+            )
+        }
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(splitBooking)), vault)
         await(vm)
 
