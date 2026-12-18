@@ -35,7 +35,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::{Account, AccountKind, Holding};
 use crate::vault::Vault;
-use crate::vault::balances::{COUNTED_FROM, counts_sql};
+use crate::vault::balances::sum_counted_per_account;
 
 /// One position (security, crypto or tangible item) held on the snapshot's valuation day.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -632,38 +632,6 @@ fn is_strict_iso_date(s: &str) -> bool {
         && b[0..4].iter().all(u8::is_ascii_digit)
         && b[5..7].iter().all(u8::is_ascii_digit)
         && b[8..10].iter().all(u8::is_ascii_digit)
-}
-
-/// Per account the sum of counted bookings after `after` (up to `until`), matching `balance_history`.
-fn sum_counted_per_account(
-    db: &Connection,
-    ids: &[i64],
-    after: &str,
-    until: Option<&str>,
-) -> CoreResult<HashMap<i64, i64>> {
-    if ids.is_empty() || until.is_some_and(|u| after >= u) {
-        return Ok(HashMap::new());
-    }
-    let list = (0..ids.len())
-        .map(|n| format!("?{}", n + 3))
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut stmt = db.prepare(&format!(
-        "SELECT t.account_id, COALESCE(SUM(t.amount_cents), 0) {COUNTED_FROM}
-          WHERE t.account_id IN ({list}) AND t.booking_date > ?1 AND (?2 IS NULL OR t.booking_date <= ?2)
-            AND t.deleted_ms IS NULL AND {}
-          GROUP BY t.account_id",
-        counts_sql()
-    ))?;
-    let args: Vec<rusqlite::types::Value> =
-        [after.to_string().into(), until.map(str::to_string).into()]
-            .into_iter()
-            .chain(ids.iter().map(|&i| i.into()))
-            .collect();
-    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 #[uniffi::export]

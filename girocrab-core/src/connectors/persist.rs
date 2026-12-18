@@ -4729,10 +4729,10 @@ pub(crate) fn card_open_balance_until(
     until: Option<&str>,
 ) -> CoreResult<Option<i64>> {
     let mut st = conn.prepare_cached(&format!(
-        "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text,
+        "SELECT substr(t.booking_date, 1, 10), t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text,
                 {PENDING_SQL}
          FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND (?2 IS NULL OR t.booking_date <= ?2)
+         WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND (?2 IS NULL OR t.booking_date < date(?2, '+1 day'))
            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
          ORDER BY t.booking_date, t.id"
     ))?;

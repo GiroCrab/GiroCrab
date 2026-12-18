@@ -1136,6 +1136,57 @@ fn card_settlement_day_keeps_pending_amounts_outside_the_bill() {
 }
 
 #[test]
+fn card_settlement_day_groups_timestamped_rows_through_the_cutoff() {
+    let (v, _path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let today = crate::dates::today();
+    let day = |ago| crate::dates::iso(today - crate::dates::days(ago));
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind,
+                              balance_date, balance_cents, card_balance_derived, balance_derived)
+         VALUES (?1, (SELECT min(id) FROM account_groups), 'card', 'Visa', 'credit_card',
+                 ?2, -1700, 1, 0)",
+        params![conn, day(0)],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+         VALUES (?1, 'old', ?2, -6000, 'Shop'),
+                (?1, 'buy', ?3 || 'T09:00:00', -1200, 'Cafe'),
+                (?1, 'pay', ?3 || 'T18:00:00', 6000, 'KARTENABRECHNUNG'),
+                (?1, 'pending-hotel', ?3 || 'T21:00:00', -500, 'Hotel'),
+                (?1, 'future', ?4, -800, 'Bus')",
+        params![id, day(1), day(0), day(-1)],
+    )
+    .unwrap();
+    assert_eq!(
+        card_open_balance_until(&db, id, Some(&day(0))).unwrap(),
+        Some(-17_00)
+    );
+    assert_eq!(card_open_balance(&db, id).unwrap(), Some(-25_00));
+    drop(db);
+
+    // Today's amount already includes the timed rows. Only tomorrow's purchase is newer.
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![id],
+            with_balances: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.running_balances[0].balance_cents, -25_00);
+    let history = v.balance_history(vec![id], 2).unwrap();
+    assert_eq!(history[0].balance_cents, -60_00);
+    assert_eq!(history[1].balance_cents, -17_00);
+    let yesterday = v.wealth_snapshot_on(day(1), vec![id]).unwrap();
+    assert_eq!(yesterday.accounts[0].balance_cents, -60_00);
+}
+
+#[test]
 fn card_settlement_day_history_counts_a_hold_only_from_its_booking_day() {
     let (v, _path) = demo_vault();
     let conn = v
