@@ -19969,6 +19969,16 @@
         }
       }
     },
+    "Für dieses Konto ist kein Einzelabruf möglich." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account cannot be fetched individually."
+          }
+        }
+      }
+    },
     "Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19976,16 +19986,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Add a new connection for a different account. To store the new API secret, enter it here."
-          }
-        }
-      }
-    },
-    "Für dieses Konto ist kein Einzelabruf möglich." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This account cannot be fetched individually."
           }
         }
       }
