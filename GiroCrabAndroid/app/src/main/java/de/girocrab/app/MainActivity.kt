@@ -35,6 +35,7 @@ import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
+import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
 import de.girocrab.app.ui.screens.PaymentsScreen
