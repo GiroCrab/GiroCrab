@@ -329,7 +329,7 @@ struct BookingStreamView: View {
             }
             #endif
             if !emptyVault { StreamHeaderCard(part: .band) }
-            if model.demoActive && LaunchOptions.current.screenshotPath == nil {
+            if model.demoActive && !LaunchOptions.current.hidesDemoBanner {
                 DemoBanner().modifier(OffBandCard()).macStreamInset()
             }
             if !emptyVault {

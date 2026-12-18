@@ -384,7 +384,7 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: footerSpacing) {
             HStack(spacing: 6) {
                 // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                if model.isDemo && LaunchOptions.current.screenshotPath == nil {
+                if model.isDemo && !LaunchOptions.current.hidesDemoBanner {
                     Image(systemName: "theatermasks")
                     Text("Demo-Daten – keine echte Bank verbunden")
                     Button(model.hasOwnVault ? "Eigener Tresor" : "Tresor öffnen") { model.showOwnVault() }

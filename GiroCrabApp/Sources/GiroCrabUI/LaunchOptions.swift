@@ -61,11 +61,15 @@ import Foundation
 ///                         hidden, with `=all` personal data too
 ///  --demo-menu <title>    (macOS, with --screenshot and GIROCRAB_SCREENSHOT_NATIVE=1)
 ///                         pop up that menu-bar menu over the window and capture it
+///  --hide-demo-banner     (with demo data) hide the demo banner while the app runs interactively
+///  GIROCRAB_HIDE_DEMO_BANNER=1  same, via environment
 ///  --screenshot <file>    (macOS) render the main window, save a PNG, quit.
 ///                         Implies --demo-seed so the picture is reproducible.
 public struct LaunchOptions: Sendable {
     public var demoSeed: Bool
     public var screenshotPath: String?
+    /// no demo banner: `--hide-demo-banner` (or the environment variable) and always with `--screenshot`
+    public var hidesDemoBanner: Bool
     public var dark: Bool
     /// raw value of `AppTextSize`, see `--text-size`
     public var textSize: String?
@@ -211,6 +215,7 @@ public struct LaunchOptions: Sendable {
         }
         self.demoSeed = demo
         self.screenshotPath = shot
+        hidesDemoBanner = shot != nil || arguments.contains("--hide-demo-banner") || environment["GIROCRAB_HIDE_DEMO_BANNER"] == "1"
         self.dark = arguments.contains("--dark")
         if let i = arguments.firstIndex(of: "--text-size"), i + 1 < arguments.count {
             textSize = arguments[i + 1].lowercased()

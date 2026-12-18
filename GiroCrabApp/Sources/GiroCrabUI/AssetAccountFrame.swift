@@ -69,7 +69,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                     header().padding(.horizontal, -20).padding(.top, -18)
                     #endif
                     // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                    if model.demoActive && LaunchOptions.current.screenshotPath == nil {
+                    if model.demoActive && !LaunchOptions.current.hidesDemoBanner {
                         // same gap to the first card as above the booking list (#1538)
                         DemoBanner()
                             .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
