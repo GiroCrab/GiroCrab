@@ -314,14 +314,15 @@ struct DepotPosition: Identifiable, Equatable {
             seen[base] = n + 1
             let unavailable = a.classification.assetClass == .crypto && a.classification.assetClassSource == .import
                 && h.quantity > 0 && h.currentPriceCents == 0 && h.valueCents == 0
+            let hidden = unavailable || hidesValue(a)
             return DepotPosition(id: n == 0 ? base : "\(base)#\(n)", asset: a,
                                  basis: HoldingFigures.priceBasis(h, isBond: HoldingFigures.isBond(a)),
                                  gain: gainOf(a),
-                                 share: unavailable || hidesValue(a) ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
+                                 share: hidden ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
                                  hidesPrice: unavailable || hidesPrice(a),
                                  hidesQuantity: hidesQuantity(a),
-                                 hidesValue: unavailable || hidesValue(a),
-                                 day: unavailable || hidesValue(a) ? nil : HoldingFigures.dayChange(h))
+                                 hidesValue: hidden,
+                                 day: hidden ? nil : HoldingFigures.dayChange(h))
         }
     }
 
