@@ -22,7 +22,8 @@ main	depot-activities	DepotActivitiesView.swift	--select einzeltitel --depot-tab
 main	depot-distributions	DepotDetailView.swift	--select einzeltitel --depot-tab distributions	macos,ios,ipados	-	1	Depot: Ausschüttungen	window
 main	tangible-account	TangibleAccountDetailView.swift	--select sachwerte	macos,ios,ipados	-	1	Sachwert-Konto	window
 settings	general	SettingsView.swift	--demo-settings general	macos,ios,ipados	-	1	Einstellungen: Allgemein	window
-settings	appearance	SettingsView.swift	--demo-settings appearance	macos,ios,ipados	NavigationTests/testBookingListMenuOpensSettings	1	Einstellungen: Darstellung, Farbstil und Kopfband	window
+settings	appearance	SettingsView.swift	--demo-settings appearance	macos,ios,ipados	NavigationTests/testBookingListMenuOpensSettings	1	Einstellungen: Darstellung, Farbstil	window
+settings	appearance-open	SettingsView.swift	--demo-settings appearance:open	macos,ios,ipados	-	2	Einstellungen: Farbstil, andere Farbstile ausgeklappt	window
 settings	banks	SettingsView.swift	--demo-settings banks	macos,ios,ipados	-	1	Einstellungen: Banken	window
 settings	merchants	SettingsView.swift	--demo-settings merchants	macos,ios,ipados	-	1	Einstellungen: Händler	window
 settings	documents	SettingsView.swift	--demo-settings documents	macos!	-	1	Einstellungen: Dokumente	window

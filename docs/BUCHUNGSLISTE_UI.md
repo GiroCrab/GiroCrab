@@ -22,8 +22,8 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 
 | Element | Verhalten |
 | --- | --- |
-| Farbschema | Einstellungen › Darstellung › „Kopfband-Farbschema“: **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |
-| Kopfband-Stil | **Akzent** (Standard) hebt das Kopfband mit weißer Schrift und weißem Diagramm ab. Die Ausgangstöne Hell/Dunkel sind für Schiefer `#365686` / `#34639F` und für Graphit `#494641` / `#626262`. Mit „Kontrast erhöhen“ verwendet Akzent in Dunkel `#395387` bzw. `#505050`. **Dezent** verwendet für Schiefer `#E4EEFC` in Hell und `#172746` in Dunkel. Bei Graphit gelten `#F3EFEA` und `#252321`. |
+| Farbe | Einstellungen › Darstellung › „Farbstil“ (Schiefer oder Graphit): **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |
+| Stärke | **Akzent** (Standard) hebt das Kopfband mit weißer Schrift und weißem Diagramm ab. Die Ausgangstöne Hell/Dunkel sind für Schiefer `#365686` / `#34639F` und für Graphit `#494641` / `#626262`. Mit „Kontrast erhöhen“ verwendet Akzent in Dunkel `#395387` bzw. `#505050`. **Dezent** verwendet für Schiefer `#E4EEFC` in Hell und `#172746` in Dunkel. Bei Graphit gelten `#F3EFEA` und `#252321`. |
 | Schrift | Neben-, Dritt- und grüner Text verwenden auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`). Im dunklen Erscheinungsbild verwendet Akzent hellere Schrift- und Statusfarben, damit das Band selbst heller sein kann. Auf einem hellen Band erscheint dunkle Schrift. |
 | Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen. Mit „Kontrast erhöhen“ verwendet die Berechnung 5,5:1 für die Band-Textfarben (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
 | Saldo-Diagramm | macOS: liegt unter dem Band auf dem neutralen Grund, mit der gewohnten blauen Linie bzw. den Balken; der hervorgehobene Balken (unter dem Mauszeiger, sonst der des obersten Tags der Liste) behält seine Farbe, die übrigen werden abgeblendet. |
@@ -31,7 +31,7 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 | Menüs (macOS) | Ausklapp- und Kontextmenüs, die über dem Band geöffnet werden, übernehmen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`, Bandfläche aus `HeaderBandFrames`); andere Menüs der App und die Menüleiste bleiben unberührt. |
 | Demo-Hinweis | macOS: Karte direkt unter dem Band. |
 
-Ohne eigene Wahl folgt das Kopfband dem Farbstil: `neutral` ergibt Graphit + Dezent, `tinted` (auch ohne gespeicherten Wert) Schiefer + Akzent. Die bisherige eigene Kopfbandfarbe (`list.headerBandColor`) wird ignoriert.
+Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installationen: `docs/KOPFBAND_UI.md`.
 
 ## Tagesüberschrift (`DayHeader`)
 
