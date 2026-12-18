@@ -370,8 +370,10 @@ private fun DirectDebitMandate.einziehbar(): Boolean = active && !(oneOff && las
 fun DirectDebitMandate.collectableFrom(accountId: String?): Boolean = this.accountId == accountId && einziehbar()
 
 /**
- * Minimal pain.008.001.02 skeleton for a collection (preview/export). One payment block per scheme
- * and sequence type: SEPA does not allow CORE and B2B collections in the same `PmtInf`.
+ * Minimal pain.008.001.02 skeleton for a collection. Kept as a tested helper for the future
+ * core-backed submit path; it is deliberately **not** wired to any UI action — a local XML file
+ * has no way to reach a bank (#3441). One payment block per scheme and sequence type: SEPA does
+ * not allow CORE and B2B collections in the same `PmtInf`.
  */
 fun buildPain008(
     creditorName: String, creditorIban: String, creditorId: String,
@@ -709,33 +711,27 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
 
 @Composable
 private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean) {
-    var oneOff by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var pain by remember { mutableStateOf<String?>(null) }
-    var showCollect by remember { mutableStateOf(false) }
     val mandates = state.data.mandates
-    val collectableIds = mandates.filter { it.einziehbar() }.map { it.id }.toSet()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
-                // Privacy mode locks the collection: the dialog shows debtors and references unmasked.
-                OutlinedButton(onClick = { showCollect = true }, enabled = mandates.isNotEmpty() && !masked) { Text("Einzug (pain.008)") }
-            }
+            Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Die Mandate kommen aus dem Tresor. Einzüge lassen sich in dieser Version noch nicht " +
+                    "aus der App auslösen — es gibt hier keinen wirkungslosen XML-Export.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(mandates, key = { it.id }) { m ->
-            val seq = sequenceTypeFor(m, oneOff)
+            // Der Kern nennt die nächste Sequenz; eine lokale Umschaltung gäbe nur vor, etwas zu ändern.
+            val seq = sequenceTypeFor(m, emptySet())
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (masked) "••••••" else m.debtorName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        FilterChip(
-                            selected = seq == SequenceType.OOFF,
-                            onClick = { oneOff = if (m.id in oneOff) oneOff - m.id else oneOff + m.id },
-                            label = { Text(seq.code) },
-                        )
+                        Text(seq.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall)
                     Text(
@@ -755,91 +751,6 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
         }
     }
 
-    if (showCollect) {
-        CollectionDialog(
-            mandates = mandates, selected = selected.filter { it in collectableIds }.toSet(), onSelected = { selected = it },
-            seqOf = { sequenceTypeFor(it, oneOff) },
-            accounts = state.data.accounts,
-            today = today,
-            onDismiss = { showCollect = false },
-            onBuild = { pain = it; showCollect = false },
-        )
-    }
-    pain?.let { xml ->
-        AlertDialog(
-            onDismissRequest = { pain = null },
-            confirmButton = { TextButton(onClick = { pain = null }) { Text("Schließen") } },
-            title = { Text("pain.008 Vorschau") },
-            text = { Text(xml, style = MaterialTheme.typography.bodySmall, modifier = Modifier.verticalScroll(rememberScrollState())) },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CollectionDialog(
-    mandates: List<DirectDebitMandate>,
-    selected: Set<String>,
-    onSelected: (Set<String>) -> Unit,
-    seqOf: (DirectDebitMandate) -> SequenceType,
-    accounts: List<Account>,
-    today: LocalDate,
-    onDismiss: () -> Unit,
-    onBuild: (String) -> Unit,
-) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var creditorId by rememberSaveable { mutableStateOf("") }
-    var accountId by rememberSaveable { mutableStateOf(accounts.firstOrNull { it.kind == AccountKind.Giro }?.id) }
-    var amounts by remember { mutableStateOf(mapOf<String, String>()) }
-    val acc = accounts.firstOrNull { it.id == accountId }
-    val chosen = mandates.filter { it.id in selected && it.collectableFrom(accountId) }
-    val items = chosen.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
-    // Every chosen mandate needs a valid amount: otherwise it would drop out of the file unnoticed,
-    // and the file's count and sum would no longer match the selection.
-    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true &&
-        items.isNotEmpty() && items.size == chosen.size
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Lastschrifteinzug") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name des Gläubigers") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(creditorId, { creditorId = it.uppercase(Locale.ROOT) }, label = { Text("Gläubiger-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                AccountDropdown(accounts, accountId, allowAll = false, onSelect = { accountId = it })
-                mandates.forEach { m ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(m.id in selected, { c -> onSelected(if (c) selected + m.id else selected - m.id) }, enabled = m.collectableFrom(accountId))
-                        Column(Modifier.weight(1f)) {
-                            Text(m.debtorName, maxLines = 1)
-                            Text(
-                                when {
-                                    m.collectableFrom(accountId) -> "${seqOf(m).code} · ${m.reference}"
-                                    !m.active -> "inaktiv"
-                                    m.einziehbar() -> "anderes Konto"
-                                    else -> "bereits eingezogen"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        OutlinedTextField(
-                            amounts[m.id].orEmpty(), { amounts = amounts + (m.id to it) }, label = { Text("€") }, singleLine = true,
-                            enabled = m.collectableFrom(accountId) && m.id in selected, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = m.collectableFrom(accountId) && m.id in selected &&
-                                amounts[m.id].orEmpty().isNotBlank() && parseCents(amounts[m.id].orEmpty()) == null,
-                            modifier = Modifier.width(100.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = {
-                onBuild(buildPain008(name, acc!!.iban!!, creditorId, items, today.plusDays(5)))
-            }) { Text("Erzeugen") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
-    )
 }
 
 // ---------------------------------------------------------------------------
