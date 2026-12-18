@@ -3969,6 +3969,81 @@ fn amazon_visa_portal_adopts_the_reimported_card_after_deletion() {
 }
 
 #[test]
+fn amex_portal_adopts_the_reimported_card_after_deletion() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'American Express', bankcode = '', username = 'amex-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '', account = 'xxxx-31003',
+            name = 'Amex Aktiv', refresh = 3 WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amex Aktiv");
+        assert_eq!(card.connector, Some(ConnectorKind::AmericanExpress));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    // The single-card capture carries neither a card key nor a number.
+    let sync = |login| {
+        let body = r#"{"summary":{"total_balance":{"amount":"32,33"}},"transactions":[{"post_date":"2026-11-01","billing_amount":"12,34","description":"Shop","reference_number":"R1"}]}"#;
+        v.clone()
+            .import_portal_capture(login, vec![body.into()], "[]".into())
+            .unwrap();
+    };
+    let (login, first) = import();
+    sync(login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    sync(restored);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(bookings(&v, card).len(), 2);
+}
+
+#[test]
+fn amazon_visa_portal_does_not_adopt_for_a_key_without_a_card_number() {
+    let (v, login, card) = reimported_amazon_visa();
+    let body = r#"{"elements":[{"id":"other","date":"2024-03-01","description":"Other","amounts":[{"currency":"EUR","totalAmount":-5.50}]}]}"#;
+    v.clone()
+        .import_portal_capture_cards(
+            login,
+            vec![body.into()],
+            vec!["other-card".into()],
+            vec![],
+            "[]".into(),
+        )
+        .unwrap();
+    assert_eq!(bookings(&v, card).len(), 1);
+}
+
+#[test]
+fn amazon_visa_portal_skips_mismatched_or_switched_cards() {
+    for change in [
+        "UPDATE accounts SET iban = 'DE12 5003 4200 0000 0000 02' WHERE id = ?1",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN 'xxxx-12345' ELSE 'xxxx-98765' END",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN '5232 xxxx 1234' ELSE '4254 xxxx 1234' END",
+        "UPDATE accounts SET currency = 'USD' WHERE id = ?1",
+        "UPDATE accounts SET external_ref = 'moneymoney-db:switch:other' WHERE id = ?1",
+    ] {
+        let (v, login, card) = reimported_amazon_visa();
+        v.db().unwrap().execute(change, [card]).unwrap();
+        sync_amazon_visa(&v, login);
+        assert_eq!(bookings(&v, card).len(), 1, "{change}");
+    }
+}
+
+#[test]
 fn amazon_visa_portal_does_not_guess_between_two_imported_cards() {
     let (v, login, card) = reimported_amazon_visa();
     let other = v.db().unwrap().query_row(

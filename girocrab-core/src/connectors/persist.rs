@@ -1348,7 +1348,19 @@ pub(crate) fn store_fetch(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
+    data: FetchResult,
+) -> CoreResult<SyncSummary> {
+    store_fetch_with_portal_context(vault, kind, connection_id, data, false)
+}
+
+/// A keyed portal card can also have the login's base reference. Only the
+/// capture knows whether the portal actually supplied a key.
+pub(crate) fn store_fetch_with_portal_context(
+    vault: &Vault,
+    kind: ConnectorKind,
+    connection_id: i64,
     mut data: FetchResult,
+    unkeyed_capture: bool,
 ) -> CoreResult<SyncSummary> {
     {
         let db = vault.db()?;
@@ -1485,7 +1497,7 @@ pub(crate) fn store_fetch(
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
-            let existing: Option<i64> = tx
+            let stored: Option<i64> = tx
                 .query_row(
                     // includes soft-deleted rows
                     "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
@@ -1497,7 +1509,7 @@ pub(crate) fn store_fetch(
             // unconnected imported account with the same IBAN (its bookings are
             // then adopted via the import fingerprint) instead of a second account.
             let mut ambiguous = false;
-            let existing = match existing {
+            let existing = match stored {
                 Some(id) => Some(id),
                 None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
@@ -1579,7 +1591,8 @@ pub(crate) fn store_fetch(
                         [id],
                         |r| r.get(0),
                     )?;
-                    existing = if kind == ConnectorKind::AmazonVisa
+                    existing = if unkeyed_capture
+                        && stored == Some(id)
                         && acc.kind == AccountKind::CreditCard
                         && acc.iban.is_empty()
                         && acc.account_number.is_empty()
@@ -1587,7 +1600,14 @@ pub(crate) fn store_fetch(
                         && acc.external_ref
                             == crate::importers::portal_import::account_ref(kind, connection_id)
                     {
-                        adopt_reimported_amazon_visa(&tx, connection_id, acc, retired_after)?
+                        crate::importers::moneymoney_db::adopt_reimported_portal_card(
+                            &tx,
+                            connection_id,
+                            id,
+                            &acc.external_ref,
+                            &acc.currency,
+                            retired_after,
+                        )?
                     } else {
                         None
                     };
@@ -4542,36 +4562,6 @@ fn adopt_past_deleted_twin(
         ],
     )?;
     Ok(Some(twin))
-}
-
-/// #2817: the restored login kept its portal key, so the deleted row hid the
-/// fresh import from normal adoption. Only the single-card portal has this
-/// key. Reuse just one live import on this login, never a different login.
-fn adopt_reimported_amazon_visa(
-    tx: &rusqlite::Connection,
-    connection_id: i64,
-    acc: &RemoteAccount,
-    retired_after: i64,
-) -> CoreResult<Option<i64>> {
-    Ok(tx
-        .query_row(
-            "UPDATE accounts SET external_ref = ?1, created_ms = max(created_ms, ?2)
-              WHERE external_ref NOT LIKE ?5 || '%' AND id = (
-                SELECT min(id) FROM accounts WHERE connection_id = ?3 AND kind = 'credit_card'
-                  AND external_ref LIKE 'moneymoney-db:%' AND upper(currency) = upper(?4)
-                  AND deleted_ms IS NULL AND archived_unix IS NULL
-                HAVING count(*) = 1
-              ) RETURNING id",
-            params![
-                acc.external_ref,
-                retired_after,
-                connection_id,
-                acc.currency,
-                crate::vault::connections::SWITCH_MARK
-            ],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 /// Links an unconnected stored account to `connection_id` when it alone matches the
