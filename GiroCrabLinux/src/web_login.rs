@@ -50,6 +50,8 @@ pub fn handles(method: &str) -> bool {
             | "preview_portal_capture"
             | "portal_statement_dates"
             | "import_portal_statements"
+            | "portal_statement_listing"
+            | "portal_signed_pdf"
             | "import_statement_file"
             | "import_amazon_orders"
             | "import_fnz_overview"
@@ -273,6 +275,18 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
             )
             .map_err(err)?)
         }
+        // Amazon Visa (#1925): a captured response read as a statement list, schema-agnostic –
+        // its PDF links (`listing`, also whether it is a list at all) and its document ids
+        // (`refs`, the PDF of each comes from a second request)
+        "portal_statement_listing" => {
+            use girocrab_core::importers::portal_statements as ps;
+            let body: String = arg(a, "body")?;
+            ok(serde_json::json!({
+                "listing": ps::parse_portal_statement_listing(&body),
+                "refs": ps::parse_portal_statement_refs(&body),
+            }))
+        }
+        "portal_signed_pdf" => ok(signed_statement_pdf(&arg::<String>(a, "url")?)?),
         "import_statement_file" => {
             let path: String = arg(a, "path")?;
             let path = path.strip_prefix("file://").unwrap_or(&path).to_string();
@@ -559,6 +573,61 @@ fn downloaded_statements(
         .collect()
 }
 
+/// PortalSignedURL.isAllowed: the signed document URL the Amazon Visa portal answers is
+/// downloaded by the app itself – only https on the portal's storage host, no user info.
+const SIGNED_PDF_HOST: &str = "s3.eu-west-1.amazonaws.com";
+fn signed_url_allowed(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            h == SIGNED_PDF_HOST || h.ends_with(&format!(".{SIGNED_PDF_HOST}"))
+        })
+}
+
+/// The statement PDF behind a signed URL (the signature authenticates, no portal cookies), as
+/// base64. No redirects (the host stays the allowed one), 60 s, at most 20 MiB, a PDF only.
+/// Errors never name the URL: it is the signed document link.
+fn signed_statement_pdf(url: &str) -> Result<String, String> {
+    const MAX_BYTES: usize = 20 << 20;
+    let url = reqwest::Url::parse(url).map_err(|_| "unparsable".to_string())?;
+    if !signed_url_allowed(&url) {
+        return Err("host not allowed".into());
+    }
+    let bytes = crate::sessions::RUNTIME.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "client".to_string())?;
+        let mut r = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| "request failed".to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("status={}", r.status().as_u16()));
+        }
+        if r.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+            return Err("too large".into());
+        }
+        // read in chunks: a body without (or with a wrong) length stops at the limit
+        let mut b = Vec::new();
+        while let Some(chunk) = r.chunk().await.map_err(|_| "body".to_string())? {
+            if b.len() + chunk.len() > MAX_BYTES {
+                return Err("too large".into());
+            }
+            b.extend_from_slice(&chunk);
+        }
+        Ok(b)
+    })?;
+    if !bytes.starts_with(b"%PDF") {
+        return Err("no PDF".into());
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,6 +718,56 @@ mod tests {
         // nothing left to keep: the setting is deleted
         assert!(to_store(&[], &amex, now).is_empty());
         assert!(from_store("", &amex, now, &[]).is_empty());
+    }
+
+    /// PortalSignedURL.isAllowed (#1925): only https on the portal's storage host.
+    #[test]
+    fn signed_statement_urls_stay_on_the_storage_host() {
+        let allowed = |u: &str| signed_url_allowed(&reqwest::Url::parse(u).unwrap());
+        assert!(allowed(
+            "https://s3.eu-west-1.amazonaws.com/b/doc.pdf?X-Amz-Signature=1"
+        ));
+        assert!(allowed("https://bucket.S3.eu-west-1.amazonaws.com/doc.pdf"));
+        assert!(!allowed("http://s3.eu-west-1.amazonaws.com/doc.pdf"));
+        assert!(!allowed(
+            "https://s3.eu-west-1.amazonaws.com.evil.example/doc.pdf"
+        ));
+        assert!(!allowed("https://evils3.eu-west-1.amazonaws.com/doc.pdf"));
+        assert!(!allowed(
+            "https://user:pw@s3.eu-west-1.amazonaws.com/doc.pdf"
+        ));
+        assert!(!allowed("https://s3.us-east-1.amazonaws.com/doc.pdf"));
+        // refused before any request
+        assert_eq!(
+            signed_statement_pdf("https://example.com/doc.pdf").unwrap_err(),
+            "host not allowed"
+        );
+        assert_eq!(signed_statement_pdf("not a url").unwrap_err(), "unparsable");
+    }
+
+    /// `portal_statement_listing` (#1925): PDF links and document ids of a captured list,
+    /// and an unrelated response is no list.
+    #[test]
+    fn portal_statement_listing_reads_links_and_document_ids() {
+        use serde_json::json;
+        let no_vault = || -> Result<Arc<Vault>, String> { Err("no vault".into()) };
+        let read = |body: &str| {
+            call(
+                "portal_statement_listing",
+                &json!({ "body": body }),
+                no_vault,
+            )
+            .unwrap()
+        };
+        let links = read(r#"[{"closingDate":"2026-10-25","pdfUrl":"/docs/a.pdf"}]"#);
+        assert_eq!(links["listing"]["readable"], json!(true));
+        assert_eq!(links["listing"]["items"][0]["date"], json!("2026-10-25"));
+        let ids = read(r#"[{"statementDate":"2026-10-15","documentId":"D1","version":"2"}]"#);
+        assert_eq!(ids["refs"][0]["document_id"], json!("D1"));
+        assert_eq!(ids["refs"][0]["date"], json!("2026-10-15"));
+        let other = read(r#"{"balance":12}"#);
+        assert_eq!(other["listing"]["readable"], json!(false));
+        assert_eq!(other["refs"], json!([]));
     }
 
     static STATEMENTS_VAULT: std::sync::OnceLock<Arc<Vault>> = std::sync::OnceLock::new();
