@@ -38,6 +38,10 @@ Actions-Cache), ist ein späteres 404 ein Fund.
 Windows-Nightlies heißen `vX.Y.Z-nightly.JJJJMMTT` mit X.Y.Z = letzter Stable-
 oder Beta-Tag plus eine Patch-Version. So bietet der Updater sie Nutzern dieser
 Version an, und spätere Betas oder Stables von X.Y.Z sind wieder neuer.
+Derselbe Pre-Release trägt die Android-Nightly-APK `GiroCrab-Android-nightly.apk`
+(debug-signiert, `versionName` = Nightly-Tag, `versionCode` = Commit-Anzahl) samt
+`SHA256SUMS-android.txt`. Die Integritätsprüfung liest Nightly-Releases nicht; die APK ist
+eine Alpha ohne Updater und ersetzt kein Update einer installierten Version.
 
 ## Schutzstatus von `main` und Release-Tags (Stand 2026-11-25, #1804)
 
