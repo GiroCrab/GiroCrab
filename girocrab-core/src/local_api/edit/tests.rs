@@ -418,3 +418,399 @@ fn a_tag_cannot_be_added_and_removed_at_once() {
     assert_eq!(err_code(&v, "set_tags", both), "invalid_params");
     assert_eq!(booking(&v, id)["tags"], json!([]));
 }
+
+/// #2770: `set_splits` replaces or removes split parts, returns the booking in `transactions`
+/// format with `uuid` and `note`, inherits the booking's category and tags, and respects
+/// `allow_edits` and `share_notes`.
+#[test]
+fn set_splits_creates_updates_and_removes_parts() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    let cats = v.list_categories(None, None).unwrap();
+    let cat1 = cats[0].id;
+    let cat2 = cats[1].id;
+    share(&v, &[giro], false);
+
+    // Pick a non-split, non-pending booking with a non-zero amount we can split in two.
+    let target = ok(
+        &v,
+        "transactions",
+        json!({ "account_ids": [giro], "limit": 500 }),
+    )["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| {
+            b["flow"] != "split"
+                && b["pending"] == false
+                && b["amount_cents"].as_i64().unwrap().abs() >= 2
+        })
+        .expect("demo has a splittable booking")
+        .clone();
+    let id = target["id"].as_i64().unwrap();
+    let amount = target["amount_cents"].as_i64().unwrap();
+    let a = amount / 2;
+    let b = amount - a;
+
+    // `allow_edits` alone (without `allow_split_edits`) refuses `set_splits` (#2886).
+    share(&v, &[giro], true);
+    assert_eq!(ok(&v, "info", Value::Null)["allows_split_edits"], false);
+    assert_eq!(
+        err_code(
+            &v,
+            "set_splits",
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "amount_cents": a, "category_id": cat1 },
+                    { "amount_cents": b, "category_id": cat2 }
+                ]
+            }),
+        ),
+        "read_only"
+    );
+
+    // Give the booking a manual category + tag first, then enable `allow_split_edits`.
+    ok(
+        &v,
+        "set_category",
+        json!({ "transaction_ids": [id], "category_id": cat1, "overwrite_manual": true }),
+    );
+    ok(
+        &v,
+        "set_tags",
+        json!({ "transaction_ids": [id], "add": ["Urlaub"] }),
+    );
+    let scope = v.local_api_scope().unwrap();
+    v.set_local_api_scope(ShareScope {
+        allow_split_edits: true,
+        ..scope
+    })
+    .unwrap();
+    assert_eq!(ok(&v, "info", Value::Null)["allows_split_edits"], true);
+
+    // Splitting a manually categorized booking requires `overwrite_manual: true`.
+    assert_eq!(
+        err_code(
+            &v,
+            "set_splits",
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "amount_cents": a },
+                    { "amount_cents": b, "category_id": null }
+                ]
+            }),
+        ),
+        "invalid_params"
+    );
+
+    // With `overwrite_manual: true`: part 0 omits `category_id` -> inherits `cat1`; part 1 passes
+    // explicit `null` -> uncategorized; both inherit the booking's "Urlaub" tag. Part 0 carries
+    // a note with an IBAN.
+    let split = ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "overwrite_manual": true,
+            "parts": [
+                { "amount_cents": a, "note": "Anteil DE02 1203 0000 0000 2020 51" },
+                { "amount_cents": b, "category_id": null, "note": "" }
+            ]
+        }),
+    );
+    assert_eq!(split["id"], id);
+    assert_eq!(split["flow"], "split");
+    assert_eq!(split["category_id"], Value::Null);
+    assert_eq!(split["tags"], json!(["Urlaub"]));
+    let parts = split["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    let uuid0 = parts[0]["uuid"].as_str().unwrap().to_string();
+    let uuid1 = parts[1]["uuid"].as_str().unwrap().to_string();
+    assert!(!uuid0.is_empty() && !uuid1.is_empty() && uuid0 != uuid1);
+    assert_eq!(parts[0]["amount_cents"], a);
+    assert_eq!(parts[0]["category_id"], cat1);
+    assert_eq!(parts[0]["tags"], json!(["Urlaub"]));
+    assert!(parts[0].get("note").is_none(), "notes are not shared yet");
+    assert_eq!(parts[1]["amount_cents"], b);
+    assert_eq!(parts[1]["category_id"], Value::Null);
+    assert_eq!(parts[1]["tags"], json!(["Urlaub"]));
+    assert!(parts[1].get("note").is_none());
+
+    // Retaining `uuid0` while omitting `note` (with `share_notes` off) preserves the withheld note!
+    ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat1 },
+                { "uuid": uuid1, "amount_cents": b, "category_id": null }
+            ]
+        }),
+    );
+
+    // Turn on `share_notes` (without `share_account_numbers`): IBANs are masked, withheld note
+    // survived the round-trip, empty note stays absent.
+    let scope = v.local_api_scope().unwrap();
+    v.set_local_api_scope(ShareScope {
+        share_notes: true,
+        ..scope
+    })
+    .unwrap();
+    let read_back = booking(&v, id);
+    assert_eq!(read_back["parts"][0]["uuid"], uuid0);
+    assert_eq!(read_back["parts"][0]["note"], "Anteil [IBAN]");
+    assert!(read_back["parts"][1].get("note").is_none());
+
+    // Echoing back the masked note on a retained `uuid` preserves the unmasked stored IBAN.
+    ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": "Anteil [IBAN]" },
+                { "uuid": uuid1, "amount_cents": b, "category_id": null }
+            ]
+        }),
+    );
+
+    // With `share_account_numbers` enabled too, the original unmasked IBAN is still intact.
+    let scope = v.local_api_scope().unwrap();
+    v.set_local_api_scope(ShareScope {
+        share_account_numbers: true,
+        ..scope
+    })
+    .unwrap();
+    assert_eq!(
+        booking(&v, id)["parts"][0]["note"],
+        "Anteil DE02 1203 0000 0000 2020 51"
+    );
+
+    // Explicit `"note": null` clears a retained part's note.
+    let cleared = ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": null },
+                { "uuid": uuid1, "amount_cents": b, "category_id": null }
+            ]
+        }),
+    );
+    assert!(cleared["parts"][0].get("note").is_none());
+
+    // Updating by passing `uuid0` keeps its identity and part tag; omitting `uuid` creates a new
+    // part; omitting `category_id` on an already-split booking leaves the part uncategorized.
+    let updated = ok(
+        &v,
+        "set_splits",
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": uuid0, "amount_cents": a, "category_id": cat2, "note": "Wocheneinkauf" },
+                { "amount_cents": b, "note": "Putzmittel" }
+            ]
+        }),
+    );
+    assert_eq!(updated["parts"][0]["uuid"], uuid0);
+    assert_eq!(updated["parts"][0]["category_id"], cat2);
+    assert_eq!(updated["parts"][0]["tags"], json!(["Urlaub"]));
+    assert_eq!(updated["parts"][0]["note"], "Wocheneinkauf");
+    assert_ne!(updated["parts"][1]["uuid"], uuid1);
+    assert_eq!(updated["parts"][1]["category_id"], Value::Null);
+    assert_eq!(updated["parts"][1]["note"], "Putzmittel");
+
+    // Duplicate `uuid` in the same request is rejected.
+    assert_eq!(
+        err_code(
+            &v,
+            "set_splits",
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "uuid": uuid0, "amount_cents": a, "category_id": cat2 },
+                    { "uuid": uuid0, "amount_cents": b, "category_id": cat1 }
+                ]
+            }),
+        ),
+        "invalid_params"
+    );
+
+    // `"parts": []` removes the split and reports `changed == true`.
+    let req = json!({
+        "v": 1,
+        "method": "set_splits",
+        "params": { "transaction_id": id, "parts": [] }
+    })
+    .to_string();
+    let (unsplit, changed) = v.local_api_dispatch(&req, false).unwrap();
+    assert!(changed);
+    assert_ne!(unsplit["flow"], "split");
+    assert!(unsplit.get("parts").is_none());
+
+    // `"parts": []` on an already-unsplit booking is a true no-op (`changed == false`, no stamp).
+    let before_ms: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT splits_ms FROM transactions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let (noop, changed) = v.local_api_dispatch(&req, false).unwrap();
+    assert!(!changed);
+    assert_eq!(noop["id"], id);
+    let after_ms: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT splits_ms FROM transactions WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(after_ms, before_ms);
+}
+
+#[test]
+fn set_splits_validates_params_and_hides_unshared_bookings() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    let other = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.id != giro)
+        .unwrap()
+        .id;
+    let cat = v.list_categories(None, None).unwrap()[0].id;
+    share(&v, &[other], true);
+    let hidden = ok(
+        &v,
+        "transactions",
+        json!({ "account_ids": [other], "limit": 1 }),
+    )["transactions"][0]["id"]
+        .as_i64()
+        .unwrap();
+
+    share(&v, &[giro], true);
+    let scope = v.local_api_scope().unwrap();
+    v.set_local_api_scope(ShareScope {
+        allow_split_edits: true,
+        ..scope
+    })
+    .unwrap();
+    let target = ok(
+        &v,
+        "transactions",
+        json!({ "account_ids": [giro], "limit": 500 }),
+    )["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| {
+            b["flow"] != "split"
+                && b["pending"] == false
+                && b["category_source"] != "manual"
+                && b["amount_cents"].as_i64().unwrap().abs() >= 2
+        })
+        .expect("demo has a splittable booking")
+        .clone();
+    let id = target["id"].as_i64().unwrap();
+    let amount = target["amount_cents"].as_i64().unwrap();
+    let a = amount / 2;
+    let b = amount - a;
+
+    // Unknown and unshared ids both return `not_shared` (never leaking existence).
+    for bad_id in [999_999_999_i64, hidden] {
+        assert_eq!(
+            err_code(
+                &v,
+                "set_splits",
+                json!({
+                    "transaction_id": bad_id,
+                    "parts": [
+                        { "amount_cents": a, "category_id": cat },
+                        { "amount_cents": b, "category_id": cat }
+                    ]
+                }),
+            ),
+            "not_shared"
+        );
+    }
+
+    // Missing required fields, wrong sum, single part, zero part, unknown category, unknown uuid.
+    for bad in [
+        json!({ "parts": [] }),
+        json!({ "transaction_id": id }),
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "amount_cents": a, "category_id": cat },
+                { "amount_cents": b + 1, "category_id": cat }
+            ]
+        }),
+        json!({
+            "transaction_id": id,
+            "parts": [{ "amount_cents": amount, "category_id": cat }]
+        }),
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "amount_cents": amount, "category_id": cat },
+                { "amount_cents": 0, "category_id": cat }
+            ]
+        }),
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "amount_cents": a, "category_id": 999_999 },
+                { "amount_cents": b, "category_id": cat }
+            ]
+        }),
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "uuid": "does-not-exist", "amount_cents": a, "category_id": cat },
+                { "amount_cents": b, "category_id": cat }
+            ]
+        }),
+        json!({
+            "transaction_id": id,
+            "parts": [
+                { "amount_cents": a, "category_id": cat, "note": "x".repeat(2001) },
+                { "amount_cents": b, "category_id": cat }
+            ]
+        }),
+    ] {
+        assert_eq!(err_code(&v, "set_splits", bad), "invalid_params");
+    }
+
+    // Pending booking cannot be split.
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET external_id = 'pending-test' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(
+        err_code(
+            &v,
+            "set_splits",
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "amount_cents": a, "category_id": cat },
+                    { "amount_cents": b, "category_id": cat }
+                ]
+            }),
+        ),
+        "invalid_params"
+    );
+}

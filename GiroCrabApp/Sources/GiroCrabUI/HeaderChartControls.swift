@@ -5,28 +5,37 @@ import GiroCrabCore
 /// Chart controls in the row below the header chart (#634): line, bars or pie in one group, then the
 /// bar width. The toolbar's „Diagramm“ hides the chart together with this row.
 struct HeaderChartControls<Unit: View>: View {
+    /// The types offered here: a folder of only depots has no pie (no expenses to split). A stored
+    /// type that is not offered shows as the line; the setting itself stays for the other views.
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+
+    private var shownStyle: BalanceChartStyle { styles.contains(style) ? style : .line }
+
+    private var shownSelection: Binding<BalanceChartStyle> {
+        Binding(get: { shownStyle }, set: { style = $0 })
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             #if os(iOS)
-            ForEach(BalanceChartStyle.allCases) { choice in
+            ForEach(styles) { choice in
                 Button {
                     withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
                 } label: {
                     Image(systemName: choice.systemImage)
                         .mobileTouchTarget()
-                        .background(style == choice ? Theme.accent.opacity(0.16) : Color.clear,
+                        .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(choice.title)
-                .accessibilityAddTraits(style == choice ? .isSelected : [])
+                .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
             }
             #else
-            Picker("Diagramm", selection: $style.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
-                ForEach(BalanceChartStyle.allCases) { s in
+            Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
+                ForEach(styles) { s in
                     Image(systemName: s.systemImage)
                         .accessibilityLabel(s.title)
                         .help(s.title)
@@ -39,7 +48,7 @@ struct HeaderChartControls<Unit: View>: View {
             .fixedSize()
             .help("Diagrammart")
             #endif
-            if style == .pie { PieValueModeMenu() }
+            if shownStyle == .pie { PieValueModeMenu() }
             unitMenu
             Spacer(minLength: 0)
         }
@@ -83,10 +92,12 @@ struct BarUnitMenu: View {
 /// The chart types as an inline picker (right click on a chart).
 struct ChartStyleInlinePicker: View {
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    /// The types offered (a folder of only depots has no pie, `HeaderChartControls.styles`).
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
 
     var body: some View {
-        Picker("Darstellung", selection: $style) {
-            ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }
+        Picker("Darstellung", selection: Binding(get: { styles.contains(style) ? style : .line }, set: { style = $0 })) {
+            ForEach(styles) { Text($0.title).tag($0) }
         }
         .pickerStyle(.inline)
     }

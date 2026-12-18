@@ -940,11 +940,12 @@ fn split_booking_lists_its_parts_with_their_flows() {
             .unwrap()
     };
     // each part took the booking's tags when it was split (#2773)
+    let splits = v.list_transaction_splits(b.id).unwrap();
     let tags: Vec<&str> = b.tags.iter().map(|g| g.name.as_str()).collect();
     let expected = json!([
-        { "amount_cents": half, "category_id": food,
+        { "uuid": splits[0].uuid, "amount_cents": half, "category_id": food,
           "category_path": paths[&food].1, "flow": "consumption", "tags": tags },
-        { "amount_cents": b.amount_cents - half, "category_id": lent,
+        { "uuid": splits[1].uuid, "amount_cents": b.amount_cents - half, "category_id": lent,
           "category_path": "Ausgelegt", "flow": "transfer", "tags": tags },
     ]);
     // right after the write the class cache is empty: the parts are classified here

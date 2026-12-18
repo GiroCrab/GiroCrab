@@ -89,10 +89,16 @@ extension StreamHeaderCard {
         let others = otherCurrencies
         let cardIdentity = bandCreditLine == nil ? nil : account
         let credit = belowBandCreditLine
-        let showsSync = account == nil && model.shownSelection != .newBookings
-        if showsSync || cardIdentity != nil || credit != nil || !others.values.isEmpty {
+        // Per selection, not the newest fetch of all banks; nil for a group of offline accounts.
+        let sync = account == nil && model.shownSelection != .newBookings ? model.headerSyncText : nil
+        if sync != nil || cardIdentity != nil || credit != nil || !others.values.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                if showsSync { Text(model.lastSyncText) }
+                if let sync {
+                    // Like the single account's fetch time: how recently accounts were fetched is personal.
+                    Text(sync.text)
+                        .sensitive()
+                        .help(redaction.masking(sync.help ?? ""))
+                }
                 if let cardIdentity { accountIdentityLine(cardIdentity) }
                 if let credit {
                     credit.sensitive(.amounts)
@@ -130,7 +136,7 @@ extension StreamHeaderCard {
         } else if analysisShowsChart {
             VStack(alignment: .leading, spacing: 4) {
                 headerChart
-                HeaderChartControls { chartUnitMenu }
+                HeaderChartControls(styles: DepotGroupChart.chartStyles(model)) { chartUnitMenu }
             }
             .chartArea()
             .accessibilityIdentifier("bookings.diagram")

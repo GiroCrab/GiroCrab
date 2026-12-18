@@ -29,7 +29,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Not on main: only main saves the Rust cache (save-if), at the end of the job. Cancelled
+  # main runs (merge series) never saved it, so every PR compiled the core from scratch.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # Pinned so a runner-image update cannot change what the APK is built with.

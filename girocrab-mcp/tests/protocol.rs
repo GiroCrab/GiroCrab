@@ -93,7 +93,7 @@ fn responses_from_the_client_get_no_answer() {
 }
 
 #[test]
-fn tools_are_listed_with_object_schemas_and_only_three_write() {
+fn tools_are_listed_with_object_schemas_and_only_four_write() {
     let r = offline()
         .handle(rpc(json!(1), "tools/list", json!({})))
         .unwrap();
@@ -110,6 +110,7 @@ fn tools_are_listed_with_object_schemas_and_only_three_write() {
             "list_tags",
             "set_category",
             "set_tags",
+            "set_splits",
             "list_rules",
             "create_rule"
         ]
@@ -117,16 +118,21 @@ fn tools_are_listed_with_object_schemas_and_only_three_write() {
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
         let edits = matches!(t["name"].as_str(), Some("set_category" | "set_tags"));
+        let split_edit = t["name"] == "set_splits";
         let creates = t["name"] == "create_rule";
         assert_eq!(
             t["annotations"]["readOnlyHint"],
-            !(edits || creates),
+            !(edits || split_edit || creates),
             "{}",
             t["name"]
         );
         if edits {
             assert_eq!(t["annotations"]["destructiveHint"], true);
             assert_eq!(t["annotations"]["idempotentHint"], true);
+        }
+        if split_edit {
+            assert_eq!(t["annotations"]["destructiveHint"], true);
+            assert_eq!(t["annotations"]["idempotentHint"], false);
         }
         if creates {
             // adds a rule, replaces nothing; but a second call adds a second rule
@@ -266,6 +272,24 @@ fn a_dropped_create_rule_is_not_sent_again() {
         .unwrap_err();
     assert!(
         err.message.contains("may have been created"),
+        "{}",
+        err.message
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "sent once");
+}
+
+#[test]
+fn set_splits_is_not_retried_after_eof() {
+    let d = ShortDir::new();
+    let seen = fake_app(&d, |_| None);
+    let err = adapter(&d)
+        .request(
+            "set_splits",
+            json!({ "transaction_id": 1, "parts": [{ "amount_cents": -50 }, { "amount_cents": -50 }] }),
+        )
+        .unwrap_err();
+    assert!(
+        err.message.contains("may already have been changed"),
         "{}",
         err.message
     );
