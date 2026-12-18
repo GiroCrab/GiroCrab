@@ -18,7 +18,10 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::connectors::{FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch};
+use crate::connectors::{
+    FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch,
+    store_fetch_with_portal_context,
+};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
@@ -1898,6 +1901,7 @@ impl Vault {
         holds: Vec<Parsed>,
         balance: Option<i64>,
         listed_empty: bool,
+        unkeyed_capture: bool,
     ) -> Result<SyncSummary, CoreError> {
         let (kind, name) = self.portal_connection(connection_id)?;
         // Edenred: the balance alone is worth storing (a card without bookings)
@@ -1915,7 +1919,8 @@ impl Vault {
             });
         }
         let fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
-        let summary = store_fetch(self, kind, connection_id, fetch)?;
+        let summary =
+            store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
         if let Some(account) = self.portal_account(kind, connection_id)? {
             let db = self.db()?;
             let tx = db.unchecked_transaction()?;
@@ -2056,7 +2061,15 @@ impl Vault {
             && period_empty
             && parsed.is_empty()
             && pending.is_empty();
-        self.import_parsed(connection_id, parsed, pending, balance, listed_empty)
+        let unkeyed = cards.is_empty() && card_keys.iter().all(|key| key.trim().is_empty());
+        self.import_parsed(
+            connection_id,
+            parsed,
+            pending,
+            balance,
+            listed_empty,
+            unkeyed,
+        )
     }
 
     /// How many bookings `import_portal_capture` would extract right now (nothing is stored).
@@ -2108,7 +2121,7 @@ impl Vault {
     ) -> Result<SyncSummary, CoreError> {
         let (kind, _) = self.portal_connection(connection_id)?;
         let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(connection_id, parsed, Vec::new(), None, false)
+        self.import_parsed(connection_id, parsed, Vec::new(), None, false, false)
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose

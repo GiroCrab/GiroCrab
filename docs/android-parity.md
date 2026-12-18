@@ -3,18 +3,18 @@
 Stand der Android-App (`GiroCrabAndroid/`, `de.girocrab.app`) gegenüber dem Rust-Kern
 (`girocrab-core/`) — was heute läuft, was fehlt und in welcher Reihenfolge es dazukommt.
 
-Die Seite ist der dauerhafte Ort für diesen Plan; die einzelnen Arbeitsblöcke stehen als
-übernehmbare Issues im Tracking-Issue **#1431**. Zahlen unten wurden gegen `main` (`9aef2917`,
-5.12.2026) erhoben, Android-`versionName` ist 0.1.0; nach Umbauten im Client bitte nachziehen.
+Die einzelnen Arbeitsblöcke stehen als übernehmbare Issues im Tracking-Issue **#1431**.
+Die [Messwerte](#belege-nachprüfen) beziehen sich auf `main` am 7.12.2026 (`00f7c3c9`,
+Android-`versionName` 0.1.0). Ältere Messungen stehen unter [Herkunft](#herkunft).
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
 
-Nachtrag 7.12.2026 (Zahlen gegen `00f7c3c9`): die Empfängervorschläge (#2536), Splits (#2656),
-Bankzugänge 3.1 (#2659) und der einfache Bankabruf (#2660) sind auf `main`. Auf main ruft Android
-damit **38** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
-Transfer-/Sync-Sessions); die Apple-App nutzt **186** verschiedene `vault.*`-Methoden. Die
-Oberflächengröße: iOS zählt 44 Views, Android sieben Screens. Nur der PR **#2657** (Einstellungen
-über den Kern) steht noch außerhalb; die folgenden Abschnitte beschreiben `main`.
+Am 7.12.2026 waren Empfängervorschläge (#2536), Splits (#2656), Bankzugänge (#2659),
+Kategorierollen (#2727) und der einfache Bankabruf (#2660) auf `main`. Android ruft in diesem
+Stand **41** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
+Transfer-/Sync-Sessions). Die Apple-App nutzt **187** verschiedene `vault.*`-Methoden. Die
+Oberflächengröße: iOS zählt 44 Views, Android sieben Screens. Der PR **#2657** (Einstellungen
+über den Kern) war in diesem Stand noch nicht enthalten.
 
 ## Kurzfassung
 
@@ -186,8 +186,8 @@ geschlossenen PR #1375):
 
 ## Funktionelle Lücken gegen iOS
 
-Vollinventar der Kernmethoden (7.12.2026, gemessen, `00f7c3c9`): iOS 186 verschiedene
-`vault.*`-Methoden, Android 38 über die Reflection-Schicht plus die typisierten
+Kernaufrufe am 7.12.2026 (`00f7c3c9`): Apple 187 verschiedene
+`vault.*`-Methoden, Android 41 über die Reflection-Schicht plus die typisierten
 Transfer-/Sync-Sessions; iOS 44 Views, Android 7 Screens. Die Lücken in nutzer-sichtbaren Blöcken —
 jeder Block ist ein eigener PR mit CI-Beleg, die Reihenfolge ist Nutzen je Aufwand:
 
@@ -229,9 +229,8 @@ Security-Transactions (`listSecurityTransactions`), Depot-Historien (`depotValue
 
 **4.8 Sonstiges.** Merchants (Erkennung, Domain, Logos: `merchantHistory`, `setMerchantDomain`,
 `fetchLogo`, `merchantRecognitionEnabled`), Sync-Log lesen (`logSync`), Ankündigungen aus der
-signierten `policy/announcements.json`, der Datenbank-Import des Vorgängerprogramms (Vorschau und
-Import über den Kern; Details stehen im Umschreib-Faq unter `docs/` und im Code, nicht in der
-Oberfläche), Dokument-Export
+signierten `policy/announcements.json`, der [Datenbank-Import beim Umstieg](%6Doney%6Doney-umsteiger-und-faq.md)
+(Vorschau und Import über den Kern), Dokument-Export
 (`exportDocuments`), Merge-Funktionen (`mergeOtherVault`, `mergePeerSnapshot`),
 Sprach-Auswahl (`LanguagePromptView`), Kommandopalette und Hilfe/Bugreport — die letzten drei
 sind Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entscheidung sein.
@@ -294,7 +293,7 @@ gewollt, kostet den Nutzer aber den Schlüssel und damit einen erneuten Import d
 ## Design-Entscheidungen
 
 **Bindings: UniFFI + JNA, kein handgeschriebenes JNI.** Ein handgeschriebener JNI-Rand bräuchte eine
-Signatur pro exportierter Funktion (heute **133 `#[uniffi::export]`-Blöcke**, rund 400 Signaturen), die
+Signatur pro exportierter Funktion (**135 `#[uniffi::export]`-Blöcke** in `00f7c3c9`, rund 400 Signaturen), die
 bei jeder Kern-Änderung mitdriftet. Also `uniffi-bindgen generate --language kotlin` als Build-Schritt.
 Verworfen: JNI von Hand, Kotlin-Multiplatform-Ersatz für den Kern (verdoppelt die Geschäftslogik).
 
@@ -404,10 +403,35 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
 
 ## Belege nachprüfen
 
-```sh
-# 133 Blöcke; ein Block auf einem impl exportiert alle seine pub fn
-grep -rho '#\[uniffi::export\]' girocrab-core/src | wc -l
+Im Projektstamm ausführen. Git liest den Commit `00f7c3c9` direkt aus der lokalen Historie,
+ohne den Arbeitsstand zu wechseln. Die Methodenzahlen erfassen unterschiedliche Namen
+in direkten `vault.*(`-Aufrufen und in Aufrufen der Reflection-Helfer mit einem Namen
+als erstem Argument. Die typisierten Sitzungsaufrufe zählen nicht mit.
 
+```sh
+rev=00f7c3c9
+# 135 Exportattribute, ohne die Erwähnung im Kommentar in ffi.rs
+git grep -hE '^[[:space:]]*#\[uniffi::export\]' "$rev" -- girocrab-core/src | wc -l
+
+# 187 verschiedene Swift-Aufrufe
+git grep -hoE '\bvault\.[a-zA-Z]+\(' "$rev" -- GiroCrabApp/Sources | LC_ALL=C sort -u | wc -l
+
+# 41 Android-Methoden, auch wenn der Name erst in der nächsten Zeile steht
+python3 - "$rev" <<'EOF'
+import re, subprocess, sys
+path = "GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/NativeVault.kt"
+s = subprocess.check_output(["git", "show", f"{sys.argv[1]}:{path}"]).decode("utf-8")
+names = re.findall(r'\bcall(?:With|NoArgs)?\(\s*"([A-Za-z0-9_]+)"', s)
+print(len(set(names)))
+EOF
+
+# 211 instrumentierte Tests
+git grep -hE '^[[:space:]]*@Test\b' "$rev" -- GiroCrabAndroid/app/src/androidTest | wc -l
+```
+
+Diese Build-Prüfungen beziehen sich auf den lokalen Arbeitsstand.
+
+```sh
 # Native Schicht: Skript vorhanden, CI baut drei ABIs und prüft sie in der APK
 ls GiroCrabAndroid/scripts/build-rust-android.sh
 GiroCrabAndroid/scripts/build-rust-android.sh --check      # ohne NDK: erwarteter Fehlschlag
@@ -415,25 +439,6 @@ unzip -l GiroCrabAndroid/app/build/outputs/apk/debug/app-debug.apk | grep -c 'li
 
 # CI-Gate gegen APKs ohne native Bibliothek
 grep -n 'test "\$count" -eq 3' .github/workflows/android.yml
-
-# Wie viele Kernmethoden die Oberflächen nutzen
-git grep -hoE '\bvault\.[a-zA-Z]+\(' -- GiroCrabApp/Sources | sort -u | wc -l   # 184 (Swift)
-# Achtung: der Methodenname steht nicht immer in derselben Zeile wie `callWith(`.
-# Deshalb über einen Parser zählen (32 auf `main`) statt über grep:
-python3 - <<'EOF'
-import re, pathlib
-s = pathlib.Path("GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/NativeVault.kt").read_text()
-names = set()
-for m in re.finditer(r'call(?:With|NoArgs)?\(', s):
-    lit = re.search(r'"([A-Za-z0-9_]+)"', s[m.end():m.end() + 240])
-    if lit:
-        names.add(lit.group(1))
-print(len(names))   # 32 (Android, Reflexion)
-EOF
-
-# Wie viele instrumentierte Tests es gibt
-grep -rh '@Test' GiroCrabAndroid/app/src/androidTest | wc -l                       # 171
-# nach dem Merge von #2656 und #2657: 182; die Zweige einzeln: 174 (#2656), 179 (#2657)
 ```
 
 ## Herkunft
@@ -453,8 +458,8 @@ Nachtrag 6.12.2026: die Schritte 1 und 2 aus „Nächste Schritte" sind als #265
 vollständig umgesetzt, offen ist nur noch der Merge.
 
 Nachtrag 7.12.2026: #2536, #2656, #2659 und #2660 sind gemergt (dr-prinz, 6.12.); dieser Stand
-beschreibt `main` (`00f7c3c9`). Neu erhoben: 186 `vault.*`-Methoden in Swift (vorher 184),
-38 Kernmethoden auf Android (vorher 32; #2657 bringt sie auf 44), 44 iOS-Views gegen 7
+beschreibt `main` (`00f7c3c9`). Nachgezählt: 187 `vault.*`-Methoden in Swift (vorher 184),
+41 Kernmethoden auf Android (vorher 32), 44 iOS-Views gegen 7
 Android-Screens. Sync-Reste und Konnektor-Sonderwege sind in Stufe 3 als vier Punkte
 aufgeschlüsselt, der Stufenplan trägt die Lücken des Rests als „Funktionelle Lücken gegen iOS"
 (Blöcke 4.1 bis 4.8). Herausgearbeitet durch den Funktionsvergleich iOS↔Android gegen den

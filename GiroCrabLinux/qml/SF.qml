@@ -24,7 +24,7 @@ QtObject {
         "clock": "clock", "tag": "tag", "note.text": "note", "pencil": "document-edit", "trash": "edit-delete",
         "paintpalette": "color-picker", "wand.and.stars": "tools-wizard", "arrow.triangle.branch": "split",
         "archivebox": "archive-insert", "gearshape": "settings-configure", "printer": "document-print",
-        "square.and.arrow.up": "document-export", "square.and.arrow.down": "document-import", "command": "code-context",
+        "square.and.arrow.up": "document-export", "square.and.arrow.down": "document-import", "arrow.down.doc": "download", "command": "code-context",
         "square.and.arrow.down.on.square": "document-import", "square.and.arrow.up.on.square": "document-export",
         "exclamationmark.triangle": "dialog-warning", "exclamationmark.shield": "security-low", "globe": "globe-symbolic",
         "person": "im-user", "tray": "mail-folder-inbox", "chart.bar.xaxis": "office-chart-bar", "chart.bar": "office-chart-bar",
