@@ -834,7 +834,9 @@ struct CategoryGridCard: View {
         VStack(alignment: .leading, spacing: 8) {
             InspectorValueRow("Kategorie") { currentValue }
             Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+            #if !os(macOS)
             suggestionBox
+            #endif
             PillSearchField(placeholder: "Kategorie suchen …", text: $query)
                 .sensitive(.labels)
             if !query.isEmpty { resultList }
@@ -853,6 +855,10 @@ struct CategoryGridCard: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityValue(showAll ? Text("Aufgeklappt") : Text("Zugeklappt"))
             if showAll { grid(path: path) }
+            #if os(macOS)
+            // A late suggestion must not move the search results or the grid under the pointer.
+            suggestionBox
+            #endif
             if !booking.parts.isEmpty {
                 SplitPartList(booking: booking)
             }
