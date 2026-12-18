@@ -12,6 +12,7 @@ struct RefundGroupSheet: View {
     @State private var loaded: (key: LoadKey, rows: [RefundCandidate])?
     @State private var loadError: String?
     @State private var result: RefundGroupLink?
+    @State private var bookings: [Booking] = []
 
     private struct LoadKey: Hashable {
         let vaultRevision: Int
@@ -20,7 +21,6 @@ struct RefundGroupSheet: View {
     }
 
     private var key: LoadKey { LoadKey(vaultRevision: model.vaultRevision, revision: model.refundRevision, query: query) }
-    private var bookings: [Booking] { model.refundGroupBookings }
     /// The bookings are refunds paying back an expense (the core checks that all share one sign).
     private var paysBack: Bool { bookings.first.map { $0.amountCents > 0 } ?? false }
 
@@ -124,6 +124,8 @@ struct RefundGroupSheet: View {
         do {
             // typing: wait for a pause, as in the picker for one booking
             if !requested.query.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
+            // by id, not from the list: the sheet shows exactly what a click assigns
+            if let read = try await model.refundGroupBookings(ids), !Task.isCancelled, key == requested { bookings = read }
             guard let rows = try await model.refundGroupCandidates(ids, query: requested.query),
                   !Task.isCancelled, key == requested else { return }
             loaded = (requested, rows)

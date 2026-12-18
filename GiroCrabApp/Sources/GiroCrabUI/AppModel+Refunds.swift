@@ -12,8 +12,13 @@ extension AppModel {
         refundGroupIDs = selectedBookings.map(\.id)
     }
 
-    /// The group's bookings as the list shows them now (one that left the list is not shown).
-    var refundGroupBookings: [Booking] { refundGroupIDs?.compactMap(booking(withID:)) ?? [] }
+    /// The group's bookings read by id, in the given order: also one the list no longer shows (a
+    /// sync moved it out of the period), so the sheet shows exactly what a click assigns.
+    func refundGroupBookings(_ ids: [Int64]) async throws -> [Booking]? {
+        guard let found = try await vaultOffMain({ try $0.listBookingsByIds(ids: ids) }) else { return nil }
+        let byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byID[$0] }
+    }
 
     /// Counterparts for bookings assigned together; nil when the vault or the links changed meanwhile.
     func refundGroupCandidates(_ ids: [Int64], query: String) async throws -> [RefundCandidate]? {
@@ -32,18 +37,25 @@ extension AppModel {
         refundBusy = true
         defer { refundHistoryPending -= 1; refundBusy = refundHistoryPending > 0 }
         do {
-            let result = try await pin.run {
-                try $0.linkRefunds(transactionIds: ids, counterpartId: candidate.transactionId, counterpartPart: candidate.part)
+            let (result, links) = try await pin.run { vault in
+                let result = try vault.linkRefunds(transactionIds: ids, counterpartId: candidate.transactionId,
+                                                   counterpartPart: candidate.part)
+                // the links as stored: the core decides which side is the refund, not the
+                // candidate's sign as the sheet loaded it
+                return (result, result.linked.isEmpty ? [] : try vault.refundLinks(transactionId: candidate.transactionId))
             }
             guard isCurrent(pin) else { return nil }
             guard !result.linked.isEmpty else { return result }
-            // the group's bookings are refunds when the counterpart is an expense
-            let paysBack = candidate.amountCents < 0
+            let created = links.filter { link in
+                !link.inactive && (link.refundId == candidate.transactionId && link.refundPart == candidate.part
+                    && link.originalPart.isEmpty && result.linked.contains(link.originalId)
+                    || link.originalId == candidate.transactionId && link.originalPart == candidate.part
+                    && link.refundPart.isEmpty && result.linked.contains(link.refundId))
+            }
             // registered in one pass of the run loop: the window's manager (`groupsByEvent`) makes
             // them one undo step, as for a single link
-            for id in result.linked {
-                let pair = RefundEndpointPair(bookingID: id, ownPart: "", paysBack: paysBack, candidate: candidate)
-                registerRefundHistory(RefundHistoryStep(.unlink(pair)), pin: pin)
+            for link in created {
+                registerRefundHistory(RefundHistoryStep(.unlink(RefundEndpointPair(link))), pin: pin)
             }
             windowUndoManager?.setActionName(String(localized: "Erstattung zuordnen"))
             refundUndo = nil

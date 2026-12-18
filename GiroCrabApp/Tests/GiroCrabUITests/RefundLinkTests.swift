@@ -422,6 +422,15 @@ final class RefundLinkTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
+    /// #3399: the sheet reads the group by id, so it shows a booking the list does not hold
+    /// (a sync moved it out of the period), in the order given.
+    func testGroupBookingsAreReadByIDInTheGivenOrder() async throws {
+        model.bookings = []
+        XCTAssertNil(model.booking(withID: second))
+        let read = try await model.refundGroupBookings([second, original, 999_999_999])
+        XCTAssertEqual(read?.map(\.id), [second, original])
+    }
+
     func testWindowRefundUndoRegistersRedoSynchronouslyAndRepeats() async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),
