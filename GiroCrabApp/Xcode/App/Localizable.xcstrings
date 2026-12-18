@@ -4796,6 +4796,17 @@
         }
       }
     },
+    "Aktualisiert %@ bis %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updated %1$@ to %2$@"
+          }
+        }
+      }
+    },
     "Aktuell" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7393,6 +7404,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove split?"
+          }
+        }
+      }
+    },
+    "Aufteilungen ändern erlauben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow changing splits"
           }
         }
       }
@@ -24546,6 +24568,17 @@
         }
       }
     },
+    "Kein gemeinsamer Verlauf: nur Depots in Euro werden zusammengerechnet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No combined history: only brokerage accounts in euros are added up"
+          }
+        }
+      }
+    },
     "Kein gültiges Datum: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33921,13 +33954,24 @@
         }
       }
     },
-    "Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist." : {
+    "Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen, Aufteilungen ändern und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Programs on this Mac that you set up can read selected accounts, transactions, categories and totals. They cannot change anything (except setting categories and tags and creating rules, if you allow it below), cannot initiate payments and never see login credentials. Access exists only while GiroCrab is running and the vault is unlocked."
+            "value" : "Programs on this Mac that you set up can read selected accounts, transactions, categories and totals. They cannot change anything (except setting categories and tags, changing splits and creating rules, if you allow it below), cannot initiate payments and never see login credentials. Access exists only while GiroCrab is running and the vault is unlocked."
+          }
+        }
+      }
+    },
+    "Programme können dann Buchungen der geteilten Konten aufteilen, Teile ändern (einschließlich ihrer Notizen) oder Aufteilungen aufheben. Von Hand gesetzte Kategorien bleiben, außer das Programm verlangt ausdrücklich das Überschreiben. Nicht geteilte Teil-Notizen bleiben erhalten, wenn das Programm keine Notiz mitgibt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Programs can then split transactions of shared accounts, edit parts (including their notes) or remove splits. Manually set categories remain unless the program explicitly requests overwriting. Unshared part notes are preserved when the program omits a note."
           }
         }
       }
@@ -38660,6 +38704,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Partially locked"
+          }
+        }
+      }
+    },
+    "Teilweise noch nie aktualisiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some connections never updated"
           }
         }
       }

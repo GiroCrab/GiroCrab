@@ -1245,6 +1245,24 @@ impl Vault {
         self.bookings_where(db, &format!("t.id IN ({})", sql_int_list(ids)), [])
     }
 
+    /// One enriched live booking, masking unshared loans outside `visible` like `booking_page_after`.
+    pub(crate) fn booking_by_id_visible(
+        &self,
+        db: &rusqlite::Connection,
+        id: i64,
+        visible: &[i64],
+    ) -> Result<Option<Booking>, CoreError> {
+        let sql = booking_select(
+            "",
+            &format!("{LIVE_BOOKINGS_SQL} AND t.id = ?1"),
+            "t.amount_cents",
+        );
+        Ok(self
+            .finished_bookings(db, &sql, [id], Some(visible))?
+            .into_iter()
+            .next())
+    }
+
     /// Finishes every booking of `filter` newest first and hands it to `visit`
     /// with what it adds to the sums: its flow and KPI share (the full amount, or with a
     /// category filter only the split parts of that category), and for a split booking
