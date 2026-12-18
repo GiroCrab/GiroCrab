@@ -124,6 +124,12 @@ data class Booking(
     val bookingDate: LocalDate,
     val valueDate: LocalDate = bookingDate,
     val amountCents: Long,
+    /**
+     * Kernwert aus `Booking.shown_cents` (#3148): bei Splitbuchungen der Betrag des hier
+     * in der Liste dargestellten Teils; `null`, wenn die ganze Buchung gemeint ist.
+     * Kein Nachbau aus den Teilen — der Kern entscheidet, was angezeigt wird.
+     */
+    val shownCents: Long? = null,
     val counterparty: String,
     val purpose: String,
     val reference: String? = null,

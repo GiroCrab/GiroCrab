@@ -182,6 +182,9 @@ object VaultSnapshotMapper {
         bookingDate = date(row.bookingDate),
         valueDate = date(row.valueDate.ifBlank { row.bookingDate }),
         amountCents = row.amountCents,
+        // `#3148`: shown_cents ist ein Kernwert (anders als der alte, lokal aus `showLiquid`
+        // gerechnete Betrag). null bleibt null — die Screens entscheiden selbst, was sie zeigen.
+        shownCents = row.shownCents,
         counterparty = row.counterparty,
         purpose = row.purpose,
         categoryId = row.categoryId?.toString(),

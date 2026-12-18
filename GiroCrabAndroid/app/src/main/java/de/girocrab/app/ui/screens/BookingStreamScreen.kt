@@ -608,8 +608,16 @@ private fun BookingRow(
                     )
                 }
                 if (booking.splits.isNotEmpty()) {
+                    // Der Kern liefert den Betrag des gezeigten Teils (#3148). Ohne ihn bleibt die
+                    // alte, ehrliche Zählung; mit ihm steht der Teil zum Gesamtbetrag dabei.
+                    val splitText = if (booking.shownCents != null) {
+                        "${formatMoney(booking.shownCents!!, booking.currency, masked)} von " +
+                            formatMoney(booking.amountCents, booking.currency, masked)
+                    } else {
+                        "${booking.splits.size} Teile"
+                    }
                     Text(
-                        "⑂ ${booking.splits.size} Teile",
+                        "⑂ $splitText",
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         color = MaterialTheme.colorScheme.secondary,
