@@ -1,6 +1,6 @@
 # 0004 – Refund links and stable split identities
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-22\
 **Discussion** · [#714](https://github.com/GiroCrab/GiroCrab/issues/714)
 
