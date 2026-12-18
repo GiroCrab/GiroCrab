@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import android.os.Looper
 import de.girocrab.app.MainActivity
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import java.io.File
@@ -145,6 +146,10 @@ class AppViewModelWriteTest {
             )
 
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = notWired()
+        // Der Analyse-Lade pfad fragt auch Tag-Summen ab (#3148); der Fake liefert bewusst keine,
+        // damit die Cashflow-/Kategorie-Assertions unabhängig davon bleiben.
+        override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> =
+            emptyList()
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =

@@ -206,7 +206,9 @@ fun AnalyticsScreen(
             val tag = byId[id] ?: return@mapNotNull null
             TagStat(tag.id, tag.name, parseColor(tag.colorHex), row.netCents, row.count)
         }
-        if (state.vaultState == VaultState.Own && fromCore.isNotEmpty()) {
+        if (state.vaultState == VaultState.Own) {
+            // Auch während des Ladens keine lokale Summe zeigen: das wäre eine zweite Wahrheit
+            // (CodeRabbit #3469). Ein abgeschlossener leerer Kern-Status bleibt leer.
             fromCore.sortedByDescending { kotlin.math.abs(it.netCents) }
         } else {
             // Demo: der Kern hat keine Buchungen, die lokale Summe bleibt der einzige Pfad.
@@ -483,7 +485,11 @@ fun AnalyticsScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = spacedBy(10.dp)) {
                     Text("Auswertung nach Tags", style = MaterialTheme.typography.titleMedium)
                     if (tags.isEmpty()) {
-                        Text("Keine getaggten Buchungen im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        if (state.vaultState == VaultState.Own && state.analyticsLoading) {
+                            Text("Tag-Summen werden geladen …", style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Text("Keine getaggten Buchungen im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        }
                     } else {
                         val net = tags.sumOf { it.netCents }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
