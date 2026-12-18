@@ -655,9 +655,11 @@ fun GiroCrabRoot(
                             // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
                             // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
                             tab = MainTab.Bookings
-                            adoptOwnSnapshot(vm, opened.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                            val message = adoptOwnSnapshot(
+                                vm, opened.vault, "Tresor angelegt, Inhalt aber nicht lesbar",
+                            )
                             vm.setRecoveryKey(newKey)
-                            Unit
+                            message
                         } else {
                             describe(result)
                         }
