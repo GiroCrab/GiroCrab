@@ -50,7 +50,7 @@ struct RefundLinksCard: View {
                 }
             }
         }
-        .flatSection()
+        .inspectorGroup()
         .task(id: key) {
             let requested = key
             do {

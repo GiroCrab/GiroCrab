@@ -306,7 +306,7 @@ struct TagsCard: View {
             }, owner: booking.id, removeAssigned: removeFromPalette)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .flatSection()
+        .inspectorGroup()
         .onAppear(perform: claimFocus)
         // Reused for the next selected booking (no `.id`: rebuilding the text field on every
         // selection was a large part of the inspector's update): leave the field, as a new card

@@ -42,9 +42,9 @@ struct InspectorView: View {
                             } else if let booking = model.selectedBooking {
                                 if editingLayout {
                                     InspectorLayoutEditor(booking: booking, layout: layout, update: updateLayout)
+                                        .environment(\.inspectorGrouped, false)
                                 } else {
-                                    ForEach(Array(visibleSections(for: booking).enumerated()), id: \.element.id) { index, section in
-                                        if index > 0 { Divider() }
+                                    ForEach(visibleSections(for: booking)) { section in
                                         InspectorSectionCard(section: section, booking: booking, standardLayout: layout.isStandard) {
                                             proxy.scrollTo(InspectorSection.note.id)
                                         }
@@ -89,7 +89,13 @@ struct InspectorView: View {
                 }
             }
         }
+        #if os(macOS)
+        // the groups stand out from a slightly darker base, as in System Settings
+        .background(Color.primary.opacity(0.035))
         .background(Theme.inspectorBackground)
+        #else
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
     }
 
     private func visibleSections(for booking: Booking) -> [InspectorSection] {
@@ -164,55 +170,8 @@ struct ReceiptCard: View {
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(booking.merchant.name)
-                            .sensitive()
-                            .appFont(.title3, weight: .semibold)
-                            .foregroundStyle(Theme.text)
-                            .textSelection(.enabled)
-                        Spacer(minLength: 0)
-                        editTextButton
-                    }
-                    Text("\(booking.accountName) · \(booking.paymentMethod)")
-                        .sensitive()
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                    if !booking.counterpartyIban.isEmpty {
-                        counterpartyIBAN
-                            .sensitive()
-                            .appFont(.caption).foregroundStyle(Theme.secondary)
-                            .textSelection(.enabled)
-                    }
-                    // with the recognition off no logo shows, so there is no domain to set (#1373)
-                    if model.merchantRecognitionEnabled {
-                        MerchantDomainRow(merchant: booking.merchant)
-                    }
-                }
-            }
-            Text(Money.signed(booking.amountCents, currency: booking.currency))
-                .sensitive(.amounts)
-                // follows the text size like the rest of the card (#343, UI-Audit INS-1)
-                .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
-                .foregroundStyle(Money.ink(booking.amountCents))
-            HStack(spacing: 6) {
-                Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
-                Text(DateText.long(booking.bookingDate))
-                Spacer()
-                FlowBadge(flow: booking.flow, split: booking.splitCount > 0)
-            }
-            .appFont(.caption)
-            .foregroundStyle(Theme.secondary)
-            if booking.flow == .transfer, booking.splitCount == 0,
-               // #2211: den Grund nennt der Kern - die App leitet ihn nicht mehr aus IBAN, Kategorie
-               // und Buchungstext ab (das tat sie bis hierher und erklärte die Buchung damit anders
-               // als Android, Windows und Linux).
-               let cause = booking.transferReason {
-                transferCauseBanner(cause)
-            }
+    /// The purpose: an Amazon order one item per line, else the cleaned text.
+    @ViewBuilder private var purposeText: some View {
             if let ref = AmazonOrderRef.parse(purpose: booking.purpose, merchantDomain: booking.merchantDomain, bookingText: booking.bookingText, itemRefs: booking.itemRefs), !ref.itemList.isEmpty {
                 // Amazon order: one item per line instead of the ";" purpose run;
                 // an item with a stored ASIN opens its product page (#354)
@@ -246,6 +205,10 @@ struct ReceiptCard: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+    }
+
+    /// Refund: jump to the order it belongs to.
+    @ViewBuilder private var refundJump: some View {
             if let source = model.amazonRefundSource(booking) {
                 // refund: jump to the order it belongs to (same order code)
                 Button {
@@ -263,9 +226,72 @@ struct ReceiptCard: View {
                 .foregroundStyle(Theme.accent)
                 .help("Zur erstatteten Bestellung springen")
             }
+    }
+
+    /// Head, booking details and controls as three groups (docs/INSPEKTOR_UI.md).
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol, size: 48)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(booking.merchant.name)
+                                .sensitive()
+                                .appFont(.title3, weight: .semibold)
+                                .foregroundStyle(Theme.text)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            editTextButton
+                        }
+                        // with the recognition off no logo shows, so there is no domain to set (#1373)
+                        if model.merchantRecognitionEnabled {
+                            MerchantDomainRow(merchant: booking.merchant)
+                        }
+                    }
+                }
+                Text(Money.signed(booking.amountCents, currency: booking.currency))
+                    .sensitive(.amounts)
+                    .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                    .foregroundStyle(Money.ink(booking.amountCents))
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
+                    Text(DateText.long(booking.bookingDate))
+                    Spacer()
+                    FlowBadge(flow: booking.flow, split: booking.splitCount > 0)
+                }
+                .appFont(.caption)
+                .foregroundStyle(Theme.secondary)
+            }
+            .inspectorGroup()
+            VStack(alignment: .leading, spacing: 0) {
+                InspectorValueRow("Konto") { Text(booking.accountName).sensitive() }
+                InspectorRowDivider()
+                InspectorValueRow("Zahlungsart") { Text(booking.paymentMethod) }
+                if !booking.counterpartyIban.isEmpty {
+                    InspectorRowDivider()
+                    InspectorValueRow("Gegenkonto") {
+                        counterpartyIBAN.textSelection(.enabled).sensitive()
+                    }
+                }
+                if booking.flow == .transfer, booking.splitCount == 0, let cause = booking.transferReason {
+                    InspectorRowDivider()
+                    transferCauseBanner(cause).padding(.vertical, 5)
+                }
+                let orderItems = AmazonOrderRef.parse(purpose: booking.purpose, merchantDomain: booking.merchantDomain, bookingText: booking.bookingText, itemRefs: booking.itemRefs)?.itemList ?? []
+                if !orderItems.isEmpty || !booking.cleanPurpose.isEmpty {
+                    InspectorRowDivider()
+                    InspectorValueRow("Verwendungszweck", stacked: true) { purposeText }
+                }
+                if model.amazonRefundSource(booking) != nil {
+                    InspectorRowDivider()
+                    refundJump.padding(.vertical, 5)
+                }
+            }
+            .inspectorGroup()
             if includesControls { ReceiptControls(booking: booking) }
         }
-        .flatSection()
     }
 
     private var counterpartyIBAN: Text {
@@ -367,7 +393,7 @@ struct NoteCard: View {
                     return .handled
                 }
         }
-        .flatSection()
+        .inspectorGroup()
         .onAppear { start(booking); claimFocus() }
         .onDisappear { save() }
         .onChange(of: draft) { if focused { typed = true } }
@@ -553,7 +579,7 @@ struct SalaryCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .flatSection()
+        .inspectorGroup()
     }
 
     private var hint: LocalizedStringKey {
@@ -641,7 +667,7 @@ struct MerchantHistoryCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .flatSection()
+            .inspectorGroup()
         }
     }
 
@@ -845,7 +871,7 @@ struct CategoryGridCard: View {
                 ReceiptControls(booking: booking)
             }
         }
-        .flatSection()
+        .inspectorGroup()
         .onChange(of: booking.id) { _, _ in openPath = nil; query = "" }
     }
 
@@ -1035,7 +1061,7 @@ struct RawDataCard: View {
                 .padding(.top, 8)
             }
         }
-        .flatSection()
+        .inspectorGroup()
     }
 
     /// `hides`: what the bug report screenshot covers (#301); raw data is personal.
@@ -1110,7 +1136,7 @@ struct MultiSelectionCard: View {
             #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .flatSection()
+        .inspectorGroup()
     }
 }
 
@@ -1132,8 +1158,7 @@ struct ReceiptControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Divider()
-            // Golden Gate: a native checkbox with its shortcut, the pending state on the right
+            // a native switch with its shortcut, the pending state beside the label
             HStack(spacing: 8) {
                 Toggle(isOn: Binding(get: { booking.checked }, set: { model.setChecked($0, for: booking) })) {
                     HStack(spacing: 6) {
@@ -1142,24 +1167,18 @@ struct ReceiptControls: View {
                         // keyboard shortcut hint: only meaningful on the Mac
                         Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
-                        #endif
-                        #if os(iOS)
+                        pendingBadge
+                        #else
                         // the switch sits at the trailing edge here: the badge goes beside the label, not over the switch
                         pendingBadge
                         #endif
                     }
                 }
-                #if os(macOS)
-                .toggleStyle(.checkbox)
-                #else
                 .toggleStyle(.switch)
+                #if os(macOS)
+                .controlSize(.small)
                 #endif
-                Spacer()
             }
-            #if os(macOS)
-            // an overlay: the badge must not change the height, or the cards below move between bookings
-            .overlay(alignment: .trailing) { pendingBadge }
-            #endif
             // two equal buttons with their symbols
             HStack(spacing: 8) {
                 Button { model.openSplit(booking) } label: {
@@ -1178,5 +1197,6 @@ struct ReceiptControls: View {
             .buttonBorderShape(.roundedRectangle(radius: 8))
             .appFont(.callout)
         }
+        .inspectorGroup()
     }
 }
