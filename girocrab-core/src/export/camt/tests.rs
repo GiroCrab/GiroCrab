@@ -668,6 +668,34 @@ fn camt053_anchors_a_zero_card_balance_at_today() {
     assert_eq!(balance(&xml, "CLBD").0, -4_000, "{xml}");
 }
 
+#[test]
+fn camt053_keeps_a_reported_card_zero_at_its_bank_date() {
+    let (v, _) = vault("camt-reported-card");
+    let card = bank_account(&v, "card", "EUR", 0, &day(-1));
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET kind = 'credit_card' WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+        crate::bank_balance::record(&db, card, 1).unwrap();
+    }
+    add(&v, card, "old", &day(-2), -4_000);
+    add(&v, card, "new", &day(0), -1_000);
+    add(&v, card, "pending-1", &day(0), -2_000);
+    let xml = export(
+        &v,
+        card,
+        Some(&day(-2)),
+        Some(&day(0)),
+        None,
+        CamtVersion::V08,
+    );
+    assert_eq!(balance(&xml, "OPBD").0, 4_000, "{xml}");
+    assert_eq!(balance(&xml, "CLBD").0, -1_000, "{xml}");
+}
+
 /// An empty marking is a valid, empty statement – not a broken SQL list.
 #[test]
 fn camt053_empty_marking_is_an_empty_statement() {

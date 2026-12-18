@@ -1181,6 +1181,128 @@ fn bank_balance_sync_same_day_both_orders() {
     }
 }
 
+fn fetch_card_zero(v: &Vault, day: &str, id: &str, reported: bool) {
+    let mut card = remote_account("card");
+    card.kind = crate::models::AccountKind::CreditCard;
+    card.balance_date = day.into();
+    let mut tx = remote_tx("card", id);
+    tx.booking_date = if day.is_empty() {
+        crate::dates::today_iso()
+    } else {
+        day.into()
+    };
+    tx.value_date = tx.booking_date.clone();
+    crate::connectors::store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        n(v, "SELECT id FROM bank_connections"),
+        crate::connectors::FetchResult {
+            accounts: vec![card],
+            transactions: vec![tx],
+            balances_reported: if reported {
+                vec!["card".into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn reported_card_zero_survives_merge_and_a_fetch_without_a_balance() {
+    let dir = temp_dir("reported-card-zero");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    a.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let today = crate::dates::today();
+    let yesterday = crate::dates::iso(today.yesterday().unwrap());
+    let today = crate::dates::iso(today);
+    // The bank confirms zero despite a purchase in the incomplete booking history.
+    fetch_card_zero(&a, &yesterday, "old", true);
+    merge(&b, &a);
+    let check = |v: &Vault, current| {
+        let card = &v.list_accounts().unwrap()[0];
+        assert_eq!(card.balance_cents, 0);
+        assert_eq!(card.balance_date, yesterday);
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                account_ids: vec![card.id],
+                with_balances: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances[0].balance_cents, current);
+        let history = v.balance_history(vec![card.id], 2).unwrap();
+        assert_eq!(history[0].balance_cents, 0);
+        assert_eq!(history[1].balance_cents, current);
+        let snapshot = v.wealth_snapshot_on(today.clone(), vec![card.id]).unwrap();
+        assert_eq!(snapshot.accounts[0].balance_cents, current);
+    };
+    check(&a, 0);
+    check(&b, 0);
+    // A new purchase moves the running balance once, not the bank's reference date.
+    fetch_card_zero(&b, &today, "new", false);
+    check(&b, -500);
+    merge(&a, &b);
+    check(&a, -500);
+}
+
+#[test]
+fn reported_card_zero_without_a_date_is_still_a_bank_balance() {
+    let v = open(&temp_dir("undated-card-zero"), "a.db");
+    v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    fetch_card_zero(&v, "", "old", true);
+    fetch_card_zero(&v, &crate::dates::today_iso(), "new", false);
+    let card = &v.list_accounts().unwrap()[0];
+    assert_eq!(card.balance_cents, 0);
+    assert!(card.balance_date.is_empty());
+    assert_eq!(
+        v.balance_history(vec![card.id], 1).unwrap()[0].balance_cents,
+        0
+    );
+}
+
+#[test]
+fn reported_card_zero_must_still_match_the_stored_balance() {
+    let today = crate::dates::today_iso();
+    for change in [
+        "UPDATE accounts SET balance_date = ''",
+        "UPDATE accounts SET currency = 'USD'; UPDATE transactions SET currency = ''",
+        "UPDATE accounts SET card_balance_derived = 1",
+        "UPDATE accounts SET balance_derived = 1",
+        "UPDATE bank_balance_observations SET currency = 'USD'",
+        "UPDATE bank_balance_observations SET balance_cents = 1",
+    ] {
+        let dir = temp_dir("stale-card-zero");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        a.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .unwrap();
+        fetch_card_zero(&a, &today, "old", true);
+        a.db().unwrap().execute_batch(change).unwrap();
+        assert_eq!(
+            a.list_accounts().unwrap()[0].balance_cents,
+            -500,
+            "{change}"
+        );
+        merge(&b, &a);
+        assert_eq!(
+            n(&b, "SELECT count(*) FROM bank_balance_observations"),
+            0,
+            "{change}"
+        );
+        // A placeholder with the observation's date must not make it current again.
+        fetch_card_zero(&a, &today, "new", false);
+        assert_eq!(
+            a.list_accounts().unwrap()[0].balance_cents,
+            -1_000,
+            "{change}"
+        );
+    }
+}
+
 #[test]
 fn bank_balance_sync_ignores_imports_and_protects_derived_accounts() {
     let dir = temp_dir("bank-balance-provenance");
