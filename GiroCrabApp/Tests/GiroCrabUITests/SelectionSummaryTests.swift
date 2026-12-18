@@ -45,6 +45,42 @@ final class SelectionSummaryTests: XCTestCase {
         XCTAssertEqual(all - fewer, bookings[0].amountCents)
     }
 
+    func testCategorizerFormatsSingleAndGroupedAmountsInTheirOwnCurrency() throws {
+        var usd = try XCTUnwrap(model.visibleBookings.first)
+        usd.id = 1; usd.amountCents = -300; usd.currency = "USD"
+        var eur = usd
+        eur.id = 2; eur.amountCents = 1000; eur.currency = "EUR"
+        var refund = usd
+        refund.id = 3; refund.amountCents = 100; refund.currency = "usd"
+
+        XCTAssertEqual(CategorizerAmounts([usd]).amounts, [Money.format(-300, currency: "USD")])
+        XCTAssertEqual(CategorizerAmounts([usd, eur]).amounts, [
+            Money.format(1000, currency: "EUR"), Money.format(-300, currency: "USD")
+        ])
+        XCTAssertEqual(CategorizerAmounts([usd, refund]).amounts, [Money.format(-200, currency: "USD")])
+    }
+
+    func testCategorizerWrapsAndMasksAmountsAtLargeTextSize() throws {
+        let row = try XCTUnwrap(model.visibleBookings.first)
+        func picture(_ cents: Int64, width: CGFloat, redaction: ReportRedaction = []) throws -> CGImage {
+            var a = row
+            a.id = 1; a.currency = "EUR"; a.amountCents = cents
+            var b = a
+            b.id = 2; b.currency = "USD"
+            let renderer = ImageRenderer(content: CategorizerAmounts([a, b])
+                .frame(width: width).environment(\.textScale, AppTextSize.larger.scale).environment(\.reportRedaction, redaction))
+            return try XCTUnwrap(renderer.cgImage)
+        }
+        let large: Int64 = -123_456_789
+        let narrow = try picture(large, width: 150)
+        XCTAssertGreaterThan(narrow.height, try picture(large, width: 520).height)
+        for mode: ReportRedaction in [.amounts, .personal] {
+            let a = try picture(1, width: 150, redaction: mode)
+            let b = try picture(large, width: 150, redaction: mode)
+            XCTAssertEqual(try XCTUnwrap(a.dataProvider?.data as Data?), try XCTUnwrap(b.dataProvider?.data as Data?))
+        }
+    }
+
     func testCoreFlowsAndBalanceStaySeparateByCurrency() throws {
         let row = try XCTUnwrap(model.visibleBookings.first)
         func booking(_ id: Int64, _ amount: Int64, _ currency: String) -> Booking {
