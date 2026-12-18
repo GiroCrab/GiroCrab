@@ -747,11 +747,15 @@ class AppViewModelTransferTest {
         val before = vm.state.value
         val next = TransferVault(steps = emptyList())
         vm.adoptOwnVault(snapshotWithAccount(), next)
-        // Der Tresorwechsel erhöht `analyticsEpoch` (#3189) — die Auswertung lädt danach neu.
-        // Alles andere muss unverändert aussehen: genau das ist die Prämisse dieses Tests.
+        // Der Tresorwechsel erhöht `analyticsEpoch` (#3189) und `recurringEpoch` (#3440) —
+        // Auswertung und Vertragsliste laden danach neu. Alles andere muss unverändert aussehen:
+        // genau das ist die Prämisse dieses Tests.
         assertEquals(
-            "der Zustand sieht nach dem Wechsel bis auf analyticsEpoch gleich aus",
-            before.copy(analyticsEpoch = before.analyticsEpoch + 1),
+            "der Zustand sieht nach dem Wechsel bis auf die Lade-Zähler gleich aus",
+            before.copy(
+                analyticsEpoch = before.analyticsEpoch + 1,
+                recurringEpoch = before.recurringEpoch + 1,
+            ),
             vm.state.value,
         )
 
