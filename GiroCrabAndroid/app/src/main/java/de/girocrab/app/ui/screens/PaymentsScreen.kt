@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Science
@@ -172,7 +173,10 @@ fun recurringToPlanned(series: List<CoreRecurringSeries>, today: LocalDate, hori
     return series.flatMap { s ->
         val first = runCatching { LocalDate.parse(s.nextDue) }.getOrNull()
             ?: return@flatMap emptyList()
-        generateSequence(first) { next(it, s.interval) }.takeWhile { it <= end }.take(14).map { date ->
+        // Der Kern behält überfällige Serien eine Weile: historische Termine sind keine
+        // künftigen Zahlungen und dürfen das Limit nicht aufbrauchen.
+        generateSequence(first) { next(it, s.interval) }.dropWhile { it < today }
+            .takeWhile { it <= end }.take(14).map { date ->
             PlannedPayment(
                 id = "rc-${s.seriesKey}-$date",
                 accountId = s.accountId.toString(),
@@ -432,6 +436,7 @@ private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).with
 private const val TARGET_PLANNED = "planned"
 private const val TARGET_DIRECT_DEBITS = "direct"
 private const val TARGET_SUBSCRIPTIONS = "subscriptions"
+private const val TARGET_STANDING_ORDERS = "standing"
 
 /**
  * Payments screen. [onScanQr] starts the platform scanner and delivers the raw EPC text through the callback
@@ -452,6 +457,7 @@ fun PaymentsScreen(
     today: LocalDate = LocalDate.now(),
 ) {
     var target by rememberSaveable { mutableStateOf<String?>(null) }
+    if (target != null) BackHandler { target = null }
     var showTransfer by rememberSaveable { mutableStateOf(false) }
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
@@ -490,6 +496,7 @@ fun PaymentsScreen(
                     Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus dem Kern"),
                     Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
                     Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
+                    Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),
                 ).forEach { (key, title, detail) ->
                     Card(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
@@ -534,6 +541,7 @@ fun PaymentsScreen(
                         when (target) {
                             TARGET_PLANNED -> "Geplante Zahlungen"
                             TARGET_DIRECT_DEBITS -> "Lastschriften"
+                            TARGET_STANDING_ORDERS -> "Daueraufträge"
                             else -> "Abos & Verträge"
                         },
                         style = MaterialTheme.typography.titleLarge,
@@ -542,6 +550,7 @@ fun PaymentsScreen(
                 when (target) {
                     TARGET_PLANNED -> PlannedTab(state, today, masked)
                     TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked)
+                    TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
                     else -> SubscriptionsTab(state, masked)
                 }
             }
@@ -617,12 +626,16 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
     var withContracts by rememberSaveable { mutableStateOf(true) }
     val accounts = state.data.accounts
 
-    val planned = remember(state.data, horizon, accountFilter, withContracts, today) {
+    val planned = remember(state.data, state.recurring, horizon, accountFilter, withContracts, today) {
         val so = expandStandingOrders(state.data.standingOrders, state.data.standingOrderRuns, today, horizon)
         val rc = if (withContracts) {
-            val covered = state.data.standingOrders.map { it.recipient.lowercase(Locale.ROOT) }.toSet()
+            // Ein Dauerauftrag ist nur dann dieselbe Zahlung, wenn Konto, Name und Richtung
+            // übereinstimmen — ein gleicher Name auf einem anderen Konto ist keine Dublette.
+            val covered = state.data.standingOrders.map { it.recipient.lowercase(Locale.ROOT) to it.accountId }.toSet()
             recurringToPlanned(
-                state.recurring.filter { it.name.lowercase(Locale.ROOT) !in covered },
+                state.recurring.filter {
+                    it.amountCents < 0 && (it.name.lowercase(Locale.ROOT) to it.accountId.toString()) !in covered
+                },
                 today, horizon,
             )
         } else emptyList()
@@ -1282,12 +1295,14 @@ private fun SubscriptionsTab(state: AppUiState, masked: Boolean) {
             }
         }
         items(series, key = { it.seriesKey }) { r ->
-            val accountName = state.data.accounts.firstOrNull { it.id == r.accountId.toString() }?.name.orEmpty()
+            val account = state.data.accounts.firstOrNull { it.id == r.accountId.toString() }
+            val accountName = account?.name.orEmpty()
+            val currency = account?.currency ?: "EUR"
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(if (masked) "••••••" else r.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(r.amountCents, masked = masked), fontWeight = FontWeight.SemiBold)
+                        Text(formatMoney(r.amountCents, currency, masked), fontWeight = FontWeight.SemiBold)
                     }
                     Text(
                         listOfNotNull(

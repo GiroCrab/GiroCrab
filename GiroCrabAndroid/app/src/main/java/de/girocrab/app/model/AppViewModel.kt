@@ -86,6 +86,8 @@ data class AppUiState(
     /** Wiederkehrende Zahlungen aus dem Kern (`list_recurring`); leer in der Demo. */
     val recurring: List<CoreRecurringSeries> = emptyList(),
     val recurringError: String? = null,
+    /** Wechsel des Tresors oder der Demo: stößt das Laden der wiederkehrenden Zahlungen an. */
+    val recurringEpoch: Int = 0,
     /** Einstellungen › Händler (aus dem Kern, nur im eigenen Tresor). */
     val merchantEnabled: Boolean = false,
     val merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
@@ -362,6 +364,7 @@ class AppViewModel(
                     // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
+                    recurringEpoch = it.recurringEpoch + 1,
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
@@ -947,7 +950,15 @@ class AppViewModel(
             val vault = ownVault
             ownVault = null
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
-            _state.update { it.copy(knownRecipients = emptyList()) }
+            // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
+            _state.update {
+                it.copy(
+                    knownRecipients = emptyList(),
+                    recurring = emptyList(),
+                    recurringError = null,
+                    recurringEpoch = it.recurringEpoch + 1,
+                )
+            }
             if (vault != null) closeQuietly(vault)
         }
     }
@@ -2681,10 +2692,10 @@ class AppViewModel(
             return
         }
         recurringLoad = viewModelScope.launch(Dispatchers.IO) {
-            val read = runCatching { vault.listRecurring(emptyList()) }
             writeLock.withLock {
                 synchronized(recipientLock) {
                     if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    val read = runCatching { vault.listRecurring(emptyList()) }
                     read.onSuccess { rows ->
                         _state.update { it.copy(recurring = rows, recurringError = null) }
                     }.onFailure { e ->

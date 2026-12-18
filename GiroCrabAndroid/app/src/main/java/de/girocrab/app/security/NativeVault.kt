@@ -784,22 +784,23 @@ class NativeVaultOpener {
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
                 ?: throw IllegalStateException("listRecurring lieferte keine Liste")
-            fun field(obj: Any, name: String): Any? =
-                obj.javaClass.getMethod("get" + name.replaceFirstChar { it.uppercaseChar() }).invoke(obj)
+            // Der Datensatz liegt typisiert auf dem Classpath. `occurrences` ist u32 und hat daher
+            // einen mutmaßlich umbenannten JVM-Getter — Reflection würde hier zuverlässig scheitern.
             return rows.map { row ->
-                val r = row ?: throw IllegalStateException("listRecurring: leere Zeile")
+                val r = row as? uniffi.girocrab_core.RecurringSeries
+                    ?: throw IllegalStateException("listRecurring: unbekannte Zeile")
                 CoreRecurringSeries(
-                    seriesKey = field(r, "seriesKey") as? String ?: "",
-                    name = field(r, "name") as? String ?: "",
-                    categoryName = field(r, "categoryName") as? String ?: "",
-                    categorySymbol = field(r, "categorySymbol") as? String ?: "",
-                    accountId = (field(r, "accountId") as? Number)?.toLong() ?: 0L,
-                    interval = field(r, "interval")?.toString().orEmpty(),
-                    amountCents = (field(r, "amountCents") as? Number)?.toLong() ?: 0L,
-                    lastDate = field(r, "lastDate") as? String ?: "",
-                    nextDue = field(r, "nextDue") as? String ?: "",
-                    occurrences = (field(r, "occurrences") as? Number)?.toLong() ?: 0L,
-                    source = field(r, "source")?.toString().orEmpty(),
+                    seriesKey = r.seriesKey,
+                    name = r.name,
+                    categoryName = r.categoryName,
+                    categorySymbol = r.categorySymbol,
+                    accountId = r.accountId,
+                    interval = r.interval.name,
+                    amountCents = r.amountCents,
+                    lastDate = r.lastDate,
+                    nextDue = r.nextDue,
+                    occurrences = r.occurrences.toLong(),
+                    source = r.source.name,
                 )
             }
         }
