@@ -1,5 +1,6 @@
 package de.girocrab.app.ui.screens
 
+import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.model.VaultState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -849,6 +850,14 @@ fun SettingsScreen(
     onOpenPortfolio: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
+    /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
+    merchantEnabled: Boolean = false,
+    merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
+    merchantCustomNames: List<String> = emptyList(),
+    merchantError: String? = null,
+    onLoadMerchants: () -> Unit = {},
+    onToggleMerchant: (Boolean) -> Unit = {},
+    onToggleBuiltinMerchant: (String, Boolean) -> Unit = { _, _ -> },
     verifiedAnnouncements: List<Announcement> = state.data.announcements,
     /** True while the core writes or reads a backup; the section shows it instead of a progress lie. */
     backupBusy: Boolean = false,
@@ -857,6 +866,12 @@ fun SettingsScreen(
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AnnouncementsBanner(verifiedAnnouncements)
 
+        // Händlerliste beim Öffnen des Tabs und nach einem Tresorwechsel aus dem Kern lesen —
+        // auch wenn der Tab über eine Rotation hinweg offen bleibt.
+        LaunchedEffect(settingsTab, state.vaultState) {
+            if (settingsTab == 3) onLoadMerchants()
+        }
+
 
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
 
@@ -864,7 +879,7 @@ fun SettingsScreen(
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
         // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
         TabRow(selectedTabIndex = settingsTab) {
-            listOf("Allgemein", "Banken", "Verwalten", "Tresor").forEachIndexed { i, title ->
+            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit").forEachIndexed { i, title ->
                 Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
         }
@@ -884,6 +899,16 @@ fun SettingsScreen(
                         ) { Text(label) }
                     }
                 }
+            }
+            SettingsSection("Verwalten") {
+                ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
+                ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
+                ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
+                ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+            }
+            }
+            1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Darstellung") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Privatsphäre-Modus")
@@ -891,9 +916,14 @@ fun SettingsScreen(
                     }
                     Switch(checked = state.privacyMode, onCheckedChange = { onTogglePrivacy() })
                 }
+                Text(
+                    "Helligkeit und Schriftgröße kommen von Android: GiroCrab folgt dem System. " +
+                        "Weitere Farbstile, Diagrammfarben und Logos bietet diese Version noch nicht.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             }
-            1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Bankzugänge") {
                 Text(
                     "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
@@ -1080,15 +1110,53 @@ fun SettingsScreen(
                 }
             }
             }
-            2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsSection("Verwalten") {
-                ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
-                ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
-                ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
-                ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
-            }
-            }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Händlererkennung") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Händler erkennen")
+                        Text("Zeigt Händlernamen anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = merchantEnabled,
+                        enabled = !state.demoActive && state.vaultState == VaultState.Own && !state.saving,
+                        onCheckedChange = { onToggleMerchant(it) },
+                    )
+                }
+                merchantError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                if (state.demoActive) {
+                    Text("Im Demo-Modus gibt es keine Händlereinstellungen.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            SettingsSection("Mitgelieferte Händler") {
+                Text(
+                    "Die Reihenfolge entspricht der Erkennung: der erste passende Händler gilt.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                merchantBuiltin.take(100).forEach { m ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = m.enabled,
+                            enabled = merchantEnabled && !state.demoActive && !state.saving,
+                            onCheckedChange = { onToggleBuiltinMerchant(m.key, it) },
+                        )
+                    }
+                }
+                if (merchantBuiltin.isEmpty() && merchantError == null) {
+                    Text("Noch keine Händlerliste gelesen.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (merchantBuiltin.size > 100) {
+                    Text("Es werden die ersten 100 von ${merchantBuiltin.size} Händlern gezeigt.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (merchantCustomNames.isNotEmpty()) {
+                SettingsSection("Eigene Händler") {
+                    merchantCustomNames.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            }
+            4 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Verschlüsseltes Backup") {
                 Text(
                     "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",

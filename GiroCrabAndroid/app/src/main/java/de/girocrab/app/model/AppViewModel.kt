@@ -7,6 +7,7 @@ import androidx.annotation.MainThread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.TransferCancel
@@ -81,6 +82,11 @@ data class AppUiState(
     val bankConnections: List<BankConnection> = emptyList(),
     /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
     val tanChoice: TanChoice? = null,
+    /** Einstellungen › Händler (aus dem Kern, nur im eigenen Tresor). */
+    val merchantEnabled: Boolean = false,
+    val merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
+    val merchantCustomNames: List<String> = emptyList(),
+    val merchantError: String? = null,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -233,6 +239,10 @@ class AppViewModel(
 
     /** Das Lesen von „TAN-Verfahren" (#2047); Tests warten darauf. */
     var tanLoad: Job? = null
+        private set
+
+    /** Das Lesen der Händlererkennung; Tests warten darauf wie auf [settingsLoad]. */
+    var merchantLoad: Job? = null
         private set
 
     /** Bookings after scope, search and filter, newest first. */
@@ -2650,6 +2660,79 @@ class AppViewModel(
         lastSync = null
         closeSync()
     }
+
+    /** Liest den Händler-Schalter und die Listen des Kerns (Einstellungen › Händler). */
+    fun loadMerchantSettings() {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update {
+                it.copy(
+                    merchantEnabled = false,
+                    merchantBuiltin = emptyList(),
+                    merchantCustomNames = emptyList(),
+                    merchantError = "Die Händlererkennung liegt im eigenen Tresor. Im Demo-Modus gibt es keine Händlereinstellungen.",
+                )
+            }
+            return
+        }
+        merchantLoad = viewModelScope.launch(Dispatchers.IO) {
+            val read = runCatching { vault.merchantRecognition() }
+            if (ownVault !== vault) return@launch
+            read.onSuccess { r ->
+                _state.update {
+                    it.copy(
+                        merchantEnabled = r.enabled,
+                        merchantBuiltin = r.builtin,
+                        merchantCustomNames = r.customNames,
+                        merchantError = null,
+                    )
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
+            }
+        }
+    }
+
+    /** Schaltet die Händlererkennung ein/aus und liest den neuen Stand aus dem Kern zurück. */
+    fun setMerchantRecognitionEnabled(enabled: Boolean) {
+        val vault = settingsVault() ?: return
+        lastWrite = viewModelScope.launch {
+            runMerchantWrite("Händlererkennung ändern", vault) { it.setMerchantRecognitionEnabled(enabled) }
+        }
+    }
+
+    /** Schaltet einen mitgelieferten Händler ein/aus (Kern `set_builtin_merchant_enabled`). */
+    fun setBuiltinMerchantEnabled(key: String, enabled: Boolean) {
+        val vault = settingsVault() ?: return
+        lastWrite = viewModelScope.launch {
+            runMerchantWrite("Händler ändern", vault) { it.setBuiltinMerchantEnabled(key, enabled) }
+        }
+    }
+
+    private suspend fun runMerchantWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
+        writeLock.withLock {
+            _state.update { it.copy(saving = true, error = null, merchantError = null) }
+            withContext(Dispatchers.IO) {
+                try {
+                    write(vault)
+                    val r = vault.merchantRecognition()
+                    if (ownVault === vault) {
+                        _state.update {
+                            it.copy(
+                                saving = false,
+                                merchantEnabled = r.enabled,
+                                merchantBuiltin = r.builtin,
+                                merchantCustomNames = r.customNames,
+                            )
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { it.copy(saving = false, merchantError = errorText(what, e)) }
+                }
+            }
+        }
 
     fun setOwnFintsId(own: Boolean) = _state.update { it.copy(useOwnFintsId = own) }
     /** Draft only — der eigentliche Schreibzugriff geschieht in `commitFintsProductId` (#1430). */

@@ -384,7 +384,7 @@ fun GiroCrabRoot(
                         onAddBank = { dialog = ManagementDialog.AddBank },
                         onRestore = {
                             tab = MainTab.More
-                            settingsTab = 3
+                            settingsTab = 4
                         },
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
@@ -490,6 +490,13 @@ fun GiroCrabRoot(
                             onStartQuietSync = vm::startQuietSyncAll,
                             onSaveSetting = vm::setVaultSetting,
                             onRevealSetting = { key -> vm.revealSetting(key) },
+                            merchantEnabled = state.merchantEnabled,
+                            merchantBuiltin = state.merchantBuiltin,
+                            merchantCustomNames = state.merchantCustomNames,
+                            merchantError = state.merchantError,
+                            onLoadMerchants = vm::loadMerchantSettings,
+                            onToggleMerchant = vm::setMerchantRecognitionEnabled,
+                            onToggleBuiltinMerchant = { key, on -> vm.setBuiltinMerchantEnabled(key, on) },
                             backupBusy = backupBusy,
                             onOpenRules = { dialog = ManagementDialog.Rules },
                             onOpenTags = { dialog = ManagementDialog.Tags },
