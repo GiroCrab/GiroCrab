@@ -191,6 +191,21 @@ fun recurringToPlanned(series: List<CoreRecurringSeries>, today: LocalDate, hori
 }
 
 /** Lesbares Intervall, statt eines UniFFI-Enum-Namens in der Oberfläche. */
+/**
+ * Eine Serie ist nur dann derselbe Zahlungsauftrag wie ein Dauerauftrag, wenn Konto, Name und
+ * Betrag übereinstimmen. Einnahmen sind immer eigenständig; ein gleicher Name allein ist keine
+ * Dublette (#3459 review).
+ */
+private fun coveredByStandingOrder(series: CoreRecurringSeries, orders: List<StandingOrder>): Boolean {
+    val amount = abs(series.amountCents)
+    if (amount == 0L) return false
+    return orders.any { o ->
+        o.accountId == series.accountId.toString() &&
+            o.recipient.equals(series.name, ignoreCase = true) &&
+            abs(abs(o.amountCents) - amount) * 10 <= amount
+    }
+}
+
 fun intervalLabel(interval: String): String = when (interval) {
     "MONTHLY" -> "monatlich"
     "QUARTERLY" -> "vierteljährlich"
@@ -629,13 +644,8 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
     val planned = remember(state.data, state.recurring, horizon, accountFilter, withContracts, today) {
         val so = expandStandingOrders(state.data.standingOrders, state.data.standingOrderRuns, today, horizon)
         val rc = if (withContracts) {
-            // Ein Dauerauftrag ist nur dann dieselbe Zahlung, wenn Konto, Name und Richtung
-            // übereinstimmen — ein gleicher Name auf einem anderen Konto ist keine Dublette.
-            val covered = state.data.standingOrders.map { it.recipient.lowercase(Locale.ROOT) to it.accountId }.toSet()
             recurringToPlanned(
-                state.recurring.filter {
-                    it.amountCents < 0 && (it.name.lowercase(Locale.ROOT) to it.accountId.toString()) !in covered
-                },
+                state.recurring.filterNot { coveredByStandingOrder(it, state.data.standingOrders) },
                 today, horizon,
             )
         } else emptyList()
