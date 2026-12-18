@@ -59,14 +59,23 @@ extension AppModel {
         #endif
     }
 
-    /// The column shows a header that „Kopfbereich minimieren“ folds to one line: the booking list's
-    /// and a depot's or Sachwerte account's, except the depot's „Ausschüttungen“ tab.
-    var hasMinimizableHeader: Bool {
-        guard isUnlocked, mainColumn == .bookings else { return false }
-        switch presentation {
-        case .bookings: return demoActive || !allAccounts.isEmpty
-        case .securities: return depotTab != .distributions
-        case .tangible: return true
+    /// The view shows a chart or diagram that „Diagramm ausblenden“ can hide (`docs/KOPFBAND_UI.md`).
+    /// Without one the switch is greyed out: new and uncategorized bookings, search results, order accounts,
+    /// a depot's activities, the distributions, Sachwerte in „Vermögen“ and the lists (documents, planned, debits, subscriptions).
+    var hasDiagram: Bool {
+        guard isUnlocked else { return false }
+        switch mainColumn {
+        // the distributions pages' bars are their content, with their own year and unit pickers
+        case .wealth: return wealthScope != .tangibles && !(wealthScope == .securities && wealthShowsDistributions)
+        case .documents, .planned, .directDebits, .subscriptions: return false
+        case .bookings:
+            switch presentation {
+            case .securities: return depotTab != .activities && depotTab != .distributions
+            case .tangible: return true
+            case .bookings:
+                return (demoActive || !allAccounts.isEmpty) && shownSelection != .newBookings
+                    && shownSelection != .uncategorized && !isOrderSelection && searchText.isEmpty
+            }
         }
     }
 }

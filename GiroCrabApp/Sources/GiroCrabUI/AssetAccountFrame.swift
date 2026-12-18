@@ -32,11 +32,6 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
     let analysis: () -> Analysis
     let content: (Bool) -> Content
 
-    #if os(macOS)
-    /// Room between the last card on the header band and the band's lower edge, and again below it.
-    private static var bandBottom: CGFloat { 18 }
-    #endif
-
     /// Wide enough for the table layouts. Updated only when the layout switches, so a resize
     /// does not re-run the frame at every step.
     @State private var wide = false
@@ -69,27 +64,22 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
             AnnouncementBanner()
             ScrollView {
                 VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
-                    VStack(alignment: .leading, spacing: ViewLayout.assetBlockSpacing) {
-                        // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                        if model.demoActive && LaunchOptions.current.screenshotPath == nil {
-                            // same gap to the first card as above the booking list (#1538)
-                            DemoBanner()
-                                .modifier(OffBandCard())
-                                .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
-                        }
-                        top()
-                        header()
-                        metrics(wide)
-                        analysis()
-                    }
                     #if os(macOS)
-                    // Header band of the colour style, as above the booking list (`HeaderBand`): header,
-                    // figures and analysis sit on it, the table below on the page.
-                    .padding(.bottom, Self.bandBottom)
-                    .headerBand(horizontalBleed: 20, topBleed: 18)
-                    .overlay(alignment: .bottom) { Divider().padding(.horizontal, -20) }
-                    .padding(.bottom, Self.bandBottom - ViewLayout.assetBlockSpacing)
+                    // The header starts with the band, edge to edge; its other parts keep the inset.
+                    header().padding(.horizontal, -20).padding(.top, -18)
                     #endif
+                    // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
+                    if model.demoActive && LaunchOptions.current.screenshotPath == nil {
+                        // same gap to the first card as above the booking list (#1538)
+                        DemoBanner()
+                            .padding(.bottom, ViewLayout.demoBannerBottomPadding(stackSpacing: ViewLayout.assetBlockSpacing))
+                    }
+                    top()
+                    #if os(iOS)
+                    header().padding(.horizontal, -20)
+                    #endif
+                    metrics(wide)
+                    analysis()
                     content(wide)
                 }
                 .frame(maxWidth: .infinity, minHeight: minContentHeight, alignment: .topLeading)
@@ -127,26 +117,20 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
     }
 }
 
-/// Header card of a holdings view: title, current value, a value chart and the footer row with the
-/// period menu, documents and kind-specific actions. Wide: the name, details and actions on the left,
-/// the value with its chart below on the right (about 40 % of the card). Narrow and on iPhone: name
-/// and value first, the chart across the full width below. Minimised: no chart. The cash views'
-/// header (`StreamHeaderCard`) stays separate: it carries booking figures and filters.
+/// A holdings view's band, chart and filters. The cash views use `StreamHeaderCard`.
 struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions: View>: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
-    @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
-    /// On the header band (macOS): the header lies flat on it like the booking list's, with the palette button.
-    @Environment(\.headerBandTone) private var bandTone
+    @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
+    @Environment(\.chartAreaFits) private var chartAreaFits
     @State private var showDocuments = false
-    /// Too narrow for name and value side by side (iPhone, large text): one below the other.
-    @State private var stacked = false
 
     let account: Account
     let title: String
     let valueCents: Int64
     let valueLabel: String
+    /// The band's one more line (macOS): unrealised gain or item count.
+    var bandExtra: String?
     /// A securities depot has no pay cycle, so its period menu hides "since last salary".
     var periodForDepot = false
     var valueHelp: LocalizedStringKey?
@@ -164,6 +148,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         title: String,
         valueCents: Int64,
         valueLabel: String,
+        bandExtra: String? = nil,
         periodForDepot: Bool = false,
         valueHelp: LocalizedStringKey? = nil,
         plain: Bool = false,
@@ -176,6 +161,7 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
         self.title = title
         self.valueCents = valueCents
         self.valueLabel = valueLabel
+        self.bandExtra = bandExtra
         self.periodForDepot = periodForDepot
         self.valueHelp = valueHelp
         self.plain = plain
@@ -187,136 +173,70 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
 
     private var currency: String { account.currency.isEmpty ? "EUR" : account.currency }
 
-    private var compactTitle: LocalizedStringKey {
-        compactHeader ? "Kopfbereich einblenden" : "Kopfbereich minimieren"
-    }
+    private var showsChart: Bool { !plain && !diagramHidden && chartAreaFits && model.hasDiagram }
+    private var allowsCopy: Bool { model.exportAllowed && redaction.allowsWholeBookingCopy }
 
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 9) {
-            if stacked {
-                // iPhone width: the name gets the full line, the value sits below it, nothing is cut off
-                titleBlock
-                HStack(alignment: .firstTextBaseline) {
-                    valueBlock.frame(maxWidth: .infinity, alignment: .leading)
+            ViewBand {
+                Text(title).sensitive().contextMenu {
+                    if allowsCopy { AccountCopyMenu(account: account) }
                 }
-                if !compactHeader && !plain {
-                    accessory()
+            } value: {
+                Text(Money.format(valueCents, currency: currency)).sensitive(.amounts)
+                    .contextMenu {
+                        if allowsCopy {
+                            Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") {
+                                model.copyHoldings(Money.clipboard(valueCents))
+                            }
+                        }
+                    }
+            } caption: {
+                Text(valueLabel).help(valueHelp ?? "")
+            } extra: {
+                if let bandExtra { Text(bandExtra).sensitive(.amounts) }
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 3) {
+                    subtitle()
+                    valueNote()
                 }
-                if !plain { footer }
-            } else {
-                HStack(alignment: .top, spacing: 12) {
-                    titleBlock
-                    Spacer(minLength: 8)
-                    valueBlock
-                }
-                if !compactHeader && !plain {
-                    accessory()
-                }
+                if showsChart { accessory() }
                 if !plain { footer }
             }
+            .padding(.horizontal, ViewLayout.sectionInset)
         }
-        .flatSection(vertical: compactHeader ? 5 : ViewLayout.sectionPadding)
-        .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width > 0 && $0.size.width < 460 * textScale } action: { stacked = $0 }
         .capturableSheet(isPresented: $showDocuments) { AccountDocumentsSheet(account: account) }
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) { CustomPeriodForm() }
     }
-
-    /// Folded: "bank · IBAN · own note" next to the name (GitHub #1621).
-    private var compactLine: String {
-        let iban = account.iban.isEmpty ? "" : formatIBAN(account.iban)
-        let subtitle = [account.bankName, iban].filter { !$0.isEmpty }.joined(separator: " · ")
-        return CompactAccountLine.text(subtitle: subtitle, note: model.accountNote(for: account.id))
-    }
-
-    private var titleBlock: some View {
-        HStack(alignment: compactHeader ? .center : .top, spacing: 8) {
-            // Minimise the header: more room for the content (GitHub #358); the chart goes away with it.
-            // Left of the title, like in the cash views' header, so the button stays in one place (#1536).
-            if !plain { CardChevron(collapsed: $compactHeader, customTitle: compactTitle) }
-            VStack(alignment: .leading, spacing: 3) {
-                if compactHeader, !stacked, !compactLine.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(title).sensitive()
-                            .appFont(.headline, weight: .semibold)
-                            .foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
-                            .layoutPriority(1)
-                        Text(compactLine).sensitive()
-                            .appFont(.caption)
-                            .foregroundStyle(BandText.secondary)
-                            .lineLimit(1)
-                            .help(redaction.masking(compactLine))
-                    }
-                } else {
-                    Text(title).sensitive()
-                        .appFont(compactHeader ? .headline : .title2, weight: .semibold)
-                        .foregroundStyle(Theme.text).lineLimit(stacked ? 2 : 1).minimumScaleFactor(stacked ? 1 : 0.7)
-                }
-                if compactHeader, stacked, !compactLine.isEmpty {
-                    // narrow (iPhone): the line goes below the name instead of beside it
-                    Text(compactLine).sensitive()
-                        .appFont(.caption)
-                        .foregroundStyle(BandText.secondary)
-                        .lineLimit(1)
-                        .help(redaction.masking(compactLine))
-                }
-                if !compactHeader {
-                    subtitle()
-                }
-            }
-            .contextMenu { AccountCopyMenu(account: account) }
-            #if os(iOS)
-            // long-press is invisible on iPhone/iPad: show an explicit entry too
-            Menu { AccountCopyMenu(account: account) } label: {
-                Image(systemName: "doc.on.doc").appFont(.caption).foregroundStyle(BandText.secondary)
-            }
-            .accessibilityLabel("In Zwischenablage kopieren")
-            #endif
-        }
-    }
-
-    /// The current value. It stays the current value: hovering the chart shows the value of that
-    /// day in the chart's own readout and never replaces this number.
-    private var valueBlock: some View {
-        VStack(alignment: stacked ? .leading : .trailing, spacing: 2) {
-            Text(Money.format(valueCents, currency: currency)).sensitive(.amounts)
-                .appFont(compactHeader ? .title3 : .largeTitle, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.6)
-            if !compactHeader {
-                Text(valueLabel).appFont(.caption).foregroundStyle(BandText.secondary)
-                valueNote()
-            }
-        }
-        .frame(maxWidth: stacked ? .infinity : nil, alignment: stacked ? .leading : .trailing)
-        .help(valueHelp ?? "")
-        .contextMenu {
-            Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") { copyToPasteboard(Money.clipboard(valueCents)) }
-        }
-    }
-
-    /// The band colour picker, as at the end of the booking list's chart row (macOS, on the band only).
-    @ViewBuilder private var bandColorButton: some View {
-        #if os(macOS)
-        if bandTone != nil { HeaderBandColorButton() }
-        #endif
-    }
-
     /// Documents (and, with the header minimised, the period) stay at hand; the kind-specific actions
     /// follow, on a second line if the card is too narrow for one.
     private var footer: some View {
         let controls = HStack(spacing: 12) {
             // with the chart shown, the period chips above it choose the period (`AssetValueChart`)
-            if compactHeader { PeriodMenuButton(forDepot: periodForDepot) }
+            if !showsChart { PeriodMenuButton(forDepot: periodForDepot) }
+            #if os(iOS)
+            if allowsCopy {
+                Menu { AccountCopyMenu(account: account) } label: {
+                    Image(systemName: "doc.on.doc").mobileTouchTarget()
+                }
+                .accessibilityLabel("In Zwischenablage kopieren")
+            }
+            #endif
             Button { showDocuments = true } label: {
                 Label("Dokumente", systemImage: "doc.text").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #endif
             }
             .buttonStyle(.borderless)
         }
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions(); bandColorButton }
+            HStack(spacing: 12) { controls; Spacer(minLength: 8); actions() }
             VStack(alignment: .leading, spacing: 6) {
                 controls
-                HStack(spacing: 12) { actions(); Spacer(minLength: 0); bandColorButton }
+                actions()
             }
         }
         .appFont(.caption)
@@ -352,9 +272,7 @@ struct AssetValueChart: View {
         case general
     }
 
-    /// iPhone: the chart grows with Dynamic Type, so the axis labels never touch.
-    @ScaledMetric(relativeTo: .caption2) private var scaledHeight: CGFloat = 44
-    @Environment(\.textScale) private var textScale
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
     let content: Content
     var currency = "EUR"
     /// Why a change in value is no return: behind the info button next to the change.
@@ -383,7 +301,7 @@ struct AssetValueChart: View {
             case .failed(let message, let retry):
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
-                        .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
+                        .appFont(.caption, weight: .semibold).foregroundStyle(BandText.warning)
                     Text(message).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(2)
                     if let retry { Button("Erneut versuchen", action: retry).buttonStyle(.borderless).appFont(.caption) }
                 }
@@ -451,7 +369,7 @@ struct AssetValueChart: View {
         let index = points.lastIndex { $0.date == point.date } ?? points.count - 1
         let change = unknown ? nil : DepotValueHistory.periodChange(points, upTo: index)
         let percent = unknown ? nil : DepotValueHistory.percentChange(of: [point], in: points)?.first
-        let tint = DepotFormat.tint(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
+        let tint = BandText.amount(change?.cents ?? Int64(((percent ?? 0) * 100).rounded()))
         let parts = [change.map { Money.signed($0.cents, currency: currency) },
                      percent.map { DepotFormat.percent($0, signed: true, digits: 1) }].compactMap { $0 }
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -506,22 +424,19 @@ struct AssetValueChart: View {
             let shownUnit = DepotValueHistory.percentChange(points) == nil ? ValueChartUnit.amount : unit
             DepotValueChart(points: points, currency: currency, period: period, unit: shownUnit,
                             hover: $hoveredDay, selectedDate: selectedDate, onSelect: onSelect)
-                #if os(iOS)
-                .frame(height: scaledHeight * 4)
-                #else
-                .frame(height: 150 * textScale)
-                #endif
+                .frame(height: chartAreaHeight)
                 .sensitive(.amounts)
+                .chartArea()
             if let start = DepotValueHistory.startNote(points, from: from) {
                 Text(start).appFont(.caption2).foregroundStyle(BandText.secondary)
             }
             if let coverage = DepotValueHistory.coverageNote(points) {
                 Label(coverage, systemImage: "chart.line.uptrend.xyaxis")
-                    .appFont(.caption2, weight: .semibold).foregroundStyle(Theme.warning)
+                    .appFont(.caption2, weight: .semibold).foregroundStyle(BandText.warning)
             }
             if let excludedNote {
                 Label(excludedNote, systemImage: "dollarsign.circle")
-                    .appFont(.caption2, weight: .semibold).foregroundStyle(Theme.warning)
+                    .appFont(.caption2, weight: .semibold).foregroundStyle(BandText.warning)
             }
             if showsFootnote, let footnote {
                 Text(footnote).appFont(.caption2).foregroundStyle(BandText.secondary)

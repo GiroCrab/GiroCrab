@@ -22,7 +22,7 @@ vm.createContext(ctx);
 // like Qt 6.6: localeCompare reads only the other string, `numeric` and `sensitivity` are ignored
 vm.runInContext(`{ const plain = String.prototype.localeCompare;
     String.prototype.localeCompare = function (other) { return plain.call(this, other, "de", { sensitivity: "variant" }); }; }`, ctx);
-for (const f of ["kindTitle", "feeCents", "taxCents", "activityStartsAscending", "toggledActivitySort", "naturalCompare", "activityName", "sortedActivities"])
+for (const f of ["kindTitle", "feeCents", "taxCents", "activityStartsAscending", "toggledActivitySort", "naturalCompare", "activityName", "sortedActivities", "inPeriod", "inYear", "activityYears"])
     vm.runInContext(extract(f), ctx);
 
 let next = 0;
@@ -66,4 +66,14 @@ test("a new column starts at A for texts, at the top for dates and amounts", () 
     assert.deepEqual({ ...ctx.toggledActivitySort({ key: "date", ascending: false }, "security") }, { key: "security", ascending: true });
     assert.deepEqual({ ...ctx.toggledActivitySort({ key: "date", ascending: false }, "fees") }, { key: "fees", ascending: false });
     assert.deepEqual({ ...ctx.toggledActivitySort({ key: "fees", ascending: false }, "fees") }, { key: "fees", ascending: true });
+});
+
+test("year filter: calendar year of the booking date, years of the period newest first", () => {
+    const items = [tx("a", "2026-03-01", "Buy", 1), tx("b", "2025-12-31", "Buy", 1), tx("c", "2024-01-02", "Sell", 1), tx("d", "", "Fee", 1)];
+    for (const t of items) t.account_id = 7;
+    const other = Object.assign(tx("e", "2023-05-05", "Buy", 1), { account_id: 8 });
+    assert.equal(ctx.inYear(items, 2025).map(t => t.name).join(" "), "b");
+    assert.equal(ctx.inYear(items, null).length, 4);
+    assert.deepEqual([...ctx.activityYears(items.concat([other]), 7, null, null)], [2026, 2025, 2024]);
+    assert.deepEqual([...ctx.activityYears(items, 7, "2025-01-01", null)], [2026, 2025]);
 });

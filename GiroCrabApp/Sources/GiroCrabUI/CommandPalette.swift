@@ -228,6 +228,22 @@ struct CategorizerSheet: View {
     /// "Neue Kategorie „…“ anlegen" (#3053): shown over this sheet, so the selection stays.
     @State private var newCategory: NewCategoryRequest?
     @State private var created = false
+    @State private var highlighted: Choice?
+
+    /// Arrow keys follow the visible chips in reading order, skipping headers.
+    /// Keep the keyboard cursor separate from the category already assigned.
+    enum Choice: Hashable {
+        case category(Int64)
+        case create
+
+        /// With no offset, Return confirms the cursor or the first result.
+        static func target(from current: Choice?, by step: Int = 0, in choices: [Choice]) -> Choice? {
+            guard let current, let index = choices.firstIndex(of: current) else {
+                return step < 0 ? choices.last : choices.first
+            }
+            return choices[min(max(index + step, 0), choices.count - 1)]
+        }
+    }
 
     /// The name a new category would get from `query`: nil when it is empty or a
     /// category already has that name or path (ignoring case).
@@ -286,8 +302,9 @@ struct CategorizerSheet: View {
 
     var body: some View {
         let groups = groups
-        let first = groups.first?.items.first
         let newName = Self.newCategoryName(for: query, among: model.categories)
+        let choices: [Choice] = groups.flatMap { $0.items.map { Choice.category($0.id) } }
+            + (newName == nil ? [] : [.create])
         VStack(alignment: .leading, spacing: 12) {
             if model.isMultiSelection {
                 let many = model.selectedBookings
@@ -310,38 +327,37 @@ struct CategorizerSheet: View {
             TextField("Kategorie suchen …", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
+                #if os(macOS)
+                .onKeyPress(keys: [.downArrow, .upArrow]) { press in
+                    guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
+                          !choices.isEmpty else { return .ignored }
+                    highlighted = Choice.target(from: highlighted, by: press.key == .downArrow ? 1 : -1, in: choices)
+                    return .handled
+                }
+                .onChange(of: query) { _, _ in highlighted = nil }
+                #endif
                 .onSubmit {
-                    if let first { pick(first.id) } else if let newName { create(newName) }
-                }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(groups) { group in
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let root = group.root {
-                                Label(root.name, systemImage: root.sfSymbol)
-                                    .appFont(.caption, weight: .semibold)
-                                    .foregroundStyle(Theme.secondary)
-                                    .sensitive(.labels)
-                                    .accessibilityAddTraits(.isHeader)
-                            }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
-                                ForEach(group.items) { c in
-                                    CategoryChip(category: c, selected: currentCategory == c.id, title: title(for: c)) { pick(c.id) }
-                                        .help(c.path)
-                                        .accessibilityLabel(c.path)
-                                }
-                            }
-                        }
-                    }
-                    if let newName {
-                        Button { create(newName) } label: {
-                            Label("Neue Kategorie „\(newName)“ anlegen …", systemImage: "plus.circle")
-                                .appFont(.body)
-                                .sensitive(.labels)
-                        }
-                        .buttonStyle(.borderless)
+                    switch Choice.target(from: highlighted, in: choices) {
+                    case .category(let id): pick(id)
+                    case .create: if let newName { create(newName) }
+                    case nil: break
                     }
                 }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    results(groups, newName: newName)
+                        .id("results")
+                }
+                #if os(macOS)
+                .onChange(of: highlighted) { _, choice in
+                    switch choice {
+                    case .category(let id): proxy.scrollTo(id)
+                    case .create: proxy.scrollTo(Choice.create)
+                    case nil: break
+                    }
+                }
+                .onChange(of: query) { _, _ in proxy.scrollTo("results", anchor: .top) }
+                #endif
             }
             .frame(height: 300)
             HStack {
@@ -355,6 +371,51 @@ struct CategorizerSheet: View {
         .onAppear { focused = true }
         .capturableSheet(item: $newCategory, onDismiss: { if created { dismiss() } }) { request in
             NewCategorySheet(request: request, onCreate: { created = true }).environment(model)
+        }
+    }
+
+    private func results(_ groups: [Group], newName: String?) -> some View {
+        let assigned = currentCategory
+        // Keep every group's grid reachable by scrollTo, even when its header
+        // is offscreen. Each grid still creates its chips lazily.
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 6) {
+                    if let root = group.root {
+                        Label(root.name, systemImage: root.sfSymbol)
+                            .appFont(.caption, weight: .semibold)
+                            .foregroundStyle(Theme.secondary)
+                            .sensitive(.labels)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
+                        ForEach(group.items) { c in
+                            CategoryChip(category: c, selected: assigned == c.id, title: title(for: c)) { pick(c.id) }
+                                .help(c.path)
+                                .accessibilityLabel(c.path)
+                                .overlay { cursor(.category(c.id)) }
+                        }
+                    }
+                }
+            }
+            if let newName {
+                Button { create(newName) } label: {
+                    Label("Neue Kategorie „\(newName)“ anlegen …", systemImage: "plus.circle")
+                        .appFont(.body)
+                        .sensitive(.labels)
+                }
+                .buttonStyle(.borderless)
+                .overlay { cursor(.create) }
+                .id(Choice.create)
+            }
+        }
+    }
+
+    @ViewBuilder private func cursor(_ choice: Choice) -> some View {
+        if highlighted == choice {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [4, 2]))
+                .allowsHitTesting(false)
         }
     }
 

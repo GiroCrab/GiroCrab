@@ -48,6 +48,8 @@ pub fn handles(method: &str) -> bool {
             | "import_portal_capture"
             | "import_portal_capture_cards"
             | "preview_portal_capture"
+            | "portal_statement_dates"
+            | "import_portal_statements"
             | "import_statement_file"
             | "import_amazon_orders"
             | "import_fnz_overview"
@@ -104,6 +106,39 @@ fn equateplus_import_error(error: girocrab_core::CoreError) -> String {
             )
         }
         other => err(other),
+    }
+}
+
+/// The card shown in the portal has an account of its own on this login, so its statements
+/// cannot land on another card's account: with the card's digits (at least four) an account
+/// whose number ends in them, else (digits unknown) the login's only account. A single account
+/// without a number (taken over before the card numbers were read) still counts.
+fn card_account_known(v: &Vault, connection_id: i64, card_number: &str) -> Result<(), String> {
+    let accounts: Vec<_> = v
+        .list_accounts()
+        .map_err(err)?
+        .into_iter()
+        .filter(|a| a.connection_id == Some(connection_id) && a.archived_unix.is_none())
+        .map(|a| digits(&a.account_number))
+        .collect();
+    if card_has_account(&accounts, &digits(card_number)) {
+        Ok(())
+    } else {
+        Err("no account for this card yet".into())
+    }
+}
+
+fn digits(s: &str) -> String {
+    s.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// `card_account_known` on the digits of the login's account numbers.
+fn card_has_account(accounts: &[String], card: &str) -> bool {
+    match accounts {
+        [] => false,
+        [only] if only.is_empty() => true,
+        _ if card.len() >= 4 => accounts.iter().any(|n| n.ends_with(card)),
+        _ => accounts.len() == 1,
     }
 }
 
@@ -216,6 +251,28 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         "preview_portal_capture" => ok(vault()?
             .preview_portal_capture(id()?, arg(a, "json_bodies")?, arg(a, "dom_rows_json")?)
             .map_err(err)?),
+        // PortalUI.swift › importPortalStatementPDFs (#1925): the closing dates the card has
+        // already, then the statement PDFs the signed-in page downloaded. Both run in the vault the
+        // download started in and only for a card with an account of its own (else retried later).
+        "portal_statement_dates" => {
+            let v = pinned_vault()?;
+            let number: String = arg(a, "card_number")?;
+            card_account_known(&v, id()?, &number)?;
+            ok(v.portal_statement_dates(id()?, arg(a, "card_key")?, number)
+                .map_err(err)?)
+        }
+        "import_portal_statements" => {
+            let v = pinned_vault()?;
+            let number: String = arg(a, "card_number")?;
+            card_account_known(&v, id()?, &number)?;
+            ok(v.import_portal_statements(
+                id()?,
+                arg(a, "card_key")?,
+                number,
+                downloaded_statements(arg(a, "statements")?),
+            )
+            .map_err(err)?)
+        }
         "import_statement_file" => {
             let path: String = arg(a, "path")?;
             let path = path.strip_prefix("file://").unwrap_or(&path).to_string();
@@ -474,9 +531,52 @@ fn cookie_header(cookies: &[Cookie], domains: &[String]) -> Zeroizing<String> {
     s
 }
 
+/// A statement PDF the portal page downloaded: it leaves the page as base64 text.
+#[derive(Deserialize)]
+struct DownloadedStatement {
+    date: String,
+    pdf: String,
+}
+
+/// The downloads as the core's statements; one that does not decode is left out, like the
+/// core leaves out what is no PDF.
+fn downloaded_statements(
+    downloads: Vec<DownloadedStatement>,
+) -> Vec<girocrab_core::importers::portal_statements::PortalStatement> {
+    downloads
+        .into_iter()
+        .filter_map(|d| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(d.pdf)
+                .ok()?;
+            Some(
+                girocrab_core::importers::portal_statements::PortalStatement {
+                    date: d.date,
+                    bytes,
+                },
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_only_for_a_card_with_its_own_account() {
+        let acc = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // new connection: nowhere to put them
+        assert!(!card_has_account(&[], "11111"));
+        // card A saved, card B shown: B's PDFs must not go to A
+        assert!(!card_has_account(&acc(&["11111"]), "22222"));
+        assert!(card_has_account(&acc(&["11111", "22222"]), "22222"));
+        // digits unknown: only an unambiguous login
+        assert!(card_has_account(&acc(&["11111"]), ""));
+        assert!(!card_has_account(&acc(&["11111", "22222"]), ""));
+        // an older single account without a number
+        assert!(card_has_account(&acc(&[""]), "22222"));
+    }
 
     fn cookie(domain: &str, name: &str, value: &str) -> Cookie {
         Cookie {
@@ -549,6 +649,65 @@ mod tests {
         // nothing left to keep: the setting is deleted
         assert!(to_store(&[], &amex, now).is_empty());
         assert!(from_store("", &amex, now, &[]).is_empty());
+    }
+
+    static STATEMENTS_VAULT: std::sync::OnceLock<Arc<Vault>> = std::sync::OnceLock::new();
+    fn statements_vault() -> Result<Arc<Vault>, String> {
+        STATEMENTS_VAULT
+            .get()
+            .cloned()
+            .ok_or_else(|| "no vault".into())
+    }
+
+    /// PortalWebLoginFlow.qml › loadStatements (#1925): the dates the card has, then the PDFs
+    /// the page downloaded (base64); a download that does not decode or is no PDF is left out,
+    /// one stored before counts no more.
+    #[test]
+    fn portal_statements_round_trip() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("girocrab-portal-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = Vault::open(dir.join("t.girocrab").display().to_string(), vec![7; 32]).unwrap();
+        let id = v
+            .add_bank_connection(
+                girocrab_core::ConnectorKind::AmericanExpress,
+                "Test Amex".into(),
+                "test".into(),
+            )
+            .unwrap();
+        // the card account comes from a booking import (synthetic, as in the core's test)
+        let tx = r#"{"transactions":[{"charge_date":"2026-11-03","amount":10,"description":"REWE","identifier":"A1"}]}"#;
+        v.clone()
+            .import_portal_capture(id, vec![tx.into()], "[]".into())
+            .unwrap();
+        assert!(STATEMENTS_VAULT.set(v.clone()).is_ok());
+        let call_ok = |m: &str, a: Value| {
+            call(m, &a, statements_vault).unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        assert!(handles("portal_statement_dates") && handles("import_portal_statements"));
+        let _serial = crate::dispatch::PIN_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // a request from another vault (or one opened meanwhile) is refused
+        let stale = json!({ "connection_id": id, "card_key": "", "card_number": "", "vault_identity": "stale" });
+        assert!(call("portal_statement_dates", &stale, statements_vault).is_err());
+        let identity = crate::dispatch::pin_refund_target(&v);
+        let card = json!({ "connection_id": id, "card_key": "", "card_number": "", "vault_identity": identity });
+        assert_eq!(call_ok("portal_statement_dates", card.clone()), json!([]));
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let mut args = card.clone();
+        args["statements"] = json!([
+            { "date": "2026-10-25", "pdf": b64(b"%PDF-1.4 October") },
+            { "date": "2026-09-25", "pdf": "not base64 !" },
+            { "date": "2026-08-25", "pdf": b64(b"{\"error\":1}") },
+        ]);
+        assert_eq!(call_ok("import_portal_statements", args.clone()), json!(1));
+        assert_eq!(
+            call_ok("portal_statement_dates", card),
+            json!(["2026-10-25"])
+        );
+        assert_eq!(call_ok("import_portal_statements", args), json!(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     static EQUATEPLUS_VAULT: std::sync::OnceLock<Arc<Vault>> = std::sync::OnceLock::new();

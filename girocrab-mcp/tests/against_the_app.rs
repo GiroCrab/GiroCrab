@@ -398,3 +398,52 @@ fn check_tells_each_case_apart() {
     app.server.stop();
     assert_eq!(check(&app.socket, Some(&app.token)).0, 3);
 }
+
+/// #2886 guardrail: MCP `readOnlyHint` annotations must agree with core write gating.
+/// Per-toggle isolation and uniqueness live in `girocrab-core::local_api::permission_guardrail_tests`.
+#[test]
+fn mcp_read_only_hints_match_core_write_gates() {
+    let dir = ShortDir::new();
+    let app = serve(&dir);
+    let mut mcp = adapter_at(&app.socket, Ok(app.token.clone()));
+
+    let tools = mcp
+        .handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .unwrap()["result"]["tools"]
+        .clone();
+
+    // Turn every `ShareScope::allow_*` toggle off while keeping access enabled.
+    let base_scope = app.vault.local_api_scope().unwrap();
+    let mut val = serde_json::to_value(&base_scope).unwrap();
+    for (k, v) in val.as_object_mut().unwrap().iter_mut() {
+        if k.starts_with("allow_") {
+            *v = json!(false);
+        }
+    }
+    let read_only_scope: ShareScope = serde_json::from_value(val).unwrap();
+    app.vault.set_local_api_scope(read_only_scope).unwrap();
+
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let read_only = tool["annotations"]["readOnlyHint"] == true;
+        let r = call(&mut mcp, name, json!({}));
+        if read_only {
+            assert!(
+                !text(&r).contains("turned off"),
+                "read-only tool {name} returned read_only: {}",
+                text(&r)
+            );
+        } else {
+            assert_eq!(
+                r["isError"], true,
+                "write tool {name} must fail when read-only"
+            );
+            assert!(
+                text(&r).contains("turned off"),
+                "write tool {name} must return read_only when toggles are off (got: {})",
+                text(&r)
+            );
+        }
+    }
+    app.server.stop();
+}

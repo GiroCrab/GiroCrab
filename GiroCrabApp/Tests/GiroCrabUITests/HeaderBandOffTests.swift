@@ -3,7 +3,7 @@ import XCTest
 @testable import GiroCrabUI
 
 #if os(macOS)
-/// A minimised header lies on the neutral page, not on the coloured header band.
+/// Hiding the diagram leaves the header band as it is (`docs/KOPFBAND_UI.md`).
 @MainActor
 final class HeaderBandOffTests: XCTestCase {
     private final class Box {
@@ -30,9 +30,9 @@ final class HeaderBandOffTests: XCTestCase {
         return box.tone
     }
 
-    func testTheBandShowsOnlyWithTheFullHeader() throws {
+    func testTheBandStaysWhenTheDiagramIsHidden() throws {
         XCTAssertNotNil(try tone(compact: false))
-        XCTAssertNil(try tone(compact: true))
+        XCTAssertNotNil(try tone(compact: true))
     }
 }
 #endif

@@ -31,7 +31,8 @@ struct DepotValueChart: View {
     @State private var ownHover: String?
     /// On a dark header band the line is white, like the booking list's balance chart.
     @Environment(\.onHeaderBand) private var onBand
-    private var ink: Color { onBand ? .white : Theme.accent }
+    @Environment(\.chartColors) private var chartColors
+    private var ink: Color { onBand ? .white : chartColors?.ink ?? Theme.accent }
     private static let bandAreaFill = LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom)
 
     private var hoveredDay: String? { hover?.wrappedValue ?? ownHover }
@@ -94,7 +95,7 @@ struct DepotValueChart: View {
                     AreaMark(x: .value("Datum", mark.day), yStart: .value("Basis", domain.lowerBound),
                              yEnd: .value("Wert", mark.y), series: .value("Fläche", mark.segment))
                         .interpolationMethod(.stepEnd)
-                        .foregroundStyle(onBand ? AnyShapeStyle(Self.bandAreaFill) : AnyShapeStyle(Theme.chartAreaFill))
+                        .foregroundStyle(onBand ? Self.bandAreaFill : chartColors?.area ?? Theme.chartAreaFill)
                         .opacity(mark.partial ? 0.5 : 1)
                     LineMark(x: .value("Datum", mark.day), y: .value("Wert", mark.y), series: .value("Abschnitt", mark.segment))
                         .interpolationMethod(.stepEnd)
@@ -152,7 +153,7 @@ struct DepotValueChart: View {
                     AxisValueLabel {
                         Text(endLabel(last.y))
                             .appFont(.caption2, weight: .semibold, monospacedDigit: true)
-                            .foregroundStyle(onBand ? Color.black : Color.white)
+                            .foregroundStyle(onBand ? Color.black : chartColors?.onInk ?? Color.white)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Capsule().fill(ink))
                             .fixedSize()

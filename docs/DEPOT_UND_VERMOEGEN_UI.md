@@ -71,13 +71,8 @@ gleich anfühlen:
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
 
-**Farbgebung (macOS, wie die Buchungsliste, `docs/BUCHUNGSLISTE_UI.md` › Kopfbereich):** Kopf, Kennzahlen und
-Zusammensetzung von Depot und Sachwerte-Konto liegen auf dem farbigen Kopfband (`.headerBand()`, Farbstil bzw. die
-Farbe aus dem Paletten-Symbol rechts in der Fußzeile des Kopfs; dieselbe Einstellung wie in der Buchungsliste). Der
-Kopf liegt flach auf dem Band; Kennzahlen und Zusammensetzung sind ein leichter Schleier im Ton des Bands
-(`bandCardSurface`), keine deckenden Karten. Texte auf dem Band nehmen die kontrastreichen Band-Farben (`BandText`),
-der Wertverlauf ist auf dunklem Band weiß. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der
-Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
+**Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
+Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Fußzeile des Kopfs. Das Farbschema (Schiefer oder Graphit) und der Kopfband-Stil (Akzent oder Dezent) unter Einstellungen › Darstellung färben das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
 wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
 (`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
