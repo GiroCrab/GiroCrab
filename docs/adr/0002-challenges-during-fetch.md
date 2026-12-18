@@ -1,6 +1,6 @@
 # 0002 – Challenges during a fetch
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-23\
 **Discussion** · #1730, #1083, #1627, #1690
 

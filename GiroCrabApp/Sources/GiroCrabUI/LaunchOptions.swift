@@ -38,7 +38,7 @@ import Foundation
 ///  --dark                 (macOS) force the Dark Aqua appearance (README screenshots)
 ///  --light                (macOS, `swift run`) force the light Aqua appearance
 ///  --surface-style neutral|tinted
-///                         colour style for this launch (`AppSurfaceStyle`), also with --screenshot
+///                         colour style for this launch (`AppSurfaceStyle`) and the matching header band, also with --screenshot
 ///  --text-size standard|large|larger
 ///                         (macOS) text size for this launch, also with --screenshot
 ///                         (which otherwise always uses standard, #343)

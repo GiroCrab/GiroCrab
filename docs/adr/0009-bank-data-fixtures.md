@@ -1,6 +1,6 @@
 # 0009 – Bank data fixtures for regression tests
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-12-12\
 **Discussion** · [#2750](https://github.com/GiroCrab/GiroCrab/discussions/2750), [#2860](https://github.com/GiroCrab/GiroCrab/discussions/2860), #3042
 

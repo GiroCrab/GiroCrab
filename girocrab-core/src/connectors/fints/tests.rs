@@ -4141,13 +4141,16 @@ async fn an_entry_that_is_cash_account_and_depot_becomes_two_accounts() {
 async fn a_single_refresh_of_the_cash_half_also_reads_the_depot_half() {
     // Stored as one account until now, refreshed as one: the depot half must come along, or
     // the cash balance would be taken for the depot value.
-    for (only, expected) in [
-        (IBAN_A, vec![IBAN_A, "0532013000"]),
-        ("0532013000", vec!["0532013000"]),
+    // A depot half the user switched off is not asked for.
+    for (only, skipped, expected) in [
+        (IBAN_A, None, vec![IBAN_A, "0532013000"]),
+        ("0532013000", None, vec!["0532013000"]),
+        (IBAN_A, Some("0532013000"), vec![IBAN_A]),
     ] {
         let mut c = cash_and_depot_login(UPD_CASH_AND_DEPOT, only == IBAN_A);
         let ctx = ConnectContext {
             only_account: Some(only.into()),
+            skipped_accounts: skipped.into_iter().map(String::from).collect(),
             ..test_ctx()
         };
         let mut r = c.fetch(&ctx).await.unwrap();
@@ -4155,6 +4158,28 @@ async fn a_single_refresh_of_the_cash_half_also_reads_the_depot_half() {
         let refs: Vec<&str> = fetched(&r).into_iter().map(|a| a.0).collect();
         assert_eq!(refs, expected);
     }
+}
+
+#[tokio::test]
+async fn the_depot_half_takes_no_iban_the_sepa_list_has_under_its_number() {
+    // another IBAN under the entry's number, for an account the UPD leaves out: its own account
+    const LIST: &str = concat!(
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'",
+        "HISPA:3:1:3+J:DE89370400440532013000:HYVEDEMMXXX:0532013000::280:70020270",
+        "+J:DE02120300000000202051:HYVEDEMMXXX:0532013000::280:70020270'",
+    );
+    let (url, _) = mock_bank(vec![LIST]);
+    let mut c = depot_connector(&url, true);
+    c.st.versions.insert("HKSPA".into(), vec![1]);
+    c.upd.clear();
+    c.learn_bpd(&reply(UPD_CASH_AND_DEPOT));
+    let list = c.account_list(&test_ctx()).await;
+    let labels: Vec<String> = list
+        .accounts
+        .iter()
+        .map(|(a, _)| account_label(a))
+        .collect();
+    assert_eq!(labels, [IBAN_A, "0532013000", IBAN_B]);
 }
 
 #[tokio::test]

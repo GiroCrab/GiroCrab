@@ -120,18 +120,20 @@ Hauptspalten: Systemfarben `Theme.systemBackground` (Spaltenhintergrund), `Theme
 (Eingabe- und Diagrammflächen), `Theme.systemSeparator` (Trennlinien); sie folgen Hell/Dunkel und den
 Bedienungshilfen des Systems. Übrige Ansichten: `canvas` (Hintergrund), `card` (Karten), `sidebar`,
 `border` (1-pt-Haarlinie).
-Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Seitenleiste, Inspektor und
-Kopfbereich gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
+Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Seitenleiste und
+Inspektor gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
 Hex-Werte in `Theme.surfaces`, übernommen aus der Golden-Gate-Workbench (#1866): im Hellmodus für beide
 Stile dieselben ruhigen hellen Flächen, im Dunkelmodus Graphit bzw. Schieferblau. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
-Auf macOS teilen Seitenleiste, Standard-Kopfbereich und Inspektor die Grundfläche der Buchungszeilen.
+Auf macOS teilen Seitenleiste und Inspektor die Grundfläche der Buchungszeilen.
 Die Seitenleiste einschließlich Fußleiste ist deckend; die Symbolleiste verwendet dieselbe Fläche.
+Das Kopfband hat zwei eigene Einstellungen (Einstellungen › Darstellung): Farbschema (`AppSurfaceScheme`, Schiefer bläulich,
+Graphit grau) und Kopfband-Stil (`AppHeaderStyle`, Akzent oder Dezent). Ohne eigene Wahl folgen sie dem Farbstil
+(Neutral: Graphit + Dezent, Akzent: Schiefer + Akzent; [Werte und Kontrast](docs/BUCHUNGSLISTE_UI.md#kopfbereich-macos)).
 Beide Seitenleistendichten nutzen eine flache Liste ohne eingerückte, gerundete Listenfläche;
 dadurch entsteht kein andersfarbiger Rahmen um den Kontenbaum.
 Die zusätzliche native Glas-Randkontur der Seitenleiste wird auch im aktiven Fenster unterdrückt;
 der eigentliche Fensterrahmen und die Bedienung der Seitenleiste bleiben erhalten.
-Eine ausdrücklich gewählte Kopfbandfarbe bleibt erhalten. Kopfbereich, Cashflow, Monatsbudgets und
-Inspektor nutzen denselben seitlichen Innenabstand von 16 pt, ohne zusätzliche äußere Einrückung (#932).
+Kopfbereich, Cashflow, Monatsbudgets und Inspektor nutzen 16 pt seitlichen Innenabstand (#932).
 Text in drei Stufen: `text` → `secondary` (Beschriftungen) → `tertiary` (Metadaten, Symbole).
 Die Stufen müssen unterscheidbar bleiben.
 

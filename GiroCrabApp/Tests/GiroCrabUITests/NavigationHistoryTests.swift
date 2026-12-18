@@ -114,12 +114,22 @@ final class AppModelNavigationTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, .planned)
     }
 
-    func testHeaderSwitchOnlyWhereAHeaderCanBeMinimised() {
+    func testDiagramSwitchOnlyWhereThereIsADiagram() throws {
         let model = demoModel()
-        XCTAssertTrue(model.hasMinimizableHeader)
+        XCTAssertTrue(model.hasDiagram)
         model.sidebarSelection = .wealth
-        XCTAssertFalse(model.hasMinimizableHeader)
-        model.sidebarSelection = .planned
-        XCTAssertFalse(model.hasMinimizableHeader)
+        XCTAssertTrue(model.hasDiagram)
+        model.wealthScope = .tangibles
+        XCTAssertFalse(model.hasDiagram)
+        for view in [SidebarItem.planned, .newBookings, .documents, .directDebits, .subscriptions] {
+            model.sidebarSelection = view
+            XCTAssertFalse(model.hasDiagram, "\(view)")
+        }
+        let depot = try XCTUnwrap(model.allAccounts.first { model.depotKind(of: $0.id) == .securities })
+        model.sidebarSelection = .account(depot.id)
+        model.depotTab = .positions
+        XCTAssertTrue(model.hasDiagram)
+        model.depotTab = .activities
+        XCTAssertFalse(model.hasDiagram)
     }
 }

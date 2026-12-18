@@ -372,6 +372,12 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
                 let f = follow_ups.next().expect("peeked");
                 ppm = f.ppm.unwrap_or(ppm);
                 if let Some(b) = f.balance {
+                    // 0 here: an earlier follow-up before this payment paid the loan off.
+                    if balance == 0 && b > 0 {
+                        return Err(CoreError::invalid(tr(
+                            "Eine Aufstockung nach vollständiger Tilgung ist nicht möglich.",
+                        )));
+                    }
                     adjustment = adjustment.saturating_add(b.saturating_sub(balance));
                     balance = b;
                 }

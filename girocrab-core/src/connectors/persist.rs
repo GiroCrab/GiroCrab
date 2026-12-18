@@ -72,6 +72,58 @@ fn kept_purchase_for<'a>(
     (agree && first.purchase_price_cents != 0).then_some(first)
 }
 
+/// A position without a purchase price takes the stored one, when it is unambiguous and its
+/// currency does not contradict.
+fn keep_purchase_price(old: &[KeptPurchase], h: &mut crate::models::Holding) {
+    if h.purchase_price_cents == 0
+        && h.profit_loss_purchase_cents.is_none()
+        && let Some(o) = kept_purchase_for(old, h)
+        && (o.currency.is_empty() || h.currency.is_empty() || o.currency == h.currency)
+    {
+        h.purchase_price_cents = o.purchase_price_cents;
+        if h.native_purchase_price_cents.is_none() && o.currency == h.currency {
+            h.native_purchase_price_cents = o.native_purchase_price_cents;
+        }
+    }
+}
+
+/// The stored positions of `to` take the purchase prices `from` has for them (#2997).
+pub(super) fn take_purchase_prices(
+    conn: &rusqlite::Connection,
+    from: i64,
+    to: i64,
+) -> CoreResult<()> {
+    let old = kept_purchase_prices(conn, from)?;
+    let mut q = conn.prepare(
+        "SELECT id, isin, wkn, currency, purchase_price_cents, profit_loss_purchase_cents,
+                native_purchase_price_cents
+           FROM holdings WHERE account_id = ?1",
+    )?;
+    let rows = q
+        .query_map([to], |r| {
+            let h = crate::models::Holding {
+                isin: r.get(1)?,
+                wkn: r.get(2)?,
+                currency: r.get(3)?,
+                purchase_price_cents: r.get(4)?,
+                profit_loss_purchase_cents: r.get(5)?,
+                native_purchase_price_cents: r.get(6)?,
+                ..Default::default()
+            };
+            Ok((r.get::<_, i64>(0)?, h))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, mut h) in rows {
+        keep_purchase_price(&old, &mut h);
+        conn.execute(
+            "UPDATE holdings SET purchase_price_cents = ?2, native_purchase_price_cents = ?3
+              WHERE id = ?1",
+            params![id, h.purchase_price_cents, h.native_purchase_price_cents],
+        )?;
+    }
+    Ok(())
+}
+
 /// One-time migration of ids from older versions: a booking stored under a
 /// legacy content id (`h…`, `DefaultHasher` / list position) with exactly the
 /// same content gets the new id instead of being imported a second time.
@@ -1327,7 +1379,7 @@ pub(crate) fn store_fetch(
         if kind == ConnectorKind::EquatePlus {
             super::equateplus::prepare_import(&tx, connection_id, &mut data)?;
         }
-        super::depot_split::leave_out_skipped(&tx, connection_id, &mut data)?;
+        super::depot_split::follow_cash_half(&tx, connection_id, &mut data)?;
         let generic_bank_name = descriptor(kind).name;
         // No name from the bank: the connection's display name (the bank picked
         // when adding it, or renamed later) beats the generic "FinTS-Bank".
@@ -1856,16 +1908,7 @@ pub(crate) fn store_fetch(
             tx.execute("DELETE FROM holdings WHERE account_id = ?1", [acc_id])?;
             for remote in list {
                 let mut h = remote.holding.clone();
-                if h.purchase_price_cents == 0
-                    && h.profit_loss_purchase_cents.is_none()
-                    && let Some(o) = kept_purchase_for(&old, &h)
-                    && (o.currency.is_empty() || h.currency.is_empty() || o.currency == h.currency)
-                {
-                    h.purchase_price_cents = o.purchase_price_cents;
-                    if h.native_purchase_price_cents.is_none() && o.currency == h.currency {
-                        h.native_purchase_price_cents = o.native_purchase_price_cents;
-                    }
-                }
+                keep_purchase_price(&old, &mut h);
                 let h = &h;
                 tx.execute(
                     "INSERT INTO holdings(account_id, isin, wkn, name, quantity, current_price_cents, purchase_price_cents, value_cents,

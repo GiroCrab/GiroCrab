@@ -1926,7 +1926,8 @@ extension AppModel {
     var headerSyncText: (text: String, help: String?)? {
         let accounts: [Account]
         switch shownSelection {
-        case .allAccounts, .none: accounts = allAccounts
+        // Order evidence (e.g. shop orders) is no bank account: its import must not mark "Alle Konten" stale.
+        case .allAccounts, .none: accounts = allAccounts.filter { $0.kind != .order }
         case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
         case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
         case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
