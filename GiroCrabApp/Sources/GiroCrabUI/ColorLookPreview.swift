@@ -20,7 +20,7 @@ struct ColorLookPreview: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Beispielkonto").appFont(.caption)
                     .foregroundStyle(Color(hex: band.tone.ink(for: Theme.secondarySpec)))
-                Text("1.234,56 €").appFont(.title3, weight: .semibold, monospacedDigit: true)
+                Text(Self.amount(1234.56)).appFont(.title3, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(Color(hex: band.tone.ink(for: Theme.textSpec)))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -31,8 +31,8 @@ struct ColorLookPreview: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 3)
                 .background(surfaces.dayBand.color)
-            row("Supermarkt", "−23,40 €", fill: surfaces.row.color)
-            row("Gehalt", "+2.400,00 €", fill: surfaces.rowAlternate.color)
+            row("Supermarkt", Self.amount(-23.40), fill: surfaces.row.color)
+            row("Gehalt", Self.amount(2400, signed: true), fill: surfaces.rowAlternate.color)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -41,6 +41,11 @@ struct ColorLookPreview: View {
         .accessibilityLabel(Text("Vorschau des Farbstils"))
         .accessibilityValue(Text(look.title))
         .accessibilityAddTraits(.isImage)
+    }
+
+    /// Example amounts in the user's number format, so header and rows agree in every language.
+    private static func amount(_ value: Decimal, signed: Bool = false) -> String {
+        value.formatted(.currency(code: "EUR").sign(strategy: signed ? .always(showZero: false) : .automatic))
     }
 
     private func sidebar(_ surfaces: SurfacePalette) -> some View {

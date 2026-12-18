@@ -137,6 +137,11 @@ enum HeaderBandOptions {
             defaults.set(HeaderBandEmphasis.subdued.rawValue, forKey: HeaderBandEmphasis.defaultsKey)
         }
         if let scheme = defaults.string(forKey: HeaderBandScheme.legacyDefaultsKey).flatMap(HeaderBandScheme.init) {
+            // Pin the emphasis the old surface implied before the surface changes, or the next launch reads it again.
+            if defaults.object(forKey: HeaderBandEmphasis.defaultsKey) == nil {
+                let pinned = HeaderBandEmphasis(surfaceStyle: oldSurface ?? .tinted)
+                defaults.set(pinned.rawValue, forKey: HeaderBandEmphasis.defaultsKey)
+            }
             let surface: AppSurfaceStyle = scheme == .graphite ? .neutral : .tinted
             defaults.set(surface.rawValue, forKey: AppSurfaceStyle.defaultsKey)
             defaults.removeObject(forKey: HeaderBandScheme.legacyDefaultsKey)

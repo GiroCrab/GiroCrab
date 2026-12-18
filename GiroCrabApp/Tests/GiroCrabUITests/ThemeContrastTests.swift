@@ -77,6 +77,19 @@ final class ThemeContrastTests: XCTestCase {
         let slate = try migrated([AppSurfaceStyle.defaultsKey: "neutral", HeaderBandScheme.legacyDefaultsKey: "slate"])
         XCTAssertEqual(slate.surface, "tinted")
         XCTAssertEqual(slate.style, "subdued", "the old Neutral default for the band style is kept")
+        // Tinted + legacy graphite without a stored band style: the second launch must not turn it into Dezent.
+        let suite = testDefaultsSuite("BandMigrationTwice")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("tinted", forKey: AppSurfaceStyle.defaultsKey)
+        defaults.set("graphite", forKey: HeaderBandScheme.legacyDefaultsKey)
+        HeaderBandOptions.migrate(defaults)
+        let first = (defaults.string(forKey: AppSurfaceStyle.defaultsKey), defaults.string(forKey: HeaderBandEmphasis.defaultsKey))
+        HeaderBandOptions.migrate(defaults)
+        let second = (defaults.string(forKey: AppSurfaceStyle.defaultsKey), defaults.string(forKey: HeaderBandEmphasis.defaultsKey))
+        XCTAssertEqual(first.0, "neutral")
+        XCTAssertEqual(first.1, "accent")
+        XCTAssertTrue(first == second, "the migration gives the same result when it runs again")
     }
 
     /// The tiles show every colour look once, each with its own name for VoiceOver.

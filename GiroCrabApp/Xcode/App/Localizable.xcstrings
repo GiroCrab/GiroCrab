@@ -3543,17 +3543,6 @@
         }
       }
     },
-    "1.234,56 €" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "€1,234.56"
-          }
-        }
-      }
-    },
     "12 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
