@@ -1,11 +1,17 @@
 //! Merges the stored documents of another device into this vault (#2124), after accounts
 //! and bookings.
 //!
-//! Two rows are the same document if they have the same `uuid` or the same `source_url`
-//! (the bank's own document). Such copies then share the smaller `uuid`.
+//! Two rows are the same document if they have the same `uuid`, the same `source_url`
+//! (the bank's own document), or, for files without one, the same bytes on the same
+//! booking (or on none on one side). Such copies then share the smaller `uuid`.
 //!
 //! A deletion stays. It takes the row with its `uuid` and any copy of the same
 //! `source_url` stored before it; a later fetch of that bank document is a new one.
+//!
+//! Booking and account: the newest assignment of the user wins (`updated_ms`). Where
+//! neither device's user assigned anything, a missing booking or account is filled in;
+//! where both devices set one, the copy with the smaller `uuid` decides, so the devices
+//! end the same. The read status follows `seen_ms` in the same way.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,22 +19,32 @@ use rusqlite::{Connection, params};
 
 use crate::error::CoreResult;
 
+#[derive(Clone)]
 struct Row {
     id: i64,
     uuid: String,
+    hash: String,
     source: String,
     created_at: i64,
     booking: Option<i64>,
     account: Option<i64>,
+    doc_date: String,
+    seen_at: Option<i64>,
+    updated_ms: i64,
+    seen_ms: i64,
     /// The user took it off its booking: matching must not link it again.
     unlinked: bool,
+    /// Its booking or account did not come over: that says nothing about ours.
+    lost_booking: bool,
+    lost_account: bool,
 }
 
 /// The rows of `schema` without their files; `booking_documents_sync` answers it (a test
 /// checks the plan).
 fn load_sql(schema: &str) -> String {
     format!(
-        "SELECT d.id, d.uuid, d.source_url, d.created_at, d.booking_id, d.account_id,
+        "SELECT d.id, d.uuid, d.content_sha256, d.source_url, d.created_at, d.booking_id,
+                d.account_id, d.doc_date, d.seen_at, d.updated_ms, d.seen_ms,
                 EXISTS (SELECT 1 FROM {schema}.settings WHERE key = 'doc.unlinked.' || d.id)
            FROM {schema}.booking_documents d INDEXED BY booking_documents_sync
           WHERE d.uuid IS NOT NULL ORDER BY d.uuid"
@@ -42,11 +58,18 @@ fn load(conn: &Connection, schema: &str) -> CoreResult<Vec<Row>> {
             Ok(Row {
                 id: r.get(0)?,
                 uuid: r.get(1)?,
-                source: r.get(2)?,
-                created_at: r.get(3)?,
-                booking: r.get(4)?,
-                account: r.get(5)?,
-                unlinked: r.get(6)?,
+                hash: r.get(2)?,
+                source: r.get(3)?,
+                created_at: r.get(4)?,
+                booking: r.get(5)?,
+                account: r.get(6)?,
+                doc_date: r.get(7)?,
+                seen_at: r.get(8)?,
+                updated_ms: r.get(9)?,
+                seen_ms: r.get(10)?,
+                unlinked: r.get(11)?,
+                lost_booking: false,
+                lost_account: false,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -98,7 +121,7 @@ impl Tombstones {
     }
 }
 
-/// Which local row each row of `other` is: by `uuid`, else by source.
+/// Which local row each row of `other` is: by `uuid`, else by source, else by content.
 fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
     let mut found = vec![None; other.len()];
     let mut taken = HashSet::new();
@@ -120,14 +143,87 @@ fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
         .filter(|(i, r)| !r.source.is_empty() && !taken.contains(i))
         .map(|(i, r)| (r.source.as_str(), i))
         .collect();
+    let mut by_hash: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, r) in local.iter().enumerate() {
+        if r.source.is_empty() && !taken.contains(&i) {
+            by_hash.entry(r.hash.as_str()).or_default().push(i);
+        }
+    }
     for (o, row) in other.iter().enumerate() {
         if found[o].is_none()
             && let Some(&i) = by_source.get(row.source.as_str())
         {
             found[o] = Some(i);
+            taken.insert(i);
+        }
+    }
+    // the same booking first, then a copy that has none on one side
+    for exact in [true, false] {
+        for (o, row) in other.iter().enumerate() {
+            if found[o].is_some() || !row.source.is_empty() {
+                continue;
+            }
+            let fits = |i: &&usize| {
+                let booking = local[**i].booking;
+                !taken.contains(*i)
+                    && if exact {
+                        booking == row.booking
+                    } else {
+                        booking.is_none() || row.booking.is_none()
+                    }
+            };
+            if let Some(&i) = by_hash
+                .get(row.hash.as_str())
+                .and_then(|c| c.iter().find(fits))
+            {
+                found[o] = Some(i);
+                taken.insert(i);
+            }
         }
     }
     found
+}
+
+/// What `mine` becomes next to `theirs` (ids of `theirs` already local).
+fn combine(mine: &Row, theirs: &Row) -> Row {
+    let mut out = mine.clone();
+    if mine.uuid > theirs.uuid {
+        out.uuid = theirs.uuid.clone();
+    }
+    if theirs.updated_ms > mine.updated_ms {
+        if !theirs.lost_booking {
+            out.booking = theirs.booking;
+            out.unlinked = theirs.unlinked;
+        }
+        if !theirs.lost_account {
+            out.account = theirs.account;
+        }
+        out.updated_ms = theirs.updated_ms;
+    } else if theirs.updated_ms == mine.updated_ms {
+        // Where both hold a value, the row with the smaller `uuid` decides: both devices
+        // know both uuids, so both end the same.
+        let theirs_decides = theirs.uuid < mine.uuid;
+        if out.booking.is_none() && !out.unlinked {
+            out.booking = theirs.booking;
+            out.unlinked = theirs.unlinked;
+        } else if theirs_decides && theirs.booking.is_some() && !theirs.lost_booking {
+            out.booking = theirs.booking;
+        }
+        out.account = match (out.account, theirs.account) {
+            (Some(_), Some(t)) if theirs_decides && !theirs.lost_account => Some(t),
+            (m, t) => m.or(t),
+        };
+    }
+    if theirs.seen_ms > mine.seen_ms {
+        out.seen_at = theirs.seen_at;
+        out.seen_ms = theirs.seen_ms;
+    } else if theirs.seen_ms == mine.seen_ms {
+        out.seen_at = mine.seen_at.or(theirs.seen_at);
+    }
+    if out.doc_date.is_empty() {
+        out.doc_date = theirs.doc_date.clone();
+    }
+    out
 }
 
 fn set_unlinked(conn: &Connection, id: i64, unlinked: bool) -> CoreResult<()> {
@@ -144,7 +240,7 @@ fn set_unlinked(conn: &Connection, id: i64, unlinked: bool) -> CoreResult<()> {
 }
 
 /// Merges `other.booking_documents` into `main`; `acc_map` / `booking_map`: id in `other`
-/// -> local id. Returns how many documents were added here.
+/// -> local id. Returns how many documents were added or changed here.
 pub(crate) fn merge_attached(
     conn: &Connection,
     acc_map: &HashMap<i64, i64>,
@@ -170,6 +266,7 @@ pub(crate) fn merge_attached(
         {
             booking = Some(copy);
         }
+        row.lost_booking = row.booking.is_some() && booking.is_none();
         row.booking = booking;
         let mut account = row.account.and_then(|a| acc_map.get(&a).copied());
         if let Some(a) = account
@@ -178,12 +275,14 @@ pub(crate) fn merge_attached(
         {
             account = Some(bank);
         }
+        row.lost_account = row.account.is_some() && account.is_none();
         row.account = account;
     }
 
     let mut changed = 0u32;
     for (theirs, mine) in other.iter().zip(pair(&local, &other)) {
         let Some(mine) = mine.map(|i| &local[i]) else {
+            // the file goes from one database to the other without passing through here
             // ignored: a row without identity holds the source already
             let added = conn.execute(
                 "INSERT OR IGNORE INTO main.booking_documents(booking_id, account_id, title, doc_type,
@@ -200,13 +299,43 @@ pub(crate) fn merge_attached(
             }
             continue;
         };
-        // both copies share the smaller identity from now on
-        if theirs.uuid < mine.uuid {
+        let new = combine(mine, theirs);
+        let visible = (
+            new.booking,
+            new.account,
+            new.seen_at.is_some(),
+            &new.doc_date,
+        ) != (
+            mine.booking,
+            mine.account,
+            mine.seen_at.is_some(),
+            &mine.doc_date,
+        );
+        if visible
+            || new.uuid != mine.uuid
+            || (new.updated_ms, new.seen_ms) != (mine.updated_ms, mine.seen_ms)
+        {
+            // writing a row rewrites its file: only where something differs
             conn.execute(
-                "UPDATE booking_documents SET uuid = ?2 WHERE id = ?1",
-                params![mine.id, theirs.uuid],
+                "UPDATE booking_documents SET uuid = ?2, booking_id = ?3, account_id = ?4,
+                        doc_date = ?5, seen_at = ?6, updated_ms = ?7, seen_ms = ?8
+                  WHERE id = ?1",
+                params![
+                    mine.id,
+                    new.uuid,
+                    new.booking,
+                    new.account,
+                    new.doc_date,
+                    new.seen_at,
+                    new.updated_ms,
+                    new.seen_ms
+                ],
             )?;
         }
+        if new.unlinked != mine.unlinked {
+            set_unlinked(conn, mine.id, new.unlinked)?;
+        }
+        changed += u32::from(visible);
     }
     Ok(changed)
 }
