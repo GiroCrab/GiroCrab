@@ -234,9 +234,10 @@ pub(crate) fn mark_seen(conn: &Connection, ids: &[i64], seen: bool) -> CoreResul
     let mut changed = 0;
     for id in ids {
         changed += conn.execute(
-            "UPDATE booking_documents SET seen_at = CASE WHEN ?2 THEN strftime('%s','now') ELSE NULL END
+            "UPDATE booking_documents SET seen_at = CASE WHEN ?2 THEN strftime('%s','now') ELSE NULL END,
+                    seen_ms = MAX(seen_ms + 1, ?3)
               WHERE id = ?1 AND (seen_at IS NOT NULL) != ?2",
-            params![id, seen],
+            params![id, seen, crate::dates::now_ms()],
         )? as u32;
     }
     Ok(changed)
@@ -1061,11 +1062,12 @@ impl Vault {
     pub fn mark_all_documents_seen(&self, account_id: Option<i64>) -> Result<u32, CoreError> {
         let db = self.db()?;
         Ok(db.execute(
-            "UPDATE booking_documents SET seen_at = strftime('%s','now')
+            "UPDATE booking_documents SET seen_at = strftime('%s','now'),
+                    seen_ms = MAX(seen_ms + 1, ?2)
               WHERE seen_at IS NULL
                 AND (?1 IS NULL OR account_id = ?1
                      OR booking_id IN (SELECT id FROM transactions WHERE account_id = ?1))",
-            [account_id],
+            params![account_id, crate::dates::now_ms()],
         )? as u32)
     }
 
@@ -1208,8 +1210,9 @@ impl Vault {
         let tx = db.transaction()?;
         let changed = tx.execute(
             "UPDATE booking_documents SET booking_id = ?1,
-                account_id = COALESCE((SELECT account_id FROM transactions WHERE id = ?1), account_id) WHERE id = ?2",
-            params![booking_id, doc_id],
+                account_id = COALESCE((SELECT account_id FROM transactions WHERE id = ?1), account_id),
+                updated_ms = MAX(updated_ms + 1, ?3) WHERE id = ?2",
+            params![booking_id, doc_id, crate::dates::now_ms()],
         )?;
         if changed > 0 {
             let key = format!("doc.unlinked.{doc_id}");
@@ -1268,9 +1271,10 @@ impl Vault {
             "UPDATE booking_documents SET account_id = ?1,
                 booking_id = CASE WHEN ?1 IS NOT NULL AND
                     (SELECT account_id FROM transactions WHERE id = booking_id) = ?1
-                    THEN booking_id ELSE NULL END
+                    THEN booking_id ELSE NULL END,
+                updated_ms = MAX(updated_ms + 1, ?3)
               WHERE id = ?2",
-            params![account_id, doc_id],
+            params![account_id, doc_id, crate::dates::now_ms()],
         )?;
         if previous != account_id {
             tx.execute(

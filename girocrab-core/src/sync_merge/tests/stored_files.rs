@@ -237,14 +237,34 @@ fn a_document_lands_on_its_own_booking_and_account_when_the_ids_differ() {
 }
 
 #[test]
-fn a_bank_document_each_device_fetched_itself_becomes_one() {
+fn a_deleted_receipt_without_source_does_not_remove_the_copy_the_other_device_attached_itself() {
+    // the limit named in docs/SYNC_ABGLEICH.md: a deletion says "this uuid" and "this source",
+    // not "this file on that booking" – two devices that attached the same file on their own
+    // keep one copy each as long as nobody deleted both
     let (a, b, _dir) = pair();
-    add(&a, Some("T1"), "statement", "bank:1");
-    add(&b, Some("T1"), "statement", "bank:1");
+    add(&a, Some("T2"), "receipt", "");
+    let own = add(&b, Some("T2"), "receipt", "");
+    b.delete_document(own).unwrap();
+    merge(&b, &a);
+    merge(&a, &b);
+    assert_eq!(files(&a), ["receipt/T2"]);
+    assert_eq!(files(&b), ["receipt/T2"]);
+}
+
+#[test]
+fn copies_each_device_stored_itself_become_one() {
+    let (a, b, _dir) = pair();
+    for v in [&a, &b] {
+        add(v, Some("T1"), "statement", "bank:1");
+        // added by hand on both, no source
+        add(v, Some("T2"), "receipt", "");
+        add(v, Some("T3"), "receipt", "");
+    }
     merge(&a, &b);
     merge(&b, &a);
-    assert_eq!(files(&a), ["statement/T1"]);
-    assert_eq!(files(&b), ["statement/T1"]);
+    let expected = ["receipt/T2", "receipt/T3", "statement/T1"];
+    assert_eq!(files(&a), expected);
+    assert_eq!(files(&b), expected);
     assert_eq!(uuids(&a), uuids(&b));
 }
 
@@ -263,4 +283,100 @@ fn a_vault_from_before_the_schema_step_is_merged_too() {
     exec(&a, "PRAGMA user_version = 69");
     merge(&b, &a);
     assert_eq!(files(&b), ["statement/T1"]);
+}
+
+#[test]
+fn the_newest_assignment_of_the_user_wins_and_an_unlink_stays() {
+    let (a, b, _dir) = pair();
+    let id = add(&a, Some("T1"), "statement", "bank:1");
+    merge(&b, &a);
+    a.link_document(id, Some(booking(&a, "T2"))).unwrap();
+    merge(&b, &a);
+    assert_eq!(files(&b), ["statement/T2"]);
+    a.link_document(id, None).unwrap();
+    merge(&b, &a);
+    assert_eq!(files(&b), ["statement/-"]);
+    // as on the device it was unlinked on, matching must leave it alone
+    assert_eq!(
+        number(
+            &b,
+            "SELECT count(*) FROM settings WHERE key LIKE 'doc.unlinked.%'"
+        ),
+        1
+    );
+    // an older state of the other device does not bring the booking back
+    merge(&a, &b);
+    assert_eq!(files(&a), ["statement/-"]);
+}
+
+#[test]
+fn an_automatic_assignment_fills_a_gap_but_replaces_nothing() {
+    let (a, b, _dir) = pair();
+    add(&a, Some("T1"), "statement", "bank:1");
+    add(&a, None, "advice", "bank:2");
+    add(&b, None, "statement", "bank:1");
+    add(&b, Some("T2"), "advice", "bank:2");
+    merge(&b, &a);
+    assert_eq!(files(&b), ["advice/T2", "statement/T1"]);
+}
+
+/// Both devices fetched the same bank document and matched it to different bookings, none
+/// of them by the user: whichever device merges, the result is the same.
+#[test]
+fn an_automatic_assignment_the_devices_made_differently_ends_the_same_on_both() {
+    let result = |into_a: bool| {
+        let (a, b, _dir) = pair();
+        for (v, ext, uuid) in [(&a, "T1", "doc-a"), (&b, "T2", "doc-b")] {
+            let id = add(v, Some(ext), "statement", "bank:1");
+            exec(
+                v,
+                &format!("UPDATE booking_documents SET uuid = '{uuid}' WHERE id = {id}"),
+            );
+        }
+        if into_a {
+            merge(&a, &b);
+            files(&a)
+        } else {
+            merge(&b, &a);
+            files(&b)
+        }
+    };
+    assert_eq!(result(true), result(false));
+}
+
+#[test]
+fn read_status_follows_the_newest_change() {
+    let (a, b, _dir) = pair();
+    let id = add(&a, None, "statement", "bank:1");
+    merge(&b, &a);
+    a.mark_documents_seen(vec![id], false).unwrap();
+    merge(&b, &a);
+    assert!(!documents(&b)[0].3);
+    let on_b = number(&b, "SELECT id FROM booking_documents");
+    b.mark_documents_seen(vec![on_b], true).unwrap();
+    merge(&a, &b);
+    assert!(documents(&a)[0].3);
+}
+
+#[test]
+fn moving_a_document_to_another_account_or_to_none_travels() {
+    let (a, b, _dir) = pair();
+    for v in [&a, &b] {
+        exec(
+            v,
+            "INSERT INTO accounts(group_id, external_ref, name)
+                 VALUES ((SELECT id FROM account_groups WHERE name = 'G'), 'A2', 'Zweites')",
+        );
+    }
+    let id = add(&a, Some("T1"), "statement", "bank:1");
+    merge(&b, &a);
+    let second = number(&a, "SELECT id FROM accounts WHERE external_ref = 'A2'");
+    a.set_document_account(id, Some(second)).unwrap();
+    merge(&b, &a);
+    assert_eq!(documents(&b), documents(&a));
+    assert_eq!(documents(&b)[0].1, "-");
+    assert_eq!(documents(&b)[0].2, "A2");
+    a.set_document_account(id, None).unwrap();
+    merge(&b, &a);
+    assert_eq!(documents(&b)[0].2, "-");
 }
