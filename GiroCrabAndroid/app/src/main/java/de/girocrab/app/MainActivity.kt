@@ -265,6 +265,8 @@ fun GiroCrabRoot(
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
     var offerSetup by remember { mutableStateOf(false) }
+    var keyRestoreAvailable by remember { mutableStateOf(false) }
+    var showRestoreKey by remember { mutableStateOf(false) }
     // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
     // verlieren, aber ein Bundle darf den Schlüssel nie enthalten.
 
@@ -626,6 +628,7 @@ fun GiroCrabRoot(
                             } else {
                                 describe(result)
                             }
+                            keyRestoreAvailable = result is UnlockResult.KeyInvalidated
                             demoEscape = false
                             // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
                             offerSetup = result is UnlockResult.NoVaultOnDevice
@@ -666,6 +669,9 @@ fun GiroCrabRoot(
                     }
                 }
             }},
+            onKeyRestoreRequest = if (lockPreview || state.backgroundLocked || !keyRestoreAvailable) null else {{
+                showRestoreKey = true
+            }},
         )
         pendingBackup?.let { file ->
             ImportPasswordDialog(
@@ -703,6 +709,28 @@ fun GiroCrabRoot(
         // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
         // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
         if (!locked) {
+        if (showRestoreKey) {
+            RestoreKeyDialog(
+                onDismiss = { showRestoreKey = false },
+                onSubmit = { text ->
+                    showRestoreKey = false
+                    val request = unlocker
+                    if (request == null) {
+                        unlockMessage = "Schlüssel-Wiederherstellung ist auf diesem Gerät nicht verfügbar."
+                    } else {
+                        unlockMessage = "Tresor-Schlüssel wird wiederhergestellt …"
+                        request.importKey(text) { result ->
+                            unlockMessage = if (result is UnlockResult.Opened) {
+                                keyRestoreAvailable = false
+                                adoptOwnSnapshot(vm, result.vault, "Schlüssel wiederhergestellt, Inhalt aber nicht lesbar")
+                            } else {
+                                describe(result)
+                            }
+                        }
+                    }
+                },
+            )
+        }
             state.recoveryKey?.let { key ->
                 RecoveryKeyDialog(
                     key = key,

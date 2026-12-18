@@ -353,6 +353,47 @@ class VaultUnlockerTest {
         )
     }
 
+    /** Die Base64-Kopie vom Anlegen bringt den Tresor nach Keystore-Verlust zurück (#1472). */
+    @Test
+    fun importedRecoveryKeyRestoresTheVaultAfterInvalidation() {
+        val key = storeWrappedKey(createVault = true)
+        deleteAlias()
+        val unlocker = unlocker { cipher, _, _, onResult -> onResult(PromptResult.Succeeded(cipher)) }
+
+        var result: UnlockResult? = null
+        unlocker.importKey(Base64.getEncoder().encodeToString(key)) { result = it }
+
+        val opened = result as? UnlockResult.Opened
+        assertTrue("the pasted key must reopen the vault, was $result", opened != null)
+        assertNull("an imported key is not a newly generated one", opened!!.recoveryKey)
+        try {
+            assertEquals(0, opened.vault.accountCount)
+        } finally {
+            opened.vault.close()
+        }
+        assertEquals("the pasted key has to be wrapped again", VaultKeyStore.State.Ready, keyStore().state())
+    }
+
+    /** Ein kaputter Text darf weder den Tresor noch den Keystore-Zustand verändern. */
+    @Test
+    fun invalidRecoveryKeyIsRefusedWithoutTouchingTheVault() {
+        storeWrappedKey(createVault = true)
+        deleteAlias()
+        val before = vaultBytes()
+        var prompted = false
+        val unlocker = unlocker { cipher, _, _, onResult ->
+            prompted = true
+            onResult(PromptResult.Succeeded(cipher))
+        }
+
+        var result: UnlockResult? = null
+        unlocker.importKey("kein-base64!") { result = it }
+
+        assertTrue("a broken key must be refused, was $result", result is UnlockResult.Refused)
+        assertFalse("no prompt for an invalid key", prompted)
+        assertEquals(before, vaultBytes())
+    }
+
     // --- helpers ---------------------------------------------------------------------------
 
     /**

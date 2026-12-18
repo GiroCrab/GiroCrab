@@ -284,6 +284,88 @@ class VaultUnlocker(
         }
     }
 
+    /**
+     * Wiederherstellung nach Keystore-Invalidierung (#1472): der Nutzer fügt die Base64-Kopie
+     * ein, die er beim Anlegen im Passwort-Safe gespeichert hat. Der alte, tote Geräteschlüssel
+     * wird erst nach erfolgreicher Authentifizierung ersetzt; eine bestehende Tresordatei wird
+     * nie durch einen neuen, leeren Tresor überschrieben.
+     */
+    fun importKey(keyBase64: String, onResult: (UnlockResult) -> Unit) {
+        if (prompting) return
+        val delivered = AtomicBoolean(false)
+        val deliver: (UnlockResult) -> Unit = { result ->
+            if (delivered.compareAndSet(false, true)) onResult(result)
+        }
+        val key = try {
+            Base64.getDecoder().decode(keyBase64.trim())
+        } catch (e: IllegalArgumentException) {
+            deliver(UnlockResult.Refused("Der Schlüssel ist kein gültiger Base64-Text."))
+            return
+        }
+        if (key.size != VaultKeyStore.VAULT_KEY_BYTES) {
+            key.fill(0)
+            deliver(UnlockResult.Refused("Der Schlüssel muss genau 32 Bytes lang sein."))
+            return
+        }
+        val vaultFile = File(opener.defaultVaultPath(filesDir))
+        if (!vaultFile.isFile || vaultFile.length() == 0L) {
+            key.fill(0)
+            deliver(UnlockResult.VaultMissing)
+            return
+        }
+        val cipher = try {
+            keyStore.resetForNewSetup()
+            keyStore.setupCipher()
+        } catch (e: Exception) {
+            key.fill(0)
+            deliver(UnlockResult.Refused("Schlüssel konnte nicht vorbereitet werden (${e.javaClass.simpleName}: ${e.message})"))
+            return
+        }
+        prompting = true
+        try {
+            prompt.authenticate(
+                cipher,
+                "Tresor-Schlüssel wiederherstellen",
+                "Mit dem Gerät bestätigen, um den eingegebenen Schlüssel zu speichern.",
+            ) { result ->
+                prompting = false
+                when (result) {
+                    PromptResult.Cancelled -> { key.fill(0); deliver(UnlockResult.Refused(null)) }
+                    is PromptResult.Unavailable -> { key.fill(0); deliver(UnlockResult.Unavailable) }
+                    is PromptResult.Failed -> { key.fill(0); deliver(UnlockResult.Refused(result.message)) }
+                    is PromptResult.Succeeded -> {
+                        if (result.cipher !== cipher) {
+                            key.fill(0)
+                            deliver(UnlockResult.Refused("Der Prompt lieferte einen anderen Cipher als angefordert."))
+                            return@authenticate
+                        }
+                        val vault = try {
+                            keyStore.storeWrapped(key, result.cipher)
+                            opener.open(vaultFile.path, key)
+                        } catch (e: Exception) {
+                            keyStore.clearWrapped()
+                            key.fill(0)
+                            deliver(UnlockResult.Refused("Schlüssel konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})"))
+                            return@authenticate
+                        } finally {
+                            key.fill(0)
+                        }
+                        if (vault == null) {
+                            keyStore.clearWrapped()
+                            deliver(UnlockResult.Unavailable)
+                        } else {
+                            deliver(UnlockResult.Opened(vault))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            prompting = false
+            key.fill(0)
+            deliver(UnlockResult.Refused("Wiederherstellen nicht möglich (${e.javaClass.simpleName}: ${e.message})"))
+        }
+    }
+
     /** Distinguishes a key that cannot come back from a Keystore that merely failed to hand it over. */
     private fun unreadableKey(cause: Exception): UnlockResult =
         when (runCatching { keyStore.state() }.getOrNull()) {
