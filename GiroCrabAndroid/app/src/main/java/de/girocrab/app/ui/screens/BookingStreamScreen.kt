@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -70,6 +69,7 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.BookingFilter
 import de.girocrab.app.model.Category
+import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Direction
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.Tag
@@ -131,7 +131,6 @@ fun BookingStreamScreen(
     onFilter: (BookingFilter) -> Unit,
     onFetch: () -> Unit = {},
     onNewTransfer: () -> Unit = {},
-    onAccountSettings: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -164,7 +163,6 @@ fun BookingStreamScreen(
                 masked = masked,
                 onFetch = onFetch,
                 onNewTransfer = onNewTransfer,
-                onAccountSettings = onAccountSettings,
             )
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
@@ -264,7 +262,6 @@ fun BalanceHeaderCard(
     masked: Boolean,
     onFetch: () -> Unit,
     onNewTransfer: () -> Unit,
-    onAccountSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val data = state.data
@@ -279,6 +276,18 @@ fun BalanceHeaderCard(
         else -> "${state.scopedAccountIds.size} Konten"
     }
     var liquid by rememberSaveable { mutableStateOf(false) }
+    // Abrufen gibt es nur, wenn es etwas abzurufen gibt — kein Demo-Tresor und mindestens ein
+    // abrufbares Konto im gewählten Scope. Das Konto entscheidet über seinen eigenen Connector:
+    // eine Gruppe kann Konten verschiedener Banken und Offline-Konten mischen (dann ist der
+    // Gruppen-Connector Manual, die Bankkonten darin sind aber sehr wohl abrufbar).
+    fun fetchable(a: Account): Boolean =
+        a.connector != null && a.connector != ConnectorKind.Manual && a.connector != ConnectorKind.Import
+    val fetchableInScope: Boolean = when (val s = state.scope) {
+        is Scope.OneAccount -> data.accounts.any { it.id == s.accountId && fetchable(it) }
+        is Scope.Group -> data.accounts.any { it.groupId == s.groupId && fetchable(it) }
+        else -> state.bankConnections.isNotEmpty()
+    }
+    val canFetch = !state.demoActive && fetchableInScope
     val showLiquid = liquid && state.scope == Scope.All
     val shownCents = if (showLiquid) {
         data.accounts.filter { it.id in state.scopedAccountIds && it.kind == AccountKind.Giro }.sumOf { it.balanceCents }
@@ -318,15 +327,11 @@ fun BalanceHeaderCard(
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
-            HeaderPill("Abrufen", Icons.Filled.Sync, filled = true, onClick = onFetch)
-            Spacer(Modifier.width(6.dp))
-            HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)
-            if (account != null) {
-                Spacer(Modifier.width(2.dp))
-                IconButton(onClick = onAccountSettings, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.Settings, "Kontoeinstellungen", Modifier.size(18.dp))
-                }
+            if (canFetch) {
+                HeaderPill("Abrufen", Icons.Filled.Sync, filled = true, onClick = onFetch)
+                Spacer(Modifier.width(6.dp))
             }
+            HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)
         }
     }
 }

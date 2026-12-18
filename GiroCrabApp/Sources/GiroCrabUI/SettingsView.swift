@@ -145,6 +145,7 @@ struct AppearanceSettings: View {
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -199,6 +200,10 @@ struct AppearanceSettings: View {
                     Picker("Buchungsdichte", selection: $bookingDensity) {
                         ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                     }
+                }
+                SettingsInfoRow("Kategorie in Buchungen anzeigen", help: Text("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.")) {
+                    Toggle("Kategorie in Buchungen anzeigen", isOn: $showCategoryChips)
+                        .appFont(.body)
                 }
                 SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
                     Picker("Seitenleiste", selection: $sidebarDensity) {

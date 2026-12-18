@@ -274,7 +274,7 @@ fun AnalyticsScreen(
                             shape = RoundedCornerShape(50),
                         ) {
                             Text(
-                                "Sparen & Investieren vs. Konsum (#614): Sparquote " +
+                                "Sparquote " +
                                     (if (hide) "•••" else "%.0f %%".format(Locale.GERMANY, rate)),
                                 Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 style = MaterialTheme.typography.labelMedium,
@@ -374,7 +374,7 @@ fun AnalyticsScreen(
                         Text("Budget hinzufügen / ändern")
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Jahreszahlungen anteilig umlegen (1/12, #253)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Text("Jahreszahlungen anteilig umlegen (1/12)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         androidx.compose.material3.Switch(prorate, { prorate = it })
                     }
                 }

@@ -1461,6 +1461,7 @@ pub(crate) fn store_fetch_with_portal_context(
             )?;
         }
         let mut account_ids: HashMap<String, i64> = HashMap::new();
+        let mut reported_card_zeros = HashSet::new();
         // Archived accounts the bank still delivers: nothing is stored for
         // them (no balance, bookings, positions or documents).
         let mut archived_ids: HashMap<String, i64> = HashMap::new();
@@ -1628,17 +1629,34 @@ pub(crate) fn store_fetch_with_portal_context(
             let id = match existing {
                 Some(id) => {
                     if !data.adjust_balances {
-                        // A card reporting 0 (no /balances data) must not wipe a known balance,
-                        // and neither must an account whose balance was not read at all.
-                        let keep = data.balances_unknown.contains(&acc.external_ref)
-                            || !data.balances_reported.contains(&acc.external_ref)
-                                && acc.balance_cents == 0
-                                && kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
-                                && tx.query_row(
-                                    "SELECT balance_cents FROM accounts WHERE id = ?1",
-                                    [id],
-                                    |r| r.get::<_, i64>(0),
-                                )? != 0;
+                        // Check the previous balance before this fetch changes its date,
+                        // currency or origin. A placeholder must not revive an old zero (#3419).
+                        let mut keep = data.balances_unknown.contains(&acc.external_ref);
+                        if !keep
+                            && acc.balance_cents == 0
+                            && !data.balances_reported.contains(&acc.external_ref)
+                            && kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
+                        {
+                            // Two empty fetches can advance a plain placeholder's date.
+                            // Preserve a derived balance for reconciliation below and
+                            // never re-date a stored zero to match a stale observation.
+                            let (preserve, reported): (bool, bool) = tx.query_row(
+                                &format!(
+                                    "SELECT a.balance_cents <> 0 OR a.card_balance_derived <> 0
+                                         OR EXISTS (SELECT 1 FROM bank_balance_observations b
+                                                    WHERE b.account_id = a.id AND b.balance_cents = 0),
+                                            a.currency = ?2 AND {}
+                                     FROM accounts a WHERE a.id = ?1",
+                                    crate::bank_balance::REPORTED_CARD_ZERO
+                                ),
+                                params![id, acc.currency],
+                                |r| Ok((r.get(0)?, r.get(1)?)),
+                            )?;
+                            keep = preserve;
+                            if reported {
+                                reported_card_zeros.insert(id);
+                            }
+                        }
                         if keep {
                             tx.execute(
                                 "UPDATE accounts SET currency = ?1 WHERE id = ?2",
@@ -1852,6 +1870,9 @@ pub(crate) fn store_fetch_with_portal_context(
                 let Some(&id) = account_ids.get(&acc.external_ref) else {
                     continue;
                 };
+                if reported_card_zeros.contains(&id) {
+                    continue;
+                }
                 let (stored, derived): (i64, bool) = tx.query_row(
                     "SELECT balance_cents, card_balance_derived FROM accounts WHERE id = ?1",
                     [id],

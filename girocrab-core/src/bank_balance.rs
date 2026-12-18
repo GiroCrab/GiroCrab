@@ -15,6 +15,15 @@ CREATE TABLE IF NOT EXISTS bank_balance_observations (
     currency TEXT NOT NULL
 );";
 
+/// A card zero is a bank balance only while the stored value still matches
+/// the observation (#3419). Imports and local calculations can also write zero.
+pub(crate) const REPORTED_CARD_ZERO: &str = "EXISTS (
+    SELECT 1 FROM bank_balance_observations b
+     WHERE b.account_id = a.id AND a.kind = 'credit_card' AND a.balance_cents = 0
+       AND a.connection_id IS NOT NULL AND a.external_ref NOT LIKE 'moneymoney-db:%'
+       AND a.balance_derived = 0 AND a.card_balance_derived = 0
+       AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency))";
+
 pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
@@ -32,6 +41,8 @@ pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> Core
         "SELECT b.account_id, b.fetched_ms, b.balance_date, b.balance_cents, b.currency
          FROM other.bank_balance_observations b JOIN other.accounts a ON a.id = b.account_id
          WHERE a.deleted_ms IS NULL AND a.connection_id IS NOT NULL AND a.balance_derived = 0
+           AND (a.kind <> 'credit_card' OR a.balance_cents <> 0
+                OR (a.card_balance_derived = 0 AND a.external_ref NOT LIKE 'moneymoney-db:%'))
            AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency)",
     )?;
     let mut rows = read.query([])?;

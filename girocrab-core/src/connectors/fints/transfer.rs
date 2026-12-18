@@ -809,6 +809,9 @@ impl FinTsConnector {
         reply: BankReply,
     ) -> CoreResult<Phase> {
         if !self.order_submitted {
+            // a bank that asks for the approval at the dialog init sends the parameter data it
+            // updated (3050) with this answer, not with the init (#3131)
+            self.learn_bpd(&reply);
             self.check_reply(&reply)?;
             return Ok(Phase::Ready);
         }

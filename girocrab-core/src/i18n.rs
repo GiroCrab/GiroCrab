@@ -2474,6 +2474,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Diese Erstattungszuordnung ist nicht möglich." => {
             "This refund assignment is not possible."
         }
+        "Mehrere Buchungen lassen sich nur gemeinsam zuordnen, wenn alle Ausgaben oder alle Eingänge in derselben Währung sind und keine aufgeteilt ist." => {
+            "Several bookings can only be assigned together if they are all expenses or all incomes in the same currency and none is split."
+        }
         "Die Teilbuchung existiert nicht oder wurde mehrfach angegeben." => {
             "The split part does not exist or was specified more than once."
         }

@@ -1398,10 +1398,7 @@ fn card_holds_are_matched_per_account() {
     std::fs::remove_file(path).ok();
 }
 
-/// #2155: a card balance derived in the same sync follows the old holds the
-/// cleanup removes afterwards.
-#[test]
-fn a_derived_card_balance_drops_the_removed_legacy_holds() {
+fn card_balance_after_legacy_hold_cleanup(reported: bool) -> i64 {
     let (v, path) = demo_vault();
     let conn = v
         .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
@@ -1432,16 +1429,30 @@ fn a_derived_card_balance_drops_the_removed_legacy_holds() {
     let legacy = card("2026-11-05", "Vorgemerkt 1 MUSTERSTADT DEU", -4_50);
     let recent = card("2026-11-20", "Kreditkartenumsatz 2 MUSTERSTADT, DEU", -7_00);
     let prefix = Some(crate::connectors::fints::camt::HOLD_PREFIX.to_string());
-    // an older version stored the hold as a booking; the bank reported a zero balance
+    // An older version stored the hold as a booking.
     let first = FetchResult {
         accounts: vec![acc.clone()],
         transactions: vec![legacy],
         hold_prefix: prefix.clone(),
-        balances_reported: vec!["f:card".into()],
+        balances_reported: if reported {
+            vec!["f:card".into()]
+        } else {
+            vec![]
+        },
         ..Default::default()
     };
     store_fetch(&v, ConnectorKind::FinTsGeneric, conn, first).unwrap();
-    // now without a balance: derived, and the old hold is gone in the same sync
+    let stored = || -> (i64, i64) {
+        v.db().unwrap().query_row(
+            "SELECT a.balance_cents, (SELECT count(*) FROM transactions t
+                  WHERE t.account_id = a.id AND t.deleted_ms IS NULL AND t.purpose LIKE 'Vorgemerkt%')
+               FROM accounts a WHERE a.external_ref = 'f:card'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap()
+    };
+    assert_eq!(stored(), (if reported { 0 } else { -4_50 }, 1));
+    // Now without a balance: the old hold is gone in the same sync.
     let second = FetchResult {
         accounts: vec![acc],
         transactions: vec![recent],
@@ -1453,17 +1464,22 @@ fn a_derived_card_balance_drops_the_removed_legacy_holds() {
         ..Default::default()
     };
     store_fetch(&v, ConnectorKind::FinTsGeneric, conn, second).unwrap();
-    let balance: i64 = v
-        .db()
-        .unwrap()
-        .query_row(
-            "SELECT balance_cents FROM accounts WHERE external_ref = 'f:card'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(balance.abs(), 7_00);
+    let (balance, holds) = stored();
+    assert_eq!(holds, 0);
     std::fs::remove_file(path).ok();
+    balance
+}
+
+/// #2155: the derived balance follows the hold removed in this sync.
+#[test]
+fn a_derived_card_balance_drops_the_removed_legacy_holds() {
+    assert_eq!(card_balance_after_legacy_hold_cleanup(false), -7_00);
+}
+
+/// #3419: the purchase predates the bank's zero, even though it arrived later.
+#[test]
+fn a_reported_card_zero_survives_legacy_hold_cleanup() {
+    assert_eq!(card_balance_after_legacy_hold_cleanup(true), 0);
 }
 
 /// #2626: the amount the bank reports as available is stored per account with the fetch's

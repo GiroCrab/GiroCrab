@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Vault;
+use crate::bank_balance::REPORTED_CARD_ZERO;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
@@ -630,7 +631,8 @@ impl Vault {
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
                     o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
-                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}, a.symbol_ms > 0
+                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}, a.symbol_ms > 0,
+                    {REPORTED_CARD_ZERO}
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -645,7 +647,7 @@ impl Vault {
         ))?;
         let mut color_hashes: HashMap<i64, u64> = HashMap::new();
         let rows = stmt.query_map([], |r| {
-            Ok(Account {
+            let account = Account {
                 id: r.get(0)?,
                 connection_id: r.get(1)?,
                 connector: r
@@ -705,9 +707,21 @@ impl Vault {
                 note: r.get(31)?,
                 bank_label: r.get(33)?,
                 last_fetch_unix: r.get(34)?,
-            })
+            };
+            Ok((account, r.get::<_, bool>(40)?))
         })?;
-        let mut accounts = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            let (mut a, reported_zero) = row?;
+            if a.balance_cents == 0
+                && !reported_zero
+                && derives_open_card_balance(&a)
+                && let Some(open) = crate::connectors::card_open_balance(db, a.id)?
+            {
+                a.balance_cents = open;
+            }
+            accounts.push(a);
+        }
         // a subgroup of an excluded group is excluded too
         let excluded = crate::user_groups::excluded_from_total(db)?;
         if !excluded.is_empty() {
@@ -722,21 +736,11 @@ impl Vault {
             }
         }
         crate::user_groups::assign_default_colors(&mut accounts, &color_hashes);
-        // Credit cards stored with balance 0: derive the open amount from bookings
-        // (unless a Startsaldo drives the balance; bank-synced cards ignore one).
-        for a in accounts
-            .iter_mut()
-            .filter(|a| a.balance_cents == 0 && derives_open_card_balance(a))
-        {
-            if let Some(open) = crate::connectors::card_open_balance(db, a.id)? {
-                a.balance_cents = open;
-            }
-        }
         Ok(accounts)
     }
 }
 
-/// A credit card whose stored balance of 0 is shown as its open amount (`list_accounts`).
+/// A credit card whose unconfirmed zero is shown as its open amount (`list_accounts`).
 fn derives_open_card_balance(a: &Account) -> bool {
     a.kind == AccountKind::CreditCard
         // Advanzia imports require a checked bank balance, including genuine zero;
@@ -749,7 +753,7 @@ fn derives_open_card_balance(a: &Account) -> bool {
 /// The balance of an account with a balance from the bank at the end of `today`: where
 /// `balance_history` (and historical wealth snapshots) start their walk back.
 /// - A bank balance is as of its date: the booked bookings after it, up to today, move it.
-/// - A card stored with balance 0 shows its open amount (`list_accounts`), which is the sum of
+/// - A card with an unconfirmed zero shows its open amount (`list_accounts`), which is the sum of
 ///   its bookings: none is added again, and those dated after today are left out.
 pub(crate) fn bank_balance_today(
     db: &rusqlite::Connection,
@@ -757,25 +761,15 @@ pub(crate) fn bank_balance_today(
     today: &str,
 ) -> Result<i64, CoreError> {
     if derives_open_card_balance(a) {
-        let stored: i64 = db.query_row(
-            "SELECT balance_cents FROM accounts WHERE id = ?1",
+        let unconfirmed_zero: bool = db.query_row(
+            &format!("SELECT a.balance_cents = 0 AND NOT {REPORTED_CARD_ZERO} FROM accounts a WHERE a.id = ?1"),
             [a.id],
             |r| r.get(0),
         )?;
-        if stored == 0 {
-            let mut st = db.prepare_cached(
-                "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
-                 FROM transactions t JOIN accounts a ON a.id = t.account_id
-                 WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.booking_date <= ?2
-                   AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
-                 ORDER BY t.booking_date, t.id",
-            )?;
-            let rows: Vec<(String, i64, String)> = st
-                .query_map(params![a.id, today], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            return Ok(crate::connectors::open_card_balance(&rows).unwrap_or(0));
+        if unconfirmed_zero {
+            return Ok(
+                crate::connectors::card_open_balance_until(db, a.id, Some(today))?.unwrap_or(0),
+            );
         }
     }
     Ok(a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?)

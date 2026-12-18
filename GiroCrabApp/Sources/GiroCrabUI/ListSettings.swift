@@ -12,6 +12,8 @@ extension EnvironmentValues {
     @Entry var negativeAmountStyle: NegativeAmountStyle = .neutral
     /// Accounts whose booking rows hide the category chip (GitHub #336).
     @Entry var hiddenCategoryChipAccounts: Set<Int64> = []
+    /// Booking rows show category chips at all (`ViewLayout.categoryChipsKey`).
+    @Entry var showsCategoryChips = true
     /// The view sits on a dark header band and needs a white chart.
     @Entry var onHeaderBand = false
     /// Colour scheme around the header band; sheets and popovers opened from the band go back to it
@@ -38,11 +40,13 @@ private struct ListSettingsEnvironment: ViewModifier {
     @AppStorage(BookingDensity.defaultsKey) private var density: BookingDensity = .standard
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeStyle: NegativeAmountStyle = .neutral
     @AppStorage(ViewLayout.hiddenCategoryChipAccountsKey) private var hiddenCategoryChipAccounts = ""
+    @AppStorage(ViewLayout.categoryChipsKey) private var showsCategoryChips = true
 
     func body(content: Content) -> some View {
         content
             .environment(\.bookingDensity, density)
             .environment(\.negativeAmountStyle, negativeStyle)
             .environment(\.hiddenCategoryChipAccounts, ViewLayout.hiddenCategoryChipAccounts(raw: hiddenCategoryChipAccounts))
+            .environment(\.showsCategoryChips, showsCategoryChips)
     }
 }

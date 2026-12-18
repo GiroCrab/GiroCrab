@@ -58,6 +58,16 @@ import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
  * reflection call would make "no accounts" and "the binding could not be reached" look identical —
  * and a test asserting zero would then always pass.
  */
+/** Bundled merchant as the recognition settings show it (core `BuiltinMerchant`). */
+data class CoreBuiltinMerchant(val key: String, val name: String, val enabled: Boolean)
+
+/** Master switch and lists of the core's merchant recognition (`MerchantRecognition`). */
+data class CoreMerchantRecognition(
+    val enabled: Boolean,
+    val builtin: List<CoreBuiltinMerchant> = emptyList(),
+    val customNames: List<String> = emptyList(),
+)
+
 interface OwnVault : AutoCloseable {
     val accountCount: Int
     val accountNames: List<String>
@@ -73,6 +83,19 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /** Einstellungen › Händler: master switch, bundled merchants and own merchants. */
+    fun merchantRecognition(): CoreMerchantRecognition {
+        throw UnsupportedOperationException("merchantRecognition läuft hier nicht über den Kern")
+    }
+
+    fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
+        throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
+    }
+
+    fun setBuiltinMerchantEnabled(key: String, enabled: Boolean): Unit {
+        throw UnsupportedOperationException("setBuiltinMerchantEnabled läuft hier nicht über den Kern")
+    }
 
     /**
      * Die Bankzugänge des Tresors (`list_bank_connections`, Stufe 3). Sie stehen nicht im
@@ -739,6 +762,35 @@ class NativeVaultOpener {
                     "EnableBanking, PayPal)",
             )
         }
+        override fun merchantRecognition(): CoreMerchantRecognition {
+            val record = callWith("merchantRecognition")
+                ?: throw IllegalStateException("merchantRecognition lieferte keinen Datensatz")
+            fun field(obj: Any, name: String): Any? =
+                obj.javaClass.getMethod("get" + name.replaceFirstChar { it.uppercaseChar() }).invoke(obj)
+            val enabled = field(record, "enabled") as? Boolean
+                ?: throw IllegalStateException("merchantRecognition lieferte keinen Schalter")
+            val builtin = (field(record, "builtin") as? List<*>)?.map { row ->
+                val r = row ?: throw IllegalStateException("merchantRecognition: leerer Händler")
+                CoreBuiltinMerchant(
+                    key = field(r, "key") as? String ?: "",
+                    name = field(r, "name") as? String ?: "",
+                    enabled = field(r, "enabled") as? Boolean ?: false,
+                )
+            }.orEmpty()
+            val custom = (field(record, "custom") as? List<*>)?.mapNotNull { row ->
+                (row?.let { field(it, "name") } as? String)?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+            return CoreMerchantRecognition(enabled, builtin, custom)
+        }
+
+        override fun setMerchantRecognitionEnabled(enabled: Boolean) {
+            callWith("setMerchantRecognitionEnabled", enabled)
+        }
+
+        override fun setBuiltinMerchantEnabled(key: String, enabled: Boolean) {
+            callWith("setBuiltinMerchantEnabled", key, enabled)
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =
             callWith("listSettings") as? List<CoreSettingEntry>

@@ -12,6 +12,16 @@ struct DepotGroupChart: View {
     /// A retry after a failed load: part of the load key, so the same depots load again.
     @State private var attempt = 0
     @AppStorage(BalanceChartStyle.defaultsKey) private var chartStyle: BalanceChartStyle = .line
+    @Environment(\.reportRedaction) private var redaction
+    /// The day values of the bars, built once per load and period, not on every redraw.
+    @State private var daily = DailyCache()
+
+    /// Filled while the body is evaluated (a reference type, so no state change), keyed on the
+    /// load and the period it was built from, like `BalanceChart.Prepared`.
+    private final class DailyCache {
+        var key = ""
+        var values: [DailyBalance] = []
+    }
 
     /// What a load produced, tagged with the key it was loaded for: after a switch to another folder the
     /// old values are never shown under the new one while its own load runs.
@@ -75,7 +85,7 @@ struct DepotGroupChart: View {
                 HStack(spacing: 8) {
                     Label("Verlauf konnte nicht geladen werden", systemImage: "exclamationmark.triangle")
                         .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
-                        .help(message)
+                        .help(redaction.masking(message))
                     Button("Erneut versuchen") { attempt += 1 }
                         .buttonStyle(.borderless).appFont(.caption)
                 }
@@ -100,6 +110,16 @@ struct DepotGroupChart: View {
         }
     }
 
+    /// The day values for the bars of `points` (the shown period of the current load).
+    private func dailyValues(_ points: [DepotValuePoint], period: (String?, String?)) -> [DailyBalance] {
+        let key = "\(loadKey)|\(period.0 ?? "")|\(period.1 ?? "")"
+        if daily.key != key {
+            daily.values = Self.dailyValues(points)
+            daily.key = key
+        }
+        return daily.values
+    }
+
     @ViewBuilder
     private func chart(_ history: [DepotValuePoint]) -> some View {
         let (from, to) = model.depotPeriodRange
@@ -114,8 +134,11 @@ struct DepotGroupChart: View {
         } else if chartStyle == .bars {
             // the value of each day (carried until the next valuation), so a bar is the average value;
             // the bar chart brings its own right-click menu (line / bars)
-            BalanceChart(points: Self.dailyValues(points), currency: currency)
+            let days = dailyValues(points, period: (from, to))
+            BalanceChart(points: days, currency: currency)
                 .sensitive(.amounts)
+                // the bar width menu next to the chart resolves „Auto“ from the same days
+                .preference(key: DepotChartDayCount.self, value: days.count)
         } else {
             let period = from.flatMap { DateText.parseISODay($0) }.map { start in
                 start...(to.flatMap { DateText.parseISODay($0) } ?? Date())
@@ -152,5 +175,14 @@ struct DepotGroupChart: View {
     private func note(_ text: String) -> some View {
         Text(text).appFont(.caption).foregroundStyle(Theme.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+}
+
+/// Day count behind the bars of `DepotGroupChart`: the header's bar width menu resolves „Auto“ from it,
+/// not from the booking balance history, so the menu names the width that is drawn.
+struct DepotChartDayCount: PreferenceKey {
+    static let defaultValue: Int? = nil
+    static func reduce(value: inout Int?, nextValue: () -> Int?) {
+        value = nextValue() ?? value
     }
 }

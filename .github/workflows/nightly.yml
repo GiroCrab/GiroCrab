@@ -9,8 +9,10 @@ name: Nightly
 # tag + 1 patch: newer than that baseline for the updater, older than the next beta/stable of X.Y.Z.
 # The Android alpha APK built from main is attached to that same pre-release as
 # GiroCrab-Android-nightly.apk (debug-signed, manual download only — no Android updater reads it).
-# Builds and publishing are separate jobs: `publish` creates the release only after every build
-# succeeded, so all assets of a tag come from one commit and its guard compares against that commit.
+# Builds and publishing are separate jobs: `publish` creates the release once the Windows build
+# succeeded, so the Windows assets of a tag come from one commit and its guard compares against that
+# commit. The APK is attached only when its own build succeeded: the Windows nightly is the updater's
+# channel, an Android failure (NDK, sdkmanager, Gradle) must not withhold it from users.
 
 on:
   workflow_dispatch:
@@ -226,9 +228,14 @@ jobs:
           retention-days: 14
 
   publish:
-    # The only job that writes. It runs after every build succeeded, so a failed build cannot leave
-    # a release with a mixed asset set, and a same-day re-run is checked against a single commit.
+    # The only job that writes. It still waits for both builds (needs) but gated only on the Windows
+    # build: that release is the Windows updater's channel (#1778), so a failed Android build (NDK,
+    # sdkmanager, Gradle) must not withhold it. The APK joins the same release when its build
+    # succeeded; if Windows fails, nothing is published (the APK then stays a workflow artifact).
+    # The shared `version` job keeps every asset of a tag on one commit, and a same-day re-run is
+    # checked against that commit.
     needs: [version, windows, android]
+    if: ${{ always() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # One pre-release per UTC day; a re-run on the same day replaces its assets.
@@ -243,7 +250,10 @@ jobs:
         with:
           name: girocrab-windows-nightly
           path: dist
+      # Only when that build succeeded: an absent artifact would fail this step with if-no-files-found
+      # semantics of download-artifact and with it the whole Windows publication.
       - name: Download Android APK
+        if: needs.android.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: girocrab-android-nightly
@@ -257,12 +267,43 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # The artifact carries the Gradle file name; the asset name is what users look for.
-          APK="$(ls dist/*.apk)"
-          mv "$APK" dist/GiroCrab-Android-nightly.apk
-          (cd dist && sha256sum GiroCrab-Android-nightly.apk > SHA256SUMS-android.txt)
           FILES=(dist/girocrab-windows-x86_64.zip dist/girocrab-windows-x86_64-setup.exe \
-                 dist/SHA256SUMS.txt dist/GiroCrab-Android-nightly.apk dist/SHA256SUMS-android.txt)
+                 dist/SHA256SUMS.txt)
+          # The artifact carries the Gradle file name; the asset name is what users look for. Without
+          # an APK (Android build failed) the Windows packages are published alone, and the release
+          # notes say so instead of promising an Android build that does not exist.
+          apks=()
+          while IFS= read -r -d '' f; do apks+=("$f"); done < <(find dist -maxdepth 1 -name '*.apk' -print0)
+          if [ "${#apks[@]}" -gt 1 ]; then
+            echo "::error::mehr als eine APK im Artefakt: ${apks[*]}" >&2
+            exit 1
+          fi
+          APK_INCLUDED=0
+          if [ "${#apks[@]}" -eq 1 ]; then
+            mv "${apks[0]}" dist/GiroCrab-Android-nightly.apk
+            (cd dist && sha256sum GiroCrab-Android-nightly.apk > SHA256SUMS-android.txt)
+            FILES+=(dist/GiroCrab-Android-nightly.apk dist/SHA256SUMS-android.txt)
+            APK_INCLUDED=1
+          fi
+          # Title and notes are derived from a single flag: whether the release carries the APK.
+          # `1` = APK present (built in this run or kept from an earlier same-day run), `0` = none.
+          release_title() {
+            if [ "$1" = "1" ]; then
+              echo "Nightly ${TAG_NAME#*-nightly.} (Windows, Android)"
+            else
+              echo "Nightly ${TAG_NAME#*-nightly.} (Windows)"
+            fi
+          }
+          release_notes() {
+            local android
+            if [ "$1" = "1" ]; then
+              android="Android: GiroCrab-Android-nightly.apk, debug-signiert — ersetzt kein Update einer installierten Version und wird von keiner Release-APK aktualisiert: vorher den Tresor als Sicherung exportieren und die App deinstallieren. Prüfsumme: SHA256SUMS-android.txt."
+            else
+              android="Android: kein APK in diesem Lauf — der Android-Build ist fehlgeschlagen (siehe Actions-Lauf); die Windows-Pakete sind davon unberührt."
+            fi
+            printf 'Nightly aus main vom %s (Alpha, kein Ersatz für ein Release).\n\nWindows: girocrab-windows-x86_64.zip und girocrab-windows-x86_64-setup.exe, nicht signiert (SmartScreen-Warnung). Prüfsummen: SHA256SUMS.txt.\n%s' \
+              "${TAG_NAME#*-nightly.}" "$android"
+          }
           # Same-day re-run after main moved on: the tag still points at the earlier commit. Never attach
           # these packages to it, whether or not its release still exists (gh release create reuses an
           # existing tag and ignores --target). Matched against the commit the builds checked out, not
@@ -315,16 +356,30 @@ jobs:
             # --clobber deletes each asset before uploading its replacement: keep the release unpublished
             # meanwhile, so a failed upload cannot leave a published release without its installer.
             # A hand-pushed tag left a draft (release.yml): publish it only after all uploads succeeded.
+            # Without an APK this run uploads only the Windows files; an APK from an earlier same-day
+            # run stays untouched (same tag and — proven by the guard above — same commit). Whether
+            # the final release carries an APK is therefore asked before any write: a failed lookup
+            # aborts with the release untouched instead of reading an empty answer as "no APK".
+            # Title and notes are then rewritten from the final asset set, so a release that kept its
+            # APK still says so (and one that gained one no longer advertises "(Windows)" only).
+            HAS_APK="$APK_INCLUDED"
+            if [ "$APK_INCLUDED" = "0" ]; then
+              assets="$(gh release view "$TAG_NAME" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null)" || {
+                echo "::error::Asset-Liste von $TAG_NAME ließ sich nicht lesen: nichts veröffentlicht." >&2
+                exit 1
+              }
+              if printf '%s\n' "$assets" | grep -qx 'GiroCrab-Android-nightly.apk'; then
+                HAS_APK=1
+              fi
+            fi
             gh release edit "$TAG_NAME" --draft=true --repo "$REPO"
             gh release upload "$TAG_NAME" "${FILES[@]}" --clobber --repo "$REPO"
-            gh release edit "$TAG_NAME" --draft=false --prerelease --latest=false --repo "$REPO"
+            gh release edit "$TAG_NAME" --draft=false --prerelease --latest=false --repo "$REPO" \
+              --title "$(release_title "$HAS_APK")" --notes "$(release_notes "$HAS_APK")"
           else
             gh release create "$TAG_NAME" "${FILES[@]}" --target "$BUILT_SHA" --prerelease --latest=false \
-              --title "Nightly ${TAG_NAME#*-nightly.} (Windows, Android)" \
-              --notes "Nightly aus main vom ${TAG_NAME#*-nightly.} (Alpha, kein Ersatz für ein Release).
-
-          Windows: girocrab-windows-x86_64.zip und girocrab-windows-x86_64-setup.exe, nicht signiert (SmartScreen-Warnung). Prüfsummen: SHA256SUMS.txt.
-          Android: GiroCrab-Android-nightly.apk, debug-signiert — ersetzt kein Update einer installierten Version und wird von keiner Release-APK aktualisiert: vorher den Tresor als Sicherung exportieren und die App deinstallieren. Prüfsumme: SHA256SUMS-android.txt." \
+              --title "$(release_title "$APK_INCLUDED")" \
+              --notes "$(release_notes "$APK_INCLUDED")" \
               --repo "$REPO"
           fi
 

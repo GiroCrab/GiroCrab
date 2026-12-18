@@ -102,4 +102,13 @@ enum ViewLayout {
     static func hiddenCategoryChipAccounts(raw: String) -> Set<Int64> {
         Set(raw.split(separator: ",").compactMap { Int64($0) })
     }
+
+    /// Einstellungen › Darstellung › Kategorie in Buchungen anzeigen: off hides the category chip
+    /// in every booking row; the booking's details still show the category.
+    static let categoryChipsKey = "showCategoryChips"
+
+    /// A booking row shows its category chip unless the setting is off or its account hides it.
+    static func showsCategoryChip(enabled: Bool, hiddenAccounts: Set<Int64>, accountID: Int64) -> Bool {
+        enabled && !hiddenAccounts.contains(accountID)
+    }
 }

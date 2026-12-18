@@ -23908,6 +23908,17 @@
         }
       }
     },
+    "Kategorie in Buchungen anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show category in transactions"
+          }
+        }
+      }
+    },
     "Kategorie in der Buchungszeile anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34885,6 +34896,16 @@
         }
       }
     },
+    "Rohdaten kopieren" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy raw data"
+          }
+        }
+      }
+    },
     "Rohstoffe & Edelmetalle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41102,6 +41123,16 @@
         }
       }
     },
+    "Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove personal details such as names and IBANs before sharing."
+          }
+        }
+      }
+    },
     "Vor zur nächsten Ansicht" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43080,6 +43111,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the name entered in the account settings."
+          }
+        }
+      }
+    },
+    "Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the category in every transaction row. When off, it only appears in the transaction's details. An account's menu can also hide it for that account only."
           }
         }
       }

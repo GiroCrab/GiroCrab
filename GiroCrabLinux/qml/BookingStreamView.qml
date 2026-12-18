@@ -1031,13 +1031,19 @@ Rectangle {
         }
         AppMenuItem {
             readonly property var b: stream.menuBooking
-            visible: b !== null && (b.amount_cents !== 0 || b.split_count > 0)
+            // on a row of a multiple selection: the whole selection, as the export entry (#3399)
+            readonly property bool group: b !== null && AppModel.isMultiSelection && !!AppModel.selectedBookingIDs[b.id]
+            visible: b !== null && (group || b.amount_cents !== 0 || b.split_count > 0)
             height: visible ? implicitHeight : 0
-            text: b && b.amount_cents > 0
+            text: group ? qsTr("Erstattung zuordnen (%1 Buchungen) …").arg(AppModel.selectedCount)
+                : b && b.amount_cents > 0
                 ? (["refund", "both"].includes(b.refund_marker) ? qsTr("Ursprüngliche Buchungen bearbeiten …") : qsTr("Ursprüngliche Buchung zuordnen …"))
                 : (b && ["original", "both"].includes(b.refund_marker) ? qsTr("Erstattungen bearbeiten …") : qsTr("Erstattung zuordnen …"))
             icon.name: SF.icon("arrow.uturn.backward")
-            onTriggered: AppModel.refundBookingID = b ? b.id : null
+            onTriggered: {
+                if (group) AppModel.refundGroupIDs = Object.keys(AppModel.selectedBookingIDs).map(Number)
+                else AppModel.refundBookingID = b ? b.id : null
+            }
         }
         // LoanAssignMenu(hidesWhenUnavailable: true): left out for loan bookings and unlinked inflows
         Instantiator {
