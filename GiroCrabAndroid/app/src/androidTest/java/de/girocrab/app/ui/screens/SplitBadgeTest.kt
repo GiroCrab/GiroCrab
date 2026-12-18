@@ -15,7 +15,7 @@ class SplitBadgeTest {
         counterparty = "Händler",
         purpose = "Einkauf",
         shownCents = shown,
-        splits = List(parts) { SplitPart(amountCents = -5_000 * (it + 1)) },
+        splits = List(parts) { SplitPart(categoryId = null, amountCents = -5_000L * (it + 1)) },
     )
 
     @Test

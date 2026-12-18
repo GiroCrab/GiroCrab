@@ -123,6 +123,20 @@ fun groupByMonth(bookings: List<Booking>): List<MonthGroup> =
  *
  * @param bookings pre-filtered by scope/search/filter (AppViewModel.visibleBookings)
  */
+/**
+ * Text des Split-Abzeichens in der Buchungsliste (#3148). `shownCents` ist der Wert, den der
+ * Kern für den gezeigten Teil liefert; ohne ihn bleibt die ehrliche Zählung erhalten.
+ */
+fun splitBadgeText(booking: de.girocrab.app.model.Booking, masked: Boolean): String {
+    val shown = booking.shownCents
+    return if (shown != null) {
+        "${formatMoney(shown, booking.currency, masked)} von " +
+            formatMoney(booking.amountCents, booking.currency, masked)
+    } else {
+        "${booking.splits.size} Teile"
+    }
+}
+
 @Composable
 fun BookingStreamScreen(
     state: AppUiState,
@@ -608,16 +622,8 @@ private fun BookingRow(
                     )
                 }
                 if (booking.splits.isNotEmpty()) {
-                    // Der Kern liefert den Betrag des gezeigten Teils (#3148). Ohne ihn bleibt die
-                    // alte, ehrliche Zählung; mit ihm steht der Teil zum Gesamtbetrag dabei.
-                    val splitText = if (booking.shownCents != null) {
-                        "${formatMoney(booking.shownCents!!, booking.currency, masked)} von " +
-                            formatMoney(booking.amountCents, booking.currency, masked)
-                    } else {
-                        "${booking.splits.size} Teile"
-                    }
                     Text(
-                        "⑂ $splitText",
+                        "⑂ " + splitBadgeText(booking, masked),
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         color = MaterialTheme.colorScheme.secondary,
