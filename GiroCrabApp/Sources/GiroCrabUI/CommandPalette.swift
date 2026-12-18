@@ -328,10 +328,12 @@ struct CategorizerSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 #if os(macOS)
-                .onKeyPress(keys: [.downArrow, .upArrow]) { press in
+                .onKeyPress(keys: [.downArrow, .upArrow, .leftArrow, .rightArrow]) { press in
                     guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
                           !choices.isEmpty else { return .ignored }
-                    highlighted = Choice.target(from: highlighted, by: press.key == .downArrow ? 1 : -1, in: choices)
+                    if !query.isEmpty && (press.key == .leftArrow || press.key == .rightArrow) { return .ignored }
+                    let forward = press.key == .downArrow || press.key == .rightArrow
+                    highlighted = Choice.target(from: highlighted, by: forward ? 1 : -1, in: choices)
                     return .handled
                 }
                 .onChange(of: query) { _, _ in highlighted = nil }
