@@ -8,6 +8,8 @@ struct BookingInlineDetails: View {
     var showsCategoryDropdown = false
     var categoryInSummary = false
     var typeInSummary = false
+    var merchantIndent: CGFloat = 0
+    var hasPurpose = false
     var onTextSingleClick: (() -> Void)?
     @Environment(\.onSelectedBookingRow) private var onSelection
     @Environment(\.textScale) private var textScale
@@ -135,12 +137,14 @@ struct BookingInlineDetails: View {
 
     var body: some View {
         #if os(macOS)
-        let layout = BookingDetailFlow(horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale)
+        let layout = BookingDetailFlow(horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale,
+                                       merchantIndent: merchantIndent, hasPurpose: hasPurpose)
         #else
         let layout = BookingDetailGrid(minimumColumnWidth: 240 * textScale, horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale)
         #endif
         layout {
             #if os(macOS)
+            if merchantIndent > 0 { BookingDetailFlow.lineSample }
             ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary,
                                 typeInSummary: typeInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
@@ -182,30 +186,72 @@ struct BookingInlineDetails: View {
 struct BookingDetailFlow: Layout {
     let horizontalSpacing: CGFloat
     let verticalSpacing: CGFloat
+    var merchantIndent: CGFloat = 0
+    var hasPurpose = false
 
-    private func arrangement(width: CGFloat?, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
-        let availableWidth = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? .infinity
+    // Only the expanded compact row supplies this first child. Two baselines
+    // give us the actual line advance at the current app text size.
+    @MainActor static var lineSample: some View {
+        Text(verbatim: "M\nM").appFont(.callout).fixedSize().hidden().accessibilityHidden(true)
+    }
+
+    struct Arrangement {
         var frames: [CGRect] = []
-        var lineEnd: CGFloat = 0
-        var lineTop: CGFloat = 0
-        var lineHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-        for subview in subviews {
-            let ideal = subview.sizeThatFits(.unspecified)
-            let size = ideal.width > availableWidth
-                ? subview.sizeThatFits(ProposedViewSize(width: availableWidth, height: nil)) : ideal
-            var x = lineEnd == 0 ? 0 : lineEnd + horizontalSpacing
-            if x > 0, x + size.width > availableWidth {
-                x = 0
-                lineTop += lineHeight + verticalSpacing
-                lineHeight = 0
-            }
-            frames.append(CGRect(origin: CGPoint(x: x, y: lineTop), size: size))
-            lineEnd = x + size.width
-            lineHeight = max(lineHeight, size.height)
-            usedWidth = max(usedWidth, lineEnd)
+        var size: CGSize = .zero
+        var lines = 0
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> Arrangement {
+        let compact = merchantIndent > 0
+        let fields = subviews.dropFirst(compact ? 1 : 0)
+        let sample = compact ? subviews.first?.dimensions(in: .unspecified) : nil
+        let advance = sample.map { $0[.lastTextBaseline] - $0[.firstTextBaseline] } ?? 0
+        let ideal = fields.map { $0.sizeThatFits(.unspecified) }
+        return arrangement(width: width, ideal: ideal, lineAdvance: advance,
+                           sampleHeight: sample?.height ?? 0) { index, width in
+            fields[fields.startIndex + index].sizeThatFits(ProposedViewSize(width: width, height: nil))
         }
-        return (frames, CGSize(width: availableWidth.isFinite ? availableWidth : usedWidth, height: lineTop + lineHeight))
+    }
+
+    func arrangement(width: CGFloat?, ideal: [CGSize], lineAdvance: CGFloat, sampleHeight: CGFloat,
+                     measure: (Int, CGFloat) -> CGSize) -> Arrangement {
+        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? .infinity
+        func flow(indent: CGFloat, top: CGFloat) -> Arrangement {
+            let room = max(0, available - indent)
+            var result = Arrangement()
+            var end: CGFloat = 0
+            var y = top
+            var height: CGFloat = 0
+            // Fields sharing a row occupy as many lines as the tallest field.
+            func lines() -> Int {
+                guard lineAdvance > 0 else { return 1 }
+                return max(1, 2 + Int(((height - sampleHeight) / lineAdvance).rounded()))
+            }
+            for (index, natural) in ideal.enumerated() {
+                let size = natural.width > room ? measure(index, room) : natural
+                var x = end == 0 ? 0 : end + horizontalSpacing
+                if x > 0, x + size.width > room {
+                    result.lines += lines()
+                    x = 0
+                    y += height + verticalSpacing
+                    height = 0
+                }
+                result.frames.append(CGRect(origin: CGPoint(x: indent + x, y: y), size: size))
+                end = x + size.width
+                height = max(height, size.height)
+                result.size.width = max(result.size.width, indent + end)
+            }
+            if !ideal.isEmpty { result.lines += lines() }
+            if available.isFinite { result.size.width = available }
+            result.size.height = y + height
+            return result
+        }
+
+        // Always start at the merchant, even after a previous pass used the date.
+        let normal = flow(indent: merchantIndent, top: 0)
+        guard merchantIndent > 0, normal.lines >= 4, available.isFinite else { return normal }
+        let wide = flow(indent: 0, top: hasPurpose ? verticalSpacing : 0)
+        return wide.lines < normal.lines ? wide : normal
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -214,7 +260,10 @@ struct BookingDetailFlow: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let result = arrangement(width: bounds.width, subviews: subviews)
-        for (subview, frame) in zip(subviews, result.frames) {
+        if merchantIndent > 0 {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: .unspecified)
+        }
+        for (subview, frame) in zip(subviews.dropFirst(merchantIndent > 0 ? 1 : 0), result.frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                           anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
