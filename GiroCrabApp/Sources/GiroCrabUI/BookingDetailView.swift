@@ -975,6 +975,8 @@ struct CategoryChip: View {
 
 /// SEPA & raw bank data, collapsed by default.
 struct RawDataCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     let booking: Booking
     @State private var expanded = false
 
@@ -982,6 +984,27 @@ struct RawDataCard: View {
         guard let r = booking.purpose.range(of: key + "+") else { return nil }
         let rest = booking.purpose[r.upperBound...]
         return rest.split(separator: " ").first.map(String.init)
+    }
+
+    private var clipboardText: String {
+        var fields: [(String, String)] = [
+            (String(localized: "Verwendungszweck (roh)"), booking.purpose.isEmpty ? "–" : booking.purpose)
+        ]
+        if !booking.bookingText.isEmpty { fields.append((String(localized: "Buchungstext"), booking.bookingText)) }
+        if let ref = AmazonOrderRef.parse(purpose: booking.purpose, merchantDomain: booking.merchantDomain, bookingText: booking.bookingText) {
+            if ref.orderURL != nil { fields.append((String(localized: "Bestellnummer"), ref.code)) }
+            if ref.isSubscription { fields.append((String(localized: "Bestelltyp"), String(localized: "Abonnement (Spar-Abo) – wiederkehrende Abbuchung"))) }
+        }
+        if let value = sepa("EREF") { fields.append((String(localized: "EREF (Ende-zu-Ende-Referenz)"), value)) }
+        if let value = sepa("MREF") { fields.append((String(localized: "MREF (Mandatsreferenz)"), value)) }
+        if let value = sepa("CRED") { fields.append((String(localized: "Gläubiger-ID"), value)) }
+        if !booking.purposeCode.isEmpty { fields.append((String(localized: "Purpose-Code"), booking.purposeCode)) }
+        if !booking.gvc.isEmpty { fields.append((String(localized: "Geschäftsvorfallcode"), booking.gvc)) }
+        if !booking.counterpartyIban.isEmpty { fields.append((String(localized: "IBAN Gegenkonto"), formatIBAN(booking.counterpartyIban))) }
+        fields.append((String(localized: "Gegenpartei (roh)"), booking.counterparty))
+        if !booking.valueDate.isEmpty { fields.append((String(localized: "Wertstellung"), DateText.medium(booking.valueDate))) }
+        fields.append((String(localized: "Konto"), booking.accountName))
+        return fields.map { "\($0.0): \($0.1)" }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -1004,6 +1027,13 @@ struct RawDataCard: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(.isButton)
             if expanded {
+                Button("Rohdaten kopieren", systemImage: "doc.on.doc") {
+                    guard model.exportAllowed, redaction.allowsWholeBookingCopy else { return }
+                    copyToPasteboard(clipboardText)
+                }
+                .disabled(!model.exportAllowed || !redaction.allowsWholeBookingCopy)
+                .help("Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen.")
+                .padding(.top, 8)
                 VStack(alignment: .leading, spacing: 8) {
                     row("Verwendungszweck (roh)", booking.purpose.isEmpty ? "–" : booking.purpose)
                     if !booking.bookingText.isEmpty { row("Buchungstext", booking.bookingText) }

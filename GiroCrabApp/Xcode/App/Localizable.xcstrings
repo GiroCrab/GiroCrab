@@ -34885,6 +34885,16 @@
         }
       }
     },
+    "Rohdaten kopieren" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy raw data"
+          }
+        }
+      }
+    },
     "Rohstoffe & Edelmetalle" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41098,6 +41108,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Before credits"
+          }
+        }
+      }
+    },
+    "Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove personal details such as names and IBANs before sharing."
           }
         }
       }
