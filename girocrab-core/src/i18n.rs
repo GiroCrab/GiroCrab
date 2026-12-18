@@ -2176,6 +2176,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Kein eindeutiges aktives Konto für diese Karte. Bitte zuerst die Umsätze der Karte übernehmen." => {
+            "No unique active account for this card. Please import the card's transactions first."
+        }
         // ------------------------------------------------------------ vault/backup.rs
         "Falsches Passwort oder keine GiroCrab-Sicherung." => {
             "Wrong password or not a GiroCrab backup."
