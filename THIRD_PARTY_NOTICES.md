@@ -142,7 +142,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `async-compat` | `0.2.7` | `Apache-2.0 OR MIT` | [Repo](https://github.com/smol-rs/async-compat) (Stjepan Glavina <stjepang@gmail.com>) |
 | `async-trait` | `0.1.92` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/async-trait) (David Tolnay <dtolnay@gmail.com>) |
 | `atomic-waker` | `1.1.2` | `Apache-2.0 OR MIT` | [Repo](https://github.com/smol-rs/atomic-waker) (Stjepan Glavina <stjepang@gmail.com>, Contributors to future) |
-| `autocfg` | `1.5.1` | `Apache-2.0 OR MIT` | [Repo](https://github.com/cuviper/autocfg) (Josh Stone <cuviper@gmail.com>) |
+| `autocfg` | `1.5.2` | `Apache-2.0 OR MIT` | [Repo](https://github.com/cuviper/autocfg) (Josh Stone <cuviper@gmail.com>) |
 | `aws-lc-rs` | `1.19.0` | `ISC AND (Apache-2.0 OR ISC)` | [Repo](https://github.com/aws/aws-lc-rs) (AWS-LibCrypto) |
 | `aws-lc-sys` | `0.47.0` | `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)` | [Repo](https://github.com/aws/aws-lc-rs) (AWS-LC) |
 | `base16ct` | `1.0.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
@@ -170,7 +170,6 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `cmake` | `0.1.58` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/cmake-rs) (Alex Crichton <alex@alexcrichton.com>) |
 | `cmov` | `0.5.4` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/utils) (RustCrypto Developers) |
 | `codespan-reporting` | `0.13.1` | `Apache-2.0` | [Repo](https://github.com/brendanzab/codespan) (Brendan Zabarauskas <bjzaba@yahoo.com.au>) |
-| `combine` | `4.6.10` | `MIT` | [Repo](https://github.com/Marwes/combine) (Markus Westerlind <marwes91@gmail.com>) |
 | `const-oid` | `0.10.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `cookie` | `0.18.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/SergioBenitez/cookie-rs) (Sergio Benitez <sb@sergio.bz>, Alex Crichton <alex@alexcrich) |
 | `cookie_store` | `0.22.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/pfernie/cookie_store) (Patrick Fernie <patrick.fernie@gmail.com>) |
@@ -232,7 +231,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `httparse` | `1.10.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/seanmonstar/httparse) (Sean McArthur <sean@seanmonstar.com>) |
 | `hybrid-array` | `0.4.16` | `MIT OR Apache-2.0` | [Repo](https://github.com/RustCrypto/hybrid-array) (RustCrypto Developers) |
 | `hyper` | `1.12.0` | `MIT` | [Repo](https://github.com/hyperium/hyper) (Sean McArthur <sean@seanmonstar.com>) |
-| `hyper-rustls` | `0.27.10` | `Apache-2.0 OR ISC OR MIT` | [Repo](https://github.com/rustls/hyper-rustls) |
+| `hyper-rustls` | `0.27.11` | `Apache-2.0 OR ISC OR MIT` | [Repo](https://github.com/rustls/hyper-rustls) |
 | `hyper-util` | `0.1.22` | `MIT` | [Repo](https://github.com/hyperium/hyper-util) (Sean McArthur <sean@seanmonstar.com>) |
 | `icu_collections` | `2.4.0` | `Unicode-3.0` | [Repo](https://github.com/unicode-org/icu4x) (The ICU4X Project Developers) |
 | `icu_locale_core` | `2.4.0` | `Unicode-3.0` | [Repo](https://github.com/unicode-org/icu4x) (The ICU4X Project Developers) |
@@ -252,8 +251,8 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `jiff-static` | `1.1.1` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
 | `jiff-tzdb` | `1.0.0` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
 | `jiff-tzdb-platform` | `1.0.0` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/jiff) (Andrew Gallant <jamslam@gmail.com>) |
-| `jni` | `0.22.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-rs) (jni team) |
-| `jni-macros` | `0.22.4` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-rs) |
+| `jni` | `0.22.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-rs) (jni team) |
+| `jni-macros` | `0.22.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-rs) |
 | `jni-sys` | `0.4.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-sys) (Steven Fackler <sfackler@gmail.com>, Robert Bragg <robert@si) |
 | `jni-sys-macros` | `0.4.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/jni-rs/jni-sys) (Robert Bragg <robert@sixbynine.org>) |
 | `jobserver` | `0.1.35` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/jobserver-rs) (Alex Crichton <alex@alexcrichton.com>) |
@@ -284,7 +283,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `p256` | `0.14.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/elliptic-curves) (RustCrypto Developers) |
 | `p384` | `0.14.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/elliptic-curves) (RustCrypto Developers, Frank Denis <github@pureftpd.org>) |
 | `pbkdf2` | `0.13.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/RustCrypto/password-hashes) (RustCrypto Developers) |
-| `pem` | `4.0.0` | `MIT` | [Repo](https://github.com/jcreekmore/pem-rs.git) (Jonathan Creekmore <jonathan@thecreekmores.org>) |
+| `pem` | `4.0.1` | `MIT` | [Repo](https://github.com/jcreekmore/pem-rs.git) (Jonathan Creekmore <jonathan@thecreekmores.org>) |
 | `pem-rfc7468` | `1.0.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `percent-encoding` | `2.3.2` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/rust-url/) (The rust-url developers) |
 | `phf` | `0.13.1` | `MIT` | [Repo](https://github.com/rust-phf/rust-phf) (Steven Fackler <sfackler@gmail.com>) |
@@ -340,7 +339,6 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `rustls-webpki` | `0.103.17` | `ISC` | [Repo](https://github.com/rustls/webpki) |
 | `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/rustversion) (David Tolnay <dtolnay@gmail.com>) |
 | `ryu` | `1.0.23` | `Apache-2.0 OR BSL-1.0` | [Repo](https://github.com/dtolnay/ryu) (David Tolnay <dtolnay@gmail.com>) |
-| `same-file` | `1.0.6` | `Unlicense/MIT` | [Repo](https://github.com/BurntSushi/same-file) (Andrew Gallant <jamslam@gmail.com>) |
 | `schannel` | `0.1.31` | `MIT` | [Repo](https://github.com/steffengy/schannel-rs) (Steven Fackler <sfackler@gmail.com>, Steffen Butzer <steffen) |
 | `scroll` | `0.12.0` | `MIT` | [Repo](https://github.com/m4b/scroll) (m4b <m4b.github.io@gmail.com>, Ted Mielczarek <ted@mielczare) |
 | `scroll_derive` | `0.12.1` | `MIT` | [Repo](https://github.com/m4b/scroll) (m4b <m4b.github.io@gmail.com>, Ted Mielczarek <ted@mielczare) |
@@ -403,7 +401,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `tower-http` | `0.6.11` | `MIT` | [Repo](https://github.com/tower-rs/tower-http) (Tower Maintainers <team@tower-rs.com>) |
 | `tower-layer` | `0.3.3` | `MIT` | [Repo](https://github.com/tower-rs/tower) (Tower Maintainers <team@tower-rs.com>) |
 | `tower-service` | `0.3.3` | `MIT` | [Repo](https://github.com/tower-rs/tower) (Tower Maintainers <team@tower-rs.com>) |
-| `tracing` | `0.1.44` | `MIT` | [Repo](https://github.com/tokio-rs/tracing) (Eliza Weisman <eliza@buoyant.io>, Tokio Contributors <team@t) |
+| `tracing` | `0.1.45` | `MIT` | [Repo](https://github.com/tokio-rs/tracing) (Eliza Weisman <eliza@buoyant.io>, Tokio Contributors <team@t) |
 | `tracing-core` | `0.1.37` | `MIT` | [Repo](https://github.com/tokio-rs/tracing) (Tokio Contributors <team@tokio.rs>) |
 | `try-lock` | `0.2.5` | `MIT` | [Repo](https://github.com/seanmonstar/try-lock) (Sean McArthur <sean@seanmonstar.com>) |
 | `tungstenite` | `0.30.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/snapview/tungstenite-rs) (Alexey Galakhov, Daniel Abramov) |
@@ -427,7 +425,6 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `uuid` | `1.29.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/uuid-rs/uuid) |
 | `vcpkg` | `0.2.15` | `MIT/Apache-2.0` | [Repo](https://github.com/mcgoo/vcpkg-rs) (Jim McGrath <jimmc2@gmail.com>) |
 | `version_check` | `0.9.5` | `MIT/Apache-2.0` | [Repo](https://github.com/SergioBenitez/version_check) (Sergio Benitez <sb@sergio.bz>) |
-| `walkdir` | `2.5.1` | `Unlicense/MIT` | [Repo](https://github.com/BurntSushi/walkdir) (Andrew Gallant <jamslam@gmail.com>) |
 | `want` | `0.3.2` | `MIT` | [Repo](https://github.com/seanmonstar/want) (Sean McArthur <sean@seanmonstar.com>) |
 | `wasi` | `0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | [Repo](https://github.com/bytecodealliance/wasi) (The Cranelift Project Developers) |
 | `wasip2` | `1.0.4+wasi-0.2.12` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | [Repo](https://github.com/bytecodealliance/wasi-rs) |
