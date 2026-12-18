@@ -264,7 +264,7 @@ fun GiroCrabRoot(
     var offerSetup by remember { mutableStateOf(false) }
     // Einmalig: der bei der Ersteinrichtung erzeugte Schlüssel (#1472). Nicht persistieren,
     // nicht loggen — der Dialog gibt ihn nur in die Zwischenablage und verwirft den Zustand.
-    var recoveryKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveryKey by remember { mutableStateOf<String?>(null) }
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {

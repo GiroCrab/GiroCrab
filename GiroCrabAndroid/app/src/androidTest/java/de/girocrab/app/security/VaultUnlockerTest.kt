@@ -4,10 +4,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.KeyStore
+import java.util.Base64
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -154,8 +157,9 @@ class VaultUnlockerTest {
 
         val opened = result as? UnlockResult.Opened
         assertTrue("expected an opened vault, was $result", opened != null)
+        assertNull("an existing vault has no fresh recovery key", opened!!.recoveryKey)
         try {
-            assertEquals(0, opened!!.vault.accountCount)
+            assertEquals(0, opened.vault.accountCount)
         } finally {
             opened!!.vault.close()
         }
@@ -270,8 +274,11 @@ class VaultUnlockerTest {
 
         val opened = result as? UnlockResult.Opened
         assertTrue("expected a created vault, was $result", opened != null)
+        val recovery = opened!!.recoveryKey
+        assertNotNull("a newly created key must be offered for the recovery dialog once", recovery)
+        assertEquals("the offered recovery key has to be the 32-byte master key", 32, Base64.getDecoder().decode(recovery).size)
         try {
-            assertEquals(0, opened!!.vault.accountCount)
+            assertEquals(0, opened.vault.accountCount)
         } finally {
             opened!!.vault.close()
         }
@@ -282,7 +289,8 @@ class VaultUnlockerTest {
         unlocker.unlock { again = it }
         val reopened = again as? UnlockResult.Opened
         assertTrue("expected the vault to reopen, was $again", reopened != null)
-        reopened!!.vault.close()
+        assertNull("the key must not be offered a second time", reopened!!.recoveryKey)
+        reopened.vault.close()
     }
 
     /** Ohne bestätigten Prompt entsteht nichts — auch kein Schlüssel im Keystore. */
