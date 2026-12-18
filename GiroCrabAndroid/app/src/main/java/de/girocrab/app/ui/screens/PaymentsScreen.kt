@@ -192,17 +192,27 @@ fun recurringToPlanned(series: List<CoreRecurringSeries>, today: LocalDate, hori
 
 /** Lesbares Intervall, statt eines UniFFI-Enum-Namens in der Oberfläche. */
 /**
- * Eine Serie ist nur dann derselbe Zahlungsauftrag wie ein Dauerauftrag, wenn Konto, Name und
- * Betrag übereinstimmen. Einnahmen sind immer eigenständig; ein gleicher Name allein ist keine
- * Dublette (#3459 review).
+ * Eine Serie ist nur dann derselbe Zahlungsauftrag wie ein Dauerauftrag, wenn Konto, Name,
+ * Betrag und Rhythmus übereinstimmen. Einnahmen sind immer eigenständig; ein gleicher Name
+ * allein ist keine Dublette (#3459 review).
  */
-private fun coveredByStandingOrder(series: CoreRecurringSeries, orders: List<StandingOrder>): Boolean {
+fun coveredByStandingOrder(series: CoreRecurringSeries, orders: List<StandingOrder>): Boolean {
+    // Einnahmen (Vorzeichen > 0) werden nie durch einen Dauerauftrag abgedeckt.
+    if (series.amountCents >= 0) return false
     val amount = abs(series.amountCents)
     if (amount == 0L) return false
+    val months = when (series.interval) {
+        "MONTHLY" -> 1
+        "QUARTERLY" -> 3
+        "HALF_YEARLY" -> 6
+        "YEARLY" -> 12
+        else -> return false // CUSTOM hat mehrere Termine pro Jahr: kein sicherer Vergleich.
+    }
     return orders.any { o ->
         o.accountId == series.accountId.toString() &&
             o.recipient.equals(series.name, ignoreCase = true) &&
-            abs(abs(o.amountCents) - amount) * 10 <= amount
+            abs(abs(o.amountCents) - amount) * 10 <= amount &&
+            o.unit == "M" && o.every == months
     }
 }
 
