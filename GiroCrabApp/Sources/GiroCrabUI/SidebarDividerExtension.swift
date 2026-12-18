@@ -3,6 +3,15 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 
+/// Where the main column starts, in window coordinates (0: sidebar hidden), and where the title-bar
+/// accessory starts. The toolbar in the accessory begins at the main column like in v0.9.3.
+@MainActor @Observable
+final class MacToolbarGeometry {
+    static let shared = MacToolbarGeometry()
+    var columnStart: CGFloat = 0
+    var accessoryStart: CGFloat = 0
+}
+
 /// macOS: the sidebar runs up to the window's top edge, but AppKit starts the detail column's
 /// toolbar background and the line under it 2 pt left of the sidebar's edge, so they covered the
 /// sidebar divider there and poked into the sidebar. This moves their start behind the divider:
@@ -43,7 +52,11 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
                 observe(window)
             }
             guard let splitView, let sidebar = splitView.arrangedSubviews.first,
-                  !sidebar.isHidden, !splitView.isSubviewCollapsed(sidebar) else { return }
+                  !sidebar.isHidden, !splitView.isSubviewCollapsed(sidebar) else {
+                // Only the main window's probe (it passes a minimum) places the toolbar.
+                if minimumSidebarWidth != nil { MacToolbarGeometry.shared.columnStart = 0 }
+                return
+            }
             applying = true
             defer { applying = false }
             if let minimumSidebarWidth,
@@ -59,6 +72,7 @@ private struct ToolbarBackgroundTrim: NSViewRepresentable {
             // Window coordinates: the title bar sits in its own window in full screen.
             let edge = sidebar.convert(NSPoint(x: sidebar.bounds.maxX, y: 0), to: nil).x
             let start = titlebar.convert(NSPoint(x: edge, y: 0), from: nil).x + splitView.dividerThickness
+            if minimumSidebarWidth != nil { MacToolbarGeometry.shared.columnStart = edge + splitView.dividerThickness }
             if let background, let frame = Self.trimmed(background.frame, to: start) {
                 background.frame = frame
             }

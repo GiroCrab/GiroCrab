@@ -2671,11 +2671,16 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
 
         private func resizeAccessory() {
             guard let window = installedWindow else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                MacToolbarGeometry.shared.accessoryStart = hostingView.convert(NSPoint.zero, to: nil).x
+            }
             let zoom = window.standardWindowButton(.zoomButton)
             let trafficLightEdge = zoom.map { $0.convert($0.bounds, to: nil).maxX } ?? 80
             let width = showsToolbar ? max(40, window.frame.width - trafficLightEdge - 28) : 40
-            if hostingView.frame.width != width {
-                hostingView.setFrameSize(NSSize(width: width, height: max(30, hostingView.frame.height)))
+            let height = max(38, hostingView.frame.height)
+            if hostingView.frame.width != width || hostingView.frame.height != height {
+                hostingView.setFrameSize(NSSize(width: width, height: height))
             }
         }
     }
@@ -2694,11 +2699,16 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
 /// Keep the sidebar switch in front of the scrollable controls.
 struct MacWindowToolbar: View {
     @Binding var columns: NavigationSplitViewVisibility
+    @State private var buttonWidth: CGFloat = 30
+    private let geometry = MacToolbarGeometry.shared
 
     var body: some View {
         let layout = ToolbarLayoutStore.shared.layout
         HStack(spacing: 8) {
+            // Over the sidebar only its switch; the rest starts at the main column (sidebar visible).
             sidebarButton
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { buttonWidth = $0 }
+                .frame(width: max(buttonWidth, geometry.columnStart - geometry.accessoryStart - 8), alignment: .leading)
             if layout.toolbarShown { MacMainToolbar(layout: layout) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2759,7 +2769,7 @@ private struct MacMainToolbar: View {
                     }
                 }
             }
-            .frame(height: max(30, 30 * textScale))
+            .frame(height: max(38, 38 * textScale))
         }
     }
 }

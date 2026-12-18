@@ -616,6 +616,9 @@ struct MainSplitView: View {
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .toolbar(removing: .sidebarToggle)
+        .toolbar {
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 38).accessibilityHidden(true) }
+        }
         .background {
             MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown) {
                 MacWindowToolbar(columns: $columns)
