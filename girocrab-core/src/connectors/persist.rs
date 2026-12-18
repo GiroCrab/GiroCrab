@@ -1579,7 +1579,18 @@ pub(crate) fn store_fetch(
                         [id],
                         |r| r.get(0),
                     )?;
-                    existing = None;
+                    existing = if kind == ConnectorKind::AmazonVisa
+                        && acc.kind == AccountKind::CreditCard
+                        && acc.iban.is_empty()
+                        && acc.account_number.is_empty()
+                        && data.accounts.len() == 1
+                        && acc.external_ref
+                            == crate::importers::portal_import::account_ref(kind, connection_id)
+                    {
+                        adopt_reimported_amazon_visa(&tx, connection_id, acc, retired_after)?
+                    } else {
+                        None
+                    };
                 }
             }
             if let Some(id) = existing {
@@ -4531,6 +4542,36 @@ fn adopt_past_deleted_twin(
         ],
     )?;
     Ok(Some(twin))
+}
+
+/// #2817: the restored login kept its portal key, so the deleted row hid the
+/// fresh import from normal adoption. Only the single-card portal has this
+/// key. Reuse just one live import on this login, never a different login.
+fn adopt_reimported_amazon_visa(
+    tx: &rusqlite::Connection,
+    connection_id: i64,
+    acc: &RemoteAccount,
+    retired_after: i64,
+) -> CoreResult<Option<i64>> {
+    Ok(tx
+        .query_row(
+            "UPDATE accounts SET external_ref = ?1, created_ms = max(created_ms, ?2)
+              WHERE external_ref NOT LIKE ?5 || '%' AND id = (
+                SELECT min(id) FROM accounts WHERE connection_id = ?3 AND kind = 'credit_card'
+                  AND external_ref LIKE 'moneymoney-db:%' AND upper(currency) = upper(?4)
+                  AND deleted_ms IS NULL AND archived_unix IS NULL
+                HAVING count(*) = 1
+              ) RETURNING id",
+            params![
+                acc.external_ref,
+                retired_after,
+                connection_id,
+                acc.currency,
+                crate::vault::connections::SWITCH_MARK
+            ],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Links an unconnected stored account to `connection_id` when it alone matches the
