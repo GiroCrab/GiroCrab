@@ -946,6 +946,29 @@ class AppViewModelWriteTest {
         assertEquals("neu", vm.state.value.bankConnections.first().loginName)
     }
 
+    /** Ein Namenswechsel, der den Kern zum Zusammenführen zweier Zugänge zwingt, wird abgelehnt. */
+    @Test
+    fun aCollidingBankConnectionRenameIsRejectedBeforeThePinWrite() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "alpha", "Erste Bank"))
+            banks.add(coreBank(8, "beta", "Zweite Bank"))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(8, "Zweite Bank", "alpha", pin = "1234")
+        await(vm)
+
+        assertTrue(
+            "weder Umbenennen noch PIN-Schreiben",
+            vault.calls.none {
+                it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+            },
+        )
+        assertNotNull(vm.state.value.error)
+    }
+
     /** Eine gespeicherte PIN lässt sich entfernen, ohne den Zugang zu löschen. */
     @Test
     fun aStoredPinCanBeRemovedThroughTheCore() {

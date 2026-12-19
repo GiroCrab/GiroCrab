@@ -2001,9 +2001,30 @@ class AppViewModel(
             _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
             return
         }
+        val wantedLogin = loginName.trim()
         lastWrite = viewModelScope.launch {
-            val renamed = runBankWrite("Bankzugang ändern", vault) {
-                it.updateBankConnection(connectionId, displayName.trim(), loginName.trim())
+            // Der Kern führt bei gleichem Connector, Anmeldename und Bankleitzahl zusammen und kann
+            // dabei genau diese Zeile löschen (vault/connections.rs, deduplicate). Die PIN käme dann
+            // auf eine verschwundene Id. Lieber vorher sichtbar ablehnen (#3505 Review).
+            val renamed = runBankWrite(
+                "Bankzugang ändern",
+                vault,
+                guard = { current ->
+                    val target = current.firstOrNull { it.id == connectionId }
+                    val collides = current.any { other ->
+                        other.id != connectionId &&
+                            other.connector == target?.connector &&
+                            other.bankCode == target?.bankCode.orEmpty() &&
+                            other.loginName.equals(wantedLogin, ignoreCase = true)
+                    }
+                    if (collides) {
+                        "Zwei Zugänge würden denselben Anmeldenamen tragen — bitte erst zusammenführen."
+                    } else {
+                        null
+                    }
+                },
+            ) {
+                it.updateBankConnection(connectionId, displayName.trim(), wantedLogin)
             }
             if (renamed != WriteOutcome.Written && renamed != WriteOutcome.WrittenStaleSnapshot) {
                 return@launch
