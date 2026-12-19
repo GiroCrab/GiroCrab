@@ -75,7 +75,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 68 | tags on split parts (#2773): `transaction_tags.part_uuid` (`''` = whole booking), primary key `(transaction_id, part_uuid, tag_id)`. A split booking's tags move to every one of its parts, so no sum changes; from then on a split booking carries its tags only on its parts. |
 | 69 | `tx_date_id` also covers `amount_cents` and `currency` for the ordered booking list and its sums (#3090). |
 | 70 | stored documents get what a merge between devices needs (#2124): `booking_documents.uuid` (existing rows derive the same one in every copy of a vault), `content_sha256`, `updated_ms`, `seen_ms`; table `document_tombstones` keeps identity, file hash and `source_url` of a deleted document; merged by `documents::merge`. |
-| 71+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 71 | `savings_terms`: nominal rate, interval and start date of the automatic interest credits of an offline savings account (#1785); newest edit wins on merge, switching it off stays as a tombstone |
+| 72+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
