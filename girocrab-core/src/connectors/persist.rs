@@ -1391,6 +1391,9 @@ pub(crate) fn store_fetch_with_portal_context(
         if kind == ConnectorKind::EquatePlus {
             super::equateplus::prepare_import(&tx, connection_id, &mut data)?;
         }
+        if kind == ConnectorKind::AmazonVisa {
+            crate::importers::portal_import::prepare_amazon_visa_import(&tx, connection_id, &data)?;
+        }
         super::depot_split::follow_cash_half(&tx, connection_id, &mut data)?;
         let generic_bank_name = descriptor(kind).name;
         // No name from the bank: the connection's display name (the bank picked

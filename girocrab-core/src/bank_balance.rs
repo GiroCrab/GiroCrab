@@ -36,6 +36,20 @@ pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// Whether the current stored balance is backed by a matching bank observation,
+/// rather than a locally derived balance or a later import.
+pub(crate) fn matches_stored(conn: &Connection, id: i64) -> CoreResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bank_balance_observations b
+           JOIN accounts a ON a.id = b.account_id
+           WHERE a.id = ?1 AND a.balance_derived = 0 AND a.card_balance_derived = 0
+             AND (a.balance_date, a.balance_cents, a.currency) =
+                 (b.balance_date, b.balance_cents, b.currency))",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> CoreResult<u32> {
     let mut read = conn.prepare(
         "SELECT b.account_id, b.fetched_ms, b.balance_date, b.balance_cents, b.currency

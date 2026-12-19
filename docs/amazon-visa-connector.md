@@ -60,6 +60,42 @@ Regeln, keine echten Werte.
   Abrechnungsliste (nur HTTPS) und lädt nur eine `https:`-`documentUri`.
   Cookie- und Header-Werte werden nie geloggt oder gespeichert.
 
+## Kartensaldo und Kreditrahmen
+
+Die aktuelle Kartenübersicht enthält `currentBalance` (gebuchter Saldo mit
+seinem Vorzeichen), `currentAmountAuthorized` (Verbraucht, einschließlich
+Autorisierungen), `availableAmount` (Verfügbar) und `limit` (Kreditkartenlimit)
+im selben Objekt. Die Zuordnung wurde im Portal geprüft. Verbraucht entspricht
+dort Kreditkartenlimit minus Verfügbar. Der gebuchte Saldo enthält die noch
+nicht gebuchten Autorisierungen nicht.
+
+Der Portal-Import übernimmt den gebuchten Saldo aus dieser gemeinsamen Position,
+auch wenn er null ist. Kreditrahmen und verfügbare Beträge werden in den bereits
+vorhandenen Feldern `credit_limit_cents` und `available_credit_cents` gespeichert.
+Die bestehende Kartenanzeige kann den von der Bank gemeldeten verfügbaren Betrag anzeigen.
+Historische Abrechnungen (`composeData`), lose Saldenfelder und andere
+Zyklusbeträge gelten nicht als aktuelle Kartenposition. Unter mehreren
+Antworten zählt die letzte lesbare Position; fehlt der Saldo, bleibt ein
+bereits bestätigter Banksaldo erhalten.
+
+In den Umsätzen bedeutet `transactionStatusCode=AUTHORIZED` eine Vormerkung
+und `LIQUIDATED` eine gebuchte Transaktion. Eine aus einer älteren Version
+fälschlich als gebucht übernommene, weiterhin autorisierte Transaktion wird
+bei identischer Bank-ID, Konto-, Datums-, Betrags- und Währungszuordnung als
+Vormerkung umklassifiziert; ihre Notiz und weitere Nutzerdaten bleiben erhalten.
+Existiert bereits eine separate Vormerkung, wird
+nur die zweifelsfrei identische gebuchte Kopie mit vereinbaren Nutzerdaten
+reversibel ausgeblendet. Die vorhandene Zusammenführung der Bearbeitungsstempel
+übernimmt Prüfstatus und andere vereinbare Buchungsfelder; Zeitstempel allein
+blockieren die Korrektur nicht. Eigenständige widersprüchliche Bearbeitungen
+oder Verknüpfungen schützen die Kopie weiterhin. Wird dieselbe Bank-ID später
+tatsächlich gebucht, kann die ursprüngliche Buchung wieder sichtbar werden.
+Auch wenn die ursprüngliche gebuchte Kopie noch aktiv ist, wird beim aktuellen
+Abruf dieselbe Bank-ID mit identischem Betrag der Vormerkung zugeordnet;
+ein abweichendes Bank-Buchungsdatum wird ohne manuelle Datumsänderung übernommen.
+Dieselbe Zusammenführung übernimmt die Änderungen der Vormerkung. Betrags-
+oder Textgleichheit allein reicht nicht zur Bereinigung aus.
+
 ## Abrechnungsliste
 
 * Die SPA lädt die Kontoauszugs-Liste von der Portal-API. Jeder Eintrag enthält
