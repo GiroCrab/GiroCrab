@@ -109,6 +109,14 @@ interface OwnVault : AutoCloseable {
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
 
+    /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
+    fun ignoreRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
+
+    /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
+    fun resetRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
+
     /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
         throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
@@ -873,6 +881,14 @@ class NativeVaultOpener {
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit {
             callWith("replaceSplitWithCategory", bookingId, categoryId)
         }
+        override fun ignoreRecurring(seriesKey: String) {
+            callWith("ignoreRecurring", seriesKey)
+        }
+
+        override fun resetRecurring(seriesKey: String) {
+            callWith("resetRecurring", seriesKey)
+        }
+
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
                 ?: throw IllegalStateException("listRecurring lieferte keine Liste")

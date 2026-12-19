@@ -466,6 +466,8 @@ fun GiroCrabRoot(
                             Box(Modifier.fillMaxSize())
                         } else PaymentsScreen(
                             state = state,
+                            onIgnoreRecurring = vm::ignoreRecurring,
+                            onResetRecurring = vm::resetRecurring,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
                             onConfirmTransferPayee = vm::confirmTransferPayee,

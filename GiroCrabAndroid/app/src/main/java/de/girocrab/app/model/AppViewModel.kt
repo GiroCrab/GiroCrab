@@ -1150,6 +1150,21 @@ class AppViewModel(
         lastWrite = viewModelScope.launch { runWrite(what, vault, write) }
     }
 
+    /** Wie [queueWrite], aber mit einem gezielten Reload nach einem erfolgreichen Schreibzugriff. */
+    private fun queueWriteWithAfter(
+        what: String,
+        write: (OwnVault) -> Unit,
+        after: () -> Unit,
+    ) {
+        val vault = ownVault ?: return
+        lastWrite = viewModelScope.launch {
+            val outcome = runWrite(what, vault, write)
+            // Der Kern kann geschrieben haben, während das Snapshot-Lesen scheitert: die
+            // Serienliste hat ihren eigenen Lesepfad und darf dann trotzdem neu geladen werden.
+            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after()
+        }
+    }
+
     /**
      * Runs [write] on the IO thread and replaces the snapshot with what the core reports
      * afterwards. The handle is pinned for the duration: if another vault was adopted meanwhile
@@ -3235,6 +3250,20 @@ class AppViewModel(
         lastSync = null
         closeSync()
     }
+
+    /**
+     * 4.5: die Serienliste liegt nicht im Snapshot, sondern kommt aus `list_recurring`. Nach dem
+     * Schreiben deshalb gezielt neu lesen (unter demselben Mutex wie der Schreibzugriff).
+     */
+    private fun recurringWrite(what: String, write: (OwnVault) -> Unit) {
+        queueWriteWithAfter(what, write, after = { loadRecurring() })
+    }
+
+    fun ignoreRecurring(seriesKey: String) =
+        recurringWrite("Wiederkehrende Zahlung ignorieren") { it.ignoreRecurring(seriesKey) }
+
+    fun resetRecurring(seriesKey: String) =
+        recurringWrite("Automatische Erkennung wiederherstellen") { it.resetRecurring(seriesKey) }
 
     /** Liest die wiederkehrenden Zahlungen des Kerns (Geplant / Abos & Verträge). */
     fun loadRecurring() {

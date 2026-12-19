@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.os.Looper
 import de.girocrab.app.MainActivity
+import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
@@ -158,6 +159,12 @@ class AppViewModelWriteTest {
         override fun mergeTagInto(sourceId: Long, targetId: Long) = write("mergeTagInto($sourceId, $targetId)")
 
         override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
+
+        override fun ignoreRecurring(seriesKey: String) = write("ignoreRecurring($seriesKey)")
+
+        override fun resetRecurring(seriesKey: String) = write("resetRecurring($seriesKey)")
+
+        override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> = emptyList()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
         override fun deleteCategory(categoryId: Long) = write("deleteCategory($categoryId)")
@@ -1391,6 +1398,24 @@ class AppViewModelWriteTest {
             vault.calls.filter {
                 it.startsWith("renameTag") || it.startsWith("mergeTagInto") || it.startsWith("setTagColor")
             },
+        )
+    }
+
+    /** 4.5: „Nicht wiederkehrend" und „Automatisch erkennen" erreichen den Kern. */
+    @Test
+    fun aRecurringSeriesCanBeIgnoredAndRestoredThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.ignoreRecurring("serie-1")
+        await(vm)
+        vm.resetRecurring("serie-1")
+        await(vm)
+
+        assertEquals(
+            listOf("ignoreRecurring(serie-1)", "resetRecurring(serie-1)"),
+            vault.calls.filter { it.startsWith("ignoreRecurring") || it.startsWith("resetRecurring") },
         )
     }
 
