@@ -1699,6 +1699,36 @@ class AppViewModelWriteTest {
         assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
     }
 
+    /**
+     * Der attempt-Zeitstempel ist Pflicht: lässt er sich nicht schreiben, startet kein stiller
+     * Abruf (sonst loggt jeder Tick eine TAN-fordernde Bank erneut ein) und der Fehler steht im
+     * Zustand. Ein zweiter Tick versucht denselben Zugang in dieser Tresor-Sitzung nicht wieder.
+     */
+    @Test
+    fun autoSyncDoesNotStartWhenAttemptTimestampCannotBeWritten() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "setSetting(autoSync.attempt").apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue("ohne attempt-Zeitstempel kein stiller Abruf", vault.quietSecrets.isEmpty())
+        assertNotNull("der Schreibfehler ist sichtbar", vm.state.value.error)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L + 7 * 3600)
+        runBlocking { vm.lastSync?.join() }
+        assertTrue(
+            "derselbe Zugang wird in dieser Sitzung nicht erneut versucht",
+            vault.quietSecrets.isEmpty(),
+        )
+    }
+
     /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */
     @Test
     fun aQuietSyncRunsEveryConnectionWithTheStoredPin() {

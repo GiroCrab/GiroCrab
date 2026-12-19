@@ -51,4 +51,14 @@ class AutoSyncTest {
         assertEquals(AutoSync.hourOptions + AutoSync.never, AutoSync.scheduleOptions(6))
         assertEquals(AutoSync.hourOptions + AutoSync.never + 3, AutoSync.scheduleOptions(3))
     }
+
+    @Test
+    fun tickWaitsForTransfersSyncsAndDialogs() {
+        assertTrue(AutoSync.canRunTick(true, false, false, false, false))
+        assertFalse("laufender Transfer blockiert den Tick", AutoSync.canRunTick(true, false, false, true, false))
+        assertFalse("laufender Abruf blockiert den Tick", AutoSync.canRunTick(true, false, true, false, false))
+        assertFalse("offener Dialog blockiert den Tick", AutoSync.canRunTick(true, false, false, false, true))
+        assertFalse("Hintergrundsperre blockiert den Tick", AutoSync.canRunTick(true, true, false, false, false))
+        assertFalse("gesperrter Tresor blockiert den Tick", AutoSync.canRunTick(false, false, false, false, false))
+    }
 }

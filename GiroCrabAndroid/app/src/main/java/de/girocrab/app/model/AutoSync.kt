@@ -54,6 +54,15 @@ object AutoSync {
     fun scaBackOffActive(blockedUnix: Long?, nowUnix: Long): Boolean =
         blockedUnix != null && blockedUnix > 0 && nowUnix - blockedUnix < scaBackOffHours * 3600L
 
+    /** Der Tick läuft nur bei entsperrtem Tresor und ohne Abruf, Überweisung oder offenen Dialog. */
+    fun canRunTick(
+        vaultUnlocked: Boolean,
+        backgroundLocked: Boolean,
+        syncActive: Boolean,
+        transferActive: Boolean,
+        dialogOpen: Boolean,
+    ): Boolean = vaultUnlocked && !backgroundLocked && !syncActive && !transferActive && !dialogOpen
+
     fun label(hours: Int) = when (hours) {
         never -> "Nie"
         0 -> "Nur manuell"
