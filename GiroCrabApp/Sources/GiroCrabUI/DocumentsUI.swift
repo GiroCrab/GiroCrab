@@ -381,11 +381,22 @@ struct DocumentsView: View {
     private var isCompact: Bool { false }
     #endif
 
+    /// iPad: the preview pane appears with a selection, without one the list gets the width.
+    /// The Mac keeps its fixed two-pane layout.
+    static func showsPreviewPane(hasSelection: Bool) -> Bool {
+        #if os(iOS)
+        hasSelection
+        #else
+        true
+        #endif
+    }
+
     var body: some View {
         @Bindable var model = model
         let found = model.allDocuments(search: search, unlinkedOnly: unlinkedOnly, accountId: model.documentsAccountFilter, connectionId: model.documentsConnectionFilter, scope: model.documentsScope)
         let docs = DocumentFilters.apply(found, type: typeFilter, year: yearFilter, unseenOnly: unseenOnly, keeping: selected.union(previewDoc.map { [$0.id] } ?? []))
         let choices = typeAndYearChoices(found)
+        let showsPreviewPane = Self.showsPreviewPane(hasSelection: !selected.isEmpty)
         VStack(spacing: 0) {
         PlainViewBand(title: Text(model.documentsScope.heading), value: Text("\(docs.count)"), caption: Text("Dokumente"))
         HStack(spacing: 0) {
@@ -451,8 +462,8 @@ struct DocumentsView: View {
             }
             .padding(.horizontal, ViewLayout.sectionInset)
             .padding(.vertical, isCompact ? 12 : 18)
-            .frame(minWidth: 0, maxWidth: isCompact ? .infinity : 520, alignment: .leading)
-            if !isCompact {
+            .frame(minWidth: 0, maxWidth: isCompact || !showsPreviewPane ? .infinity : 520, alignment: .leading)
+            if !isCompact && showsPreviewPane {
             Divider()
             Group {
                 if selected.count == 1, let id = selected.first, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
@@ -467,6 +478,7 @@ struct DocumentsView: View {
             .background(Theme.canvas)
             }
         }
+        .animation(Motion.animation(.snappy(duration: 0.25)), value: showsPreviewPane)
         }
         .background(Theme.canvas)
         .capturableSheet(item: $previewDoc) { d in
