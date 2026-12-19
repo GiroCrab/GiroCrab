@@ -1,0 +1,75 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 100000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "card-1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -2500,
+          "counterparty": "Bäckerei",
+          "purpose": "Saveback · 1%: 0,25 €",
+          "purpose_code": "",
+          "category": "Sparen & Investieren › Saveback & Round up",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "sb-buy-1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -547,
+          "counterparty": "Global Equity ETF",
+          "purpose": "Saveback",
+          "purpose_code": "",
+          "category": "Sparen & Investieren › Saveback & Round up",
+          "flow": "Perk",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "ru-buy-1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -45,
+          "counterparty": "Global Equity ETF",
+          "purpose": "Round up",
+          "purpose_code": "",
+          "category": "Sparen & Investieren › Saveback & Round up",
+          "flow": "Perk",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "tr:saveback-credit:sb-buy-1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": 547,
+          "counterparty": "Trade Republic",
+          "purpose": "Saveback",
+          "purpose_code": "",
+          "category": "Sparen & Investieren › Saveback & Round up",
+          "flow": "Perk",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}
