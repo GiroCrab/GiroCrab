@@ -54,6 +54,15 @@ object AutoSync {
     fun scaBackOffActive(blockedUnix: Long?, nowUnix: Long): Boolean =
         blockedUnix != null && blockedUnix > 0 && nowUnix - blockedUnix < scaBackOffHours * 3600L
 
+    /**
+     * Bankfehlercodes, die eine verlangte Freigabe melden: `0030` (TAN), `3956` (App-Freigabe
+     * offen) und `SCA` (`SCA_NOT_ASKED` im Kern, wenn ein automatischer Abruf ohne Frage nichts
+     * sendet). Sie sperren den Zugang im geplanten Pfad ebenfalls 24 h (iOS `AppModel+Sync.swift`).
+     */
+    private val scaBankCodes = setOf("SCA", "0030", "3956")
+
+    fun isScaBankCode(code: String?): Boolean = code in scaBankCodes
+
     /** Der Tick läuft nur bei entsperrtem Tresor und ohne Abruf, Überweisung oder offenen Dialog. */
     fun canRunTick(
         vaultUnlocked: Boolean,

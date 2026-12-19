@@ -38,6 +38,11 @@ data class SyncSummary(
     val hints: List<String> = emptyList(),
     /** Der Verlauf ist nur teilweise gelesen; der nächste Abruf setzt fort. */
     val historyIncomplete: Boolean = false,
+    /**
+     * Die Bank verlangte für mindestens einen Auftrag eine Freigabe, die ausgelassen wurde
+     * (#1828, #1997): die 24-h-SCA-Sperre des Zeitplans bleibt bestehen bzw. wird neu gesetzt.
+     */
+    val approvalSkipped: Boolean = false,
 ) {
 
     /**

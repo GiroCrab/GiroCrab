@@ -53,6 +53,15 @@ class AutoSyncTest {
     }
 
     @Test
+    fun scaBankErrorCodesAreRecognised() {
+        assertTrue(AutoSync.isScaBankCode("0030"))
+        assertTrue(AutoSync.isScaBankCode("3956"))
+        assertTrue(AutoSync.isScaBankCode("SCA"))
+        assertFalse(AutoSync.isScaBankCode("9210"))
+        assertFalse(AutoSync.isScaBankCode(null))
+    }
+
+    @Test
     fun tickWaitsForTransfersSyncsAndDialogs() {
         assertTrue(AutoSync.canRunTick(true, false, false, false, false))
         assertFalse("laufender Transfer blockiert den Tick", AutoSync.canRunTick(true, false, false, true, false))

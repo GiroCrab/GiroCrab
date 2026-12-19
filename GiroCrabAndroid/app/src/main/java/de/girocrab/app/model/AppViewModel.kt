@@ -2462,6 +2462,9 @@ class AppViewModel(
 
     private var activeSync: SyncRun? = null
 
+    /** Bankzugang des laufenden manuellen Abrufs (für das Aufheben der SCA-Sperre). */
+    private var activeSyncConnectionId: Long? = null
+
     /**
      * Wahr, solange `begin_sync` läuft. Ohne diese Marke kommen zwei schnelle Startversuche beide
      * durch die [activeSync]-Prüfung — der Lauf ist ja noch nicht gesetzt (#2660 review).
@@ -2508,7 +2511,7 @@ class AppViewModel(
      * Fährt den Abruf für einen Zugang. Eine leere [pin] heißt „die im Tresor gespeicherte PIN" —
      * der Kern nimmt sie aus `pin_key`; die App speichert keine PIN und zeigt sie nicht an.
      */
-    fun startSync(connectionId: Long, pin: String) = launchSync {
+    fun startSync(connectionId: Long, pin: String) = launchSync(connectionId) {
         it.beginSync(connectionId, pin, demo = false)
     }
 
@@ -2519,7 +2522,9 @@ class AppViewModel(
      * Konto der Bank unter seinem Merkzeichen bekannt ist — sonst wird das ganze Login abgerufen.
      * Ein Demo-Konto hat keine Kern-Id und wird sichtbar abgelehnt, statt still nichts zu tun.
      */
-    fun startAccountSync(accountId: String) = launchSync {
+    fun startAccountSync(accountId: String) = launchSync(
+        _state.value.data.accounts.firstOrNull { it.id == accountId }?.connectionId,
+    ) {
         it.beginAccountSync(coreId(accountId), "", demo = false)
     }
 
@@ -2739,17 +2744,30 @@ class AppViewModel(
                         // loop and its state publication stay on Main.
                         val summary = finishQuietRun(started, withContext(Dispatchers.IO) { started.start() }, generation)
                         if (generation != syncGeneration) break
-                        // Ein erfolgreicher Lauf hebt eine SCA-Sperre des Zeitplans auf.
+                        // Der Zeitplan-Stillabgleich: hat die Bank eine Freigabe verlangt und der
+                        // Lauf ließ den Auftrag aus (approvalSkipped), bleibt die 24-h-SPERRE
+                        // bestehen bzw. wird neu gesetzt; sonst hebt der Erfolg sie auf (#1828).
                         withContext(Dispatchers.IO) {
-                            val blockedAt = vault.getSetting(AutoSync.scaBlockKey(connection.id))
-                                ?.toLongOrNull()
-                            if (blockedAt != null && blockedAt > 0) {
+                            val key = AutoSync.scaBlockKey(connection.id)
+                            if (summary.approvalSkipped) {
                                 try {
-                                    vault.setSetting(AutoSync.scaBlockKey(connection.id), "")
+                                    vault.setSetting(key, nowUnix.toString())
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
-                                    // Die Sperre bleibt sonst bis zu ihrem Ablauf bestehen.
+                                    // Die Sperre ist eine Schutzmaßnahme; der Fehler steht bereits
+                                    // als Warnzeile in `problems`.
+                                }
+                            } else {
+                                val blockedAt = vault.getSetting(key)?.toLongOrNull()
+                                if (blockedAt != null && blockedAt > 0) {
+                                    try {
+                                        vault.setSetting(key, "")
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        // Die Sperre bleibt sonst bis zu ihrem Ablauf bestehen.
+                                    }
                                 }
                             }
                         }
@@ -2803,6 +2821,24 @@ class AppViewModel(
                         runBankWrite("Abruf laden", vault) { }
                         problems += "${connection.displayName}: " +
                             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                        // Eine SCA-Ablehnung kann auch als Bankfehler direkt aus Start/Abruf
+                        // kommen (0030, 3956 oder SCA_NOT_ASKED = "SCA", iOS AppModel+Sync.swift):
+                        // im geplanten Pfad genauso 24 h sperren wie eine Code-Frage.
+                        if (markScaBlock && e is CoreException.Bank &&
+                            AutoSync.isScaBankCode(e.code)
+                        ) {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    vault.setSetting(
+                                        AutoSync.scaBlockKey(connection.id), nowUnix.toString(),
+                                    )
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Der Fehler steht bereits als Warnzeile in `problems`.
+                            }
+                        }
                     }
                 }
             } finally {
@@ -2855,7 +2891,7 @@ class AppViewModel(
     }
 
     /** Gemeinsamer Start: Zugangsprüfung, Aufräumen der Meldungen, Maschine des Kerns fahren. */
-    private fun launchSync(open: (OwnVault) -> SyncRun) {
+    private fun launchSync(connectionId: Long? = null, open: (OwnVault) -> SyncRun) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update {
@@ -2872,6 +2908,7 @@ class AppViewModel(
         // Marke noch auf dem Aufrufer-Thread setzen: zwei Aufrufe hintereinander dürfen nicht beide
         // an der Prüfung oben vorbeikommen (#2660 review).
         syncStarting = true
+        activeSyncConnectionId = connectionId
         // A new retrieval does not throw away an undismissed error: only a newer error or the close
         // button removes it — otherwise a quick retry erases the message before it is read.
         _state.update {
@@ -2895,6 +2932,7 @@ class AppViewModel(
                 // Banksitzung offen, ohne dass jemand sie noch sieht (#2660 review).
                 if (generation != syncGeneration) {
                     runCatching { opened.close() }
+                    activeSyncConnectionId = null
                     return@launch
                 }
                 activeSync = opened
@@ -3091,6 +3129,7 @@ class AppViewModel(
     }
 
     private suspend fun finishSync(summary: SyncSummary, vault: OwnVault?) {
+        val connectionId = activeSyncConnectionId
         closeSync()
         _state.update {
             it.copy(
@@ -3102,6 +3141,21 @@ class AppViewModel(
                 syncNotice = summary.notice(),
                 syncWarnings = summary.warnings + summary.hints,
             )
+        }
+        // Ein manueller Abruf ist durchgegangen: die Bank liefert wieder, die SCA-Sperre des
+        // Zeitplans endet (iOS `AppModel+Sync.swift`).
+        if (vault != null && connectionId != null) {
+            withContext(Dispatchers.IO) {
+                try {
+                    val key = AutoSync.scaBlockKey(connectionId)
+                    val blockedAt = vault.getSetting(key)?.toLongOrNull()
+                    if (blockedAt != null && blockedAt > 0) vault.setSetting(key, "")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Der Abruf selbst war erfolgreich; die Sperre läuft sonst ab.
+                }
+            }
         }
         // Der Abruf hat Konten und Buchungen geschrieben: Speicherabzug und Bankliste (letzter
         // Abruf) gehören zusammen und kommen aus einem Lesevorgang.
@@ -3133,6 +3187,7 @@ class AppViewModel(
     private fun closeSync() {
         runCatching { activeSync?.close() }
         activeSync = null
+        activeSyncConnectionId = null
     }
 
     /**

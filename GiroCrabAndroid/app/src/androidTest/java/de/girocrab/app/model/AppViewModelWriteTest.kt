@@ -337,6 +337,8 @@ class AppViewModelWriteTest {
          */
         val quietSteps = mutableListOf<SyncStep>()
         val quietSecrets = mutableListOf<String>()
+        /** Wirft beim `start()` des nächsten stillen Laufs (ein direkter Bankfehler statt eines Schritts). */
+        var quietStartError: Throwable? = null
         /** Geteilter Zeiger: der zweite Zugang läuft in [quietSteps] hinter dem ersten weiter. */
         private var quietIndex = 0
         val accountSteps = mutableListOf<SyncStep>()
@@ -384,7 +386,10 @@ class AppViewModelWriteTest {
                 }
 
                 override fun isFetching(): Boolean = syncFetching
-                override suspend fun start(): SyncStep = next()
+                override suspend fun start(): SyncStep {
+                    quietStartError?.let { val error = it; quietStartError = null; throw error }
+                    return next()
+                }
                 override suspend fun submitCode(code: String): SyncStep {
                     syncCodes += code
                     return next()
@@ -1697,6 +1702,86 @@ class AppViewModelWriteTest {
         runBlocking { vm.lastSync?.join() }
         assertEquals("nach Ablauf genau ein neuer Versuch", 2, vault.quietSecrets.size)
         assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
+    }
+
+    /** Ein Finished-Lauf mit `approvalSkipped` setzt die 24-h-Sperre neu, statt sie zu löschen. */
+    @Test
+    fun autoSyncKeepsScaBlockWhenFinishedReportsApprovalSkipped() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            pins[7] = "1234"
+            quietSteps += SyncStep.Finished(SyncSummary(approvalSkipped = true))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        val now = 1_700_000_000L
+
+        vm.autoSyncTick(nowUnix = now)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals(
+            "approvalSkipped setzt die 24-h-Sperre neu",
+            now.toString(),
+            vault.getSetting(AutoSync.scaBlockKey(7)),
+        )
+
+        vm.autoSyncTick(nowUnix = now + 7 * 3600)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("innerhalb der Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
+    }
+
+    /** Eine SCA-Ablehnung des Kerns direkt aus dem Start (`CoreError::Bank`) sperrt im geplanten Pfad. */
+    @Test
+    fun autoSyncBacksOffWhenStartFailsWithScaBankError() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            pins[7] = "1234"
+            quietStartError = uniffi.girocrab_core.CoreException.Bank(
+                "SCA",
+                "Automatischer Abruf ohne Freigabe",
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        val now = 1_700_000_000L
+
+        vm.autoSyncTick(nowUnix = now)
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(
+            "CoreError::Bank SCA sperrt 24 h",
+            now.toString(),
+            vault.getSetting(AutoSync.scaBlockKey(7)),
+        )
+        assertTrue(
+            "der Grund steht in den Warnungen: " + vm.state.value.syncWarnings,
+            vm.state.value.syncWarnings.any { it.contains("Fragende Bank") },
+        )
+    }
+
+    /** Ein manueller Erfolg hebt die SCA-Sperre des Zeitplans auf (iOS AppModel+Sync.swift). */
+    @Test
+    fun manualSyncSuccessClearsScaBlock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            tanStored[AutoSync.scaBlockKey(7)] = "1699999999"
+            syncSteps += SyncStep.Finished(SyncSummary(transactionsImported = 1))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startSync(7, "")
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals(
+            "manueller Erfolg hebt die Sperre auf",
+            "",
+            vault.getSetting(AutoSync.scaBlockKey(7)),
+        )
     }
 
     /**

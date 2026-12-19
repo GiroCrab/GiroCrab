@@ -165,6 +165,7 @@ object VaultSnapshotMapper {
     private fun account(row: CoreAccount): Account = Account(
         id = row.id.toString(),
         groupId = row.groupId.toString(),
+        connectionId = row.connectionId,
         bankName = row.bankName,
         name = row.name,
         iban = row.iban.ifBlank { null },
