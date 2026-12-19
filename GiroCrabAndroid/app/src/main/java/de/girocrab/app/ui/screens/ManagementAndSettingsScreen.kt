@@ -846,7 +846,7 @@ private fun SyncScheduleDialog(
 ) {
     var draft by remember(schedule) { mutableStateOf(schedule.stored) }
     var open by remember { mutableStateOf(false) }
-    val options = AutoSync.hourOptions + AutoSync.never
+    val options = AutoSync.scheduleOptions(schedule.stored)
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Automatischer Abruf") },

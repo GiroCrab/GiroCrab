@@ -34,4 +34,21 @@ class AutoSyncTest {
         assertFalse(AutoSync.scaBackOffActive(now - 24 * 3600 - 1, now))
         assertTrue(AutoSync.scaBackOffActive(now - 23 * 3600, now))
     }
+
+    @Test
+    fun storedHoursPreservesUnknownIntervalsAndNever() {
+        assertEquals(3, AutoSync.storedHours("3"))
+        assertEquals(AutoSync.never, AutoSync.storedHours("-1"))
+        assertEquals(6, AutoSync.storedHours(" 6 "))
+        assertEquals(0, AutoSync.storedHours(null))
+        assertEquals(0, AutoSync.storedHours(""))
+        assertEquals(0, AutoSync.storedHours("keine Zahl"))
+        assertEquals(0, AutoSync.storedHours("-5"))
+    }
+
+    @Test
+    fun scheduleOptionsIncludeStoredSpecialValue() {
+        assertEquals(AutoSync.hourOptions + AutoSync.never, AutoSync.scheduleOptions(6))
+        assertEquals(AutoSync.hourOptions + AutoSync.never + 3, AutoSync.scheduleOptions(3))
+    }
 }

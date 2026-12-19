@@ -2225,10 +2225,13 @@ class AppViewModel(
     fun closeTanChoice() = _state.update { it.copy(tanChoice = null, error = null) }
 
     private var syncScheduleLoad: Job? = null
+    private var syncScheduleRequest = 0L
 
     /**
      * Öffnet „Automatischer Abruf" eines Zugangs: liest `sync.schedule.<id>` aus dem Tresor.
-     * Fehlt der Wert, gilt 0 = nur manuell; -1 bleibt als „Nie" erhalten.
+     * Fehlt der Wert, gilt 0 = nur manuell; -1 bleibt als „Nie" erhalten, ebenso ein gespeichertes
+     * Intervall außerhalb der angebotenen Optionen. Ein älterer Ladeauftrag wird abgebrochen und
+     * sein Ergebnis verworfen, damit ein spätes Lesen nicht den Dialog eines anderen Zugangs zeigt.
      */
     fun openSyncSchedule(connectionId: Long) {
         val vault = bankVault()
@@ -2238,13 +2241,14 @@ class AppViewModel(
         }
         val displayName = _state.value.bankConnections
             .firstOrNull { it.id == connectionId }?.displayName.orEmpty()
+        syncScheduleRequest++
+        val request = syncScheduleRequest
+        syncScheduleLoad?.cancel()
         syncScheduleLoad = viewModelScope.launch {
             val read = withContext(Dispatchers.IO) {
                 try {
                     val raw = vault.getSetting(AutoSync.scheduleKey(connectionId))
-                    val stored = raw?.trim()?.toIntOrNull()
-                        ?.takeIf { it == AutoSync.never || it in AutoSync.hourOptions }
-                        ?: 0
+                    val stored = AutoSync.storedHours(raw)
                     Result.success(SyncSchedule(connectionId, displayName, stored))
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -2252,7 +2256,9 @@ class AppViewModel(
                     Result.failure(e)
                 }
             }
-            if (cleared || ownVault !== vault) return@launch
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                request != syncScheduleRequest
+            ) return@launch
             read.fold(
                 onSuccess = { schedule -> _state.update { it.copy(syncSchedule = schedule, error = null) } },
                 onFailure = { e -> _state.update { it.copy(error = errorText("Zeitplan lesen", e)) } },
@@ -2301,7 +2307,12 @@ class AppViewModel(
         }
     }
 
-    fun closeSyncSchedule() = _state.update { it.copy(syncSchedule = null, error = null) }
+    fun closeSyncSchedule() {
+        syncScheduleRequest++
+        syncScheduleLoad?.cancel()
+        syncScheduleLoad = null
+        _state.update { it.copy(syncSchedule = null, error = null) }
+    }
 
     /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
     private fun bankVault(): OwnVault? =

@@ -16,6 +16,22 @@ object AutoSync {
 
     fun hours(stored: String?): Int = stored?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
 
+    /**
+     * Gespeicherter Dialogwert aus `sync.schedule.<id>`: `-1` („Nie") bleibt erhalten, jeder
+     * andere nicht-negative Wert ebenfalls (z. B. ein von iOS oder einer älteren Fassung
+     * geschriebenes Intervall außerhalb von [hourOptions]); nur fehlende, unlesbare oder sonst
+     * negative Werte fallen auf 0 („Nur manuell") zurück. iOS zeigt einen solchen Wert im Picker
+     * als zusätzliche Option (`ConnectionsUI.swift`).
+     */
+    fun storedHours(raw: String?): Int =
+        raw?.trim()?.toIntOrNull()?.let { if (it == never) never else it.coerceAtLeast(0) } ?: 0
+
+    /** Auswahl im Zeitplan-Dialog: die festen Optionen plus ein gespeicherter Sonderwert. */
+    fun scheduleOptions(stored: Int): List<Int> {
+        val base = hourOptions + never
+        return if (stored in base) base else base + stored
+    }
+
     fun isDue(lastSyncUnix: Long?, lastAttemptUnix: Long?, hours: Int, nowUnix: Long): Boolean {
         if (hours <= 0) return false
         val last = listOfNotNull(lastSyncUnix, lastAttemptUnix).maxOrNull() ?: return true
