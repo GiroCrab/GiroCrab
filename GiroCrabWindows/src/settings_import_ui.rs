@@ -31,6 +31,8 @@ const CAMT_VERSIONS: [&str; 2] = [
 
 #[derive(Default)]
 struct Ui {
+    /// Jobs can finish out of order. Remember the most recently displayed busy message.
+    busy_text: Option<&'static str>,
     /// Import targets in menu order; `None` = new archive account.
     targets: Vec<Option<i64>>,
     /// Accounts in the export menu: (id, name).
@@ -134,30 +136,45 @@ fn set_status(win: &MainWindow, text: impl Into<SharedString>) {
     gs.set_status(text.into());
 }
 
+fn begin_job(win: &MainWindow, busy_text: &'static str) {
+    PENDING.with(|p| p.set(p.get() + 1));
+    win.global::<SettingsImportState>().set_busy(true);
+    with_ui(|u| u.busy_text = Some(busy_text));
+    set_status(win, busy_text);
+}
+
+fn finish_job(win: &MainWindow) {
+    let pending = PENDING.with(|p| {
+        p.set(p.get().saturating_sub(1));
+        p.get()
+    });
+    if pending != 0 {
+        return;
+    }
+    let gs = win.global::<SettingsImportState>();
+    gs.set_busy(false);
+    gs.set_show_progress(false);
+    // Leave any newer error, progress or result intact.
+    if let Some(text) = with_ui(|u| u.busy_text.take())
+        && gs.get_status() == text
+    {
+        set_status(win, "");
+    }
+}
+
 /// Runs `work` on a worker thread; `done` and errors are shown on the UI thread.
 fn spawn<T: Send + 'static>(
     win: &MainWindow,
-    busy_text: &str,
+    busy_text: &'static str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
-    let gs = win.global::<SettingsImportState>();
-    PENDING.with(|p| p.set(p.get() + 1));
-    gs.set_busy(true);
-    set_status(win, busy_text);
+    begin_job(win, busy_text);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let result = work();
         let _ = weak.upgrade_in_event_loop(move |win| {
-            let gs = win.global::<SettingsImportState>();
-            let pending = PENDING.with(|p| {
-                p.set(p.get().saturating_sub(1));
-                p.get()
-            });
-            if pending == 0 {
-                gs.set_busy(false);
-                gs.set_show_progress(false);
-            }
+            finish_job(&win);
             match result {
                 Ok(v) => done(&win, v),
                 Err(e) => set_status(&win, e),
@@ -1656,10 +1673,7 @@ fn wire_news(win: &MainWindow) {
 mod tests {
     use super::{write_new, write_new_with};
 
-    #[test]
-    fn import_progress_drops_names_on_privacy_cancel_and_lock() {
-        use super::{MainWindow, MoneyMoneyDbImportProgress, SettingsImportState, show_progress};
-        use slint::ComponentHandle;
+    fn test_window() -> super::MainWindow {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
 
@@ -1671,8 +1685,52 @@ mod tests {
                 Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
             }
         }
-        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
-        let win = MainWindow::new().unwrap();
+        thread_local! {
+            static BACKEND: () = slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        }
+        BACKEND.with(|()| super::MainWindow::new().unwrap())
+    }
+
+    #[test]
+    fn import_jobs_clear_only_the_temporary_status() {
+        use super::{SettingsImportState, begin_job, finish_job, set_status};
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        begin_job(&win, "Datei wird geprüft …");
+        assert!(gs.get_busy());
+        assert_eq!(gs.get_status(), "Datei wird geprüft …");
+        finish_job(&win);
+        assert!(!gs.get_busy());
+        assert!(gs.get_status().is_empty());
+
+        // The last worker to finish need not be the last one started.
+        begin_job(&win, "Datei wird geprüft …");
+        begin_job(&win, "Wird geladen …");
+        finish_job(&win);
+        assert!(gs.get_busy());
+        assert_eq!(gs.get_status(), "Wird geladen …");
+        finish_job(&win);
+        assert!(gs.get_status().is_empty());
+
+        for message in ["Import abgebrochen.", "Gespeichert.", "Konto 2 von 3"] {
+            begin_job(&win, "Datei wird geprüft …");
+            begin_job(&win, "Wird geladen …");
+            finish_job(&win);
+            set_status(&win, message);
+            finish_job(&win);
+            assert!(!gs.get_busy());
+            assert_eq!(gs.get_status(), message);
+        }
+    }
+
+    #[test]
+    fn import_progress_drops_names_on_privacy_cancel_and_lock() {
+        use super::{MoneyMoneyDbImportProgress, SettingsImportState, show_progress};
+        use slint::ComponentHandle;
+
+        let win = test_window();
         super::wire_import(&win);
         win.set_unlocked(true);
         let gs = win.global::<SettingsImportState>();
