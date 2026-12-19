@@ -3091,12 +3091,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else {
                 return;
             };
-            // The named result of the last database import leaves the dialog for good, also
-            // while the vault is locked: switching privacy off again must not bring names back.
             if privacy_on(&win) {
                 category_edit::cancel(&win);
-                win.global::<SettingsImportState>()
-                    .set_db_info_named(slint::SharedString::new());
+                settings_import_ui::clear_import_names(&win);
             }
             let Some(v) = vault.lock().unwrap().clone() else {
                 return;
