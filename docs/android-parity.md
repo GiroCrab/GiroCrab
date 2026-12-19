@@ -298,13 +298,23 @@ Vorher-Fassung des Plans: iOS rechnet die Summen
 ebenfalls teils selbst — Android liegt bei Umbuchungen/Rollen/Splits aber daneben, der Schritt ist
 also nicht Stilkorrektur, sondern falsche Zahlen.
 
-## Offene Entscheidungen
+## Entscheidungen (Stand 19.12.2026)
+
+**Tresor auf Android anlegen: pre-1.0.** Der Auftraggeber hat #1472 ausdrücklich **vor 1.0**
+eingeordnet, nicht post-1.0. Der Block steht deshalb in „Nächste Schritte" vor den Blöcken ab 4;
+das `post-1.0`-Label am Issue ist entfernt. Offen bleiben das Anlegen über `vault_manager` und der
+Exportweg zurück zum Desktop — die Schlüsselkopie selbst ist mit #3465 gemergt.
+
+**Biometrie als einziger Faktor: auf Android mit Pflicht-Dialog gelöst.** Android hat von Anfang an
+einen nicht wegklickbaren Dialog mit dem Hinweis, den Tresor-Schlüssel zu sichern (#3465, gemergt:
+Base64-Kopie, sensiter Clip mit 60-s-Löschung, Import über `VaultUnlocker.importKey` nach
+Keystore-Invalidierung). Bewusst **kein** Geräte-PIN-Fallback. #3032 bleibt für den Apple-Teil
+(Gerätecode als Rückfall, Schlüsselkopie nur optional) zunächst offen.
 
 **Wiederherstellung für einen auf dem Gerät angelegten Tresor.** Der Import deckt nur Tresore, deren
-Schlüssel auf dem Desktop liegt; Android legt keinen eigenen an. Für einen rein mobilen Tresor braucht
-es entweder eine beim Einrichten erzeugte Schlüsselkopie, die der Nutzer außerhalb der App verwahrt,
-oder die ausdrückliche Ansage „keine Wiederherstellung". Bis dahin darf keine Fehlermeldung einen
-Import anbieten, den es nicht gibt.
+Schlüssel auf dem Desktop liegt; Android legt keinen eigenen an. Die beim Einrichten erzeugte
+Schlüsselkopie ist seit #3465 die gewählte Antwort; der Import nach Keystore-Verlust ist damit
+vorhanden, der Exportweg zurück zum Desktop bleibt offen (#1472).
 
 **Keystore-Invalidierung.** Zwei getrennte Auslöser: `setInvalidatedByBiometricEnrollment(true)`
 verwirft den Schlüssel bei **neuer Biometrie** (weiterer Finger, neues Gesicht).
@@ -345,7 +355,7 @@ eine zweite Wahrheit, die zwischen Desktop und Android auseinanderläuft.
   Splits.
 - **Threading.** Öffnen und Abfragen laufen im Kern über eine tokio-Runtime. Das Lesen des Snapshots
   läuft noch im Main-Thread — der eigene Schritt, der die Main-Zustellung mitbauen muss.
-- **Keystore-Invalidierung.** Siehe „Offene Entscheidungen": Der Schlüssel geht bei neuer Biometrie und
+- **Keystore-Invalidierung.** Siehe „Entscheidungen": Der Schlüssel geht bei neuer Biometrie und
   bei einer ohne alte PIN geänderten Sperre verloren; der Weg zurück ist der Import der Sicherung.
 
 ## Aufgaben
@@ -380,7 +390,10 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    Android-Anteil fehlt: WorkManager/periodischer Abruf ohne Prompt.
 3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — erst
    damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
-4. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
+4. **Tresor auf Android anlegen (#1472, pre-1.0).** Tresor-Verwaltung über die FFI
+   (`list_vaults`, `create_vault`, `delete_vault`), Anlegen in der App und der Exportweg
+   zurück zum Desktop. Der Pflicht-Dialog mit Schlüsselkopie ist mit #3465 bereits drin.
+5. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
    (`girocrab-core/src/vault/bookings.rs:1456`), und die App liest dort schon seitenweise über
    `offset` und `limit` **als Felder des Filters** in Blöcken à 1.000 ab Offset 0, bis die
    `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
@@ -396,7 +409,7 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    Verbrauch mit dem Tresor. Der Schritt braucht daher auch eine begrenzte Lade- oder
    Haltestrategie (z. B. seitenweise Verarbeiten statt Gesamtsnapshot), sonst tauscht der
    Plan nur den harten Deckel gegen unbegrenztes Wachstum.
-5. **Rest der Analysesummen (3.4, #3148).** `cashflow_by_period`,
+6. **Rest der Analysesummen (3.4, #3148).** `cashflow_by_period`,
    `list_categories_filtered_amount`, `set_category_budget`, `replace_split_with_category` und
    das `shown_cents`-Feld sind auf `main`; Tag-Summen liegen in #3469 (offen, wie iOS Netto aus
    `tag_totals`). Es fehlen noch die kategoriegefilterte Kern-Query für das Split-Badge,
@@ -405,15 +418,15 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    `listCategoriesFilteredAmount`) und `booking_kpi_shares` für die Summe ausgewählter Buchungen. Der Demo-Modus behält bis
    auf Weiteres seine eigene Rechnung (kein `Vault`-Handle). Details unter „Funktionelle
    Lücken gegen iOS" › 3.4.
-6. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
+7. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
-7. **Blöcke 4.1–4.8 aus „Funktionelle Lücken gegen iOS"**, in der Reihenfolge Nutzen je Aufwand:
+8. **Blöcke 4.1–4.8 aus „Funktionelle Lücken gegen iOS"**, in der Reihenfolge Nutzen je Aufwand:
    4.2 (Konten pflegen) und 4.4 (Vorlagen/Sammel/Lastschrift/Dauerauftrag) haben die beste
    Balance aus Nutzen und geringem Risiko, weil die Kern-Methoden stehen und die TAN-Schiene aus
    #2660 wiederverwendet wird. 4.1 (Dokumente) ist der größte Block und braucht eigene
    Oberflächen — erst danach anfangen, wenn die Pflegeblöcke sitzen.
-8. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
+9. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
    Unabhängig von der Parität; kann jederzeit vorgezogen werden.
 
 ## Belege nachprüfen
