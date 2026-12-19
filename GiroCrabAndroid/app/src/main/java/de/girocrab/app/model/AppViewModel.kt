@@ -2469,7 +2469,7 @@ class AppViewModel(
         } ?: return
         // attempt vor dem Start, sonst wiederholt jeder Tick eine TAN-fordernde Bank.
         runCatching { vault.setSetting(AutoSync.attemptKey(due.id), nowUnix.toString()) }
-        startQuietSync(listOf(due))
+        startQuietSync(listOf(due), nowUnix, markScaBlock = true)
     }
 
     /** Test-Hooks für den Zeitplan; nur für instrumentierte Tests sichtbar. */
@@ -2485,7 +2485,12 @@ class AppViewModel(
     fun startQuietSyncAll() = startQuietSync(_state.value.bankConnections)
 
     /** Gemeinsamer Stillabgleich-Helfer für Knopf und Zeitplan. */
-    fun startQuietSync(connections: List<BankConnection>) {
+    fun startQuietSync(
+        connections: List<BankConnection>,
+        nowUnix: Long = System.currentTimeMillis() / 1000,
+        /** Nur der Zeitplan stellt eine Bank mit verlangter Freigabe zurück (#1997). */
+        markScaBlock: Boolean = false,
+    ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update { it.copy(error = "Ein Abruf braucht einen offenen Tresor.") }
@@ -2552,6 +2557,11 @@ class AppViewModel(
                         // loop and its state publication stay on Main.
                         val summary = finishQuietRun(started, withContext(Dispatchers.IO) { started.start() }, generation)
                         if (generation != syncGeneration) break
+                        // Ein erfolgreicher Lauf hebt eine SCA-Sperre des Zeitplans auf.
+                        val blockedAt = vault.getSetting(AutoSync.scaBlockKey(connection.id))?.toLongOrNull()
+                        if (blockedAt != null && blockedAt > 0) {
+                            runCatching { vault.setSetting(AutoSync.scaBlockKey(connection.id), "") }
+                        }
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
                         // stehen in warnings/hints des Zusammenfassungsberichts — sie dürfen im
@@ -2570,6 +2580,19 @@ class AppViewModel(
                         runBankWrite("Abruf laden", vault) { }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
+                    } catch (e: QuietScaRequiredException) {
+                        // Bank verlangt einen Code: 24 h zurückstellen, damit der Zeitplan nicht
+                        // bei jedem Tick erneut einloggt.
+                        closeSync()
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
+                        runBankWrite("Abruf laden", vault) { }
+                        problems += "${connection.displayName}: " +
+                            (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                        if (markScaBlock) {
+                            runCatching {
+                                vault.setSetting(AutoSync.scaBlockKey(connection.id), nowUnix.toString())
+                            }
+                        }
                     } catch (e: Exception) {
                         // Der Lauf dieses Zugangs ist zu Ende, sein Handle nicht: schließen, bevor
                         // der nächste Zugang übernimmt — sonst bliebe eine Banksitzung offen.
@@ -2602,6 +2625,9 @@ class AppViewModel(
         }
     }
 
+    /** Eine stille Bank-Runde verlangt einen Code (SCA): der Zeitplan stellt diesen Zugang zurück. */
+    private class QuietScaRequiredException(message: String) : IllegalStateException(message)
+
     /**
      * Fährt einen Stillabgleich-Lauf bis zum Ende. Freigaben in der Bank-App und Downloads warten
      * von selbst weiter; eine Frage mit Eingabe gibt es hier nicht — sie bricht den Lauf ab, statt
@@ -2616,7 +2642,7 @@ class AppViewModel(
                     if (current.challenge.kind != ChallengeKind.PUSH &&
                         current.challenge.kind != ChallengeKind.PROGRESS
                     ) {
-                        throw IllegalStateException(
+                        throw QuietScaRequiredException(
                             "Dieser Abruf braucht eine Eingabe — bitte manuell abrufen.",
                         )
                     }

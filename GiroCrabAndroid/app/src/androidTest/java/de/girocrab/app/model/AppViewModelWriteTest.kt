@@ -1662,6 +1662,43 @@ class AppViewModelWriteTest {
         assertEquals("ein Zugang pro Tick", 1, vault.quietSecrets.size)
     }
 
+    /**
+     * Verlangt die Bank beim stillen Abruf einen Code, stellt der Zeitplan den Zugang 24 h
+     * zurück; danach genau ein neuer Versuch, und ein Erfolg löscht die Sperre.
+     */
+    @Test
+    fun autoSyncBacksOff24HoursAfterScaChallengeAndRetriesAfterThat() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            pins[7] = "1234"
+            quietSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 1))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        val now = 1_700_000_000L
+
+        vm.autoSyncTick(nowUnix = now)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("erster Versuch", 1, vault.quietSecrets.size)
+        assertEquals(
+            "die SCA-Sperre trägt den Tick-Zeitpunkt",
+            now.toString(),
+            vault.getSetting(AutoSync.scaBlockKey(7)),
+        )
+
+        vm.autoSyncTick(nowUnix = now + 3600)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("innerhalb der 24-h-Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
+
+        vm.autoSyncTick(nowUnix = now + AutoSync.scaBackOffHours * 3600 + 1)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("nach Ablauf genau ein neuer Versuch", 2, vault.quietSecrets.size)
+        assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
+    }
+
     /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */
     @Test
     fun aQuietSyncRunsEveryConnectionWithTheStoredPin() {
