@@ -25,7 +25,7 @@ extension AppModel {
     }
 
     /// Whether the account, group or category of a visited view is still there.
-    private func exists(_ location: ViewLocation) -> Bool {
+    func exists(_ location: ViewLocation) -> Bool {
         switch location.item {
         case .account(let id): account(for: id) != nil
         case .category(let id): categoryTree.node(id) != nil
