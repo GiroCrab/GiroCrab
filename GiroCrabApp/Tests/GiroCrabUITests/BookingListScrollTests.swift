@@ -13,6 +13,15 @@ final class BookingListScrollTests: XCTestCase {
     private var model: AppModel!
     private var window: NSWindow!
     private var visibleIDs: Set<Booking.ID> = []
+    private var trace: [String] = []
+
+    private func mark(_ step: String) {
+        let rows = model.visibleBookings.enumerated().filter { visibleIDs.contains($1.id) }.map(\.offset)
+        let sel = model.visibleBookings.firstIndex { $0.id == model.selectedBookingID }
+        let bounds = findList()?.contentView.bounds
+        trace.append("\(step): sel \(String(describing: sel)) y \(bounds?.minY ?? -1) h \(bounds?.height ?? -1) "
+                     + "w \(bounds?.width ?? -1) doc \(findList()?.documentView?.frame.height ?? -1) rows \(rows)")
+    }
 
     override func setUp() async throws {
         // Use the constrained viewport of the macOS CI runner on larger displays too.
@@ -139,16 +148,20 @@ final class BookingListScrollTests: XCTestCase {
         window.setContentSize(NSSize(width: 1240, height: 850))
         try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
         let picked = try XCTUnwrap(model.selectedBookingID)
+        trace = []
+        mark("pick")
         model.moveSelection(0)
         try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
         try await scrollSettles()
         model.moveSelection(1)
         try await scrollSettles()
+        mark("next")
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
         window.setContentSize(NSSize(width: 1440, height: 850))
         try await scrollSettles()
+        mark("resized")
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
