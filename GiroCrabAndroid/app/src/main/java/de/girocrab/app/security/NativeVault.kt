@@ -705,11 +705,12 @@ class NativeVaultOpener {
         ): FlowTotals? {
             val flow = callWith("selectionFlow", accountIds, dateFrom, dateTo) as? CoreSelectionFlow
                 ?: throw IllegalStateException("selectionFlow did not return a flow")
-            // Der Kern hält Konsum und Investition als negative Beträge; die Anzeige will
-            // positive Ausgaben wie bei cashflow_by_period.
+            // Der Kern liefert Konsum und Investition als positive Ausgabenbeträge,
+            // Einnahmen ebenfalls positiv (wie cashflow_by_period). Die Anzeige bildet
+            // den Saldo selbst als Einnahmen minus Ausgaben.
             return FlowTotals(
                 incomeCents = flow.incomeCents,
-                expenseCents = -(flow.consumptionCents + flow.investedCents),
+                expenseCents = flow.consumptionCents + flow.investedCents,
             )
         }
 

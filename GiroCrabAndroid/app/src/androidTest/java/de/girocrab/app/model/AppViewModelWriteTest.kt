@@ -85,6 +85,8 @@ class AppViewModelWriteTest {
         private val beforeWriteBackup: () -> Unit = {},
     ) : OwnVault {
         val calls = mutableListOf<String>()
+        /** selection_flow is a read on the IO dispatcher; keep it out of write-only assertions. */
+        val flowCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
         var reloads = 0
             private set
         private var stored = VaultSnapshot()
@@ -404,7 +406,7 @@ class AppViewModelWriteTest {
             dateFrom: String?,
             dateTo: String?,
         ): FlowTotals? {
-            calls += "selectionFlow($accountIds, $dateFrom, $dateTo)"
+            flowCalls += "selectionFlow($accountIds, $dateFrom, $dateTo)"
             return flowResult
         }
 
@@ -1242,15 +1244,16 @@ class AppViewModelWriteTest {
 
         vm.setFilter(BookingFilter(from = LocalDate.parse("2026-11-01")))
 
+        val wanted = "selectionFlow([7], 2026-11-01, null)"
         val deadline = System.currentTimeMillis() + 5_000
+        while (!vault.flowCalls.contains(wanted) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue("the core saw the scoped account and the filter's date", vault.flowCalls.contains(wanted))
         while (vm.state.value.flowTotals == null && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
         }
         assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
-        assertTrue(
-            "the core saw the scoped account and the filter's date",
-            vault.calls.any { it == "selectionFlow([7], 2026-11-01, null)" },
-        )
     }
 
     private fun booking(

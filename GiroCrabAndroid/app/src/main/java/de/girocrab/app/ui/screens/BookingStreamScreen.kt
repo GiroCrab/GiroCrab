@@ -241,7 +241,7 @@ fun BookingStreamScreen(
             AnimatedVisibility(analytics) {
                 AnalyticsPanel(
                     shown, data.categories, masked, state.flowTotals,
-                    loading = state.vaultState == VaultState.Own && state.flowTotals == null,
+                    loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
                 )
             }
         }
@@ -528,7 +528,7 @@ private fun AnalyticsPanel(
             } else {
                 SumRow("Einnahmen", income, masked)
                 SumRow("Ausgaben", expense, masked)
-                SumRow("Saldo", income + expense, masked)
+                SumRow("Saldo", income - expense, masked)
             }
             if (top.isNotEmpty()) {
                 Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))

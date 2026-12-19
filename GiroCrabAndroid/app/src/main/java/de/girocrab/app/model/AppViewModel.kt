@@ -149,6 +149,8 @@ data class AppUiState(
      * und solange kein Ergebnis vorliegt — dann rechnet die Oberfläche weiter lokal (#3148).
      */
     val flowTotals: FlowTotals? = null,
+    /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
+    val flowTotalsLoading: Boolean = false,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
     /**
      * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
@@ -658,6 +660,7 @@ class AppViewModel(
         // des eigenen Tresors in den Demo-Zustand schreiben, weil der Wechsel zwischen Prüfung und
         // Veröffentlichung läge.
         synchronized(recipientLock) {
+            ++flowTotalsGen
             _state.update {
                 if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
                 else it.copy(
@@ -679,6 +682,7 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    flowTotals = null, flowTotalsLoading = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -1041,12 +1045,15 @@ class AppViewModel(
     fun reloadFlowTotals() {
         val vault = ownVault
         val state = _state.value
-        if (vault == null || state.vaultState != VaultState.Own) {
+        val own = vault != null && state.vaultState == VaultState.Own
+        // Generation und Null-Reset in einem Schritt: eine alte Antwort darf zwischen
+        // Filterwechsel und neuem Lauf keine veralteten Summen publizieren.
+        val gen = synchronized(recipientLock) {
             ++flowTotalsGen
-            _state.update { it.copy(flowTotals = null) }
-            return
+            _state.update { it.copy(flowTotals = null, flowTotalsLoading = own) }
+            flowTotalsGen
         }
-        val gen = ++flowTotalsGen
+        if (!own || vault == null) return
         val ids = state.scopedAccountIds.map(::coreId)
         val from = state.filter.from?.toString()
         val to = state.filter.to?.toString()
@@ -1054,14 +1061,14 @@ class AppViewModel(
             val flow = try {
                 vault.selectionFlow(ids, from, to)
             } catch (e: Exception) {
-                // Kein Fehlerbanner: die Ansicht zeigt weiter ihre lokalen Summen; ein
+                // Kein Fehlerbanner: die Ansicht fällt auf die lokale Summe zurück; ein
                 // abgebrochener/alternativer Handle darf keine alten Werte publizieren.
                 null
             }
             synchronized(recipientLock) {
                 val current = gen == flowTotalsGen &&
                     _state.value.vaultState == VaultState.Own && ownVault === vault
-                if (current) _state.update { it.copy(flowTotals = flow) }
+                if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
             }
         }
     }
@@ -2237,6 +2244,7 @@ class AppViewModel(
                             it
                         }
                     }
+                    reloadFlowTotals()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
