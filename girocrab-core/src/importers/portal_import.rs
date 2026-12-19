@@ -2408,8 +2408,10 @@ impl Vault {
             return Ok(summary);
         }
         if !allow_unkeyed {
+            // A capture can contain recognizable data without identifying its card.
+            // Neither guess an existing account nor create a duplicate unkeyed card.
             return Err(CoreError::InvalidInput {
-                message: tr("Keine Umsätze erkannt.").into(),
+                message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
             });
         }
         let capture = parse_capture(&json_bodies, kind);

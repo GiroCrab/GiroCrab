@@ -102,8 +102,11 @@ Kreditbetrag bleiben bestehen; andernfalls wird der Saldo aus gebuchten
 Umsätzen (und gegebenenfalls dem Startsaldo) berechnet, ohne Vormerkungen.
 Beträge in unterstützten deutschen Zahlenformaten sind zulässig.
 Bei mehreren Karten werden Antworten ohne sichere Kartenzuordnung nicht
-einer beliebigen Karte zugeschlagen. Innerhalb einer Karte gilt die Reihenfolge
-des Abrufs für die zuletzt gültige Position.
+einer beliebigen Karte zugeschlagen. Sind keine eindeutig zugeordneten Antworten
+vorhanden, meldet der Abruf die unklare Kartenzuordnung und übernimmt weder
+Umsätze noch Salden; auch ein zusätzliches Konto wird nicht angelegt.
+Innerhalb einer Karte gilt die Reihenfolge des Abrufs für die zuletzt gültige
+Position.
 
 ## Abrechnungsliste
 
