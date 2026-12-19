@@ -54,6 +54,16 @@ import kotlinx.coroutines.withContext
 
 enum class VaultState { Locked, Demo, Own }
 
+/**
+ * „Automatischer Abruf" eines Zugangs (iOS `AutoSync`): angezeigter Name und gespeicherte Stunde
+ * im Tresor (`sync.schedule.<id>`, fehlt = 0 = nur manuell; -1 = nie).
+ */
+data class SyncSchedule(
+    val connectionId: Long,
+    val displayName: String,
+    val stored: Int,
+)
+
 data class AppUiState(
     val vaultState: VaultState = VaultState.Locked,
     /** True once the own vault may contain real data; demo must then never overwrite it. */
@@ -83,6 +93,8 @@ data class AppUiState(
     val bankConnections: List<BankConnection> = emptyList(),
     /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
     val tanChoice: TanChoice? = null,
+    /** „Automatischer Abruf" des Zugangs, dessen Dialog offen ist; null = kein Dialog. */
+    val syncSchedule: SyncSchedule? = null,
     /** Wiederkehrende Zahlungen aus dem Kern (`list_recurring`); leer in der Demo. */
     val recurring: List<CoreRecurringSeries> = emptyList(),
     val recurringError: String? = null,
@@ -374,6 +386,7 @@ class AppViewModel(
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     tanChoice = if (sameHandle) it.tanChoice else null,
+                    syncSchedule = if (sameHandle) it.syncSchedule else null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
@@ -385,6 +398,7 @@ class AppViewModel(
                 )
             }
         }
+        autoSyncStart()
         reloadFlowTotals()
         loadKnownRecipients(vault)
     }
@@ -646,6 +660,7 @@ class AppViewModel(
     }
 
     fun showDemo() {
+        autoSyncStop()
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
 
@@ -669,7 +684,7 @@ class AppViewModel(
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
-                    bankConnections = emptyList(), tanChoice = null,
+                    bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -738,6 +753,7 @@ class AppViewModel(
      * here would mean reading the whole vault again on every app switch for nothing.
      */
     fun lockForBackground() {
+        autoSyncStop()
         if (_state.value.vaultState != VaultState.Own) {
             // A running import: the vault arrives after the app is gone. Remember the lock, or the
             // imported data would be readable on return without a new prompt.
@@ -751,9 +767,11 @@ class AppViewModel(
         pendingBackgroundLock = false
         backgroundedAtMs = null
         _state.update { it.copy(backgroundLocked = false) }
+        autoSyncStart()
     }
 
     fun lock() {
+        autoSyncStop()
         // A running transfer belongs to the vault that is about to be closed: drop the session with
         // it, and let no late answer of it land in the fresh state (#2311 review). Closing is not a
         // cancellation — the bank is told nothing here.
@@ -996,6 +1014,7 @@ class AppViewModel(
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
         cleared = true
+        autoSyncStop()
         pendingExportPassword = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
@@ -2070,6 +2089,60 @@ class AppViewModel(
     }
 
     /**
+     * Bearbeitet Anzeige- und Anmeldename eines Zugangs (`update_bank_connection`, Stufe 3) und
+     * hinterlegt oder entfernt optional dessen PIN (`set_connection_pin`). Beides sind getrennte
+     * Kern-Transaktionen: wenn die PIN schiefgeht, bleibt die Namensänderung trotzdem sichtbar.
+     * Die PIN steht nie in [AppUiState] oder in einer Meldung.
+     */
+    fun updateBankConnection(
+        connectionId: Long,
+        displayName: String,
+        loginName: String,
+        pin: String? = null,
+        clearPin: Boolean = false,
+    ) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val wantedLogin = loginName.trim()
+        lastWrite = viewModelScope.launch {
+            // Der Kern führt bei gleichem Connector, Anmeldename und Bankleitzahl zusammen und kann
+            // dabei genau diese Zeile löschen (vault/connections.rs, deduplicate). Die PIN käme dann
+            // auf eine verschwundene Id. Lieber vorher sichtbar ablehnen (#3505 Review).
+            val renamed = runBankWrite(
+                "Bankzugang ändern",
+                vault,
+                guard = { current ->
+                    val target = current.firstOrNull { it.id == connectionId }
+                    val collides = current.any { other ->
+                        other.id != connectionId &&
+                            other.connector == target?.connector &&
+                            other.bankCode == target?.bankCode.orEmpty() &&
+                            other.loginName.equals(wantedLogin, ignoreCase = true)
+                    }
+                    if (collides) {
+                        "Zwei Zugänge würden denselben Anmeldenamen tragen — bitte erst zusammenführen."
+                    } else {
+                        null
+                    }
+                },
+            ) {
+                it.updateBankConnection(connectionId, displayName.trim(), wantedLogin)
+            }
+            if (renamed != WriteOutcome.Written && renamed != WriteOutcome.WrittenStaleSnapshot) {
+                return@launch
+            }
+            if (clearPin) {
+                runBankWrite("Gespeicherte PIN entfernen", vault) { it.setConnectionPin(connectionId, null) }
+            } else if (!pin.isNullOrBlank()) {
+                runBankWrite("PIN hinterlegen", vault) { it.setConnectionPin(connectionId, pin.trim()) }
+            }
+        }
+    }
+
+    /**
      * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
      * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
      */
@@ -2150,6 +2223,85 @@ class AppViewModel(
     }
 
     fun closeTanChoice() = _state.update { it.copy(tanChoice = null, error = null) }
+
+    private var syncScheduleLoad: Job? = null
+
+    /**
+     * Öffnet „Automatischer Abruf" eines Zugangs: liest `sync.schedule.<id>` aus dem Tresor.
+     * Fehlt der Wert, gilt 0 = nur manuell; -1 bleibt als „Nie" erhalten.
+     */
+    fun openSyncSchedule(connectionId: Long) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val displayName = _state.value.bankConnections
+            .firstOrNull { it.id == connectionId }?.displayName.orEmpty()
+        syncScheduleLoad = viewModelScope.launch {
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    val raw = vault.getSetting(AutoSync.scheduleKey(connectionId))
+                    val stored = raw?.trim()?.toIntOrNull()
+                        ?.takeIf { it == AutoSync.never || it in AutoSync.hourOptions }
+                        ?: 0
+                    Result.success(SyncSchedule(connectionId, displayName, stored))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (cleared || ownVault !== vault) return@launch
+            read.fold(
+                onSuccess = { schedule -> _state.update { it.copy(syncSchedule = schedule, error = null) } },
+                onFailure = { e -> _state.update { it.copy(error = errorText("Zeitplan lesen", e)) } },
+            )
+        }
+    }
+
+    /**
+     * Speichert den Zeitplan als `sync.schedule.<id>` und liest ihn zurück. Erst dann schließt der
+     * Dialog; scheitert es, bleibt er mit der Meldung in [AppUiState.error] offen.
+     */
+    fun saveSyncSchedule(hours: Int) {
+        val schedule = _state.value.syncSchedule ?: return
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            writeLock.withLock {
+                _state.update { it.copy(saving = true, error = null) }
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        val key = AutoSync.scheduleKey(schedule.connectionId)
+                        val value = hours.toString()
+                        vault.setSetting(key, value)
+                        check(vault.getSetting(key) == value) { "Zeitplan nicht gespeichert." }
+                        Result.success(Unit)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                if (cleared || ownVault !== vault) {
+                    _state.update { it.copy(saving = false) }
+                    return@withLock
+                }
+                saved.fold(
+                    onSuccess = { _state.update { it.copy(saving = false, syncSchedule = null) } },
+                    onFailure = { e ->
+                        _state.update { it.copy(saving = false, error = errorText("Zeitplan speichern", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    fun closeSyncSchedule() = _state.update { it.copy(syncSchedule = null, error = null) }
 
     /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
     private fun bankVault(): OwnVault? =
@@ -2358,8 +2510,80 @@ class AppViewModel(
         it.beginAccountSync(coreId(accountId), "", demo = false)
     }
 
+        // ---- Auto-Sync (Stillabgleich nach Zeitplan, iOS-Parität) ----
+
+    private var autoSyncJob: Job? = null
+
+    /** Wie iOS: 60 s nach dem Entsperren, dann alle 15 Minuten. */
+    fun autoSyncStart() {
+        autoSyncStop()
+        if (_state.value.vaultState != VaultState.Own || _state.value.demoActive) return
+        autoSyncJob = viewModelScope.launch {
+            delay(AutoSync.tickDelaySeconds * 1000)
+            while (isActive) {
+                autoSyncTick(System.currentTimeMillis() / 1000)
+                delay(AutoSync.tickPeriodSeconds * 1000)
+            }
+        }
+    }
+
+    fun autoSyncStop() {
+        autoSyncJob?.cancel()
+        autoSyncJob = null
+    }
+
+    /**
+     * Ein Tick des Zeitplans: höchstens ein fälliger Zugang, nur bei entsperrtem, nicht im
+     * Hintergrund gesperrtem Tresor und ohne laufenden Abruf/Dialog.
+     */
+    fun autoSyncTick(nowUnix: Long = System.currentTimeMillis() / 1000) {
+        val vault = ownVault ?: return
+        if (_state.value.vaultState != VaultState.Own || _state.value.demoActive ||
+            _state.value.backgroundLocked || activeSync != null || syncStarting ||
+            _state.value.syncBusy || _state.value.tanChoice != null || _state.value.syncPinFor != null ||
+            _state.value.syncSchedule != null
+        ) return
+        val due = _state.value.bankConnections.firstOrNull { conn ->
+            val hours = AutoSync.hours(vault.getSetting(AutoSync.scheduleKey(conn.id)))
+            val status = runCatching { vault.connectionStatus(conn.id) }.getOrNull()
+                ?: return@firstOrNull false
+            if (conn.allAccountsArchived) return@firstOrNull false
+            if (conn.connector == ConnectorKind.Import || conn.connector == ConnectorKind.Manual ||
+                conn.connector == ConnectorKind.TradeRepublic || conn.connector == ConnectorKind.PayPal
+            ) return@firstOrNull false
+            (status.hasPin || status.hasSession) &&
+                !AutoSync.scaBackOffActive(
+                    vault.getSetting(AutoSync.scaBlockKey(conn.id))?.toLongOrNull(), nowUnix,
+                ) &&
+                AutoSync.decide(
+                    hours, true, conn.lastSyncUnix,
+                    vault.getSetting(AutoSync.attemptKey(conn.id))?.toLongOrNull(), nowUnix,
+                ) == AutoSync.Decision.Run
+        } ?: return
+        // attempt vor dem Start, sonst wiederholt jeder Tick eine TAN-fordernde Bank.
+        runCatching { vault.setSetting(AutoSync.attemptKey(due.id), nowUnix.toString()) }
+        startQuietSync(listOf(due), nowUnix, markScaBlock = true)
+    }
+
+    /** Test-Hooks für den Zeitplan; nur für instrumentierte Tests sichtbar. */
+    internal fun setScheduleForTest(id: Long, hours: Int) {
+        ownVault?.setSetting(AutoSync.scheduleKey(id), hours.toString())
+    }
+
+    internal fun markBackgroundForTest() {
+        lockForBackground()
+    }
+
     /** Stillabgleich über alle Zugänge: der Abruf des Hintergrundes, ohne Frage an den Nutzer. */
-    fun startQuietSyncAll() {
+    fun startQuietSyncAll() = startQuietSync(_state.value.bankConnections)
+
+    /** Gemeinsamer Stillabgleich-Helfer für Knopf und Zeitplan. */
+    fun startQuietSync(
+        connections: List<BankConnection>,
+        nowUnix: Long = System.currentTimeMillis() / 1000,
+        /** Nur der Zeitplan stellt eine Bank mit verlangter Freigabe zurück (#1997). */
+        markScaBlock: Boolean = false,
+    ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update { it.copy(error = "Ein Abruf braucht einen offenen Tresor.") }
@@ -2369,7 +2593,6 @@ class AppViewModel(
             _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
             return
         }
-        val connections = _state.value.bankConnections
         if (connections.isEmpty()) {
             _state.update { it.copy(error = "Kein Bankzugang im Tresor.") }
             return
@@ -2427,6 +2650,11 @@ class AppViewModel(
                         // loop and its state publication stay on Main.
                         val summary = finishQuietRun(started, withContext(Dispatchers.IO) { started.start() }, generation)
                         if (generation != syncGeneration) break
+                        // Ein erfolgreicher Lauf hebt eine SCA-Sperre des Zeitplans auf.
+                        val blockedAt = vault.getSetting(AutoSync.scaBlockKey(connection.id))?.toLongOrNull()
+                        if (blockedAt != null && blockedAt > 0) {
+                            runCatching { vault.setSetting(AutoSync.scaBlockKey(connection.id), "") }
+                        }
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
                         // stehen in warnings/hints des Zusammenfassungsberichts — sie dürfen im
@@ -2445,6 +2673,19 @@ class AppViewModel(
                         runBankWrite("Abruf laden", vault) { }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
+                    } catch (e: QuietScaRequiredException) {
+                        // Bank verlangt einen Code: 24 h zurückstellen, damit der Zeitplan nicht
+                        // bei jedem Tick erneut einloggt.
+                        closeSync()
+                        _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
+                        runBankWrite("Abruf laden", vault) { }
+                        problems += "${connection.displayName}: " +
+                            (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                        if (markScaBlock) {
+                            runCatching {
+                                vault.setSetting(AutoSync.scaBlockKey(connection.id), nowUnix.toString())
+                            }
+                        }
                     } catch (e: Exception) {
                         // Der Lauf dieses Zugangs ist zu Ende, sein Handle nicht: schließen, bevor
                         // der nächste Zugang übernimmt — sonst bliebe eine Banksitzung offen.
@@ -2477,6 +2718,9 @@ class AppViewModel(
         }
     }
 
+    /** Eine stille Bank-Runde verlangt einen Code (SCA): der Zeitplan stellt diesen Zugang zurück. */
+    private class QuietScaRequiredException(message: String) : IllegalStateException(message)
+
     /**
      * Fährt einen Stillabgleich-Lauf bis zum Ende. Freigaben in der Bank-App und Downloads warten
      * von selbst weiter; eine Frage mit Eingabe gibt es hier nicht — sie bricht den Lauf ab, statt
@@ -2491,7 +2735,7 @@ class AppViewModel(
                     if (current.challenge.kind != ChallengeKind.PUSH &&
                         current.challenge.kind != ChallengeKind.PROGRESS
                     ) {
-                        throw IllegalStateException(
+                        throw QuietScaRequiredException(
                             "Dieser Abruf braucht eine Eingabe — bitte manuell abrufen.",
                         )
                     }

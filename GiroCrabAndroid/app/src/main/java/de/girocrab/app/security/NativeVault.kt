@@ -4,6 +4,7 @@ import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
+import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
@@ -18,6 +19,7 @@ import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
+import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -135,7 +137,8 @@ interface OwnVault : AutoCloseable {
     /**
      * Legt einen Bankzugang an (`add_bank_connection`) und gibt seine Id zurück. [connector] ist
      * der Name des App-Connectors (`FinTS`, `Comdirect`, `EnableBanking`, `PayPal`,
-     * `TradeRepublic`). Die PIN wird **nicht** gespeichert — sie geht je Abruf in die Session.
+     * `TradeRepublic`). Die PIN geht zunächst **nicht** in den Kern; sie kann danach über
+     * [setConnectionPin] hinterlegt werden (Stufe 3). Ohne hinterlegte PIN fragt der Abruf sie jedes Mal.
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
         throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
@@ -162,6 +165,28 @@ interface OwnVault : AutoCloseable {
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
         throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Ändert Anzeigename und Anmeldename eines Zugangs (`update_bank_connection`). Der Kern
+     * normalisiert den Namen je Connector, räumt eine gespeicherte Session weg, wenn sich der
+     * Anmeldename ändert, und nimmt die Konten des Zugangs mit um.
+     */
+    fun updateBankConnection(connectionId: Long, displayName: String, loginName: String): Unit =
+        throw UnsupportedOperationException("updateBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Hinterlegt (`Some`) oder entfernt (`null`) die PIN eines Zugangs im verschlüsselten Tresor
+     * (`set_connection_pin`). Sie wird nie in den App-Speicherabzug übernommen und nicht protokolliert.
+     */
+    fun setConnectionPin(connectionId: Long, pin: String?): Unit =
+        throw UnsupportedOperationException("setConnectionPin läuft hier nicht über den Kern")
+
+    /**
+     * Gespeicherte Zugangsdaten eines Zugangs (`connection_status`): ob PIN oder Session ohne
+     * Nutzerfrage vorhanden sind. Die Geheimnisse selbst liefert der Kern hier nicht.
+     */
+    fun connectionStatus(connectionId: Long): ConnectionStatus =
+        throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
 
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
@@ -782,6 +807,26 @@ class NativeVaultOpener {
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
+        }
+
+        override fun updateBankConnection(connectionId: Long, displayName: String, loginName: String) {
+            callWith("updateBankConnection", connectionId, displayName, loginName)
+        }
+
+        override fun setConnectionPin(connectionId: Long, pin: String?) {
+            callWith("setConnectionPin", connectionId, pin)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun connectionStatus(connectionId: Long): ConnectionStatus {
+            val value = callWith("connectionStatus", connectionId) as? CoreConnectionStatus
+                ?: throw IllegalStateException("connectionStatus lieferte keinen Kern-Status")
+            return ConnectionStatus(
+                hasPin = value.hasPin,
+                hasSession = value.hasSession,
+                sessionSavedUnix = value.sessionSavedUnix,
+                consentValidUntil = value.consentValidUntil,
+            )
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {

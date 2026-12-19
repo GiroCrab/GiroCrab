@@ -17,7 +17,8 @@ data class AccountGroup(
 
 /**
  * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
- * der Kern speichert sie nicht, sie geht bei jedem Abruf in die Sitzung.
+ * der Kern hält sie in einer eigenen verschlüsselten Einstellung (`set_connection_pin`), der
+ * Speicherabzug und die UI bekommen sie nie zu sehen.
  */
 data class BankConnection(
     val id: Long,
@@ -36,6 +37,18 @@ data class BankConnection(
     val lastSyncUnix: Long? = null,
     /** Alle Konten dieses Zugangs sind archiviert. */
     val allAccountsArchived: Boolean = false,
+)
+
+/**
+ * Was der Kern über die gespeicherten Zugangsdaten eines Zugangs meldet (`connection_status`):
+ * nur die Flags und Zeitangaben, nie PIN oder Session selbst.
+ */
+data class ConnectionStatus(
+    val hasPin: Boolean,
+    val hasSession: Boolean,
+    val sessionSavedUnix: Long?,
+    /** RFC3339 aus dem Kern; Umrechnung zu Unix-Sekunden erst in Task 3. */
+    val consentValidUntil: String?,
 )
 
 /** Ein TAN-Verfahren der Bank für einen FinTS-Zugang (#2047): Code wie gespeichert und Name. */

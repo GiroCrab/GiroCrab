@@ -44,7 +44,10 @@ pub(crate) fn counts_sql() -> String {
         "((t.currency = '' OR upper(t.currency) = upper(a.currency))
           AND CASE WHEN {DERIVED_SQL}
                    THEN (o.opening_date IS NULL OR o.opening_date = '' OR t.booking_date >= o.opening_date)
-                   ELSE {} END)",
+                   ELSE {} END
+          AND NOT (t.external_id LIKE 'pending-%' AND EXISTS (
+              SELECT 1 FROM bank_connections c WHERE c.id = a.connection_id
+                  AND c.connector = 'enablebanking:amazonvisa')))",
         counts_for_synced_balance_sql()
     )
 }

@@ -187,6 +187,29 @@ class AppViewModelWriteTest {
             write("deleteBankConnection($connectionId)")
             banks.removeAll { it.id == connectionId }
         }
+
+        /** PIN-Werte werden absichtlich nicht in [calls] protokolliert. */
+        val pins = mutableMapOf<Long, String?>()
+
+        override fun updateBankConnection(connectionId: Long, displayName: String, loginName: String) {
+            write("updateBankConnection($connectionId, $displayName, $loginName)")
+            val i = banks.indexOfFirst { it.id == connectionId }
+            if (i >= 0) banks[i] = coreBank(connectionId, loginName, displayName)
+        }
+
+        override fun setConnectionPin(connectionId: Long, pin: String?) {
+            write("setConnectionPin($connectionId, ${if (pin == null) "null" else "gesetzt"})")
+            pins[connectionId] = pin
+        }
+
+        /** Harmlos und ohne Protokoll: der Auto-Sync-Pfad liest das nur als Vorbedingung. */
+        override fun connectionStatus(connectionId: Long): ConnectionStatus =
+            ConnectionStatus(
+                hasPin = pins[connectionId] != null,
+                hasSession = false,
+                sessionSavedUnix = null,
+                consentValidUntil = null,
+            )
         /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
         val roleQuestions = mutableListOf<String>()
 
@@ -291,7 +314,7 @@ class AppViewModelWriteTest {
         override fun getSetting(key: String): String? = tanStored[key] ?: "geheim:$key"
         override fun setSetting(key: String, value: String) {
             write("setSetting($key, $value)")
-            if (key.startsWith("fints.tan_function.")) tanStored[key] = value
+            tanStored[key] = value
         }
 
         // „TAN-Verfahren" (#2047): die Verfahren des letzten Abrufs, die gespeicherte Wahl, der Schlüssel.
@@ -921,6 +944,75 @@ class AppViewModelWriteTest {
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
     }
 
+    /** Stufe 3: Name und Anmeldename eines Zugangs — und die PIN — gehen über den Kern. */
+    @Test
+    fun aBankConnectionCanBeRenamedAndGivenAPinThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { banks.add(coreBank(7, "alt", "Alte Bank")) }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(7, "  Neue Bank  ", "  neu  ", pin = "1234")
+        await(vm)
+
+        val relevant = vault.calls.filter {
+            it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+        }
+        assertEquals(
+            listOf("updateBankConnection(7, Neue Bank, neu)", "setConnectionPin(7, gesetzt)"),
+            relevant,
+        )
+        assertEquals("1234", vault.pins[7])
+        assertEquals("Neue Bank", vm.state.value.bankConnections.first().displayName)
+        assertEquals("neu", vm.state.value.bankConnections.first().loginName)
+    }
+
+    /** Ein Namenswechsel, der den Kern zum Zusammenführen zweier Zugänge zwingt, wird abgelehnt. */
+    @Test
+    fun aCollidingBankConnectionRenameIsRejectedBeforeThePinWrite() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "alpha", "Erste Bank"))
+            banks.add(coreBank(8, "beta", "Zweite Bank"))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(8, "Zweite Bank", "alpha", pin = "1234")
+        await(vm)
+
+        assertTrue(
+            "weder Umbenennen noch PIN-Schreiben",
+            vault.calls.none {
+                it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+            },
+        )
+        assertNotNull(vm.state.value.error)
+    }
+
+    /** Eine gespeicherte PIN lässt sich entfernen, ohne den Zugang zu löschen. */
+    @Test
+    fun aStoredPinCanBeRemovedThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(7, "Testbank", "demo", clearPin = true)
+        await(vm)
+
+        assertEquals(
+            listOf("updateBankConnection(7, Testbank, demo)", "setConnectionPin(7, null)"),
+            vault.calls.filter {
+                it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+            },
+        )
+        assertTrue(vault.pins.getValue(7) == null)
+    }
+
     /**
      * „TAN-Verfahren" (#2047): eine Wahl, die die Bank nicht mehr anbietet, zeigt der Dialog als
      * „Automatisch" — so wählt auch der Kern beim nächsten Abruf.
@@ -1528,6 +1620,83 @@ class AppViewModelWriteTest {
             "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
             vm.state.value.error.orEmpty().contains("keine Kern-Id"),
         )
+    }
+
+    /** Der Zeitplan startet nicht, solange die Oberfläche im Hintergrund gesperrt ist. */
+    @Test
+    fun autoSyncSkipsWhenBackgroundLocked() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vm.markBackgroundForTest()
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue("kein stiller Abruf bei Hintergrundsperre", vault.quietSecrets.isEmpty())
+    }
+
+    /** Mehrere fällige Zugänge: pro Tick wird genau ein Zugang still abgerufen. */
+    @Test
+    fun autoSyncRunsExactlyOneDueConnectionPerTick() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "alpha", "Erste"))
+            banks.add(coreBank(8, "beta", "Zweite"))
+            pins[7] = "1234"
+            pins[8] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vm.setScheduleForTest(8, 6)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("ein Zugang pro Tick", 1, vault.quietSecrets.size)
+    }
+
+    /**
+     * Verlangt die Bank beim stillen Abruf einen Code, stellt der Zeitplan den Zugang 24 h
+     * zurück; danach genau ein neuer Versuch, und ein Erfolg löscht die Sperre.
+     */
+    @Test
+    fun autoSyncBacksOff24HoursAfterScaChallengeAndRetriesAfterThat() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            pins[7] = "1234"
+            quietSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 1))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        val now = 1_700_000_000L
+
+        vm.autoSyncTick(nowUnix = now)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("erster Versuch", 1, vault.quietSecrets.size)
+        assertEquals(
+            "die SCA-Sperre trägt den Tick-Zeitpunkt",
+            now.toString(),
+            vault.getSetting(AutoSync.scaBlockKey(7)),
+        )
+
+        vm.autoSyncTick(nowUnix = now + 3600)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("innerhalb der 24-h-Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
+
+        vm.autoSyncTick(nowUnix = now + AutoSync.scaBackOffHours * 3600 + 1)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("nach Ablauf genau ein neuer Versuch", 2, vault.quietSecrets.size)
+        assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
     }
 
     /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */

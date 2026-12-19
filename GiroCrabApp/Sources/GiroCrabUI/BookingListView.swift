@@ -306,7 +306,7 @@ struct BookingStreamView: View {
         .modifier(ToolbarSearchFallback(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
                                         searchLiterally: model.searchLiterally))
         #else
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Händler, Zweck, IBAN …")
+        .mobileToolbarSearch(text: $model.searchText, prompt: "Händler, Zweck, IBAN …")
         #endif
         #if os(iOS)
         .modifier(MainToolbar())
@@ -323,10 +323,8 @@ struct BookingStreamView: View {
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
         VStack(spacing: ViewLayout.sectionSpacing) {
             #if os(iOS)
-            MobileScopePicker(title: "Ansicht", values: BookingScope.ordered,
-                              selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
-                Text(scopeSizeClass == .compact ? $0.shortTitle : $0.title)
-            }
+            BookingScopeSegments(selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) }),
+                                 short: scopeSizeClass == .compact)
             #endif
             if !emptyVault { StreamHeaderCard(part: .band) }
             if model.demoActive && !LaunchOptions.current.hidesDemoBanner {
@@ -2631,23 +2629,34 @@ struct WindowTitle: ViewModifier {
 #if os(iOS)
 struct MainToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var syncInMenu: Bool { sizeClass == .compact && dynamicTypeSize.isAccessibilitySize }
+
+    private var syncButton: some View {
+        Button("Abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAll() }
+            .disabled(model.bankingBlocksAll)
+    }
 
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.requestSyncAll() } label: { Label("Abrufen", systemImage: "arrow.triangle.2.circlepath") }
-                    .disabled(model.bankingBlocksAll)
+                if !syncInMenu { syncButton }
                 Menu {
-                    Button { model.openTransfer() } label: { Label("Überweisen", systemImage: "paperplane") }
+                    Button("Überweisen", systemImage: "paperplane") { model.openTransfer() }
                         .disabled(!model.canTransfer)
-                    Button { model.openManualBooking() } label: { Label("Neue Buchung …", systemImage: "plus") }
+                    Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking() }
                         .disabled(!model.canAddManualBooking)
-                    Button { model.openBookingExport() } label: { Label("Umsätze exportieren …", systemImage: "square.and.arrow.up") }
-                    Button { model.showPrintSheet = true } label: { Label("Drucken …", systemImage: "printer") }
-                    Button { model.openRuleEditor() } label: { Label("Regeln", systemImage: "wand.and.stars") }
+                } label: { Label("Neu", systemImage: "plus") }
+                Menu {
+                    if syncInMenu { syncButton }
+                    Button("Umsätze exportieren …", systemImage: "square.and.arrow.up") { model.openBookingExport() }
+                    Button("Drucken …", systemImage: "printer") { model.showPrintSheet = true }
+                    Button("Regeln", systemImage: "wand.and.stars") { model.openRuleEditor() }
                     Divider()
                     AppMenuItems()
-                } label: { Label("Mehr", systemImage: "ellipsis.circle") }
+                } label: { Label("Mehr", systemImage: "ellipsis") }
             }
         }
     }
@@ -3141,3 +3150,29 @@ struct SplitPartList: View {
         }
     }
 }
+
+#if os(iOS)
+/// iPhone and iPad: the system segmented control for Alle / Alltag / Sparpläne. With accessibility text sizes
+/// the segments would cut the names, so the system menu picker takes over.
+private struct BookingScopeSegments: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: BookingScope
+    let short: Bool
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Picker("Ansicht", selection: $selection) {
+                ForEach(BookingScope.ordered, id: \.self) { Text(short ? $0.shortTitle : $0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("bookings.scope")
+        } else {
+            Picker("Ansicht", selection: $selection) {
+                ForEach(BookingScope.ordered, id: \.self) { Text(short ? $0.shortTitle : $0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("bookings.scope")
+        }
+    }
+}
+#endif

@@ -127,6 +127,15 @@ extension StreamHeaderCard {
         }
     }
 
+    /// Automatic interest of an offline savings account (#1785).
+    @ViewBuilder
+    var savingsInterest: some View {
+        if let account, account.kind == .savings, model.savingsInfo(account.id) != nil {
+            SavingsInterestCard(account: account, compact: true)
+                .padding(.horizontal, ViewLayout.sectionInset)
+        }
+    }
+
     /// The header chart with its type switch; the toolbar's „Diagramm“ hides both.
     @ViewBuilder
     var diagram: some View {

@@ -55,6 +55,7 @@ enum HeaderTotal {
 struct AllAccountsRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
 
     var body: some View {
         let hasAccounts = !model.allAccounts.isEmpty
@@ -82,7 +83,7 @@ struct AllAccountsRow: View {
             let totals = AllAccountsTotal.totals(of: model.allAccounts)
             SidebarValueRow(hasAmount: !totals.isEmpty) {
                 Text("Alle Konten").fontWeight(.semibold).appDefaultFont()
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
             } amount: {
                 VStack(alignment: .trailing, spacing: 1) {
                     ForEach(totals, id: \.currency) { total in
