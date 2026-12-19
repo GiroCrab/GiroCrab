@@ -156,10 +156,8 @@ extension AppModel {
         filter.offset = 0
         if let accountIDs, !accountIDs.isEmpty {
             filter.accountIds = accountIDs
-            // The export sheet can explicitly include accounts hidden in the sidebar (#3485).
-            if filter.excludeArchivedAccounts, accountIDs.contains(where: { account(for: $0)?.isArchived == true }) {
-                filter.excludeArchivedAccounts = false
-            }
+            // Directly chosen accounts are included. Keep hidden owners out of indirect loan matches (#3485).
+            if sidebarSelection == .allAccounts { filter.excludeArchivedAccounts = !showArchivedAccounts }
         }
         if ignoreListFilters {
             filter.categoryId = nil

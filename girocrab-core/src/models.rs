@@ -995,7 +995,7 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub respect_in_total: bool,
-    /// Exclude bookings owned by archived accounts, including cross-account loan matches.
+    /// Exclude archived owners unless explicitly listed in account_ids, even for loan matches.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,

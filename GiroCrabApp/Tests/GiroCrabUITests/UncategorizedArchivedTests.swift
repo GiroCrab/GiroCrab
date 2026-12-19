@@ -183,6 +183,22 @@ final class UncategorizedArchivedTests: XCTestCase {
         XCTAssertFalse(visible.contains { $0.accountId == archived })
     }
 
+    func testMixedExportDoesNotIncludeAnotherArchivedAccountsInstalments() async throws {
+        let checking = try archiveOneAccount()
+        let card = try XCTUnwrap(model.allAccounts.first { $0.name == "Visa Gold Kreditkarte" })
+        let loan = try XCTUnwrap(model.allAccounts.first { $0.name == "Immobilien-Darlehen" })
+        try XCTUnwrap(model.vault).setAccountArchived(accountId: card.id, archived: true)
+        model.reloadAccounts()
+        model.showArchivedAccounts = false
+        model.sidebarSelection = .allAccounts
+
+        let export = try await model.loadExportPage(
+            accountIDs: [card.id, loan.id], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let rows = try XCTUnwrap(export?.bookings)
+        XCTAssertTrue(rows.contains { $0.accountId == card.id })
+        XCTAssertFalse(rows.contains { $0.accountId == checking })
+    }
+
     func testChosenAccountsStayInAllAccountsWhileArchivedAreHidden() throws {
         let archived = try archiveOneAccount()
         model.showArchivedAccounts = false
