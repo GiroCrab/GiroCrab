@@ -202,10 +202,8 @@ struct BookingStreamView: View {
                 model.dropAnywhere(urls)
             }
             #if os(macOS)
-            .backgroundPreferenceValue(OversizedCompactBooking.self) { oversized in
-                Color.clear.backgroundPreferenceValue(RealizedExpandedBooking.self) { realized in
-                    SelectionScroller(proxy: proxy, oversized: oversized, realized: realized)
-                }
+            .backgroundPreferenceValue(ExpandedBookingReport.self) { report in
+                SelectionScroller(proxy: proxy, oversized: report.oversized, visible: report.visible)
             }
             #else
             .background(SelectionScroller(proxy: proxy))
@@ -972,6 +970,10 @@ struct BookingRow: View {
     /// Amazon orders: drill-down of all items (and the refunded order's items)
     /// below the row; collapsed rows keep the uniform list height.
     @State private var amazonExpanded = false
+    #if os(macOS)
+    /// Whether the expanded row is really in the viewport (the keyboard scroll re-aims until it is, #3490).
+    @State private var expandedInView = false
+    #endif
     @Environment(\.hiddenCategoryChipAccounts) private var hiddenCategoryChipAccounts
     @Environment(\.showsCategoryChips) private var showsCategoryChips
 
@@ -1689,15 +1691,23 @@ struct BookingRow: View {
             if density == .compact && showsDetails {
                 GeometryReader { row in
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity
-                    Color.clear.preference(key: OversizedCompactBooking.self,
-                                           value: row.size.height > height ? booking.id : nil)
-                        .preference(key: RealizedExpandedBooking.self, value: booking.id)
+                    Color.clear.preference(
+                        key: ExpandedBookingReport.self,
+                        value: ExpandedBookingReport(oversized: row.size.height > height ? booking.id : nil,
+                                                     visible: expandedInView ? booking.id : nil))
                 }
             }
         }
+        // Remembered for every row: a row becomes visible before it is selected and expanded.
+        .onScrollVisibilityChange(threshold: 0.1) { expandedInView = $0 }
         #endif
         // the row is reused for another booking (positional identity, `StreamItem`)
-        .onChange(of: booking.id) { amazonExpanded = false }
+        .onChange(of: booking.id) {
+            amazonExpanded = false
+            #if os(macOS)
+            expandedInView = false
+            #endif
+        }
     }
 
     private var splitParts: some View {
@@ -1981,21 +1991,17 @@ private struct RowSelectionTraits: ViewModifier {
 }
 
 #if os(macOS)
-/// Only the expanded row measures its height. Scrolling alone never changes this preference.
-private struct OversizedCompactBooking: PreferenceKey {
-    static let defaultValue: Booking.ID? = nil
-    static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) {
-        value = value ?? nextValue()
-    }
-}
-#endif
-
-#if os(macOS)
-/// The expanded row exists only while the lazy stack has built it: no value means it is not near the viewport.
-private struct RealizedExpandedBooking: PreferenceKey {
-    static let defaultValue: Booking.ID? = nil
-    static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) {
-        value = value ?? nextValue()
+/// What the expanded row of the compact stream reports (only it does; scrolling alone never changes this):
+/// whether it is taller than the viewport, and whether at least a tenth of it is in view. A row that is
+/// not built reports nothing.
+private struct ExpandedBookingReport: PreferenceKey, Equatable {
+    var oversized: Booking.ID?
+    var visible: Booking.ID?
+    static let defaultValue = ExpandedBookingReport()
+    static func reduce(value: inout ExpandedBookingReport, nextValue: () -> ExpandedBookingReport) {
+        let next = nextValue()
+        value = ExpandedBookingReport(oversized: value.oversized ?? next.oversized,
+                                      visible: value.visible ?? next.visible)
     }
 }
 #endif
@@ -2008,18 +2014,18 @@ private struct SelectionScroller: View {
     let proxy: ScrollViewProxy
     #if os(macOS)
     let oversized: Booking.ID?
-    let realized: Booking.ID?
+    let visible: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
     /// The latest `oversized`, readable from the delayed re-aims (the property is a copy at call time).
     @State private var liveOversized: Booking.ID?
-    @State private var liveRealized: Booking.ID?
+    @State private var liveVisible: Booking.ID?
     #endif
 
     var body: some View {
         Color.clear
             #if os(macOS)
             // A distant lazy row may not have been measured at the time of the move.
-            .onChange(of: realized, initial: true) { _, id in liveRealized = id }
+            .onChange(of: visible, initial: true) { _, id in liveVisible = id }
             .onChange(of: oversized, initial: true) { _, id in
                 liveOversized = id
                 guard let id, id == keyboardTarget, id == model.selectedBookingID else { return }
@@ -2067,21 +2073,21 @@ private struct SelectionScroller: View {
         }
         guard byKeyboard else { return }
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
-        // short of its target, and rows above it can still change height (window resize, a row
-        // collapsing): aim again as they settle, unless the selection moved on (#3490). Scrolling
-        // to a row that is in view does nothing.
+        // short of its target. After a window resize the stack also keeps the old heights of the rows
+        // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
+        // expanded row reports that it is in view, unless the selection moved on.
         Task { @MainActor in
-            for delay in [50, 100, 150] {
+            for delay in [150, 100, 100, 100, 100] {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
-                var anchor = SelectionScrollAnchor.anchor(
-                    density: density, byKeyboard: true, exceedsViewport: liveOversized == id)
-                // After a resize the stack still holds the old heights of the rows above and takes the
-                // target for visible while it is not even built: aim at its middle instead (#3490).
-                if density == .compact, liveRealized != id { anchor = .center }
+                if density == .compact, liveVisible == id { return }
+                let retryAnchor = density == .compact ? UnitPoint.top
+                    : anchor
+                #else
+                let retryAnchor = anchor
                 #endif
-                proxy.scrollTo(slot, anchor: anchor)
+                proxy.scrollTo(slot, anchor: retryAnchor)
             }
         }
     }
