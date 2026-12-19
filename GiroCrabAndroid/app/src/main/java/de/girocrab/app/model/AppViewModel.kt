@@ -1058,6 +1058,18 @@ class AppViewModel(
         }
         if (!own || vault == null) return
         val ids = state.scopedAccountIds.map(::coreId)
+        // Eine leere Auswahl heißt im Kern „alle Konten" (#337) — für eine leere Gruppe
+        // dürfen wir also nicht die Summe des ganzen Tresors anzeigen.
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == flowTotalsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update {
+                    it.copy(flowTotals = FlowTotals(0L, 0L), flowTotalsLoading = false)
+                }
+            }
+            return
+        }
         val from = state.filter.from?.toString()
         val to = state.filter.to?.toString()
         viewModelScope.launch(ioDispatcher) {

@@ -530,6 +530,12 @@ private fun AnalyticsPanel(
                 SumRow("Ausgaben", expense, masked)
                 SumRow("Saldo", income - expense, masked)
             }
+            if (flowTotals != null) {
+                Text(
+                    "Kernsummen für die gewählten Konten und den Zeitraum, ohne Chip- und Dokumentfilter",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (top.isNotEmpty()) {
                 Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
                 val max = top.first().value.coerceAtLeast(1)
