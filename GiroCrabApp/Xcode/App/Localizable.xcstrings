@@ -2610,47 +2610,6 @@
         }
       }
     },
-    "%u Ausführungen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u Ausführung"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u Ausführungen"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u execution"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u executions"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%u Bankzugänge angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3241,28 +3200,6 @@
         }
       }
     },
-    "%u× gutgeschrieben" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%u× credited"
-          }
-        }
-      }
-    },
-    "%u× investiert" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%u× invested"
-          }
-        }
-      }
-    },
     "(%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3396,17 +3333,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1"
-          }
-        }
-      }
-    },
-    "1 % Saveback" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "1% Saveback"
           }
         }
       }
@@ -7353,17 +7279,6 @@
         }
       }
     },
-    "Aufgerundete Cent-Beträge jeder Kartenzahlung, monatlich investiert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rounded-up cents from every card payment, invested monthly."
-          }
-        }
-      }
-    },
     "Aufgeteilt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11120,17 +11035,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hides the KPIs (Consumption, Invested, Income, Open Fixed Costs) and the cash flow card above the booking list. The header chart has its own \"Show Chart\" switch. Budgets are independent and have their own switch too. Also available in the View menu."
-          }
-        }
-      }
-    },
-    "Bonus auf Kartenzahlungen, automatisch in den Sparplan investiert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bonus on card payments, automatically invested in your savings plan."
           }
         }
       }
@@ -33467,17 +33371,6 @@
         }
       }
     },
-    "Perk" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Perk"
-          }
-        }
-      }
-    },
     "Person" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35279,17 +35172,6 @@
         }
       }
     },
-    "Round up" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Round up"
-          }
-        }
-      }
-    },
     "Ruft die Kontostände im gewählten Abstand ab, solange GiroCrab läuft und der Tresor entsperrt ist. Bei gesperrtem Tresor wird der Abruf übersprungen und nach dem Entsperren nachgeholt. Es werden nur Zugänge mit gespeicherter PIN oder gültiger Freigabe abgerufen, nie mit einem Anmeldedialog." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35782,17 +35664,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection"
-          }
-        }
-      }
-    },
-    "Saveback (1 %)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saveback (1%)"
           }
         }
       }
@@ -36902,13 +36773,13 @@
         }
       }
     },
-    "Sparpläne & Perks" : {
+    "Sparpläne & Investitionen" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Savings Plans & Perks"
+            "value" : "Savings Plans & Investments"
           }
         }
       }
@@ -39214,17 +39085,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Principal portion"
-          }
-        }
-      }
-    },
-    "Trade Republic Perks" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trade Republic Perks"
           }
         }
       }
@@ -44875,17 +44735,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "this month"
-          }
-        }
-      }
-    },
-    "diesen Monat %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "this month %@"
           }
         }
       }

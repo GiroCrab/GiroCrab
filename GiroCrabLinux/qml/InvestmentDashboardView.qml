@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// InvestmentDashboardView.swift: savings plans, Trade Republic perks, consumption vs. investment.
+// InvestmentDashboardView.swift: savings plans, consumption vs. investment.
 ColumnLayout {
     id: dash
     readonly property var d: AppModel.dashboard
@@ -13,43 +13,10 @@ ColumnLayout {
         Layout.fillWidth: true; spacing: 8
         KPI { Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.fillHeight: true; title: qsTr("Monatlich investiert")
               subtitle: dash.d ? qsTr("%1 aktive Sparpläne").arg(dash.d.plans.filter(p => p.active).length) : ""; value: dash.d ? Fmt.money(dash.d.total_monthly_cents) : ""; tint: Theme.invest }
-        KPI { Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.fillHeight: true; title: qsTr("Saveback (1 %)")
-              subtitle: dash.d ? qsTr("%1× gutgeschrieben").arg(dash.d.saveback_count) : ""; value: dash.d ? Fmt.money(dash.d.saveback_earned_cents) : ""; tint: Theme.inflow }
-        KPI { Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.fillHeight: true; title: qsTr("Round up")
-              subtitle: dash.d ? qsTr("%1× investiert").arg(dash.d.roundup_count) : ""; value: dash.d ? Fmt.money(dash.d.roundup_invested_cents) : ""; tint: Theme.invest }
     }
 
     // PlanGrid
     PlanGrid { Layout.fillWidth: true; dashboard: dash.d }
-
-    // PerksCard
-    Card {
-        Layout.fillWidth: true
-        ColumnLayout {
-            width: parent.width; spacing: 10
-            RowLayout {
-                SFIcon { symbol: "gift"; size: 14; color: Theme.text }
-                Text { text: qsTr("Trade Republic Perks"); font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
-                Text { text: dash.d ? qsTr("diesen Monat %1").arg(Fmt.money(dash.d.perks_this_month_cents)) : ""; font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive { amounts: true } } }
-            RowLayout {
-                spacing: 12; Layout.fillWidth: true
-                Repeater {
-                    model: dash.d ? [[qsTr("1 % Saveback"), dash.d.saveback_earned_cents, dash.d.saveback_count, qsTr("Bonus auf Kartenzahlungen, automatisch in den Sparplan investiert.")],
-                                     [qsTr("Round up"), dash.d.roundup_invested_cents, dash.d.roundup_count, qsTr("Aufgerundete Cent-Beträge jeder Kartenzahlung, monatlich investiert.")]] : []
-                    Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true; Layout.preferredWidth: 1
-                        implicitHeight: perk.implicitHeight + 20; radius: 9; color: Theme.canvas
-                        ColumnLayout { id: perk; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 10; spacing: 4
-                            Text { text: modelData[0]; font.pixelSize: Theme.caption; font.weight: Font.Medium; color: Theme.secondary }
-                            Text { text: Fmt.money(modelData[1]); font.pixelSize: Theme.title3; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.invest; Sensitive { amounts: true } }
-                            Text { text: qsTr("%1 Ausführungen").arg(modelData[2]); font.pixelSize: Theme.caption2; color: Theme.tertiary }
-                            Text { text: modelData[3]; font.pixelSize: Theme.caption2; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true } }
-                    }
-                }
-            }
-        }
-    }
 
     // FlowChartCard
     Card {
