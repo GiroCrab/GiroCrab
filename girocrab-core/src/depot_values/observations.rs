@@ -146,6 +146,7 @@ pub(crate) fn record_fetch(
     previous: &[String],
     balance_known: bool,
     observed_ms: i64,
+    unpriced: Option<&HashSet<String>>,
 ) -> CoreResult<Option<String>> {
     let Some(super::DepotRow {
         currency,
@@ -221,6 +222,10 @@ pub(crate) fn record_fetch(
         )?;
     let quoted = crate::crypto::is_crypto(conn, account_id)?;
     for (i, (key, h)) in agg.iter().enumerate() {
+        // A missing quote is no valuation. Keep the key in the inventory for both sale checks.
+        if unpriced.is_some_and(|names| names.contains(&h.name)) {
+            continue;
+        }
         // lots that net to no quantity have no price per unit (not the first lot's), and no
         // quantity either while a value is left
         let netted = merged.contains(&i) && h.quantity == 0.0;

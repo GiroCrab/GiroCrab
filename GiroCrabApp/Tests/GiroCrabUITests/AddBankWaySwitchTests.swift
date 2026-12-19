@@ -47,4 +47,11 @@ final class AddBankWaySwitchTests: XCTestCase {
             XCTAssertTrue(catalog.contains(kind), "\(kind)")
         }
     }
+
+    func testBitvavoUsesItsOwnAPIAndRequiresAnAPIKey() {
+        let hits = searchBanks(query: "Bitvavo", livePsd2: [], perGroupLimit: 12)
+        XCTAssertTrue(hits.contains { $0.connector == .bitvavo && $0.mode == .ownApi })
+        XCTAssertTrue(bankCatalog().contains { $0.kind == .bitvavo })
+        XCTAssertTrue(KindAddForm.loginRequired(.bitvavo))
+    }
 }

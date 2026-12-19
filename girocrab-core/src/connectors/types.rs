@@ -627,6 +627,8 @@ pub struct FetchResult {
     pub holdings_fetched: Vec<String>,
     /// Bank entries delivered as a cash account and a depot (#2997).
     pub depot_splits: Vec<super::depot_split::DepotSplit>,
+    /// Holdings with quantity but no valuation, by account ref and position name.
+    pub unpriced_holdings: HashMap<String, HashSet<String>>,
     /// Accounts (external refs) whose balance could not be read this time: the
     /// reported `balance_cents` is a placeholder and the stored balance stays.
     pub balances_unknown: Vec<String>,
@@ -731,6 +733,7 @@ impl FetchResult {
         self.holdings_fetched.retain(|r| keep(r));
         self.depot_splits
             .retain(|s| keep(&s.cash) || keep(&s.depot));
+        self.unpriced_holdings.retain(|r, _| keep(r));
         self.balances_unknown.retain(|r| keep(r));
         self.balances_reported.retain(|r| keep(r));
         self.holds_incomplete.retain(|r| keep(r));

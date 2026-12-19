@@ -252,6 +252,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         if let native = p.holding.nativeCurrency(accountCurrency: currency), let cents = p.holding.nativePriceCents {
             return Money.format(cents, currency: native)
         }
+        if p.subcent { return "< " + Money.format(1, currency: currency) }
         return Money.format(p.holding.currentPriceCents, currency: currency)
     }
 
@@ -303,7 +304,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             VStack(alignment: .trailing, spacing: 1) {
                 Text(valueText(p)).sensitive(.amounts)
                     .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
-                    .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
+                    .help(p.hidesValue ? p.missingValueText : "")
                 if let day = p.day {
                     Text(DepotFormat.percent(day.percent, signed: true)).sensitive(.amounts)
                         .appFont(.caption2, monospacedDigit: true).foregroundStyle(DepotFormat.tint(day.cents))
@@ -363,7 +364,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     Text(valueText(p)).sensitive(.amounts)
                         .appFont(.body, weight: .medium, monospacedDigit: true).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
                     if p.hidesValue {
-                        Text("Keine historischen Daten").appFont(.caption).foregroundStyle(Theme.warning)
+                        Text(p.missingValueText).appFont(.caption).foregroundStyle(Theme.warning)
                     } else {
                         ViewThatFits(in: .horizontal) {
                             Text([gain, share].compactMap { $0 }.joined(separator: " · ")).sensitive(.amounts)
@@ -434,7 +435,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         return VStack(alignment: .leading, spacing: 6) {
             if !p.hidesQuantity { line("Menge / Einheit", "\(quantityText(p)) \(unitText(p))") }
             if !p.hidesPrice { line("Kurs", priceText(p)) }
-            line("Marktwert", p.hidesValue ? String(localized: "Keine historischen Daten") : valueText(p))
+            line("Marktwert", p.hidesValue ? p.missingValueText : valueText(p))
             if let native = p.holding.nativeCurrency(accountCurrency: currency), let cents = p.holding.nativeValueCents {
                 line("Marktwert (Handelswährung)", Money.format(cents, currency: native))
             }

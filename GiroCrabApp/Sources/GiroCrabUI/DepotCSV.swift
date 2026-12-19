@@ -80,7 +80,7 @@ enum DepotCSV {
                 field(p.displayName), field(h.isin, text: false), field(h.wkn, text: false),
                 quantity(h.quantity), field(p.basis == .percentOfNominal ? String(localized: "Nominal") : String(localized: "Stück"), text: false),
                 price.purchase, price.current, field(price.unit, text: false),
-                amount(h.valueCents), p.gain.map { amount($0.cents) } ?? "",
+                p.hidesValue ? "" : amount(h.valueCents), p.gain.map { amount($0.cents) } ?? "",
                 p.gain?.percent.map(percent) ?? "",
                 field(p.asset.classification.assetClass.title, text: false),
                 field(p.asset.classification.instrument.title, text: false), currency,
@@ -93,7 +93,7 @@ enum DepotCSV {
     /// the table shows it, else the account currency; nothing where the table shows no price.
     static func priceColumns(_ p: DepotPosition, accountCurrency: String) -> (purchase: String, current: String, unit: String) {
         let h = p.holding
-        if p.hidesPrice { return ("", "", "") }
+        if p.hidesPrice || p.subcent { return ("", "", "") }
         if p.basis == .percentOfNominal {
             return (h.purchasePriceCents > 0 ? percent(Double(h.purchasePriceCents) / 100) : "",
                     percent(Double(h.currentPriceCents) / 100), "%")

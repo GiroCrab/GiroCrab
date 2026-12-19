@@ -84,7 +84,7 @@ Rectangle {
         if (p.basis === "percentOfNominal") return DepotMetrics.percent(p.holding.current_price_cents / 100)
         const trade = DepotMetrics.nativeCurrency(p.holding, currency)
         if (trade !== null && DepotMetrics.has(p.holding.native_price_cents)) return Fmt.money(p.holding.native_price_cents, trade)
-        return Fmt.money(p.holding.current_price_cents, currency)
+        return DepotMetrics.unitPrice(p, p.holding, currency)
     }
     /// "–" where the shown day has no valuation: unknown, not 0.
     function valueText(p) {
@@ -260,7 +260,7 @@ Rectangle {
                                    text: table.valueText(rowBox.p); font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }
                                    color: rowBox.p.hidesValue ? Theme.tertiary : Theme.text
                                    HoverHandler { id: valueHover; enabled: !!rowBox.p.hidesValue }
-                                   ToolTip.visible: valueHover.hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Keine historischen Daten")
+                                   ToolTip.visible: valueHover.hovered; ToolTip.delay: 600; ToolTip.text: DepotMetrics.missingValueText(rowBox.p)
                                    Sensitive { amounts: true } }
                             // the change against the previous day under the value (#3096)
                             Text { visible: !!rowBox.p.day; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight
@@ -303,7 +303,7 @@ Rectangle {
                                 Text { Layout.alignment: Qt.AlignRight; text: table.valueText(rowBox.p)
                                        font.pixelSize: Theme.body; font.weight: Font.Medium; font.features: { "tnum": 1 }
                                        color: rowBox.p.hidesValue ? Theme.tertiary : Theme.text; Sensitive { amounts: true } }
-                                Text { Layout.alignment: Qt.AlignRight; visible: !!rowBox.p.hidesValue; text: qsTr("Keine historischen Daten")
+                                Text { Layout.alignment: Qt.AlignRight; visible: !!rowBox.p.hidesValue; text: DepotMetrics.missingValueText(rowBox.p)
                                        font.pixelSize: Theme.caption; color: Theme.warning }
                                 Text { Layout.alignment: Qt.AlignRight; visible: !rowBox.p.hidesValue
                                        text: [table.gainText(rowBox.p), table.shareText(rowBox.p)].filter(x => x).join(" · ")
@@ -337,7 +337,7 @@ Rectangle {
                             spacing: 6
                             DetailLine { visible: !rowBox.p.hidesQuantity; title: qsTr("Menge / Einheit"); value: table.quantityText(rowBox.p) + " " + table.unitText(rowBox.p) }
                             DetailLine { visible: !rowBox.p.hidesPrice; title: qsTr("Kurs"); value: table.priceText(rowBox.p) }
-                            DetailLine { title: qsTr("Marktwert"); value: rowBox.p.hidesValue ? qsTr("Keine historischen Daten") : Fmt.money(rowBox.p.holding.value_cents, table.currency) }
+                            DetailLine { title: qsTr("Marktwert"); value: rowBox.p.hidesValue ? DepotMetrics.missingValueText(rowBox.p) : Fmt.money(rowBox.p.holding.value_cents, table.currency) }
                             DetailLine {
                                 readonly property string tradeCurrency: DepotMetrics.nativeCurrency(rowBox.p.holding, table.currency) || ""
                                 visible: tradeCurrency !== "" && DepotMetrics.has(rowBox.p.holding.native_value_cents)
@@ -362,8 +362,7 @@ Rectangle {
         // MARK: footer – totals under their columns
         ColumnLayout {
             id: footer
-            readonly property real value: table.positions.reduce((t, p) => t + p.holding.value_cents, 0)
-            readonly property real share: table.positions.reduce((t, p) => t + (p.share || 0), 0)
+            readonly property var totals: DepotMetrics.footerTotals(table.positions)
             // from the rows' own gains: merged positions and Sachwerte carry theirs
             readonly property var gain: DepotMetrics.unrealized(table.positions.map(p => p.gain))
             Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 8; Layout.bottomMargin: 8
@@ -376,10 +375,10 @@ Rectangle {
                                                                          : qsTr("%1 von %2 Positionen").arg(table.positions.length).arg(table.totalCount)
                        font.pixelSize: Theme.callout; font.weight: Font.DemiBold; color: Theme.secondary }
                 Text { Layout.preferredWidth: table.wide ? table.valueW : -1; horizontalAlignment: Text.AlignRight
-                       text: Fmt.money(footer.value, table.currency); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.text
+                       text: footer.totals.value === null ? "–" : Fmt.money(footer.totals.value, table.currency); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.text
                        Sensitive { amounts: true } }
                 Text { visible: table.wide; Layout.preferredWidth: table.shareW; horizontalAlignment: Text.AlignRight
-                       text: DepotMetrics.percent(footer.share * 100, false, 1); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.secondary
+                       text: footer.totals.share === null ? "–" : DepotMetrics.percent(footer.totals.share * 100, false, 1); font.pixelSize: Theme.callout; font.weight: Font.DemiBold; font.features: { "tnum": 1 }; color: Theme.secondary
                        Sensitive { amounts: true } }
                 // amount and percentage like the rows above; the percentage is the sum over the sum of costs
                 ColumnLayout {

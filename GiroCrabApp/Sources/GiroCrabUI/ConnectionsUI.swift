@@ -22,8 +22,6 @@ struct PinSheet: View {
     private var secretLabel: String { isRah10 ? "Passwort der Schlüsseldatei" : (bankCatalog().first { $0.kind == connection.connector }?.secretLabel ?? String(localized: "PIN")) }
 
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// BHW: the secret is first name, date of birth and postcode, not a PIN.
-    private var isBhw: Bool { connection.connector == .bhw }
 
     var body: some View {
         let d = bankCatalog().first { $0.kind == connection.connector }
@@ -41,13 +39,16 @@ struct PinSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(d?.loginLabel ?? String(localized: "Anmeldung")).appFont(.caption).foregroundStyle(Theme.secondary)
                 TextField(d?.loginLabel ?? String(localized: "Anmeldung"), text: $login)
-                    .disabled(isRah10)
+                    .disabled(isRah10 || connection.connector == .bitvavo)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .sensitive() // login names and card numbers
                     #if os(iOS)
                     .keyboardType(isTR ? .phonePad : .default)
                     #endif
+                if connection.connector == .bitvavo {
+                    Text("Den API-Schlüssel kannst du im Bankzugang ändern.").appFont(.caption).foregroundStyle(Theme.secondary)
+                }
                 if isTR && !login.isEmpty {
                     let n = normalizePhoneNumber(input: login)
                     Text(n == login ? "Format korrekt (E.164)" : "Wird gesendet als \(redaction.masking(n))")
@@ -59,13 +60,15 @@ struct PinSheet: View {
                 SecureField(secretLabel, text: $secret)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(start)
-                Toggle(isRah10 ? "Passwort im Tresor speichern" : isBhw ? "Anmeldedaten im Tresor speichern" : "PIN im Tresor speichern", isOn: $savePin)
+                Toggle(isRah10 ? "Passwort im Tresor speichern" : connection.connector == .bitvavo ? "API-Geheimnis im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : "PIN im Tresor speichern", isOn: $savePin)
                     .appFont(.caption)
                     .help("Verschlüsselt in der SQLCipher-Datenbank; beim nächsten Abruf wird nicht mehr gefragt.")
             }
             Text(isRah10
                  ? (savePin ? "Das Passwort wird verschlüsselt im Tresor gespeichert." : "Das Passwort wird nur für diesen Abruf verwendet.")
-                 : isBhw
+                 : connection.connector == .bitvavo
+                 ? (savePin ? "Das API-Geheimnis wird verschlüsselt im Tresor gespeichert. Der API-Schlüssel bleibt beim Zugang gespeichert." : "Das API-Geheimnis wird nur für diesen Abruf verwendet. Der API-Schlüssel bleibt beim Zugang gespeichert.")
+                 : connection.connector == .bhw
                  ? (savePin ? "Die Anmeldedaten werden verschlüsselt im Tresor gespeichert." : "Die Anmeldedaten werden nur für diesen Abruf verwendet und nie gespeichert.")
                  : (savePin ? "Die PIN wird verschlüsselt im Tresor gespeichert." : "Die PIN wird nur für diesen Abruf verwendet und nie gespeichert."))
                 .appFont(.caption).foregroundStyle(Theme.secondary)
@@ -126,7 +129,7 @@ struct PinSheet: View {
 
     private func saveLoginIfChanged() {
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
-        if l != connection.loginName {
+        if connection.connector != .bitvavo, l != connection.loginName {
             model.updateConnection(connection.id, name: connection.displayName, login: l)
         }
     }
@@ -135,8 +138,8 @@ struct PinSheet: View {
         guard !secret.isEmpty else { return }
         saveLoginIfChanged()
         let s = secret
+        guard model.saveConnectionSecret(connection.id, store: savePin, entered: s) else { return }
         secret = ""
-        model.setConnectionPin(connection.id, savePin ? s : nil)
         model.startSync(currentConnection, secret: s)
     }
 }
@@ -172,6 +175,14 @@ struct ConnectionEditSheet: View {
     let connection: BankConnection
 
     @State private var name = ""
+    @State private var sameBitvavoAccount = false
+    private var changingBitvavoKey: Bool {
+        connection.connector == .bitvavo && login.trimmingCharacters(in: .whitespaces) != connection.loginName
+    }
+    private var keyChangeBlocked: Bool {
+        changingBitvavoKey && (!sameBitvavoAccount || login.trimmingCharacters(in: .whitespaces).isEmpty
+            || (storePin && pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+    }
     @State private var login = ""
     @State private var pin = ""
     @State private var advanziaSettings = AdvanziaConnectionSettingsState()
@@ -259,7 +270,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda, .bitvavo: return []
         }
     }
 
@@ -337,7 +348,7 @@ struct ConnectionEditSheet: View {
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .bitpanda].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .bitpanda, .bitvavo].contains(connection.connector) }
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
@@ -378,6 +389,12 @@ struct ConnectionEditSheet: View {
                         .disabled(isRah10)
                         .autocorrectionDisabled()
                         .sensitive() // login names and card numbers
+                        .onChange(of: login) { _, _ in sameBitvavoAccount = false }
+                    if changingBitvavoKey {
+                        Toggle("Der neue Schlüssel gehört zum selben Bitvavo-Konto.", isOn: $sameBitvavoAccount)
+                        Text("Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
                     if isTR && !login.isEmpty {
                         LabeledContent("Gespeichert als") { Text(normalizePhoneNumber(input: login)).sensitive() }
                     }
@@ -386,9 +403,13 @@ struct ConnectionEditSheet: View {
                         LabeledContent("BLZ", value: blz)
                     }
                     if usesPin {
-                        Toggle(isRah10 ? "Passwort im Tresor speichern" : [.bunq, .bitpanda].contains(connection.connector) ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : connection.connector == .trading212 ? "API-Secret im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
+                        Toggle(isRah10 ? "Passwort im Tresor speichern" : [.bunq, .bitpanda].contains(connection.connector) ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bitvavo ? "API-Geheimnis im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : connection.connector == .trading212 ? "API-Secret im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
                         if storePin {
-                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bitpanda ? "API-Schlüssel" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
+                            if connection.connector == .bitvavo, let descriptor {
+                                SecureField(descriptor.secretLabel, text: $pin)
+                            } else {
+                                SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : connection.connector == .bitpanda ? "API-Schlüssel" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
+                            }
                         }
                     }
                     if isFinTs {
@@ -911,7 +932,7 @@ struct ConnectionEditSheet: View {
         Button("Speichern") { saveAll() }
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
             .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            .disabled(!hasChanges)
+            .disabled(!hasChanges || keyChangeBlocked)
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
@@ -946,6 +967,7 @@ struct ConnectionEditSheet: View {
     /// Icon only: "Speichern & abrufen".
     private var fetchBtn: some View {
         Button { saveAll(thenSync: true) } label: { Image(systemName: "arrow.triangle.2.circlepath") }
+            .disabled(keyChangeBlocked)
             .help("Speichern & abrufen")
             .accessibilityLabel(Text("Speichern & abrufen"))
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
@@ -1099,6 +1121,7 @@ struct ConnectionEditSheet: View {
     }
 
     private func save() -> Bool {
+        guard !keyChangeBlocked else { return false }
         let saveCredentials = savesPortalLogin && Self.shouldSavePortalCredentials(
             amazonVisa: connection.connector == .amazonVisa, store: storePortalLogin,
             initialStore: initialStorePortalLogin, user: portalUser, initialUser: initialPortalUser, entered: pin)
@@ -1126,13 +1149,8 @@ struct ConnectionEditSheet: View {
         }
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
-        if usesPin {
-            if !storePin {
-                model.setConnectionPin(connection.id, nil)
-            } else if !pin.isEmpty {
-                model.setConnectionPin(connection.id, pin)
-            }
-        }
+        if changingBitvavoKey && !model.connections.contains(where: { $0.id == connection.id && $0.loginName == l }) { return false }
+        if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }
         if saveCredentials {
             let key = AppModel.portalLoginKey(connection.id)
             let user = connection.connector == .amazonVisa

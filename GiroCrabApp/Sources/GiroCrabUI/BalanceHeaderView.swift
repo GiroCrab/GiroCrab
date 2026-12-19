@@ -19,6 +19,7 @@ struct AccountCopyMenu: View {
                 Button("BIC") { copyToPasteboard(bic) }
             }
             Button("Kontostand") { copyToPasteboard(Money.clipboard(account.balanceCents)) }
+                .disabled(account.awaitingDepotValuation)
         }
     }
 
