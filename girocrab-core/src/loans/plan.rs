@@ -237,6 +237,11 @@ fn follow_ups(
     Ok(out)
 }
 
+/// Monthly payment of an initial repayment rate on the loan amount `base`, rounded to cents.
+pub(super) fn payment_from_rate(base: i128, ppm: i64, repayment_ppm: i64) -> i64 {
+    ((base * (ppm + repayment_ppm) as i128 + 6_000_000) / 12_000_000) as i64
+}
+
 /// Pure calculation, no database and no clock.
 pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSchedule> {
     let start = strict_date(&input.start_date)?;
@@ -338,12 +343,9 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
     let base = input.original_cents.filter(|o| *o > 0);
     let mut base = base.unwrap_or(input.balance_cents) as i128;
     let mut ppm = ppm;
-    let from_rate = |base: i128, ppm: i64, rep: i64| {
-        ((base * (ppm + rep) as i128 + 6_000_000) / 12_000_000) as i64
-    };
     let mut payment = match input.payment_cents.filter(|p| *p > 0) {
         Some(p) => p,
-        None if rep > 0 => from_rate(base, ppm, rep),
+        None if rep > 0 => payment_from_rate(base, ppm, rep),
         None => 0,
     };
     let mut balance = input.balance_cents;
@@ -384,11 +386,16 @@ pub(super) fn compute_schedule(input: &LoanScheduleInput) -> CoreResult<LoanSche
                 base = balance as i128;
                 payment = f
                     .pay
-                    .or(f.rate.map(|r| from_rate(base, ppm, r)).filter(|p| *p > 0))
+                    .or(f
+                        .rate
+                        .map(|r| payment_from_rate(base, ppm, r))
+                        .filter(|p| *p > 0))
                     .unwrap_or(payment);
             } else if let Some((_, pay, rate)) = changes.next_if(|(d, ..)| due_change(d)) {
                 payment = pay
-                    .or(rate.map(|r| from_rate(base, ppm, r)).filter(|p| *p > 0))
+                    .or(rate
+                        .map(|r| payment_from_rate(base, ppm, r))
+                        .filter(|p| *p > 0))
                     .unwrap_or(payment);
             } else {
                 break;
