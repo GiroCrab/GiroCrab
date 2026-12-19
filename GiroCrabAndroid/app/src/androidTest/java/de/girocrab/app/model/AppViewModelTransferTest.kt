@@ -755,6 +755,7 @@ class AppViewModelTransferTest {
             before.copy(
                 analyticsEpoch = before.analyticsEpoch + 1,
                 recurringEpoch = before.recurringEpoch + 1,
+                flowTotalsLoading = true,
             ),
             vm.state.value,
         )

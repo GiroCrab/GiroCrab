@@ -1789,12 +1789,12 @@ extension AppModel {
 
     /// The accounts „Alle Konten“ and „Ohne Kategorie“ list and count: the chosen ones; with none chosen, while
     /// the sidebar hides archived accounts (switched off, no longer fetched), only the active ones (#2317, #3378).
-    /// Empty = all accounts, as before, also when every account is archived.
+    /// The core treats an empty ID list as all accounts, so keep the exclusion even when none are active (#3485).
     private func shownAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
         guard chosen.isEmpty, !showArchivedAccounts, hasArchivedAccounts else { return (chosen, false) }
         let active = allAccounts.filter { !$0.isArchived }.map(\.id)
         // The owner check also excludes archived bookings matched through an active loan.
-        return (active, !active.isEmpty)
+        return (active, true)
     }
 
     /// Everyday spending this month (never includes ETF plans / perks).

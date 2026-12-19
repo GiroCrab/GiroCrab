@@ -700,6 +700,9 @@ struct MainSplitView: View {
     /// The booking column is wide enough for ‹ › in its toolbar (iPad).
     @State private var navigationFits = false
 
+    /// The detail column is on screen (iPad, wide window): it follows `columnHasContent` with a short delay on closing.
+    @State private var detailColumnOpen = false
+
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
     private var bookingSheetTitle: String {
@@ -741,8 +744,10 @@ struct MainSplitView: View {
                     .frame(width: inspectorWidth)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .background(Theme.systemBackground.ignoresSafeArea())
+                    .transition(.move(edge: .trailing))
             }
         }
+        .task(id: columnHasContent) { await followContent() }
         .onGeometryChange(for: WindowSpan.self) {
             WindowSpan(width: $0.size.width, leading: $0.safeAreaInsets.leading, trailing: $0.safeAreaInsets.trailing)
         } action: { span = $0 }
@@ -801,7 +806,30 @@ struct MainSplitView: View {
 
     /// The detail column is on screen: there is room for it and the user has not
     /// hidden it. Hidden, the detail opens as a sheet like in a narrow window (#1746).
-    private var inspectorShown: Bool { showInspector && inspectorFits }
+    private var inspectorShown: Bool { showInspector && inspectorFits && detailColumnOpen }
+
+    /// The detail column has something to show: a selection, or the loan card of a loan account.
+    /// Without either the booking column gets the room.
+    private var columnHasContent: Bool {
+        if hasDetailSelection || (model.mainColumn == .bookings && model.isMultiSelection) { return true }
+        if model.mainColumn == .bookings, case .account(let id) = model.shownSelection {
+            return model.account(for: id)?.kind == .loan
+        }
+        return false
+    }
+
+    /// Opens with the first content at once; closes only when the selection stays empty for a moment,
+    /// so arrow-key navigation, which briefly has no selection while the list reloads, does not make
+    /// the column open and close again.
+    private func followContent() async {
+        if columnHasContent {
+            if !detailColumnOpen { withAnimation(Motion.animation(.snappy(duration: 0.25))) { detailColumnOpen = true } }
+        } else if detailColumnOpen {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(.snappy(duration: 0.25))) { detailColumnOpen = false }
+        }
+    }
 
     /// Hides or shows the detail column; the choice is kept like on the Mac
     /// (`ViewLayout.inspectorKey`, the same switch as „Informationen ausblenden“ there).

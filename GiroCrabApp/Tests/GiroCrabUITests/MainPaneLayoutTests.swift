@@ -44,7 +44,7 @@ final class MainPaneLayoutTests: XCTestCase {
         for scale: CGFloat in [1, 1.3] {
             for editing in [false, true] {
                 for canReset in [false, true] {
-                    let bar = InspectorLayoutBar(editing: .constant(editing), canReset: canReset, reset: {})
+                    let bar = InspectorLayoutBar(editing: .constant(editing), detail: .constant(.advanced), canReset: canReset, reset: {})
                     let padded = NSHostingView(rootView: bar.environment(\.textScale, scale).fixedSize()).fittingSize.width
                     let content = NSHostingView(rootView: bar.controls.environment(\.textScale, scale).fixedSize()).fittingSize.width
                     XCTAssertEqual((padded - content) / 2, 16, accuracy: 0.5)

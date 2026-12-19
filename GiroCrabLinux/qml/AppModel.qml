@@ -1837,18 +1837,15 @@ QtObject {
         return d === "" ? a.name : a.name + " · " + d
     }
     /// Combo box entries: "Alle Konten", then each section title and its accounts (`label(a)`).
-    /// `withoutAccount` ("Belege & Postbox", documentsAccountSections): archived accounts are left
-    /// out (#2015), except the one currently selected (`documentsAccountFilter`).
-    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes the ones of a bank login, #1042).
+    /// `withoutAccount`: „Ohne Konto“ as the second entry.
+    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes documentsAccountSections).
     function accountMenuOptions(label, withoutAccount, sections) {
         const out = [{ id: null, title: qsTr("Alle Konten") }]
         if (withoutAccount) out.push({ id: documentsWithoutAccount, title: qsTr("Ohne Konto") })
         for (const s of (sections || accountMenuSections)) {
-            const accounts = withoutAccount ? s.accounts.filter(a => a.id === documentsAccountFilter || a.archived_unix === null) : s.accounts
-            if (!accounts.length) continue
-
+            if (!s.accounts.length) continue
             out.push({ id: undefined, title: s.title, header: true })
-            for (const a of accounts) out.push({ id: a.id, title: label(a) })
+            for (const a of s.accounts) out.push({ id: a.id, title: label(a) })
         }
         return out
     }
@@ -3887,16 +3884,15 @@ QtObject {
     }
     /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042): its own
     /// accounts and imported ones of the same bank, as the list counts them (#2714, #2816).
+    /// Archived accounts only with documents or when selected (#2015, #2714).
     readonly property var documentsAccountSections: {
         const cid = documentsConnectionFilter
-        if (cid === null || cid === documentsWithoutAccount) return accountMenuSections
         void documentsVersion
         if (!isUnlocked) return []
-        const ofConnection = documentsConnectionAccountIDs(cid)
-        // an archived one only with documents or when selected (AppModel+Documents.swift, #2015)
+        const ofConnection = cid === null || cid === documentsWithoutAccount ? null : documentsConnectionAccountIDs(cid)
         const withDocuments = {}
         for (const id of coreOrNull("document_account_ids", {}) || []) withDocuments[id] = true
-        const shown = a => ofConnection[a.id] && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
+        const shown = a => (ofConnection === null || ofConnection[a.id]) && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
         return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(shown) }))
                                   .filter(s => s.accounts.length > 0)
     }

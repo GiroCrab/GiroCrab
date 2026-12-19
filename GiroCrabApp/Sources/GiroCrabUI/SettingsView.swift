@@ -66,6 +66,7 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
+    @AppStorage(InspectorDetail.defaultsKey) private var inspectorDetail: InspectorDetail = .advanced
 
     var body: some View {
         @Bindable var model = model
@@ -87,6 +88,11 @@ struct GeneralSettings: View {
                 SettingsInfoRow("Als geprüft markieren", help: Text(model.autoReviewDelay.helpText)) {
                     Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
+                    Picker("Detailgrad", selection: $inspectorDetail) {
+                        ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
                     }
                 }
                 if NaturalSearch.isAvailable {

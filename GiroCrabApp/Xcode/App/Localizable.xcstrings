@@ -3307,6 +3307,17 @@
         }
       }
     },
+    "+ %lld weitere" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ %lld more"
+          }
+        }
+      }
+    },
     "+%lld" : {
       "extractionState" : "manual",
       "shouldTranslate" : false
@@ -7144,6 +7155,17 @@
         }
       }
     },
+    "Artikel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Items"
+          }
+        }
+      }
+    },
     "Artikel einklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8650,6 +8672,17 @@
         }
       }
     },
+    "Bankdaten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank data"
+          }
+        }
+      }
+    },
     "Banken" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9101,6 +9134,17 @@
         }
       }
     },
+    "Bei %@ bisher" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So far at %@"
+          }
+        }
+      }
+    },
     "Bei Kontoauswahl" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9493,6 +9537,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Document matched: %@"
+          }
+        }
+      }
+    },
+    "Beleg öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open receipt"
           }
         }
       }
@@ -13792,6 +13847,28 @@
         }
       }
     },
+    "Detailgrad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Level of detail"
+          }
+        }
+      }
+    },
+    "Detailgrad: Einfach / Erweitert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Level of detail: Simple / Advanced"
+          }
+        }
+      }
+    },
     "Details" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16847,6 +16924,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A linked refund no longer counts as income in totals, budgets and charts; it reduces the amount of its original booking instead, also retroactively in that booking's month. This applies when the refund and the original booking are in the accounts shown. Bookings, the list and balances stay unchanged."
+          }
+        }
+      }
+    },
+    "Einfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simple"
+          }
+        }
+      }
+    },
+    "Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simple shows the head, the actions and one line per item in the inspector. Advanced shows every section and can be arranged with “Customize”. The switch at the top of the inspector changes the same setting."
           }
         }
       }

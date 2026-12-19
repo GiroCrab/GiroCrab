@@ -3,11 +3,13 @@ main	bookings	BookingListView.swift	--view alle	macos,ios,ipados	NavigationTests
 main	new-bookings	BookingListView.swift	--view neu	macos,ios,ipados	-	1	Neue Umsätze	list
 main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	NavigationTests/testEverydayBand	1	Alltag & Konsum	list
 main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1	Suche & Filter	list
+main	booking-inspector-simple	BookingDetailView.swift	--pick rewe --demo-inspector-detail simple	macos,ios,ipados	-	1	Inspektor, Detailgrad Einfach	inspector
 main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1	Buchungsdetails (Inspektor)	inspector
 main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1	Kontoübersicht	header
 main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	sidebar
 main	navigation-toolbar	NavigationToolbar.swift	--view alle	macos,ios,ipados	NavigationTests/testWealthDiagramSwitchKeepsBandAndFilters	1	Diagramm und Navigation	header
 main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1	Belege & Postbox	window
+main	documents-selected	DocumentsUI.swift	--view belege --pick rewe	macos,ios,ipados	-	2	Belege & Postbox mit Vorschau	window
 main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1	Geplante Zahlungen	window
 main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1	Lastschriften	window
 main	subscriptions	SubscriptionsView.swift	--view abos	macos,ios,ipados	NavigationTests/testSubscriptionsOpen	1	Abos & Verträge	window

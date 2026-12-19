@@ -85,6 +85,8 @@ class AppViewModelWriteTest {
         private val beforeWriteBackup: () -> Unit = {},
     ) : OwnVault {
         val calls = mutableListOf<String>()
+        /** selection_flow is a read on the IO dispatcher; keep it out of write-only assertions. */
+        val flowCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
         var reloads = 0
             private set
         private var stored = VaultSnapshot()
@@ -397,6 +399,16 @@ class AppViewModelWriteTest {
         // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
         var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
         var analyticsUncategorized: List<CoreCategory> = emptyList()
+
+        var flowResult: FlowTotals? = null
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            flowCalls += "selectionFlow($accountIds, $dateFrom, $dateTo)"
+            return flowResult
+        }
 
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
@@ -1216,6 +1228,32 @@ class AppViewModelWriteTest {
         } finally {
             source.delete()
         }
+    }
+
+    /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */
+    @Test
+    fun theBookingsViewShowsTheCoreClassificationForTheCurrentScope() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "7", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking()))
+        val vault = RecordingVault().apply { flowResult = FlowTotals(incomeCents = 250_00, expenseCents = 40_00) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(from = LocalDate.parse("2026-11-01")))
+
+        val wanted = "selectionFlow([7], 2026-11-01, null)"
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!vault.flowCalls.contains(wanted) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue("the core saw the scoped account and the filter's date", vault.flowCalls.contains(wanted))
+        while (vm.state.value.flowTotals == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
     }
 
     private fun booking(

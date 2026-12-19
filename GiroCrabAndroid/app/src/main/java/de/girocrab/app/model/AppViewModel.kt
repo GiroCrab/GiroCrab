@@ -144,6 +144,13 @@ data class AppUiState(
      * Monat im Format `JJJJ-MM`; leer im Demo-Modus — dort rechnet die Oberfläche selbst aus den
      * Demodaten.
      */
+    /**
+     * Einnahmen/Ausgaben der Buchungsansicht aus `selection_flow` des Kerns; `null` in der Demo
+     * und solange kein Ergebnis vorliegt — dann rechnet die Oberfläche weiter lokal (#3148).
+     */
+    val flowTotals: FlowTotals? = null,
+    /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
+    val flowTotalsLoading: Boolean = false,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
     /**
      * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
@@ -290,6 +297,7 @@ class AppViewModel(
      * Zählt die Auswertungs-Reads: ein älterer, langsamer Read darf einen neueren nicht rückwärts
      * überschreiben (# CodeRabbit #3189 review).
      */
+    @Volatile private var flowTotalsGen = 0
     @Volatile private var analyticsGen = 0
     /** Auswahlrahmen des zuletzt geladenen Analytics-Stands; Abweichung ⇒ Listen leeren. */
     private var analyticsScopeKey: String? = null
@@ -373,9 +381,11 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    flowTotals = null,
                 )
             }
         }
+        reloadFlowTotals()
         loadKnownRecipients(vault)
     }
 
@@ -650,8 +660,12 @@ class AppViewModel(
         // des eigenen Tresors in den Demo-Zustand schreiben, weil der Wechsel zwischen Prüfung und
         // Veröffentlichung läge.
         synchronized(recipientLock) {
+            // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
+            // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
+            val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
+            if (!discard) ++flowTotalsGen
             _state.update {
-                if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
+                if (discard) it.copy(loading = false)
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
@@ -671,6 +685,7 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    flowTotals = null, flowTotalsLoading = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -995,13 +1010,83 @@ class AppViewModel(
     // ---- Selection / search / filters ----
 
     fun togglePrivacy() = _state.update { it.copy(privacyMode = !it.privacyMode) }
-    fun selectAll() = _state.update { it.copy(scope = Scope.All) }
-    fun selectGroup(groupId: String) = _state.update { it.copy(scope = Scope.Group(groupId)) }
-    fun selectAccount(accountId: String) = _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
     fun setSearch(text: String) = _state.update { it.copy(search = text) }
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
-    fun setFilter(filter: BookingFilter) = _state.update { it.copy(filter = filter) }
-    fun resetFilter() = _state.update { it.copy(filter = BookingFilter(), search = "") }
+
+    /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
+    fun setFilter(filter: BookingFilter) {
+        _state.update { it.copy(filter = filter) }
+        reloadFlowTotals()
+    }
+
+    fun resetFilter() {
+        _state.update { it.copy(filter = BookingFilter(), search = "") }
+        reloadFlowTotals()
+    }
+
+    fun selectAll() {
+        _state.update { it.copy(scope = Scope.All) }
+        reloadFlowTotals()
+    }
+
+    fun selectGroup(groupId: String) {
+        _state.update { it.copy(scope = Scope.Group(groupId)) }
+        reloadFlowTotals()
+    }
+
+    fun selectAccount(accountId: String) {
+        _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
+        reloadFlowTotals()
+    }
+
+    /**
+     * Die Einordnung der Ansicht kommt aus dem Kern: Umbuchungen zwischen eigenen Konten sind
+     * keine Einnahme+Ausgabe, Erstattungen senken die Ausgaben (Kategorierolle). Der Aufruf
+     * läuft auf dem IO-Dispatcher und wird verworfen, wenn Filter, Tresor oder Generation
+     * gewechselt haben —iOS hält die Flow einer Ansicht ebenfalls an deren Kontext.
+     */
+    fun reloadFlowTotals() {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        // Generation und Null-Reset in einem Schritt: eine alte Antwort darf zwischen
+        // Filterwechsel und neuem Lauf keine veralteten Summen publizieren.
+        val gen = synchronized(recipientLock) {
+            ++flowTotalsGen
+            _state.update { it.copy(flowTotals = null, flowTotalsLoading = own) }
+            flowTotalsGen
+        }
+        if (!own || vault == null) return
+        val ids = state.scopedAccountIds.map(::coreId)
+        // Eine leere Auswahl heißt im Kern „alle Konten" (#337) — für eine leere Gruppe
+        // dürfen wir also nicht die Summe des ganzen Tresors anzeigen.
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == flowTotalsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update {
+                    it.copy(flowTotals = FlowTotals(0L, 0L), flowTotalsLoading = false)
+                }
+            }
+            return
+        }
+        val from = state.filter.from?.toString()
+        val to = state.filter.to?.toString()
+        viewModelScope.launch(ioDispatcher) {
+            val flow = try {
+                vault.selectionFlow(ids, from, to)
+            } catch (e: Exception) {
+                // Kein Fehlerbanner: die Ansicht fällt auf die lokale Summe zurück; ein
+                // abgebrochener/alternativer Handle darf keine alten Werte publizieren.
+                null
+            }
+            synchronized(recipientLock) {
+                val current = gen == flowTotalsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
+            }
+        }
+    }
 
     // ---- Editing (categories, tags, notes, rules) ----
 
@@ -1083,6 +1168,7 @@ class AppViewModel(
                         if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                             reloadAnalytics(_state.value.analyticsMonths)
                         }
+                        reloadFlowTotals()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -2173,6 +2259,7 @@ class AppViewModel(
                             it
                         }
                     }
+                    reloadFlowTotals()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->

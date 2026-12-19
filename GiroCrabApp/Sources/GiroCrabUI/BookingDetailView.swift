@@ -8,7 +8,13 @@ struct InspectorView: View {
     @AppStorage(InspectorLayout.defaultsKey) private var layoutValue = ""
     @State private var editingLayout = LaunchOptions.current.inspectorEdit
     @State private var revealedNoteBookingID: Booking.ID?
+    @AppStorage(InspectorDetail.defaultsKey) private var detailValue = InspectorDetail.advanced.rawValue
 
+    /// Einfach is `SimpleInspector`; „Anpassen“ belongs to Erweitert.
+    private var detail: InspectorDetail { InspectorDetail(rawValue: detailValue) ?? .advanced }
+    private var detailBinding: Binding<InspectorDetail> {
+        Binding(get: { detail }, set: { detailValue = $0.rawValue; editingLayout = false })
+    }
     private var layout: InspectorLayout { InspectorLayout(storageValue: layoutValue) }
 
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
@@ -22,7 +28,7 @@ struct InspectorView: View {
         // there it got no clicks, and clicks below it landed a row too low (macOS 27, #448, #492).
         VStack(spacing: 0) {
             if showsBookingCards {
-                InspectorLayoutBar(editing: $editingLayout, canReset: !layout.isStandard) {
+                InspectorLayoutBar(editing: $editingLayout, detail: detailBinding, canReset: !layout.isStandard) {
                     updateLayout { $0 = .standard }
                 }
             }
@@ -44,6 +50,10 @@ struct InspectorView: View {
                                 if editingLayout {
                                     InspectorLayoutEditor(booking: booking, layout: layout, update: updateLayout)
                                         .environment(\.inspectorGrouped, false)
+                                } else if detail == .simple {
+                                    SimpleInspector(booking: booking) {
+                                        proxy.scrollTo(InspectorSection.note.id)
+                                    }
                                 } else {
                                     ForEach(visibleSections(for: booking)) { section in
                                         InspectorSectionCard(section: section, booking: booking, standardLayout: layout.isStandard) {
@@ -85,6 +95,7 @@ struct InspectorView: View {
                 .onChange(of: model.selectedBookingID) { _, selectedID in
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
+                .onChange(of: detailValue) { _, _ in editingLayout = false }
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }
@@ -149,9 +160,6 @@ struct ReceiptCard: View {
     let booking: Booking
     /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
     var includesControls = true
-    @State private var editing = false
-    @State private var draftName = ""
-    @State private var draftPurpose = ""
 
     /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`
     /// nennt es; alle anderen Sätze brauchen keinen Kontonamen.
@@ -185,7 +193,7 @@ struct ReceiptCard: View {
     }
 
     /// The purpose: an Amazon order one item per line, else the cleaned text.
-    @ViewBuilder private var purposeText: some View {
+    @ViewBuilder var purposeText: some View {
             if let ref = AmazonOrderRef.parse(purpose: booking.purpose, merchantDomain: booking.merchantDomain, bookingText: booking.bookingText, itemRefs: booking.itemRefs), !ref.itemList.isEmpty {
                 // Amazon order: one item per line instead of the ";" purpose run;
                 // an item with a stored ASIN opens its product page (#354)
@@ -257,7 +265,7 @@ struct ReceiptCard: View {
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
-                            editTextButton
+                            BookingTextEditButton(booking: booking)
                         }
                         // with the recognition off no logo shows, so there is no domain to set (#1373)
                         if model.merchantRecognitionEnabled {
@@ -315,8 +323,18 @@ struct ReceiptCard: View {
         }
         return iban
     }
+}
 
-    private var editTextButton: some View {
+/// The pencil beside the merchant name: corrects counterparty and purpose.
+struct BookingTextEditButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
+    let booking: Booking
+    @State private var editing = false
+    @State private var draftName = ""
+    @State private var draftPurpose = ""
+
+    var body: some View {
         Button {
             draftName = booking.counterparty
             draftPurpose = booking.purpose
@@ -335,9 +353,10 @@ struct ReceiptCard: View {
         .capturablePopover(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Gegenpartei").appFont(.caption).foregroundStyle(Theme.secondary)
-                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder)
+                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder).sensitive()
                 Text("Verwendungszweck").appFont(.caption).foregroundStyle(Theme.secondary)
                 TextEditor(text: $draftPurpose)
+                    .sensitive()
                     .appFont(.callout).frame(height: 90 * textScale)
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.secondary.opacity(0.3)))
                 HStack {
@@ -1320,24 +1339,33 @@ struct ReceiptControls: View {
                 .controlSize(.small)
                 #endif
             }
-            // two equal buttons with their symbols
-            HStack(spacing: 8) {
-                Button { model.openSplit(booking) } label: {
-                    let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Aufteilen …"
-                    Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
-                }
-                // pending bookings and loan payments linked by hand can't be split (#1662)
-                .disabled(model.splitBlockReason(for: booking) != nil)
-                .help(model.splitBlockReason(for: booking) ?? "")
-                Button { model.openRuleEditor(from: booking) } label: {
-                    Label("Regel erstellen", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
-                }
-                .help("Regel für diesen Händler erstellen …")
-            }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.roundedRectangle(radius: 8))
-            .appFont(.callout)
+            ReceiptActionButtons(booking: booking)
         }
         .inspectorGroup(if: grouped)
+    }
+}
+
+/// „Aufteilen“ and „Regel erstellen“ of a booking: two equal buttons with their symbols.
+struct ReceiptActionButtons: View {
+    @Environment(AppModel.self) private var model
+    let booking: Booking
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { model.openSplit(booking) } label: {
+                let title: LocalizedStringKey = booking.splitCount > 0 ? "Aufteilung bearbeiten …" : "Aufteilen …"
+                Label(title, systemImage: "arrow.triangle.branch").frame(maxWidth: .infinity)
+            }
+            // pending bookings and loan payments linked by hand can't be split (#1662)
+            .disabled(model.splitBlockReason(for: booking) != nil)
+            .help(model.splitBlockReason(for: booking) ?? "")
+            Button { model.openRuleEditor(from: booking) } label: {
+                Label("Regel erstellen", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+            }
+            .help("Regel für diesen Händler erstellen …")
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 8))
+        .appFont(.callout)
     }
 }

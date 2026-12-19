@@ -1519,6 +1519,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Mit echtem Konto getestet: Girokonto, Gemeinschaftskonto und Tagesgeld-Pocket (auch ohne eigene IBAN); Abruf ohne TAN, Zustimmung 180 Tage." => {
             "Tested with a real account: current account, joint account and savings Pocket (also without its own IBAN); syncs without a TAN, consent 180 days."
         }
+        "Bei PayPal über PSD2 können Aufladungen vom Bankkonto und Verwendungszwecke fehlen. Manche Gebühren sind im Zahlungsbetrag enthalten und werden nicht separat ausgewiesen." => {
+            "When using PayPal via PSD2, bank account top-ups and payment references may be missing. Some fees are included in the payment amount and are not listed separately."
+        }
         "Das ist eine Sandbox-Anwendung. Für echte Konten auf enablebanking.com eine Anwendung mit „Production“ registrieren." => {
             "This is a sandbox application. For real accounts, register an application with “Production” on enablebanking.com."
         }

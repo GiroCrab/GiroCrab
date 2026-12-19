@@ -27,6 +27,8 @@ use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 mod account_plan;
 #[cfg(test)]
 mod follow_up_tests;
+#[cfg(test)]
+mod link_tests;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -621,8 +623,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         })?
         .collect::<Result<_, _>>()?;
     for (oacc, ext, fp, part_uuid, oloan, source, other_ms) in rows {
-        let (Some(acc), Some(loan)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
+        let (Some(acc), Some(&mapped)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
             continue;
+        };
+        // a bank or offline loan folded here as a twin: the payment belongs to the bank's
+        // account, like the terms do (#3376); a manual loan keeps its own links
+        let loan = if load_setup(conn, mapped)?.is_some() {
+            mapped
+        } else {
+            crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped)
         };
         // the booking's key first; the fingerprint only when exactly one
         // booking carries it (a pair the merge has not renamed yet)
@@ -672,14 +681,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             let currency_ok = if source == "excluded" {
                 true
             } else {
-                let tx_currency: String = conn.query_row(
-                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency)
+                let (tx_currency, kind): (String, String) = conn.query_row(
+                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency), a.kind
                        FROM transactions t JOIN accounts a ON a.id = t.account_id
                       WHERE t.id = ?1",
                     [tx],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                same_currency(&tx_currency, &loan_currency)
+                // a loan account pays no loan
+                kind != "loan" && same_currency(&tx_currency, &loan_currency)
             };
             if currency_ok {
                 let local: Option<(String, i64)> = conn
@@ -989,7 +999,7 @@ impl Vault {
         })
     }
 
-    /// All bookings (and split parts, #2345) currently linked to a manual loan (exclusions left out).
+    /// All bookings (and split parts, #2345) currently linked to a loan account (exclusions left out).
     pub fn list_loan_links(&self) -> Result<Vec<LoanLink>, CoreError> {
         let db = self.db()?;
         let mut st = db.prepare(&format!(
@@ -1015,8 +1025,10 @@ impl Vault {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Links a booking to a manual loan by hand, or (`None`) unlinks it; an
-    /// unlinked booking is not linked again by that loan's expression.
+    /// Links a booking to a loan account by hand, or (`None`) unlinks it; an
+    /// unlinked booking is not linked again by that loan's expression. Only a
+    /// manual loan's balance follows its links: the balance of a bank or offline
+    /// loan stays as it is (#3376).
     pub fn set_booking_loan(
         &self,
         transaction_id: i64,
@@ -1025,7 +1037,7 @@ impl Vault {
         self.set_entry_loan(transaction_id, "", loan_account_id)
     }
 
-    /// Links one part of a split booking to a manual loan by hand, or (`None`)
+    /// Links one part of a split booking to a loan account by hand, or (`None`)
     /// unlinks that part (#2345).
     pub fn set_split_part_loan(
         &self,
@@ -1098,7 +1110,7 @@ impl Vault {
             .optional()?;
         match loan_account_id {
             Some(loan) => {
-                require_setup(&tx, loan)?;
+                conditions::require_loan(&tx, loan)?;
                 let loan_currency: String =
                     tx.query_row("SELECT currency FROM accounts WHERE id = ?1", [loan], |r| {
                         r.get(0)
@@ -1127,7 +1139,9 @@ impl Vault {
                          updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
                     params![transaction_id, part_uuid, loan, now],
                 )?;
-                refresh(&tx, loan)?;
+                if is_manual_loan(&tx, loan)? {
+                    refresh(&tx, loan)?;
+                }
             }
             None => {
                 if let Some((_, src)) = &previous
