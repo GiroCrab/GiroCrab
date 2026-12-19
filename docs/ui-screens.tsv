@@ -8,6 +8,7 @@ main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipado
 main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	sidebar
 main	navigation-toolbar	NavigationToolbar.swift	--view alle	macos,ios,ipados	NavigationTests/testWealthDiagramSwitchKeepsBandAndFilters	1	Diagramm und Navigation	header
 main	documents	DocumentsUI.swift	--view belege	macos,ios,ipados	NavigationTests/testDocumentsOpen	1	Belege & Postbox	window
+main	documents-selected	DocumentsUI.swift	--view belege --pick rewe	macos,ios,ipados	-	2	Belege & Postbox mit Vorschau	window
 main	planned	PlannedPaymentsView.swift	--view geplant	macos,ios,ipados	NavigationTests/testPlannedOpens	1	Geplante Zahlungen	window
 main	directDebits	DirectDebitsView.swift	--view lastschriften	macos,ios,ipados	NavigationTests/testDirectDebitsOpen	1	Lastschriften	window
 main	subscriptions	SubscriptionsView.swift	--view abos	macos,ios,ipados	NavigationTests/testSubscriptionsOpen	1	Abos & Verträge	window
