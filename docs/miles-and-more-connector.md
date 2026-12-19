@@ -73,7 +73,9 @@ The SEPA account list (`HKSPA`) is empty ("keine Einträge").
 2. **The medium list cannot be fetched first.** The synchronisation dialog answers
    `3075` (strong authentication required) and is closed by the bank; `HKTAB` in it
    fails with `9800`. A one-step dialog that announces `HKTAN` is rejected with
-   `9200`. The user therefore has to enter the device name.
+   `9200`. The user therefore has to enter the device name. GiroCrab no longer sends
+   `HKTAB` in the synchronisation dialog (#3412); another client gets the list in a
+   two-step dialog of its own that announces `HKTAB` with the medium `noname`.
 3. **No strong authentication for 90 days.** Login and a 90-day `HKKKU` answer `3076`.
 4. **Beyond 90 days: decoupled approval.** `HKKKU` answers `3955`. While the approval
    is outstanding, the status request (`HKTAN` process S) answers with warnings only
