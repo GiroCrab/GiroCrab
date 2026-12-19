@@ -1698,6 +1698,7 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
         hits.push(BankHit {
             name: "Demo-Bank (Musterbank)".into(),
             detail: "Fiktive Konten und Umsätze, kein Netzwerk".into(),
+            note: Default::default(),
         });
         raw.push(None);
     }
@@ -1712,6 +1713,7 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
             hits.push(BankHit {
                 name: r.name.clone().into(),
                 detail: format!("{blz}{}", mode_label(r.mode)).into(),
+                note: r.tested.as_str().into(),
             });
             raw.push(Some(r));
         }
@@ -4054,6 +4056,28 @@ mod tests {
         assert!(err.contains("Zeitüberschreitung"), "unerwartet: {err}");
         assert_eq!(cause, Some("timeout still_running=true"));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn bank_picker_keeps_the_paypal_note_with_the_psd2_option() {
+        let (rows, raw) = search_rows("PayPal");
+        let row = |mode| {
+            let index = raw
+                .iter()
+                .position(|r| r.as_ref().is_some_and(|bank| bank.mode == mode))
+                .unwrap();
+            &rows[index]
+        };
+        assert!(row(BankAccessMode::Psd2).note.contains("Aufladungen"));
+        assert!(row(BankAccessMode::OwnApi).note.is_empty());
+    }
+
+    #[test]
+    fn bank_picker_uses_directory_notes_and_leaves_the_demo_without_one() {
+        let (rows, _) = search_rows("C24");
+        assert!(rows.iter().any(|r| r.note.contains("Pocket")));
+        let (demo, _) = search_rows("");
+        assert!(demo[0].note.is_empty());
     }
 
     #[test]

@@ -28,7 +28,7 @@ export struct TableRow { id: int, c0: string, c1: string, c2: string, c3: string
 export struct KpiTile { label: string, value: string, negative: bool }
 export struct ShareBar { label: string, value: string, share: float, color: color }
 export struct RuleItem { title: string, detail: string }
-export struct BankHit { name: string, detail: string }
+export struct BankHit { name: string, detail: string, note: string }
 export struct InspectorData { parts: string, counterparty: string, iban: string, purpose: string, booking-date: string, value-date: string, account: string, amount: string, note: string, read-only: bool, monogram: string, tint: color, logo: image, has-logo: bool, subtitle: string, recurring: bool, reference: string, transfer-reason: string, booking-text: string }
 
 global Theme {
@@ -959,6 +959,8 @@ export component MainWindow inherits Window {
     in-out property <bool> add-open: false;
     in property <[BankHit]> bank-hits;
     in-out property <int> bank-choice: -1;
+    private property <string> bank-note: bank-choice >= 0 && bank-choice < bank-hits.length
+        ? bank-hits[bank-choice].note : "";
     in-out property <string> add-status;
     in property <bool> add-busy: false;
     // first-fetch period (#1767): 0 = 90 Tage, 1 = 1 Jahr, 2 = 2 Jahre, 3 = Maximum
@@ -2467,6 +2469,10 @@ export component MainWindow inherits Window {
                     add-form := VerticalLayout {
                         width: add-form-scroll.visible-width;
                         spacing: 10px;
+                        if root.bank-note != "": Text {
+                            text: root.bank-note;
+                            color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                        }
                         login := LineEdit {
                             placeholder-text: "Zugangskennung / Login (bei der Demo-Bank leer lassen)";
                         }

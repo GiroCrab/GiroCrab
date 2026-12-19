@@ -109,7 +109,12 @@ pub fn psd2_catalog() -> Vec<Psd2Bank> {
         psd2("Tomorrow", "DE", "Tomorrow", None),
         psd2("Vivid Money", "DE", "Vivid Money", None),
         psd2("Wise", "DE", "Wise", None),
-        psd2("PayPal", "DE", "PayPal", None),
+        tested(
+            psd2("PayPal", "DE", "PayPal", None),
+            tr(
+                "Bei PayPal über PSD2 können Aufladungen vom Bankkonto und Verwendungszwecke fehlen. Manche Gebühren sind im Zahlungsbetrag enthalten und werden nicht separat ausgewiesen.",
+            ),
+        ),
         psd2(
             "American Express",
             "DE",
@@ -1272,6 +1277,38 @@ mod tests {
                 && bank.country == "DE"
                 && bank.connector.is_none()
         }));
+    }
+
+    #[test]
+    fn paypal_notes_missing_top_ups_and_combined_fees_only_for_psd2() {
+        let results = search("PayPal", vec![], 10);
+        let psd2 = results.iter().find(|b| b.id == "psd2:DE:PayPal").unwrap();
+        assert!(psd2.tested.contains("Aufladungen"));
+        assert!(psd2.tested.contains("Gebühren"));
+        assert!(psd2.tested.contains("Verwendungszweck"));
+        let direct = results
+            .iter()
+            .find(|b| b.mode == BankAccessMode::OwnApi)
+            .unwrap();
+        assert!(direct.tested.is_empty());
+    }
+
+    #[test]
+    fn paypal_keeps_the_localized_note_when_the_live_list_changes_case() {
+        use crate::i18n::{Lang, with_language};
+
+        let live = vec![Psd2Bank {
+            name: "Paypal".into(),
+            country: "DE".into(),
+            aspsp: "Paypal".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let results = with_language(Lang::En, || search("PayPal", live, 10));
+        let psd2 = results.iter().find(|b| b.aspsp == "Paypal").unwrap();
+        assert!(psd2.tested.contains("top-ups"));
+        assert!(psd2.tested.contains("fees"));
     }
 
     #[test]
