@@ -1,0 +1,646 @@
+//! DAB Tradingcenter. WebKit owns login, cookies and TAN. Only one selected
+//! product at a time crosses the bridge, with its bank-provided identifier.
+use super::{FetchResult, RemoteAccount, RemoteHolding, RemoteTransaction, SyncSummary};
+use crate::{
+    error::{CoreError, CoreResult},
+    i18n::tr,
+    models::{AccountKind, ConnectorKind, Holding},
+    vault::Vault,
+};
+use rust_decimal::{Decimal, prelude::ToPrimitive};
+use serde::Deserialize;
+use std::{collections::HashSet, sync::Arc};
+
+fn invalid() -> CoreError {
+    CoreError::InvalidInput{message:tr("DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen.").into()}
+}
+#[derive(Deserialize)]
+struct Capture {
+    product: String,
+    currency: Option<String>,
+    number: String,
+    balance: String,
+    date: String,
+    opening: String,
+    rows: Vec<Vec<String>>,
+}
+fn decimal(raw: &str) -> CoreResult<Decimal> {
+    let s = raw.trim().replace('−', "-");
+    let s = s.strip_suffix(" EUR").unwrap_or(&s);
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s).trim_start();
+    let (whole, frac) = unsigned.split_once(',').unwrap_or((unsigned, ""));
+    let parts: Vec<_> = whole.split('.').collect();
+    if s.len() > 28
+        || whole.is_empty()
+        || frac.len() > 8
+        || (s.contains(',') && frac.is_empty())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || (parts.len() > 1 && parts[0].len() > 3)
+        || parts.iter().enumerate().any(|(i, x)| {
+            x.is_empty() || (i > 0 && x.len() != 3) || !x.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return Err(invalid());
+    }
+    let mut value = Decimal::from_str_exact(&unsigned.replace('.', "").replace(',', "."))
+        .map_err(|_| invalid())?;
+    if s.starts_with('-') {
+        value = -value;
+    }
+    Ok(value)
+}
+fn cents(s: &str) -> CoreResult<i64> {
+    let d = decimal(s)?;
+    if d.scale() != 2 || d.abs() >= Decimal::from(1_000_000_000_000_i64) {
+        return Err(invalid());
+    }
+    (d * Decimal::from(100)).to_i64().ok_or_else(invalid)
+}
+fn iso(s: &str) -> CoreResult<String> {
+    let date = jiff::civil::Date::strptime("%d.%m.%Y", s).map_err(|_| invalid())?;
+    Ok(date.to_string())
+}
+fn snapshot(json: &str) -> CoreResult<FetchResult> {
+    if json.len() > 16_000_000 {
+        return Err(invalid());
+    }
+    let input: Capture = serde_json::from_str(json).map_err(|_| invalid())?;
+    let depot = match input.product.as_str() {
+        "depot" => true,
+        "cash" => false,
+        _ => return Err(invalid()),
+    };
+    if !(6..=16).contains(&input.number.len())
+        || !input.number.bytes().all(|b| b.is_ascii_digit())
+        || input.rows.len() > 5000
+        || (depot && input.rows.is_empty())
+    {
+        return Err(invalid());
+    }
+    let currency = match (depot, input.currency.as_deref()) {
+        (true, None | Some("EUR")) => "EUR",
+        (false, Some(c))
+            if c.len() == 3
+                && c.bytes().all(|b| b.is_ascii_uppercase())
+                && !input.opening.contains("EUR")
+                && !input.balance.contains("EUR") =>
+        {
+            c
+        }
+        _ => return Err(invalid()),
+    };
+    // Preserve existing EUR identities while separating currency subaccounts.
+    let key = if currency == "EUR" {
+        format!("{}:{}", input.product, input.number)
+    } else {
+        format!("cash:{currency}:{}", input.number)
+    };
+    let balance = cents(&input.balance)?;
+    let date = if depot {
+        crate::dates::today().to_string()
+    } else {
+        iso(&input.date)?
+    };
+    let mut result = FetchResult {
+        bank_name: Some("DAB BNP Paribas".into()),
+        ..Default::default()
+    };
+    let mut sum = if depot { 0 } else { cents(&input.opening)? };
+    let mut seen = HashSet::new();
+    for row in &input.rows {
+        if row.iter().any(|s| s.len() > 32768) {
+            return Err(invalid());
+        }
+        if depot {
+            if row.len() != 13
+                || row[0].is_empty()
+                || row[1].len() != 6
+                || !row[1]
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                || !seen.insert(&row[1])
+            {
+                return Err(invalid());
+            }
+            let nominal = row[2].ends_with(" EUR");
+            let units = row[2].strip_suffix(" EUR").unwrap_or(&row[2]);
+            if units.contains(char::is_whitespace)
+                || (nominal && (row[3] != "Anleihe" || row[9] != "EUR"))
+            {
+                return Err(invalid());
+            }
+            let qty = decimal(units)?;
+            if qty <= Decimal::ZERO || qty >= Decimal::from(1_000_000_000_000_i64) {
+                return Err(invalid());
+            }
+            let value = cents(&row[10])?;
+            let profit = cents(&row[11]).ok();
+            let per_unit = |v: i64| {
+                (Decimal::from(v) * Decimal::from(if nominal { 100 } else { 1 }))
+                    .checked_div(qty)
+                    .and_then(|n| n.round().to_i64())
+                    .ok_or_else(invalid)
+            };
+            let native = |i: usize| {
+                decimal(&row[i])
+                    .ok()?
+                    .checked_mul(Decimal::from(100))?
+                    .round()
+                    .to_i64()
+            };
+            let fx = row[9] != "EUR";
+            if row[9].len() != 3 || !row[9].bytes().all(|b| b.is_ascii_uppercase()) {
+                return Err(invalid());
+            }
+            let purchase = if row[7] == "EUR" { native(5) } else { None };
+            let purchase = match (purchase, profit) {
+                (Some(p), _) => p,
+                (None, Some(p)) => per_unit(value - p)?,
+                _ => 0,
+            };
+            result.holdings.push(RemoteHolding {
+                account_ref: key.clone(),
+                direct_crypto: false,
+                classification: crate::asset_classification::from_labels(
+                    match row[3].as_str() {
+                        "Anleihe" => "Anleihen",
+                        "Aktie" => "Aktien",
+                        label => label,
+                    },
+                    &row[3],
+                ),
+                holding: Holding {
+                    wkn: row[1].clone(),
+                    name: row[0].clone(),
+                    quantity: qty.to_f64().ok_or_else(invalid)?,
+                    value_cents: value,
+                    // DAB reports the quote per 100 nominal. The bank value may
+                    // reflect a redemption factor absent from the table.
+                    current_price_cents: if nominal {
+                        native(8).ok_or_else(invalid)?
+                    } else {
+                        per_unit(value)?
+                    },
+                    purchase_price_cents: purchase,
+                    profit_loss_purchase_cents: profit,
+                    currency: if fx { row[9].clone() } else { String::new() },
+                    native_price_cents: if fx { native(8) } else { None },
+                    native_purchase_price_cents: if fx && row[7] == row[9] {
+                        native(5)
+                    } else {
+                        None
+                    },
+                    ..Default::default()
+                },
+            });
+            sum = sum.checked_add(value).ok_or_else(invalid)?;
+        } else {
+            if row.len() != 6 || row[1].contains("EUR") || row[5].trim().is_empty() {
+                return Err(invalid());
+            }
+            let value = cents(&row[1])?;
+            sum = sum.checked_add(value).ok_or_else(invalid)?;
+            result.transactions.push(RemoteTransaction {
+                account_ref: key.clone(),
+                booking_date: iso(&row[0])?,
+                value_date: iso(&row[3])?,
+                amount_cents: value,
+                currency: currency.into(),
+                counterparty: row[4].clone(),
+                purpose: row[2].clone(),
+                booking_text: row[5].clone(),
+                ..Default::default()
+            });
+        }
+    }
+    if sum != balance {
+        return Err(invalid());
+    }
+    if depot {
+        result.holdings_fetched.push(key.clone())
+    }
+    result.accounts.push(RemoteAccount {
+        external_ref: key,
+        name: if depot {
+            "DAB Depot".into()
+        } else if currency == "EUR" {
+            "DAB Verrechnungskonto".into()
+        } else {
+            format!("DAB Verrechnungskonto {currency}")
+        },
+        owner: String::new(),
+        iban: String::new(),
+        account_number: input.number,
+        currency: currency.into(),
+        kind: if depot {
+            AccountKind::Brokerage
+        } else {
+            AccountKind::Checking
+        },
+        balance_cents: balance,
+        balance_date: date,
+    });
+    Ok(result)
+}
+#[uniffi::export]
+impl Vault {
+    pub fn import_dab_snapshot(
+        self: Arc<Self>,
+        connection_id: i64,
+        snapshot_json: String,
+    ) -> CoreResult<SyncSummary> {
+        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
+            return Err(invalid());
+        }
+        crate::banking_gate::check_connector("dab")?;
+        let data = snapshot(&snapshot_json)?;
+        let product = &data.accounts[0];
+        let stale: bool = self.db()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND external_ref=?2 AND deleted_ms IS NULL AND balance_date>?3)",
+            rusqlite::params![connection_id, product.external_ref, product.balance_date], |row| row.get(0))?;
+        if stale {
+            return Err(invalid());
+        }
+        let summary = super::store_fetch(&self, ConnectorKind::Dab, connection_id, data)?;
+        let _ = self.checkpoint();
+        Ok(summary)
+    }
+}
+pub struct WebOnlyConnector;
+
+#[async_trait::async_trait]
+impl super::BankConnector for WebOnlyConnector {
+    async fn begin(&mut self, _ctx: &super::ConnectContext) -> CoreResult<super::Phase> {
+        Err(CoreError::BrowserLoginRequired {
+            message: tr("Bitte bei DAB im Browserfenster anmelden und die Daten abrufen.").into(),
+        })
+    }
+    async fn respond(
+        &mut self,
+        ctx: &super::ConnectContext,
+        _response: super::ChallengeResponse,
+    ) -> CoreResult<super::Phase> {
+        self.begin(ctx).await
+    }
+    async fn fetch(&mut self, _ctx: &super::ConnectContext) -> CoreResult<FetchResult> {
+        Err(CoreError::BrowserLoginRequired {
+            message: tr("Bitte bei DAB im Browserfenster abrufen.").into(),
+        })
+    }
+}
+
+fn dab_document_account(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+) -> CoreResult<Option<i64>> {
+    if !(6..=16).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    use rusqlite::params;
+    let (count,account):(i64,Option<i64>)=db.query_row("SELECT COUNT(*),MIN(id) FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND (external_ref IN (?2,?3) OR external_ref GLOB ?4)",params![connection_id,format!("cash:{number}"),format!("depot:{number}"),format!("cash:[A-Z][A-Z][A-Z]:{number}")],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if count != 1 {
+        return Err(CoreError::InvalidInput {
+            message: tr("DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren.")
+                .into(),
+        });
+    }
+    Ok(account)
+}
+
+fn dab_source(connection_id: i64, number: &str, document_id: &str) -> CoreResult<String> {
+    if !(1..=32).contains(&document_id.len()) || !document_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    Ok(format!("dab:{connection_id}:post:{number}:{document_id}"))
+}
+
+#[uniffi::export]
+impl Vault {
+    pub fn dab_post_needed(
+        &self,
+        connection_id: i64,
+        number: String,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
+            return Err(invalid());
+        }
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !super::documents_fetch_on(&db, connection_id)? {
+            return Err(invalid());
+        }
+        dab_document_account(&db, connection_id, &number)?;
+        Ok(!crate::documents::source_known(
+            &db,
+            &dab_source(connection_id, &number, &document_id)?,
+        )?)
+    }
+
+    pub fn import_dab_post(
+        self: Arc<Self>,
+        connection_id: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        let source = dab_source(connection_id, &number, &document_id)?;
+        self.save_dab_pdf(connection_id, number, title, received, bytes, Some(source))
+    }
+
+    /// Only accept a document with an exact, unique account match inside this connection.
+    pub fn import_dab_pdf(
+        self: Arc<Self>,
+        connection_id: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+    ) -> CoreResult<bool> {
+        self.save_dab_pdf(connection_id, number, title, received, bytes, None)
+    }
+}
+impl Vault {
+    fn save_dab_pdf(
+        &self,
+        connection_id: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+        source: Option<String>,
+    ) -> CoreResult<bool> {
+        use sha2::{Digest, Sha256};
+        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab
+            || !bytes.starts_with(b"%PDF-")
+            || bytes.len() > 32_000_000
+            || title.trim().is_empty()
+            || title.len() > 4096
+            || !(6..=16).contains(&number.len())
+            || !number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        crate::banking_gate::check_connector("dab")?;
+        let date = iso(&received)?;
+        let db = self.db()?;
+        if !super::documents_fetch_on(&db, connection_id)? {
+            return Err(invalid());
+        }
+        let account = dab_document_account(&db, connection_id, &number)?;
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let source = source.unwrap_or_else(|| {
+            format!(
+                "dab:{connection_id}:{}",
+                URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes))
+            )
+        });
+        if crate::documents::source_known(&db, &source)?
+            || crate::documents::same_file(&db, &bytes)?.is_some()
+        {
+            return Ok(false);
+        }
+        let inserted = crate::documents::insert_doc(
+            &db,
+            None,
+            account,
+            &title,
+            crate::documents::account_document_type(&title),
+            "application/pdf",
+            "DAB.pdf",
+            &bytes,
+            &source,
+            &date,
+        )?
+        .is_some();
+        drop(db);
+        let _ = self.checkpoint();
+        Ok(inserted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn dab_mixed_nominal_bonds_and_shares() {
+        let mut d = json!({"product":"depot","number":"000000001234","opening":"","balance":"540,00 EUR","date":"","rows":[
+            ["Test bond","BOND01","1.000 EUR","Anleihe","","90,00","900,00","EUR","80,00","EUR","400,00","-500,00","-55,56%"],
+            ["Test share","TEST01","10","Aktie","","12,00","120,00","EUR","14,00","EUR","140,00","+20,00","+16,67%"]
+        ]});
+        let data = snapshot(&d.to_string()).unwrap();
+        let bond = &data.holdings[0];
+        assert!(bond.classification.asset_class.is_some());
+        assert_eq!(bond.holding.quantity, 1000.0);
+        assert_eq!(bond.holding.current_price_cents, 8000);
+        assert_eq!(bond.holding.purchase_price_cents, 9000);
+        assert_eq!(bond.holding.value_cents, 40000);
+        assert_eq!(bond.holding.profit_loss_purchase_cents, Some(-50000));
+        assert_eq!(data.holdings[1].holding.current_price_cents, 1400);
+        d["balance"] = json!("540,01 EUR");
+        assert!(snapshot(&d.to_string()).is_err());
+        d["balance"] = json!("540,00 EUR");
+        for bad in ["1.000 USD", "10.00 EUR", "1.000 EUR EUR", "0 EUR"] {
+            d["rows"][0][2] = json!(bad);
+            assert!(snapshot(&d.to_string()).is_err());
+        }
+        d["rows"][0][2] = json!("1.000 EUR");
+        d["rows"][0][3] = json!("Aktie");
+        assert!(snapshot(&d.to_string()).is_err());
+    }
+    #[test]
+    fn dab_empty_period_reconciles_and_keeps_history() {
+        let dir = crate::test_support::TempDir::new("dab_empty");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = v
+            .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Test".into())
+            .unwrap();
+        let mut c = json!({"product":"cash","currency":"CHF","number":"000000001234","opening":"0,00","balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});
+        v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+        c["date"] = json!("04.04.2026");
+        c["rows"] = json!([]);
+        assert!(snapshot(&c.to_string()).is_err());
+        c["opening"] = json!("12,34");
+        let summary = v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+        assert_eq!(summary.transactions_imported, 0);
+        let state:(i64,String,i64)=v.db().unwrap().query_row("SELECT a.balance_cents,a.balance_date,COUNT(t.id) FROM accounts a LEFT JOIN transactions t ON t.account_id=a.id AND t.deleted_ms IS NULL WHERE a.connection_id=?1 GROUP BY a.id",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(state, (1234, "2026-04-04".into(), 1));
+        c["product"] = json!("depot");
+        c["currency"] = json!("EUR");
+        c["balance"] = json!("0,00");
+        assert!(snapshot(&c.to_string()).is_err());
+    }
+    #[test]
+    fn dab_currency_subaccounts_keep_balances_and_bookings_separate() {
+        let dir = crate::test_support::TempDir::new("dab_fx");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = v
+            .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Test".into())
+            .unwrap();
+        let mut c = json!({"product":"cash","number":"000000001234","opening":"0,00","balance":"10,25","date":"03.02.2026","rows":[["01.02.2026","10,25","","01.02.2026","","Ertrag"]]});
+        assert!(snapshot(&c.to_string()).is_err());
+        for currency in ["EUR", "CHF", "USD"] {
+            c["currency"] = json!(currency);
+            for expected in [1, 0] {
+                assert_eq!(
+                    v.clone()
+                        .import_dab_snapshot(id, c.to_string())
+                        .unwrap()
+                        .transactions_imported,
+                    expected
+                );
+            }
+            let count:i64=v.db().unwrap().query_row("SELECT COUNT(*) FROM accounts a JOIN transactions t ON t.account_id=a.id WHERE a.currency=?1 AND t.currency=?1 AND a.balance_cents=1025 AND t.amount_cents=1025",[currency],|r|r.get(0)).unwrap();
+            assert_eq!(count, 1);
+        }
+        assert_eq!(v.list_accounts().unwrap().len(), 3);
+        assert!(
+            v.clone()
+                .import_dab_pdf(
+                    id,
+                    "000000001234".into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    b"%PDF-1.4\n%%EOF".to_vec()
+                )
+                .is_err()
+        );
+        c["currency"] = json!("chf");
+        assert!(snapshot(&c.to_string()).is_err());
+    }
+    #[test]
+    fn dab_repeat_sync_preserves_cash_depot_and_pdf() {
+        let dir = crate::test_support::TempDir::new("dab");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = v
+            .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Beispiel".into())
+            .unwrap();
+        let d = json!({"product":"depot","number":"000000001234","opening":"","balance":"100,00 EUR","date":"","rows":[["Demo","TEST01","10","Aktie","","12,00","120,00","CAD","14,00","CAD","100,00","+10,00","+11,11%"]]});
+        let t = json!([
+            "01.02.2026",
+            "-5,00",
+            "Beispiel",
+            "02.02.2026",
+            "Demo",
+            "Test"
+        ]);
+        let c = json!({"product":"cash","currency":"EUR","number":"000000005678","opening":"20,00","balance":"10,00","date":"03.02.2026","rows":[t,t]});
+        for expected in [2, 0] {
+            v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+            let summary = v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+            assert_eq!(summary.transactions_imported, expected);
+        }
+        let mut old = c.clone();
+        old["date"] = json!("01.01.2026");
+        assert!(v.clone().import_dab_snapshot(id, old.to_string()).is_err());
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        let depot = accounts
+            .iter()
+            .find(|a| a.kind == AccountKind::Brokerage)
+            .unwrap();
+        let h = v.list_holdings(depot.id).unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].wkn, "TEST01");
+        assert_eq!(h[0].current_price_cents, 1000);
+        assert_eq!(h[0].native_price_cents, Some(1400));
+        let pdf = |n: &str| {
+            v.clone().import_dab_pdf(
+                id,
+                n.into(),
+                "Test".into(),
+                "01.02.2026".into(),
+                b"%PDF-1.4\n%%EOF".to_vec(),
+            )
+        };
+        assert!(pdf("000000009999").is_err());
+        assert!(pdf("000000001234").unwrap());
+        assert!(!pdf("000000001234").unwrap());
+        let needed = |n: &str| v.dab_post_needed(id, n.into(), "12345".into());
+        assert!(needed("000000009999").is_err());
+        assert!(needed("000000001234").unwrap());
+        let post = || {
+            v.clone().import_dab_post(
+                id,
+                "000000001234".into(),
+                "Example".into(),
+                "01.02.2026".into(),
+                b"%PDF-1.4\nTest\n%%EOF".to_vec(),
+                "12345".into(),
+            )
+        };
+        assert!(post().unwrap());
+        assert!(!needed("000000001234").unwrap());
+        assert!(!post().unwrap());
+        let mut bad = d.clone();
+        bad["balance"] = json!("99,99 EUR");
+        assert!(v.clone().import_dab_snapshot(id, bad.to_string()).is_err());
+        assert_eq!(v.list_holdings(depot.id).unwrap().len(), 1);
+
+        // Distinct product numbers under one login, even with equal last four digits.
+        let mut d2 = d.clone();
+        d2["number"] = json!("000000011234");
+        d2["rows"][0][2] = json!("20");
+        d2["rows"][0][10] = json!("200,00");
+        d2["balance"] = json!("200,00 EUR");
+        let mut c2 = c.clone();
+        c2["number"] = json!("000000015678");
+        for expected in [2, 0] {
+            v.clone().import_dab_snapshot(id, d2.to_string()).unwrap();
+            assert_eq!(
+                v.clone()
+                    .import_dab_snapshot(id, c2.to_string())
+                    .unwrap()
+                    .transactions_imported,
+                expected
+            );
+            v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+            assert_eq!(
+                v.clone()
+                    .import_dab_snapshot(id, c.to_string())
+                    .unwrap()
+                    .transactions_imported,
+                0
+            );
+        }
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 4);
+        let other = accounts
+            .iter()
+            .find(|a| a.kind == AccountKind::Brokerage && a.id != depot.id)
+            .unwrap();
+        assert_eq!(v.list_holdings(other.id).unwrap()[0].quantity, 20.0);
+        assert_eq!(v.list_holdings(depot.id).unwrap()[0].quantity, 10.0);
+        assert!(
+            v.clone()
+                .import_dab_pdf(
+                    id,
+                    "000000011234".into(),
+                    "Test B".into(),
+                    "02.02.2026".into(),
+                    b"%PDF-1.4\nB\n%%EOF".to_vec()
+                )
+                .unwrap()
+        );
+        let target: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT account_id FROM booking_documents WHERE title='Test B'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(target, other.id);
+        let mut ambiguous = c.clone();
+        ambiguous["number"] = d["number"].clone();
+        v.clone()
+            .import_dab_snapshot(id, ambiguous.to_string())
+            .unwrap();
+        assert!(pdf("000000001234").is_err());
+    }
+}

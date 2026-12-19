@@ -138,6 +138,7 @@ impl BankConnector for DemoConnector {
             | ConnectorKind::AmazonVisa
             | ConnectorKind::AmazonOrders
             | ConnectorKind::EquatePlus
+            | ConnectorKind::Dab
             | ConnectorKind::Quirion
             | ConnectorKind::Sharinbox
             | ConnectorKind::AxaShareplan

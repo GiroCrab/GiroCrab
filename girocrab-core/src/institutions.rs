@@ -19,6 +19,7 @@ fn connector_domain(connector: ConnectorKind) -> Option<&'static str> {
         TradeRepublic => "traderepublic.com",
         ScalableCapital => "scalable.capital",
         Ibkr => "interactivebrokers.com",
+        Dab => "dab-bank.de",
         Quirion => "quirion.de",
         Comdirect => "comdirect.de",
         // FNZ Bank and the brands behind the one login (ebase, finvesto)

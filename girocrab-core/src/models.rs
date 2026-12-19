@@ -109,6 +109,7 @@ pub enum ConnectorKind {
     BwBankCard,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    Dab,
 }
 
 impl ConnectorKind {
@@ -129,6 +130,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders => "amazon-orders",
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
+            ConnectorKind::Dab => "dab",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
             ConnectorKind::AxaShareplan => "axashareplan",
@@ -207,6 +209,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders,
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
+            ConnectorKind::Dab,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
             ConnectorKind::AxaShareplan,

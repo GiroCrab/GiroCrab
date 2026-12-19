@@ -461,6 +461,22 @@ fn english(de: &str) -> Option<&'static str> {
         "Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & Postbox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet." => {
             "Employee share plans with available and restricted holdings. Sign in in the browser window with EquateAccess or SMS. Unofficial portal interface; subject to change and restrictions under the terms of use. PDF documents can optionally be loaded; they are kept under “Documents & Postbox” and are not assigned to bookings or activities automatically."
         }
+        "Bezeichnung (nur Anzeige)" => "Label (display only)",
+        "DAB Tradingcenter (macOS). Depots, Kontoumsätze und optionale Dokumente nach Browser-Anmeldung. Keine PIN hinterlegen." => {
+            "DAB Tradingcenter (macOS). Holdings, transactions and optional documents after browser sign-in. Do not store a PIN."
+        }
+        "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." => {
+            "DAB: Ambiguous account, date or amounts. Open the complete current overview."
+        }
+        "Bitte bei DAB im Browserfenster anmelden und die Daten abrufen." => {
+            "Please sign in to DAB in the browser window and fetch the data."
+        }
+        "Bitte bei DAB im Browserfenster abrufen." => {
+            "Please fetch data in the DAB browser window."
+        }
+        "DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren." => {
+            "DAB: Sync the relevant account or portfolio first."
+        }
         "quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "quirion: Incomplete or invalid portal response. No data was imported."
         }

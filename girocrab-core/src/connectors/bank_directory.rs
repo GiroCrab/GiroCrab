@@ -398,6 +398,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "mitarbeiteraktien aktienprogramme rsu sap",
         ),
         (
+            ConnectorKind::Dab,
+            "DAB BNP Paribas",
+            "dab bnp paribas smartbroker dabbdemmxxx",
+            "tradingcenter 70120400",
+        ),
+        (
             ConnectorKind::Quirion,
             "quirion",
             "quirion",
@@ -560,6 +566,7 @@ const EASYBANK_DE_BLZ: &str = "20130600";
 /// FinTS: the bank search offers that login, the MoneyMoney import sets it up.
 pub(crate) fn own_login_for_blz(blz: &str) -> Option<ConnectorKind> {
     Some(match blz {
+        "70120400" => ConnectorKind::Dab,
         "10110600" => ConnectorKind::Quirion,
         "70013000" => ConnectorKind::Fnz,
         EASYBANK_DE_BLZ => ConnectorKind::Easybank,
@@ -652,6 +659,9 @@ pub fn search(
         return out;
     }
 
+    if matches!(q.as_str(), "dabbdemm" | "dabbdemmxxx") {
+        return vec![own_result(ConnectorKind::Dab, "DAB BNP Paribas")];
+    }
     // BIC ("DEUTDEFFXXX"): the FinTS banks that use it
     let by_bic = fints_directory::search_by_bic(query, per_group_limit);
     if !by_bic.is_empty() {
@@ -1327,6 +1337,24 @@ mod tests {
                     .any(|r| r.id == "api:equateplus"
                         && r.connector == Some(ConnectorKind::EquatePlus)),
                 "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn dab_search() {
+        for q in [
+            "dab",
+            "DAB BNP Paribas",
+            "70120400",
+            "DABBDEMMXXX",
+            "smartbroker",
+        ] {
+            assert!(
+                search(q, vec![], 12)
+                    .iter()
+                    .any(|r| r.connector == Some(ConnectorKind::Dab)),
+                "{q}"
             );
         }
     }

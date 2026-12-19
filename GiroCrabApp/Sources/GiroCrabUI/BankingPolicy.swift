@@ -170,6 +170,7 @@ public struct BankingGate: Equatable, Sendable {
         case "fnz": base = "FNZ Bank"
         case "ibkr": base = "Interactive Brokers"
         case "equateplus": base = "EquatePlus"
+        case "dab": base = "dab"
         case "quirion": base = "quirion"
         case "sharinbox": base = "Sharinbox (Société Générale)"
         case "axashareplan": base = "AXA Mitarbeiter Shareplan"
