@@ -643,25 +643,18 @@ fun TagManagerDialog(
                             headlineContent = {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text("#${t.name}")
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            "${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
-                                            TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
-                                            TextButton(onClick = {
-                                                mergeFrom = if (mergeFrom == t.id) null else t.id
-                                            }) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
-                                            IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
-                                        }
+                                    Text(
+                                        "${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
+                                        TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
+                                        TextButton(onClick = {
+                                            mergeFrom = if (mergeFrom == t.id) null else t.id
+                                        }) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
+                                        IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
                                     }
                                 }
                             },
