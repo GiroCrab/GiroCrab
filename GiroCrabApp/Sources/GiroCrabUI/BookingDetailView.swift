@@ -50,7 +50,9 @@ struct InspectorView: View {
                                     InspectorLayoutEditor(booking: booking, layout: layout, update: updateLayout)
                                         .environment(\.inspectorGrouped, false)
                                 } else if detail == .simple {
-                                    SimpleInspector(booking: booking)
+                                    SimpleInspector(booking: booking) {
+                                        proxy.scrollTo(InspectorSection.note.id)
+                                    }
                                 } else {
                                     ForEach(visibleSections(for: booking)) { section in
                                         InspectorSectionCard(section: section, booking: booking, standardLayout: layout.isStandard) {
@@ -92,6 +94,7 @@ struct InspectorView: View {
                 .onChange(of: model.selectedBookingID) { _, selectedID in
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
+                .onChange(of: detailValue) { _, _ in editingLayout = false }
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }
@@ -336,9 +339,10 @@ struct BookingTextEditButton: View {
         .capturablePopover(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Gegenpartei").appFont(.caption).foregroundStyle(Theme.secondary)
-                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder)
+                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder).sensitive()
                 Text("Verwendungszweck").appFont(.caption).foregroundStyle(Theme.secondary)
                 TextEditor(text: $draftPurpose)
+                    .sensitive()
                     .appFont(.callout).frame(height: 90 * textScale)
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.secondary.opacity(0.3)))
                 HStack {
