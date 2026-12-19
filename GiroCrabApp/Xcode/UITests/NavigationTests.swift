@@ -70,7 +70,6 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Belege & Postbox"].waitForExistence(timeout: 10))
     }
 
-    /// iPhone: die Wurzelansicht, zu der „Zurück“ führt. iPad: die Seitenleiste als Overlay.
     func testSidebarOpens() {
         let app = launchApp(view: "alle")
         showSidebar(in: app)
@@ -117,14 +116,13 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(result.reachedEnd, "das Ende der Liste wurde nicht erreicht")
     }
 
-    /// iPad: ‹ › wechseln zwischen besuchten Ansichten. Das iPhone behält das Zurück des Systems.
+    /// Im iPad-Querformat bleibt die Seitenleiste auch bei Vor- und Zurück-Navigation sichtbar.
     func testBackAndForwardButtons() {
         // ‹ › brauchen eine breite Spalte: im Querformat messen
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = launchApp(view: "alle")
         XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10))
-        // by identifier: the iPhone's system back button is called „Zurück“ as well
         let previous = app.navigationBars.buttons["navigation.back"].firstMatch
         let next = app.navigationBars.buttons["navigation.forward"].firstMatch
         guard isPad else {
@@ -134,13 +132,75 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(previous.waitForExistence(timeout: 5), "kein „Zurück“")
         XCTAssertFalse(previous.isEnabled, "„Zurück“ ohne Ziel")
         showSidebar(in: app)
+        attachNavigationScreenshot("navigation-landscape")
         app.staticTexts["Vermögen"].firstMatch.tap()
-        // mit offener Seitenleiste wird die Buchungsspalte zu schmal für ‹ ›
-        app.buttons["Seitenleiste ausblenden"].firstMatch.tap()
         XCTAssertTrue(previous.waitForExistence(timeout: 5) && previous.isEnabled, "„Zurück“ bleibt deaktiviert")
         previous.tap()
         XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10), "„Zurück“ führt nicht zurück")
         XCTAssertTrue(next.isEnabled, "„Vor“ bleibt deaktiviert")
+        XCTAssertTrue(app.staticTexts["Neue Umsätze"].exists)
+        XCTAssertFalse(app.buttons["navigation.accounts"].exists)
+    }
+
+    func testPortraitTabsRestorePaymentView() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "alle")
+        let wealth = mainTab("Vermögen", in: app)
+        let payments = mainTab("Zahlungen", in: app)
+        let documents = mainTab("Belege", in: app)
+        let bookings = mainTab("Umsätze", in: app)
+        XCTAssertTrue(payments.waitForExistence(timeout: 10))
+        XCTAssertTrue(documents.isHittable, "Belege muss ohne Überlauf erreichbar sein")
+        attachNavigationScreenshot("navigation-portrait")
+        if isPad {
+            XCTAssertLessThan(payments.frame.midY, app.frame.height / 3)
+        } else {
+            XCTAssertGreaterThan(payments.frame.midY, app.frame.height * 2 / 3)
+        }
+
+        payments.tap()
+        XCTAssertTrue(app.staticTexts["Geplant"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["navigation.payments"].tap()
+        app.buttons["Lastschriften"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10))
+        wealth.tap()
+        XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
+        documents.tap()
+        XCTAssertTrue(app.staticTexts["Belege & Postbox"].firstMatch.waitForExistence(timeout: 10))
+        payments.tap()
+        XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10))
+        bookings.tap()
+        XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testToolbarSearchFocusesInPortrait() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "alle")
+        let field = app.searchFields.firstMatch
+        if !field.exists || !field.isHittable {
+            let search = app.buttons.matching(NSPredicate(
+                format: "label IN %@", ["Suche", "Suchen", "Search"]
+            )).firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            XCTAssertLessThan(search.frame.midY, app.frame.height / 3)
+            search.tap()
+        } else {
+            XCTAssertLessThan(field.frame.midY, app.frame.height / 3)
+            field.tap()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.typeText("EDEKA")
+        // The simulator delivers keyboard events asynchronously during the toolbar animation.
+        let entered = app.searchFields.matching(NSPredicate(format: "value == %@", "EDEKA")).firstMatch
+        XCTAssertTrue(entered.waitForExistence(timeout: 10), "Das Suchfeld soll die gesamte Eingabe erhalten")
+        XCTAssertFalse(app.staticTexts["Neue Umsätze"].exists, "Die Tastatur darf die iPad-Seitenleiste nicht einblenden")
+    }
+
+    private func attachNavigationScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func assertWealthTitle(_ title: String, in view: String, file: StaticString = #filePath, line: UInt = #line) {
