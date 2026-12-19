@@ -3249,7 +3249,7 @@ impl Vault {
             let kind = ConnectorKind::from_str(&kind)
                 .ok_or_else(|| CoreError::invalid(format!("unknown connector {kind}")))?;
             // a statement the user deleted is fetched again: the remembered ones follow the vault
-            let state = if kind == ConnectorKind::VolkswagenBank && !demo {
+            let mut state = if kind == ConnectorKind::VolkswagenBank && !demo {
                 super::volkswagen_bank::forget_missing(&db, &state)?.unwrap_or(state)
             } else if !demo
                 && ConnectorKind::fints_blz(&key_str)
@@ -3290,6 +3290,11 @@ impl Vault {
                         // stored before the directory fix: move to the bank's current endpoint
                         let v = match fints_directory::replacement_for_retired_url(blz, &v) {
                             Some(url) => {
+                                // the old endpoint assigned the customer system IDs
+                                fints::forget_system_ids(&db, &key_str)?;
+                                if let Some(s) = fints::without_system_id(&state) {
+                                    state = s;
+                                }
                                 db.execute(
                                     "UPDATE settings SET value = ?1 WHERE key = ?2",
                                     params![url, k],
