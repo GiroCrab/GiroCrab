@@ -74,6 +74,7 @@ import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Direction
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.Tag
+import de.girocrab.app.model.VaultState
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -238,7 +239,10 @@ fun BookingStreamScreen(
         }
         item {
             AnimatedVisibility(analytics) {
-                AnalyticsPanel(shown, data.categories, masked, state.flowTotals)
+                AnalyticsPanel(
+                    shown, data.categories, masked, state.flowTotals,
+                    loading = state.vaultState == VaultState.Own && state.flowTotals == null,
+                )
             }
         }
         if (groups.isEmpty()) {
@@ -496,6 +500,7 @@ private fun AnalyticsPanel(
     categories: List<Category>,
     masked: Boolean,
     flowTotals: FlowTotals?,
+    loading: Boolean = false,
 ) {
     // Im eigenen Tresor klassifiziert der Kern (#3148, wie iOS): Umbuchungen zwischen eigenen
     // Konten zählen nicht doppelt, Erstattungen senken die Ausgaben. Die lokale Rechnung bleibt
@@ -515,9 +520,16 @@ private fun AnalyticsPanel(
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SumRow("Einnahmen", income, masked)
-            SumRow("Ausgaben", expense, masked)
-            SumRow("Saldo", income + expense, masked)
+            if (loading) {
+                Text(
+                    "Einnahmen und Ausgaben werden geladen …",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                SumRow("Einnahmen", income, masked)
+                SumRow("Ausgaben", expense, masked)
+                SumRow("Saldo", income + expense, masked)
+            }
             if (top.isNotEmpty()) {
                 Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
                 val max = top.first().value.coerceAtLeast(1)
