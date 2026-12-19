@@ -1,7 +1,9 @@
 package de.girocrab.app.ui.screens
 
 import de.girocrab.app.security.CoreBuiltinMerchant
+import de.girocrab.app.model.AutoSync
 import de.girocrab.app.model.VaultState
+import de.girocrab.app.model.SyncSchedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.foundation.text.KeyboardActions
@@ -819,6 +822,82 @@ private fun TanChoiceDialog(
     )
 }
 
+/** Zugänge mit planbarem Login; Import, Manuell sowie Trade Republic und PayPal laufen nicht still. */
+private fun supportsSchedule(conn: BankConnection): Boolean = conn.connector !in setOf(
+    ConnectorKind.Import,
+    ConnectorKind.Manual,
+    ConnectorKind.TradeRepublic,
+    ConnectorKind.PayPal,
+)
+
+/**
+ * „Automatischer Abruf" je Zugang (iOS `AutoSync`): 7 Intervalle + „Nie"; der Wert liegt als
+ * `sync.schedule.<id>` im Tresor. Der Akku-Hinweis ist permanent sichtbar und bewusst nur Text:
+ * kein Systemdialog und keine `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`-Berechtigung.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SyncScheduleDialog(
+    schedule: SyncSchedule,
+    saving: Boolean,
+    error: String?,
+    onSave: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(schedule) { mutableStateOf(schedule.stored) }
+    var open by remember { mutableStateOf(false) }
+    val options = AutoSync.hourOptions + AutoSync.never
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Automatischer Abruf") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(schedule.displayName, style = MaterialTheme.typography.bodySmall)
+                ExposedDropdownMenuBox(
+                    expanded = open,
+                    onExpandedChange = { if (!saving) open = it },
+                ) {
+                    OutlinedTextField(
+                        value = AutoSync.label(draft),
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Zeitplan") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
+                        enabled = !saving,
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        options.forEach { hours ->
+                            DropdownMenuItem(
+                                text = { Text(AutoSync.label(hours)) },
+                                onClick = {
+                                    draft = hours
+                                    open = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Der automatische Abruf läuft nur, während GiroCrab geöffnet und der Tresor entsperrt ist. " +
+                        "Akku-Optimierung und Energiesparmodus können den Abruf zusätzlich verzögern oder " +
+                        "aussetzen — für einen zuverlässigen Zeitplan die Akku-Optimierung für GiroCrab deaktivieren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(draft) }, enabled = draft != schedule.stored && !saving) { Text("Speichern") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("Abbrechen") }
+        },
+    )
+}
+
 @Composable
 fun SettingsScreen(
     state: AppUiState,
@@ -845,6 +924,10 @@ fun SettingsScreen(
     onTanChoice: (BankConnection) -> Unit = {},
     onSaveTanChoice: (String) -> Unit = {},
     onCloseTanChoice: () -> Unit = {},
+    /** „Automatischer Abruf" eines Zugangs öffnen, speichern, schließen. */
+    onSyncSchedule: (Long) -> Unit = {},
+    onSaveSyncSchedule: (Int) -> Unit = {},
+    onCloseSyncSchedule: () -> Unit = {},
     /** Stillabgleich über alle Zugänge (`begin_quiet_sync`, ohne Frage an den Nutzer). */
     onStartQuietSync: () -> Unit = {},
     onStartSync: (Long, String) -> Unit = { _, _ -> },
@@ -978,6 +1061,15 @@ fun SettingsScreen(
                                         Icon(
                                             Icons.Default.Password,
                                             contentDescription = "TAN-Verfahren von ${conn.displayName}",
+                                        )
+                                    }
+                                }
+                                // Automatischer Abruf (iOS-Parität): nur Zugänge mit planbarem Login.
+                                if (supportsSchedule(conn)) {
+                                    IconButton(onClick = { onSyncSchedule(conn.id) }) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = "Automatischen Abruf für ${conn.displayName} einstellen",
                                         )
                                     }
                                 }
@@ -1223,6 +1315,16 @@ fun SettingsScreen(
                 error = state.error,
                 onSave = onSaveTanChoice,
                 onDismiss = onCloseTanChoice,
+            )
+        }
+
+        state.syncSchedule?.let { schedule ->
+            SyncScheduleDialog(
+                schedule = schedule,
+                saving = state.saving,
+                error = state.error,
+                onSave = onSaveSyncSchedule,
+                onDismiss = onCloseSyncSchedule,
             )
         }
 

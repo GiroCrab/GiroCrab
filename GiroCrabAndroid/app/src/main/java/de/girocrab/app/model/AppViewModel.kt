@@ -54,6 +54,16 @@ import kotlinx.coroutines.withContext
 
 enum class VaultState { Locked, Demo, Own }
 
+/**
+ * „Automatischer Abruf" eines Zugangs (iOS `AutoSync`): angezeigter Name und gespeicherte Stunde
+ * im Tresor (`sync.schedule.<id>`, fehlt = 0 = nur manuell; -1 = nie).
+ */
+data class SyncSchedule(
+    val connectionId: Long,
+    val displayName: String,
+    val stored: Int,
+)
+
 data class AppUiState(
     val vaultState: VaultState = VaultState.Locked,
     /** True once the own vault may contain real data; demo must then never overwrite it. */
@@ -83,6 +93,8 @@ data class AppUiState(
     val bankConnections: List<BankConnection> = emptyList(),
     /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
     val tanChoice: TanChoice? = null,
+    /** „Automatischer Abruf" des Zugangs, dessen Dialog offen ist; null = kein Dialog. */
+    val syncSchedule: SyncSchedule? = null,
     /** Wiederkehrende Zahlungen aus dem Kern (`list_recurring`); leer in der Demo. */
     val recurring: List<CoreRecurringSeries> = emptyList(),
     val recurringError: String? = null,
@@ -374,6 +386,7 @@ class AppViewModel(
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     tanChoice = if (sameHandle) it.tanChoice else null,
+                    syncSchedule = if (sameHandle) it.syncSchedule else null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
@@ -671,7 +684,7 @@ class AppViewModel(
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
-                    bankConnections = emptyList(), tanChoice = null,
+                    bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -2211,6 +2224,85 @@ class AppViewModel(
 
     fun closeTanChoice() = _state.update { it.copy(tanChoice = null, error = null) }
 
+    private var syncScheduleLoad: Job? = null
+
+    /**
+     * Öffnet „Automatischer Abruf" eines Zugangs: liest `sync.schedule.<id>` aus dem Tresor.
+     * Fehlt der Wert, gilt 0 = nur manuell; -1 bleibt als „Nie" erhalten.
+     */
+    fun openSyncSchedule(connectionId: Long) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val displayName = _state.value.bankConnections
+            .firstOrNull { it.id == connectionId }?.displayName.orEmpty()
+        syncScheduleLoad = viewModelScope.launch {
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    val raw = vault.getSetting(AutoSync.scheduleKey(connectionId))
+                    val stored = raw?.trim()?.toIntOrNull()
+                        ?.takeIf { it == AutoSync.never || it in AutoSync.hourOptions }
+                        ?: 0
+                    Result.success(SyncSchedule(connectionId, displayName, stored))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (cleared || ownVault !== vault) return@launch
+            read.fold(
+                onSuccess = { schedule -> _state.update { it.copy(syncSchedule = schedule, error = null) } },
+                onFailure = { e -> _state.update { it.copy(error = errorText("Zeitplan lesen", e)) } },
+            )
+        }
+    }
+
+    /**
+     * Speichert den Zeitplan als `sync.schedule.<id>` und liest ihn zurück. Erst dann schließt der
+     * Dialog; scheitert es, bleibt er mit der Meldung in [AppUiState.error] offen.
+     */
+    fun saveSyncSchedule(hours: Int) {
+        val schedule = _state.value.syncSchedule ?: return
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            writeLock.withLock {
+                _state.update { it.copy(saving = true, error = null) }
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        val key = AutoSync.scheduleKey(schedule.connectionId)
+                        val value = hours.toString()
+                        vault.setSetting(key, value)
+                        check(vault.getSetting(key) == value) { "Zeitplan nicht gespeichert." }
+                        Result.success(Unit)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                if (cleared || ownVault !== vault) {
+                    _state.update { it.copy(saving = false) }
+                    return@withLock
+                }
+                saved.fold(
+                    onSuccess = { _state.update { it.copy(saving = false, syncSchedule = null) } },
+                    onFailure = { e ->
+                        _state.update { it.copy(saving = false, error = errorText("Zeitplan speichern", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    fun closeSyncSchedule() = _state.update { it.copy(syncSchedule = null, error = null) }
+
     /** Der Tresor, in dem Bankzugänge liegen können; `null` im Demo und auf dem Sperrbildschirm. */
     private fun bankVault(): OwnVault? =
         ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
@@ -2448,7 +2540,8 @@ class AppViewModel(
         val vault = ownVault ?: return
         if (_state.value.vaultState != VaultState.Own || _state.value.demoActive ||
             _state.value.backgroundLocked || activeSync != null || syncStarting ||
-            _state.value.syncBusy || _state.value.tanChoice != null || _state.value.syncPinFor != null
+            _state.value.syncBusy || _state.value.tanChoice != null || _state.value.syncPinFor != null ||
+            _state.value.syncSchedule != null
         ) return
         val due = _state.value.bankConnections.firstOrNull { conn ->
             val hours = AutoSync.hours(vault.getSetting(AutoSync.scheduleKey(conn.id)))
