@@ -1996,13 +1996,16 @@ private struct SelectionScroller: View {
     #if os(macOS)
     let oversized: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
+    /// The latest `oversized`, readable from the delayed re-aims (the property is a copy at call time).
+    @State private var liveOversized: Booking.ID?
     #endif
 
     var body: some View {
         Color.clear
             #if os(macOS)
             // A distant lazy row may not have been measured at the time of the move.
-            .onChange(of: oversized) { _, id in
+            .onChange(of: oversized, initial: true) { _, id in
+                liveOversized = id
                 guard let id, id == keyboardTarget, id == model.selectedBookingID else { return }
                 reveal(id, byKeyboard: true)
             }
@@ -2048,11 +2051,19 @@ private struct SelectionScroller: View {
         }
         guard byKeyboard else { return }
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
-        // short of its target: aim again once they are measured, unless the selection moved on.
+        // short of its target, and rows above it can still change height (window resize, a row
+        // collapsing): aim again as they settle, unless the selection moved on (#3490). Scrolling
+        // to a row that is in view does nothing.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(50))
-            guard model.selectedBookingID == id else { return }
-            proxy.scrollTo(slot, anchor: anchor)
+            for delay in [50, 100, 150] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard model.selectedBookingID == id else { return }
+                #if os(macOS)
+                let anchor = SelectionScrollAnchor.anchor(
+                    density: density, byKeyboard: true, exceedsViewport: liveOversized == id)
+                #endif
+                proxy.scrollTo(slot, anchor: anchor)
+            }
         }
     }
 }
