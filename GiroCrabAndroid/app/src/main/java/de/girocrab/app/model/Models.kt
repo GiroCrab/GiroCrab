@@ -39,6 +39,18 @@ data class BankConnection(
     val allAccountsArchived: Boolean = false,
 )
 
+/**
+ * Was der Kern über die gespeicherten Zugangsdaten eines Zugangs meldet (`connection_status`):
+ * nur die Flags und Zeitangaben, nie PIN oder Session selbst.
+ */
+data class ConnectionStatus(
+    val hasPin: Boolean,
+    val hasSession: Boolean,
+    val sessionSavedUnix: Long?,
+    /** RFC3339 aus dem Kern; Umrechnung zu Unix-Sekunden erst in Task 3. */
+    val consentValidUntil: String?,
+)
+
 /** Ein TAN-Verfahren der Bank für einen FinTS-Zugang (#2047): Code wie gespeichert und Name. */
 data class TanMethod(val code: String, val name: String)
 

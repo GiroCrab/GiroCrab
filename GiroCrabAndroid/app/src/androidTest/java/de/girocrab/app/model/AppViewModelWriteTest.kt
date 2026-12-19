@@ -201,6 +201,15 @@ class AppViewModelWriteTest {
             write("setConnectionPin($connectionId, ${if (pin == null) "null" else "gesetzt"})")
             pins[connectionId] = pin
         }
+
+        /** Harmlos und ohne Protokoll: der Auto-Sync-Pfad liest das nur als Vorbedingung. */
+        override fun connectionStatus(connectionId: Long): ConnectionStatus =
+            ConnectionStatus(
+                hasPin = pins[connectionId] != null,
+                hasSession = false,
+                sessionSavedUnix = null,
+                consentValidUntil = null,
+            )
         /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
         val roleQuestions = mutableListOf<String>()
 

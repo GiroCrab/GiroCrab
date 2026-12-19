@@ -4,6 +4,7 @@ import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
+import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
@@ -18,6 +19,7 @@ import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
+import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -178,6 +180,13 @@ interface OwnVault : AutoCloseable {
      */
     fun setConnectionPin(connectionId: Long, pin: String?): Unit =
         throw UnsupportedOperationException("setConnectionPin läuft hier nicht über den Kern")
+
+    /**
+     * Gespeicherte Zugangsdaten eines Zugangs (`connection_status`): ob PIN oder Session ohne
+     * Nutzerfrage vorhanden sind. Die Geheimnisse selbst liefert der Kern hier nicht.
+     */
+    fun connectionStatus(connectionId: Long): ConnectionStatus =
+        throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
 
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
@@ -806,6 +815,18 @@ class NativeVaultOpener {
 
         override fun setConnectionPin(connectionId: Long, pin: String?) {
             callWith("setConnectionPin", connectionId, pin)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun connectionStatus(connectionId: Long): ConnectionStatus {
+            val value = callWith("connectionStatus", connectionId) as? CoreConnectionStatus
+                ?: throw IllegalStateException("connectionStatus lieferte keinen Kern-Status")
+            return ConnectionStatus(
+                hasPin = value.hasPin,
+                hasSession = value.hasSession,
+                sessionSavedUnix = value.sessionSavedUnix,
+                consentValidUntil = value.consentValidUntil,
+            )
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
