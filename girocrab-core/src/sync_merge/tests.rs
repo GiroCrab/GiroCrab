@@ -6551,6 +6551,58 @@ fn folded_twin_hands_over_the_payments_linked_to_the_loan() {
 }
 
 #[test]
+fn a_payment_linked_to_a_twin_on_another_device_reaches_the_folded_bank_loan() {
+    let dir = temp_dir("twin-loan-payments-merge");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let twin = wallet(&a, None, "moneymoney-db:25:ba5a6b58", FINOM_IBAN, "EUR");
+    booking(&a, twin, "mm-1", "one");
+    let payer = wallet(&a, None, "PAYER", "", "EUR");
+    booking(&a, payer, "rate", "rate");
+    exec(
+        &a,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {twin}"),
+    );
+    merge(&b, &a);
+
+    let c = comdirect(&a);
+    let bank = wallet(&a, Some(c), FINOM_IBAN, FINOM_IBAN, "EUR");
+    booking(&a, bank, "bank-1", "one");
+    exec(
+        &a,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {bank}"),
+    );
+    assert_eq!(super::twins::fold_twins(&a.db().unwrap()).unwrap(), 1);
+
+    // the other device still has the twin and links a payment to it
+    let rate = "SELECT id FROM transactions WHERE external_id = 'rate'";
+    let old_loan = n(&b, "SELECT id FROM accounts WHERE kind = 'loan'");
+    b.set_booking_loan(n(&b, rate), Some(old_loan)).unwrap();
+    merge(&a, &b);
+    assert_eq!(n(&a, "SELECT loan_account_id FROM loan_links"), bank);
+}
+
+#[test]
+fn folding_drops_the_links_of_bookings_that_move_onto_a_loan_account() {
+    let dir = temp_dir("twin-loan-source");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {bank}"),
+    );
+    let paid = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"),
+    );
+    v.set_booking_loan(paid, Some(bank)).unwrap();
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_links"), 0);
+}
+
+#[test]
 fn newer_loan_conditions_win_when_a_twin_is_folded() {
     let stamp = |v: &Vault, bank: i64| {
         n(

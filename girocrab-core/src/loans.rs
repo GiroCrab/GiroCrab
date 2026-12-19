@@ -623,8 +623,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         })?
         .collect::<Result<_, _>>()?;
     for (oacc, ext, fp, part_uuid, oloan, source, other_ms) in rows {
-        let (Some(acc), Some(loan)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
+        let (Some(acc), Some(&mapped)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
             continue;
+        };
+        // a bank or offline loan folded here as a twin: the payment belongs to the bank's
+        // account, like the terms do (#3376); a manual loan keeps its own links
+        let loan = if load_setup(conn, mapped)?.is_some() {
+            mapped
+        } else {
+            crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped)
         };
         // the booking's key first; the fingerprint only when exactly one
         // booking carries it (a pair the merge has not renamed yet)
@@ -674,14 +681,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             let currency_ok = if source == "excluded" {
                 true
             } else {
-                let tx_currency: String = conn.query_row(
-                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency)
+                let (tx_currency, kind): (String, String) = conn.query_row(
+                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency), a.kind
                        FROM transactions t JOIN accounts a ON a.id = t.account_id
                       WHERE t.id = ?1",
                     [tx],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                same_currency(&tx_currency, &loan_currency)
+                // a loan account pays no loan
+                kind != "loan" && same_currency(&tx_currency, &loan_currency)
             };
             if currency_ok {
                 let local: Option<(String, i64)> = conn

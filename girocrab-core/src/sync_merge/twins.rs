@@ -761,6 +761,18 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     // and its kind, owner and original loan amount, the same way (#2164);
     // after the twin is gone, so a new kind revalues the bank account alone
     super::accounts::pass_kind_owner_amount_on(conn, twin, bank)?;
+    // a bank account that is a loan account pays no loan: links its bookings took over go,
+    // else neither setter could remove them (#3376)
+    let dropped = conn.execute(
+        "DELETE FROM loan_links
+          WHERE source != 'excluded'
+            AND transaction_id IN (SELECT t.id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                                    WHERE a.id = ?1 AND a.kind = 'loan')",
+        [bank],
+    )?;
+    if dropped > 0 {
+        crate::loans::refresh_all(conn)?;
+    }
     Ok(())
 }
 
