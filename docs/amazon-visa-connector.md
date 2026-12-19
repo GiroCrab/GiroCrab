@@ -80,21 +80,30 @@ bereits bestätigter Banksaldo erhalten.
 
 In den Umsätzen bedeutet `transactionStatusCode=AUTHORIZED` eine Vormerkung
 und `LIQUIDATED` eine gebuchte Transaktion. Eine aus einer älteren Version
-fälschlich als gebucht übernommene, weiterhin autorisierte Transaktion wird
-bei identischer Bank-ID, Konto-, Datums-, Betrags- und Währungszuordnung als
-Vormerkung umklassifiziert; ihre Notiz und weitere Nutzerdaten bleiben erhalten.
-Existiert bereits eine separate Vormerkung, wird
-nur die zweifelsfrei identische gebuchte Kopie mit vereinbaren Nutzerdaten
-reversibel ausgeblendet. Die vorhandene Zusammenführung der Bearbeitungsstempel
-übernimmt Prüfstatus und andere vereinbare Buchungsfelder; Zeitstempel allein
-blockieren die Korrektur nicht. Eigenständige widersprüchliche Bearbeitungen
-oder Verknüpfungen schützen die Kopie weiterhin. Wird dieselbe Bank-ID später
-tatsächlich gebucht, kann die ursprüngliche Buchung wieder sichtbar werden.
-Auch wenn die ursprüngliche gebuchte Kopie noch aktiv ist, wird beim aktuellen
-Abruf dieselbe Bank-ID mit identischem Betrag der Vormerkung zugeordnet;
-ein abweichendes Bank-Buchungsdatum wird ohne manuelle Datumsänderung übernommen.
-Dieselbe Zusammenführung übernimmt die Änderungen der Vormerkung. Betrags-
-oder Textgleichheit allein reicht nicht zur Bereinigung aus.
+fälschlich als gebucht übernommene, weiterhin autorisierte Transaktion wird bei identischer Bank-ID, Konto-, Datums-,
+Betrags- und Währungszuordnung als Vormerkung übernommen. Unter der alten
+Buchungs-ID bleibt ein reversibler Löschmarker für den Geräteabgleich bestehen.
+Nur vereinbare Nutzerbearbeitungen werden übernommen; widersprüchliche
+Bearbeitungen und Verknüpfungen schützen die Kopie. Verspätet synchronisierte
+Bearbeitungen der alten ID verbleiben zunächst auf dem Löschmarker und werden
+bei einem weiteren passenden Abruf nur dann auf die Vormerkung übernommen,
+wenn sie mit ihr vereinbar sind.
+Wird dieselbe Bank-ID später tatsächlich gebucht, wird die Vormerkung erst
+nach Speicherung der Buchung und innerhalb derselben Transaktion abgeglichen.
+Abweichende Bankbeträge und Buchungsdaten sind zulässig, soweit keine
+manuellen Änderungen oder betroffenen Verknüpfungen entgegenstehen.
+Vormerkungen mit anderer oder fehlender Bank-ID werden nicht anhand eines
+ähnlichen Betrags automatisch gelöscht.
+
+Auch ein Abruf nur mit Vormerkungen oder nur mit einer gültigen Kartenposition
+ist zulässig. Fehlt die Position, entscheidet die Speicherung je aufgelöstem
+Konto: Ein bestätigter Bankwert einschließlich Nullsaldo und verfügbarer
+Kreditbetrag bleiben bestehen; andernfalls wird der Saldo aus gebuchten
+Umsätzen (und gegebenenfalls dem Startsaldo) berechnet, ohne Vormerkungen.
+Beträge in unterstützten deutschen Zahlenformaten sind zulässig.
+Bei mehreren Karten werden Antworten ohne sichere Kartenzuordnung nicht
+einer beliebigen Karte zugeschlagen. Innerhalb einer Karte gilt die Reihenfolge
+des Abrufs für die zuletzt gültige Position.
 
 ## Abrechnungsliste
 
