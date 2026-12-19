@@ -56,6 +56,8 @@ impl Vault {
 
         // tags (by uuid, newest edit wins), before the bookings that carry them
         crate::tags::merge::merge_attached(&tx)?;
+        // savings credits on both sides, before the bookings merge adds or changes them
+        let savings_sides = crate::savings::snapshot_merge(&tx, &acc_map)?;
         // bookings, splits and tag sets (newest edit per field wins, deletions stay)
         let booking_map =
             crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
@@ -69,6 +71,7 @@ impl Vault {
         // stored files (#2124), after the accounts and bookings they hang on
         let stored_files = crate::documents::merge::merge_attached(&tx, &acc_map, &booking_map)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
+        crate::savings::merge_attached(&tx, &acc_map, &savings_sides)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
         crate::crypto::merge_attached(&tx, &acc_map)?;
