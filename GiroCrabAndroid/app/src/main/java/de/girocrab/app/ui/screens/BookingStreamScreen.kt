@@ -508,7 +508,7 @@ private fun AnalyticsPanel(
     val income = flowTotals?.incomeCents
         ?: bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
     val expense = flowTotals?.expenseCents
-        ?: bookings.filter { it.amountCents < 0 }.sumOf { it.amountCents }
+        ?: bookings.filter { it.amountCents < 0 }.sumOf { -it.amountCents }
     val top = bookings.filter { it.amountCents < 0 }
         .groupBy { it.categoryId }
         .mapValues { -it.value.sumOf { b -> b.amountCents } }

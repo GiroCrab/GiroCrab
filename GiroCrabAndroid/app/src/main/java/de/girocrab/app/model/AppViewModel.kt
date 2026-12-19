@@ -660,9 +660,12 @@ class AppViewModel(
         // des eigenen Tresors in den Demo-Zustand schreiben, weil der Wechsel zwischen Prüfung und
         // Veröffentlichung läge.
         synchronized(recipientLock) {
-            ++flowTotalsGen
+            // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
+            // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
+            val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
+            if (!discard) ++flowTotalsGen
             _state.update {
-                if (onlyWhileNoRealData && it.vaultMayHoldRealData) it.copy(loading = false)
+                if (discard) it.copy(loading = false)
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
