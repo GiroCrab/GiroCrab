@@ -1110,11 +1110,17 @@ impl Vault {
             if collect_visa {
                 // A derived Visa balance is the additive booked sum, never the special
                 // unconfirmed-zero open-card fallback. Its date may be a future booking.
-                // Reuse the same future amounts already removed from the history point.
+                // Reuse the same future amounts and opening-date cutoff as the history point.
                 for a in active_book.iter().filter(|a| a.balance_derived) {
+                    let future_opening = if a.opening_balance_date.as_str() > today_iso.as_str() {
+                        a.opening_balance_cents.unwrap_or(0)
+                    } else {
+                        0
+                    };
                     if let Some(contribution_cents) = a
                         .balance_cents
                         .checked_sub(future.get(&a.id).copied().unwrap_or(0))
+                        .and_then(|cents| cents.checked_sub(future_opening))
                     {
                         add_visa_contribution(a, contribution_cents);
                     }
@@ -2138,6 +2144,50 @@ mod archived_history_tests {
                 used_cents: 75_000,
             }]
         );
+    }
+
+    #[test]
+    fn derived_visa_history_contribution_respects_opening_date() {
+        let (_dir, v) = open("derived-visa-opening-date");
+        let today = crate::dates::today();
+        let date = crate::dates::iso(today);
+        let tomorrow = crate::dates::iso(today + crate::dates::days(1));
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, "Card".into(), "demo".into())
+            .unwrap();
+        let card = add_cash(&v, "card", 0, &date, Some(conn));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET kind = 'credit_card', balance_derived = 1,
+                    credit_limit_cents = 500000, available_credit_cents = 425000 WHERE id = ?1",
+                [card],
+            )
+            .unwrap();
+        let cash = v
+            .create_offline_account("Offline".into(), AccountKind::Cash, "EUR".into(), 210_000)
+            .unwrap();
+        for (opening_date, contribution) in [(tomorrow, 0), (date, -70_000)] {
+            v.set_account_opening_balance(card, Some(-70_000), opening_date)
+                .unwrap();
+            let ids = vec![card, cash];
+            let booked = v.balance_history_aggregate(ids.clone(), 2).unwrap();
+            let history = v.balance_history_with_visa(ids, 2, true).unwrap();
+            assert_eq!(booked.last().unwrap().balance_cents, 210_000 + contribution);
+            assert_eq!(
+                history.points.last().unwrap().balance_cents,
+                booked.last().unwrap().balance_cents
+            );
+            assert_eq!(
+                history.contributions,
+                vec![VisaHistoryContribution {
+                    account_id: card,
+                    booked_cents: -70_000,
+                    contribution_cents: contribution,
+                    used_cents: 75_000,
+                }]
+            );
+        }
     }
 
     #[test]

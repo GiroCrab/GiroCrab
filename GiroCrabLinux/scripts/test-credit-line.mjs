@@ -311,3 +311,41 @@ test("the preference defaults to off and affects the header and sidebar together
     assert.equal(sidebarAmount(true), 30000);
     assert.equal(a.balance_cents, -12000);
 });
+
+test("only Visa-adjusted header amounts acquire the new copy restriction", () => {
+    const menuStart = source.indexOf("id: balanceCopyMenu");
+    const menu = source.slice(menuStart, source.indexOf("\n                Text {", menuStart));
+    const tap = source.slice(source.lastIndexOf("TapHandler {", menuStart), menuStart);
+    const enabled = part => part.match(/enabled: ([^\n]+)/)[1];
+    const evaluate = (state, unlocked, allowed) => {
+        let copied = [];
+        const AppModel = {isUnlocked: unlocked, allowsBookingCopy: allowed,
+            headerBalance: state.headerBalance, copyToClipboard: amount => copied.push(amount)};
+        const card = {...state};
+        const bindings = {...state, AppModel, card, Fmt: {clipboard: n => n}};
+        for (const name of ["usesVisaBalance", "balanceCopyAllowed"]) {
+            const match = source.match(new RegExp("readonly property bool " + name + ": ([^\n]+)"));
+            if (match) card[name] = bindings[name] = vm.runInNewContext(match[1], bindings);
+        }
+        const tapEnabled = vm.runInNewContext(enabled(tap), bindings);
+        const itemEnabled = vm.runInNewContext(enabled(menu), bindings);
+        vm.runInNewContext(bodyAfter("onTriggered:", menu), bindings);
+        return [tapEnabled, itemEnabled, copied];
+    };
+    const booked = {usesVisaHeader: false, selectedItem: null, isOfflineLoan: false,
+        balance: {cents: -70000}, headerBalance: {cents: -70000}};
+    const visa = {...booked, usesVisaHeader: true, balance: {cents: 75000}};
+    const aggregate = {...booked, balance: {cents: 125000}, headerBalance: {cents: 130000}};
+    for (const state of [visa, aggregate]) {
+        assert.deepEqual(evaluate(state, true, true), [true, true, [state.balance.cents]]);
+        assert.deepEqual(evaluate(state, true, false), [false, false, []]);
+        assert.deepEqual(evaluate(state, false, true), [false, false, []]);
+    }
+    // Existing (unadjusted) figures retain the pre-feature behavior.
+    assert.deepEqual(evaluate(booked, true, false), [true, true, [-70000]]);
+    assert.deepEqual(evaluate({...booked, selectedItem: {}, balance: {cents: 12345}}, true, false),
+        [true, true, [12345]]);
+    assert.deepEqual(evaluate({...booked, isOfflineLoan: true, balance: {cents: 70000}}, true, false),
+        [true, true, [70000]]);
+    assert.deepEqual(evaluate({...booked, balance: null}, false, false), [false, false, []]);
+});

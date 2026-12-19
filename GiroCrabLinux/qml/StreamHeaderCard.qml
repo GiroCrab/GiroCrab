@@ -36,6 +36,9 @@ Card {
         : usesVisaHeader
         ? { label: qsTr("Verbraucht"), cents: visaUsed }
         : AppModel.displayHeaderBalance
+    // Keep existing copy behavior for unadjusted amounts; protect the new card and total figures.
+    readonly property bool usesVisaBalance: usesVisaHeader || (!selectedItem && !isOfflineLoan && !!balance && !!AppModel.headerBalance && balance.cents !== AppModel.headerBalance.cents)
+    readonly property bool balanceCopyAllowed: !!balance && (!usesVisaBalance || (AppModel.isUnlocked && AppModel.allowsBookingCopy))
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
     /// The item's history follows the selected period like the account chart.
@@ -163,14 +166,14 @@ Card {
                 // "<Label> kopieren" on the balance
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: AppModel.isUnlocked && AppModel.allowsBookingCopy
+                    enabled: card.balanceCopyAllowed
                     onTapped: balanceCopyMenu.popup()
                 }
                 AppMenu {
                     id: balanceCopyMenu
                     AppMenuItem { text: card.balance ? qsTr("%1 kopieren").arg(card.balance.label) : ""; icon.name: SF.icon("doc.on.doc")
-                               enabled: AppModel.isUnlocked && AppModel.allowsBookingCopy
-                               onTriggered: { if (AppModel.isUnlocked && AppModel.allowsBookingCopy && card.balance) AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) } }
+                               enabled: card.balanceCopyAllowed
+                               onTriggered: { if (card.balanceCopyAllowed) AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) } }
                 }
                 Text {
                     Layout.alignment: Qt.AlignRight
