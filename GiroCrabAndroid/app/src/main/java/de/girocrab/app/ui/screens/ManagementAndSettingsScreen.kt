@@ -79,6 +79,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -601,16 +602,32 @@ fun TagManagerDialog(
     state: AppUiState,
     onAdd: (String) -> Unit,
     onDelete: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onMerge: (String, String) -> Unit,
+    onColor: (String, Long) -> Unit,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var onlyNoRule by remember { mutableStateOf(false) }
+    var renameFor by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var colorFor by remember { mutableStateOf<String?>(null) }
+    var mergeFrom by remember { mutableStateOf<String?>(null) }
     val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { t.id in it.tagIds } }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Tags verwalten") },
         text = {
             Column {
+                if (state.error != null) {
+                    Text(
+                        state.error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("Meldung schließen") }
+                }
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     OutlinedTextField(name, { name = it }, label = { Text("Neuer Tag") }, singleLine = true, modifier = Modifier.weight(1f))
                     TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name.trim()); name = "" }) { Text("Erstellen") }
@@ -623,12 +640,38 @@ fun TagManagerDialog(
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
                         ListItem(
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
-                            headlineContent = { Text("#${t.name}") },
-                            supportingContent = { Text("${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText") },
-                            trailingContent = {
-                                IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
+                            headlineContent = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("#${t.name}")
+                                    Text(
+                                        "${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
+                                        TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
+                                        TextButton(onClick = {
+                                            mergeFrom = if (mergeFrom == t.id) null else t.id
+                                        }) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
+                                        IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
+                                    }
+                                }
                             },
                         )
+                    }
+                }
+                mergeFrom?.let { source ->
+                    val sourceName = state.data.tags.firstOrNull { it.id == source }?.name.orEmpty()
+                    Text("„#$sourceName“ zusammenführen in:", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.data.tags.filter { it.id != source }.forEach { target ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onMerge(source, target.id); mergeFrom = null },
+                                label = { Text("#${target.name}") },
+                            )
+                        }
                     }
                 }
                 Text("Regeln können Tags vergeben (Kategorie: Keine (nur Tags)).", style = MaterialTheme.typography.bodySmall)
@@ -636,6 +679,49 @@ fun TagManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fertig") } },
     )
+    renameFor?.let { id ->
+        AlertDialog(
+            onDismissRequest = { renameFor = null },
+            title = { Text("Tag umbenennen") },
+            text = {
+                OutlinedTextField(
+                    renameText, { renameText = it },
+                    label = { Text("Neuer Name") }, singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRename(id, renameText.trim())
+                    renameFor = null
+                }) { Text("Speichern") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("Abbrechen") } },
+        )
+    }
+    colorFor?.let { id ->
+        AlertDialog(
+            onDismissRequest = { colorFor = null },
+            title = { Text("Tag-Farbe") },
+            text = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0xFF1976D2L to "Blau", 0xFF388E3CL to "Grün", 0xFFD32F2FL to "Rot",
+                        0xFFF57C00L to "Orange", 0xFF7B1FA2L to "Violett", 0xFF607D8BL to "Grau",
+                    ).forEach { (c, label) ->
+                        Box(
+                            Modifier.size(36.dp)
+                                .background(Color(c), CircleShape)
+                                .clickable { onColor(id, c); colorFor = null }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Farbe $label"
+                                },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { colorFor = null }) { Text("Fertig") } },
+        )
+    }
 }
 
 @Composable

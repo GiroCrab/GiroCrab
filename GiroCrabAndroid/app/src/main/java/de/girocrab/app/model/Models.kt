@@ -209,6 +209,17 @@ data class PeriodCashflow(
 )
 
 /**
+ * Einnahmen und Ausgaben der laufenden Ansicht, vom Kern klassifiziert (`selection_flow`).
+ * Beide Beträge sind positiv; Umbuchungen zwischen eigenen Konten und Erstattungen nach
+ * Kategorierolle zählt der Kern, nicht die App. [expenseCents] fasst Konsum und Investition
+ * zusammen (die drei Rohwerte des Kerns sind consumption/invested/income).
+ */
+data class FlowTotals(
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
  * Ein Kategoriebetrag über den Kern (`list_categories_filtered_amount`): die Summe einer Kategorie
  * über den gewählten Zeitraum. [amountCents] ist positiv (der Kern liefert Ausgaben negativ).
  * `id == ""` steht für die unkategorisierten Ausgaben (Drill-down wie `null`).
