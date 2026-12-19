@@ -2,6 +2,96 @@ import Foundation
 import SwiftUI
 import GiroCrabCore
 
+/// Applies a display-only difference to existing booked totals. Callers supply the
+/// accounts already counted by the original total, including the group's own-sum rule.
+enum UsedCreditDisplay {
+    /// The issuer figures and the booked contribution used by one history request.
+    /// A later account refresh (or a change of group membership) must not correct an older series.
+    struct HistorySnapshot: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            let id: Int64
+            let booked: Int64
+            let used: Int64
+        }
+
+        let ids: [Int64]
+        let activeIDs: [Int64]
+        let currency: String
+        let date: String
+        let complete: Bool
+        let entries: [Entry]
+
+        init(ids: [Int64], currency: String, date: String, accounts: [Account]) {
+            self.ids = ids.sorted()
+            self.currency = currency
+            self.date = date
+            let selected = Set(ids)
+            let selectedAccounts = accounts.filter { selected.contains($0.id) }
+            let activeAccounts = selectedAccounts.filter { !$0.isArchived }
+            activeIDs = activeAccounts.map(\.id).sorted()
+            complete = selectedAccounts.count == selected.count && Set(selectedAccounts.map(\.id)) == selected
+            // Core supplies the exact day contribution. A derived balance's date can be
+            // the date of its last booking, not the date of the issuer figures.
+            entries = activeAccounts.compactMap { account -> Entry? in
+                guard account.currency == currency,
+                      account.kind == .creditCard,
+                      account.balanceDerived || account.balanceDate == date,
+                      let used = account.usedCreditForDisplay(enabled: true) else { return nil }
+                return Entry(id: account.id, booked: account.balanceCents, used: used)
+            }.sorted { $0.id < $1.id }
+        }
+
+        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Bool,
+                     core: BalanceHistoryWithVisa) -> [DailyBalance] {
+            // Validate card observations and membership against the same Core read as the
+            // series. Other accounts may legitimately have a different as-of-today balance.
+            let contributions = core.contributions.sorted { $0.accountId < $1.accountId }
+            guard enabled, complete, self == current, let last = points.last, last.date == date,
+                  core.activeAccountIds.sorted() == activeIDs,
+                  contributions.map({ Entry(id: $0.accountId, booked: $0.bookedCents, used: $0.usedCents) }) == entries
+            else { return points }
+            var cents = last.balanceCents
+            for entry in contributions {
+                guard let delta = UsedCreditDisplay.adjustment(used: entry.usedCents, booked: entry.contributionCents) else { continue }
+                let (next, overflow) = cents.addingReportingOverflow(delta)
+                guard !overflow else { return points }
+                cents = next
+            }
+            guard cents != last.balanceCents else { return points }
+            return Array(points.dropLast()) + [DailyBalance(date: last.date, balanceCents: cents)]
+        }
+    }
+
+    struct HistoryProjection: Sendable {
+        let context: HistorySnapshot
+        let core: BalanceHistoryWithVisa
+
+        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Bool) -> [DailyBalance] {
+            context.display(points, current: current, enabled: enabled, core: core)
+        }
+    }
+
+    static func adjustment(used: Int64, booked: Int64) -> Int64? {
+        let (signed, signOverflow) = Int64(0).subtractingReportingOverflow(used)
+        guard !signOverflow else { return nil }
+        let (delta, overflow) = signed.subtractingReportingOverflow(booked)
+        return overflow ? nil : delta
+    }
+
+    static func adjust(_ cents: Int64, currency: String = "EUR", accounts: [Account], enabled: Bool) -> Int64 {
+        guard enabled else { return cents }
+        func code(_ value: String) -> String { value.isEmpty ? "EUR" : value.uppercased() }
+        var result = cents
+        for account in accounts where code(account.currency) == code(currency) {
+            guard let delta = account.usedCreditAdjustment(enabled: enabled) else { continue }
+            let (next, overflow) = result.addingReportingOverflow(delta)
+            guard !overflow else { return cents }
+            result = next
+        }
+        return result
+    }
+}
+
 extension UserGroup: @retroactive Identifiable {
     public var id: String { uuid }
 }
@@ -24,6 +114,23 @@ extension Account {
     /// Counted into the totals (or any money account), the signed balance stays.
     var displayBalanceCents: Int64 {
         (kind == .order && !inTotal) ? abs(balanceCents) : balanceCents
+    }
+
+    /// The optional Amazon Visa display amount is shared by the sidebar and the account header.
+    func usedCreditForDisplay(enabled: Bool) -> Int64? {
+        CardAvailability.usedForDisplay(enabled: enabled, connector: connector,
+                                        available: availableCreditCents, limit: creditLimitCents)
+    }
+
+    /// The card row shows positive used credit; sums use its signed debt instead.
+    func sidebarBalanceCents(showUsedCredit: Bool) -> Int64 {
+        usedCreditForDisplay(enabled: showUsedCredit) ?? displayBalanceCents
+    }
+
+    /// Display only: debt is negative in totals, unlike the card row's used-credit label.
+    func usedCreditAdjustment(enabled: Bool) -> Int64? {
+        guard !isArchived, let used = usedCreditForDisplay(enabled: enabled) else { return nil }
+        return UsedCreditDisplay.adjustment(used: used, booked: balanceCents)
     }
 
     /// IBAN and account number without spaces, for sidebar / list search.
@@ -416,9 +523,9 @@ extension AppModel {
     /// archived accounts, no subgroups taken out of the total on their own
     /// (#208), and only effectively included accounts (#337 — the account's
     /// own switch, its group or a group that group is in, archiving).
-    func userGroupBalanceAccountIDs(_ uuid: String) -> [Int64] {
+    func userGroupBalanceAccounts(_ uuid: String) -> [Account] {
         var skipBelow: UInt32?
-        var ids: [Int64] = []
+        var accounts: [Account] = []
         // an excluded selection sums its own accounts (review point 1 on
         // #1100): the chart follows the header's own-sum rule, not the
         // effective flag that the group's exclusion has switched off
@@ -429,11 +536,26 @@ extension AppModel {
                 skipBelow = nil
             }
             if n > 0 && !g.includeInTotal { skipBelow = g.depth; continue }
-            ids += ownSum
-                ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }.map(\.id)
-                : g.accounts.filter(\.inTotal).map(\.id)
+            accounts += ownSum
+                ? g.accounts.filter { $0.includeInTotal && !$0.isArchived }
+                : g.accounts.filter(\.inTotal)
         }
-        return ids
+        return accounts
+    }
+
+    func userGroupBalanceAccountIDs(_ uuid: String) -> [Int64] {
+        userGroupBalanceAccounts(uuid).map(\.id)
+    }
+
+    /// Keep the core's currency totals and membership; only substitute the display difference.
+    func displayUserGroupBalances(_ group: UserGroup, enabled: Bool) -> [CurrencyAmount] {
+        let totals = group.balances.isEmpty
+            ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+        guard enabled else { return totals }
+        // The group total and its member amounts come from the same Core read.
+        let accounts = userGroupBalanceAccounts(group.uuid)
+        return totals.map { CurrencyAmount(currency: $0.currency,
+            cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: enabled)) }
     }
 
     /// Accounts behind the group's balance history chart (#2781): like

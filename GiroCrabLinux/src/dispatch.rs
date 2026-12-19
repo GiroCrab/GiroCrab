@@ -2350,6 +2350,7 @@ vault_methods! {
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
     balance_history_aggregate(account_ids, days)
+    balance_history_with_visa(account_ids, days, aggregate)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)

@@ -36,6 +36,83 @@ QtObject {
         const s = Number(cents / 100).toLocaleCurrencyString(locale, currencySymbol(code))
         return s.replace("-", "−")
     }
+    // CardAvailability.usedForDisplay (Swift): optional issuer amount, never an accounting balance.
+    function visaUsedCredit(a, enabled) {
+        if (!enabled || !a || a.connector !== "AmazonVisa" || !Number.isSafeInteger(a.credit_limit_cents)
+                || !Number.isSafeInteger(a.available_credit_cents)) return null
+        const used = a.credit_limit_cents - a.available_credit_cents
+        return Number.isSafeInteger(used) ? used : null
+    }
+    // The card displays used credit as positive, while totals show the signed debt.
+    // Preserve the booked total if issuer figures are missing or arithmetic is unsafe.
+    function adjustUsedCredit(cents, currency, accounts, enabled) {
+        if (!enabled) return cents
+        const code = c => (c || "EUR").toUpperCase()
+        let result = cents
+        for (const a of accounts) {
+            if (a.archived_unix !== null && a.archived_unix !== undefined || code(a.currency) !== code(currency)) continue
+            const used = visaUsedCredit(a, enabled)
+            if (used === null || !Number.isSafeInteger(a.balance_cents)) continue
+            const delta = -used - a.balance_cents
+            if (!Number.isSafeInteger(delta)) continue
+            const next = result + delta
+            if (!Number.isSafeInteger(next)) return cents
+            result = next
+        }
+        return result
+    }
+    // UsedCreditDisplay.HistorySnapshot (Swift): Core supplies the exact day contribution.
+    // The date of a derived balance can be the date of its last booking.
+    function usedCreditHistorySnapshot(ids, currency, date, accounts) {
+        const entries = []
+        const activeIDs = []
+        const selected = new Set(ids)
+        const seen = new Set()
+        let complete = true
+        for (const a of accounts) {
+            if (!selected.has(a.id)) continue
+            if (seen.has(a.id)) complete = false
+            seen.add(a.id)
+            // Core's aggregate archive cutoff excludes archived balances from today's point,
+            // not from the historical selection. A lone archived account has no eligible entry.
+            if (a.archived_unix !== null && a.archived_unix !== undefined) continue
+            activeIDs.push(a.id)
+            if (a.currency !== currency || a.kind !== "CreditCard"
+                    || (a.balance_derived !== true && a.balance_date !== date)) continue
+            const used = visaUsedCredit(a, true)
+            if (used === null || !Number.isSafeInteger(a.balance_cents)) continue
+            entries.push([a.id, a.balance_cents, used])
+        }
+        entries.sort((a, b) => a[0] - b[0])
+        if (seen.size !== selected.size) complete = false
+        return { ids: ids.slice().sort((a, b) => a - b), activeIDs: activeIDs.sort((a, b) => a - b),
+                 currency: currency, date: date, complete: complete, entries: entries }
+    }
+    function sameUsedCreditHistorySnapshot(snapshot, current) {
+        return snapshot !== null && current !== null && JSON.stringify(snapshot) === JSON.stringify(current)
+    }
+    function displayUsedCreditHistory(points, snapshot, current, enabled, core) {
+        if (!enabled || !sameUsedCreditHistorySnapshot(snapshot, current) || !points.length || !core) return points
+        const last = points[points.length - 1]
+        // Verify issuer observations against the actual Core read, not the current sum of
+        // unrelated accounts (which can include future-dated bookings).
+        const contributions = core.contributions.slice().sort((a, b) => a.account_id - b.account_id)
+        if (!snapshot.complete || last.date !== snapshot.date
+                || JSON.stringify(core.active_account_ids.slice().sort((a, b) => a - b)) !== JSON.stringify(snapshot.activeIDs)
+                || JSON.stringify(contributions.map(c => [c.account_id, c.booked_cents, c.used_cents])) !== JSON.stringify(snapshot.entries)) return points
+        let cents = last.balance_cents
+        if (!Number.isSafeInteger(cents)) return points
+        for (const entry of contributions) {
+            if (!Number.isSafeInteger(entry.contribution_cents)) return points
+            const delta = -entry.used_cents - entry.contribution_cents
+            if (!Number.isSafeInteger(delta)) continue
+            const next = cents + delta
+            if (!Number.isSafeInteger(next)) return points
+            cents = next
+        }
+        if (cents === last.balance_cents) return points
+        return points.slice(0, -1).concat([{ date: last.date, balance_cents: cents }])
+    }
     /// `PrintReportFormat` of the core's print report (#3066): how `money` and `medium` write
     /// amounts and days in this locale (separators, symbol position, day pattern, language).
     function reportFormat() {
