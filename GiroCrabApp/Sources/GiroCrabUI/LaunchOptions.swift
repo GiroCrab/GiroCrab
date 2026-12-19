@@ -106,6 +106,8 @@ public struct LaunchOptions: Sendable {
     public var merchantList = false
     /// (demo) open the inspector in its edit mode (#448), for PR screenshots
     public var inspectorEdit = false
+    /// (demo) `--demo-inspector-detail simple|advanced`: sets the inspector's level of detail (stored, the switch still works)
+    var inspectorDetail: InspectorDetail?
     /// (demo) "transfer", "moneymoney", "moneymoney-db" or "print": open that sheet with fictional data
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
     /// "transfer-clipboard": the empty form with the clipboard banner, "transfer-recipients":
@@ -162,6 +164,8 @@ public struct LaunchOptions: Sendable {
         merchantList = arguments.contains("--merchant-list")
         evalSuggestions = arguments.firstIndex(of: "--eval-suggestions").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
         inspectorEdit = arguments.contains("--demo-inspector-edit")
+        inspectorDetail = arguments.firstIndex(of: "--demo-inspector-detail")
+            .flatMap { $0 + 1 < arguments.count ? InspectorDetail(rawValue: arguments[$0 + 1]) : nil }
         if let i = arguments.firstIndex(of: "--demo-logos"), i + 1 < arguments.count,
            ["duckduckgo", "google"].contains(arguments[i + 1].lowercased()) {
             demoLogos = arguments[i + 1].lowercased()

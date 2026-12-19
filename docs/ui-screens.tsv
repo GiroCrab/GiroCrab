@@ -3,6 +3,7 @@ main	bookings	BookingListView.swift	--view alle	macos,ios,ipados	NavigationTests
 main	new-bookings	BookingListView.swift	--view neu	macos,ios,ipados	-	1	Neue Umsätze	list
 main	everyday	BookingListView.swift	--view alltag	macos,ios,ipados	NavigationTests/testEverydayBand	1	Alltag & Konsum	list
 main	search-filter	BookingListView.swift	--demo-filter expense	macos,ios,ipados	-	1	Suche & Filter	list
+main	booking-inspector-simple	BookingDetailView.swift	--pick rewe --demo-inspector-detail simple	macos,ios,ipados	-	1	Inspektor, Detailgrad Einfach	inspector
 main	booking-inspector	BookingDetailView.swift	--pick rewe	macos,ios,ipados	-	1	Buchungsdetails (Inspektor)	inspector
 main	account-overview	BalanceHeaderView.swift	--select girokonto	macos,ios,ipados	-	1	Kontoübersicht	header
 main	sidebar	SidebarView.swift	--view alle --demo-sheet sidebar	macos,ipados	NavigationTests/testSidebarOpens	1	Seitenleiste	sidebar

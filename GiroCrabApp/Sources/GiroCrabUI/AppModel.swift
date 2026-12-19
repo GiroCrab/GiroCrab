@@ -1288,6 +1288,8 @@ public final class AppModel {
         StartupClock.mark("AppModel.init begin")
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
+        InspectorDetail.migrate()
+        if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
             Task { @MainActor in self?.runningBalanceSettingChanged(on: on) }
