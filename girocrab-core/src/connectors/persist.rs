@@ -1108,6 +1108,23 @@ fn ultimate_rename<'a>(stored: &str, t: &'a RemoteTransaction) -> Option<&'a str
         .then_some(t.counterparty.as_str())
 }
 
+/// The name the bank gives a booking now when it corrects the one it gave before
+/// (#2009: first the clearing house, later the merchant). Only for a booking
+/// with a bank reference (`camt:`): it is the same booking whatever its name, while
+/// a booking with a content id would be another row. The name is not empty here
+/// (an empty one is filled by `named`), and one the user edited is kept by the caller.
+/// A row an import created (`import_fp`) is no proof that its name is the bank's: the
+/// import may carry a name the user chose there, so it keeps it.
+fn corrected_name<'a>(s: &Stored, t: &'a RemoteTransaction) -> Option<&'a str> {
+    let stored = &s.counterparty;
+    (t.external_id.starts_with("camt:")
+        && s.import_fp.is_empty()
+        && !squash(&t.counterparty).is_empty()
+        && !squash(stored).is_empty()
+        && squash(stored) != squash(&t.counterparty))
+    .then_some(t.counterparty.as_str())
+}
+
 /// A MoneyMoney row that just took over a fetched booking (adoption or twin
 /// merge) gets the ultimate party's name like a known row in
 /// [`refresh_existing`] (#1721), but only while it still holds exactly the
@@ -1179,6 +1196,7 @@ struct Stored {
     item_refs: String,
     booking_text: String,
     text_ms: i64,
+    import_fp: String,
 }
 
 impl Stored {
@@ -1190,7 +1208,7 @@ impl Stored {
         Ok(tx
             .prepare_cached(
                 "SELECT id, deleted_ms IS NOT NULL, counterparty, purpose, purpose_code, gvc,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms
+                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms, import_fp
                    FROM transactions WHERE account_id = ?1 AND external_id = ?2",
             )?
             .query_row(params![account_id, external_id], |r| {
@@ -1207,6 +1225,7 @@ impl Stored {
                     item_refs: r.get(9)?,
                     booking_text: r.get(10)?,
                     text_ms: r.get(11)?,
+                    import_fp: r.get(12)?,
                 })
             })
             .optional()?)
@@ -1266,6 +1285,7 @@ fn refresh_existing(
         heal(&s.counterparty, &t.counterparty)
             .or(named)
             .or_else(|| ultimate_rename(&s.counterparty, t))
+            .or_else(|| corrected_name(s, t))
     };
     let set = [
         counterparty_update,
