@@ -136,7 +136,6 @@ final class BookingListScrollTests: XCTestCase {
 
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
         // Red on the CI runner only (viewport ~300 pt), green locally: see #3490.
-        try XCTSkipIf(ProcessInfo.processInfo.environment["CI"] != nil, "flaky on the CI runner, #3490")
         window.setContentSize(NSSize(width: 1240, height: 850))
         try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
         let picked = try XCTUnwrap(model.selectedBookingID)
@@ -153,7 +152,12 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
-        XCTAssertTrue(visibleIDs.contains(picked))
+        let rows = model.visibleBookings.enumerated().filter { visibleIDs.contains($1.id) }.map(\.offset)
+        let at = model.visibleBookings.firstIndex { $0.id == picked }
+        XCTAssertTrue(visibleIDs.contains(picked),
+                      "#3490 picked row \(String(describing: at)), visible rows \(rows), viewport "
+                      + "\(String(describing: findList()?.contentView.bounds)), document "
+                      + "\(String(describing: findList()?.documentView?.frame)), window \(window.frame)")
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
