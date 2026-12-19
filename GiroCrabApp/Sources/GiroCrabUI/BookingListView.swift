@@ -203,7 +203,9 @@ struct BookingStreamView: View {
             }
             #if os(macOS)
             .backgroundPreferenceValue(OversizedCompactBooking.self) { oversized in
-                SelectionScroller(proxy: proxy, oversized: oversized)
+                Color.clear.backgroundPreferenceValue(RealizedExpandedBooking.self) { realized in
+                    SelectionScroller(proxy: proxy, oversized: oversized, realized: realized)
+                }
             }
             #else
             .background(SelectionScroller(proxy: proxy))
@@ -1689,6 +1691,7 @@ struct BookingRow: View {
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity
                     Color.clear.preference(key: OversizedCompactBooking.self,
                                            value: row.size.height > height ? booking.id : nil)
+                        .preference(key: RealizedExpandedBooking.self, value: booking.id)
                 }
             }
         }
@@ -1987,6 +1990,16 @@ private struct OversizedCompactBooking: PreferenceKey {
 }
 #endif
 
+#if os(macOS)
+/// The expanded row exists only while the lazy stack has built it: no value means it is not near the viewport.
+private struct RealizedExpandedBooking: PreferenceKey {
+    static let defaultValue: Booking.ID? = nil
+    static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) {
+        value = value ?? nextValue()
+    }
+}
+#endif
+
 /// Scrolls the stream to the selected booking. A view of its own, so the
 /// selection is not a dependency of the whole list.
 private struct SelectionScroller: View {
@@ -1995,15 +2008,18 @@ private struct SelectionScroller: View {
     let proxy: ScrollViewProxy
     #if os(macOS)
     let oversized: Booking.ID?
+    let realized: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
     /// The latest `oversized`, readable from the delayed re-aims (the property is a copy at call time).
     @State private var liveOversized: Booking.ID?
+    @State private var liveRealized: Booking.ID?
     #endif
 
     var body: some View {
         Color.clear
             #if os(macOS)
             // A distant lazy row may not have been measured at the time of the move.
+            .onChange(of: realized, initial: true) { _, id in liveRealized = id }
             .onChange(of: oversized, initial: true) { _, id in
                 liveOversized = id
                 guard let id, id == keyboardTarget, id == model.selectedBookingID else { return }
@@ -2059,8 +2075,11 @@ private struct SelectionScroller: View {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
-                let anchor = SelectionScrollAnchor.anchor(
+                var anchor = SelectionScrollAnchor.anchor(
                     density: density, byKeyboard: true, exceedsViewport: liveOversized == id)
+                // After a resize the stack still holds the old heights of the rows above and takes the
+                // target for visible while it is not even built: aim at its middle instead (#3490).
+                if density == .compact, liveRealized != id { anchor = .center }
                 #endif
                 proxy.scrollTo(slot, anchor: anchor)
             }
