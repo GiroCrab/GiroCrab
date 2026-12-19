@@ -158,6 +158,7 @@ struct AccountsSectionHeader: View {
 /// Header of a user group: chevron, symbol, name, sum.
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Selected header: hierarchical styles so macOS can draw them light on the
     /// accent-coloured selection (fixed theme colours stay dark there).
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }
@@ -213,7 +214,8 @@ struct UserGroupHeader: View {
     }
 
     @ViewBuilder private var groupTitle: some View {
-        Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
+        Text(group.name).lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
+            .sensitive(.labels)
             .foregroundStyle(.primary)
         if !group.inTotal {
             Image(systemName: "eye.slash")
