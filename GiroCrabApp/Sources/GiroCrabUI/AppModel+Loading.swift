@@ -1884,6 +1884,55 @@ extension AppModel {
         return split.cents
     }
 
+    /// Display-only totals: the underlying headerBalance and Core sums stay booked.
+    private var displayHeaderAccounts: [Account] {
+        if case .userGroup(let uuid) = shownSelection {
+            let ids = Set(userGroupBalanceAccountIDs(uuid))
+            return allAccounts.filter { ids.contains($0.id) }
+        }
+        return headerTotalAccounts ?? []
+    }
+
+    func displayHeaderTotalSplit(showUsedCredit: Bool) -> HeaderTotal.Split? {
+        guard var split = headerTotalSplit else { return nil }
+        let accounts = displayHeaderAccounts
+        split.cents = UsedCreditDisplay.adjust(split.cents, currency: split.currency, accounts: accounts, enabled: showUsedCredit)
+        split.others = split.others.map { .init(currency: $0.currency,
+            cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: showUsedCredit)) }
+        return split
+    }
+
+    func displayHeaderBalance(showUsedCredit: Bool) -> (label: String, cents: Int64)? {
+        guard let hb = headerBalance else { return nil }
+        guard showUsedCredit, !isOrderSelection else { return hb }
+        if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
+        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: balanceCurrency,
+                                                 accounts: displayHeaderAccounts, enabled: showUsedCredit))
+    }
+
+    func displayHeaderOverallTotal(showUsedCredit: Bool) -> Int64? {
+        guard showUsedCredit else { return headerOverallTotal }
+        switch shownSelection {
+        case .allAccounts, .none: break
+        default: return nil
+        }
+        guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
+        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
+        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        return split.cents
+    }
+
+    /// Only today's point can reflect today's authorizations; never rewrite past history.
+    func displayHistory(showUsedCredit: Bool) -> [DailyBalance] {
+        guard showUsedCredit, !selectionFiguresMissing, shownSelection == sidebarSelection,
+              let last = history.last, last.date == DateText.iso(Date()) else { return history }
+        let ids = Set(historyAccountIDs(shownSelection))
+        let accounts = allAccounts.filter { ids.contains($0.id) }
+        let cents = UsedCreditDisplay.adjust(last.balanceCents, currency: historyCurrency, accounts: accounts, enabled: showUsedCredit)
+        guard cents != last.balanceCents else { return history }
+        return Array(history.dropLast()) + [DailyBalance(date: last.date, balanceCents: cents)]
+    }
+
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {
         // A group's or all accounts' total covers every account: no figure while accounts are filtered (#357).
         switch shownSelection {

@@ -1,4 +1,5 @@
 {
+  "Amazon Visa: Verbraucht statt Kontostand anzeigen": "Amazon Visa: Show used credit instead of account balance",
   "Archiviert": "Archived",
   "Archivierte Konten einbeziehen": "Include archived accounts",
   "Notizen einschließen": "Include notes",
@@ -34,6 +35,7 @@
   "Gleicher Betrag": "Same amount",
   "Diese Buchung ist bereits vollständig erstattet.": "This transaction is already fully refunded.",
   "Mit dieser Buchung verknüpfen": "Link to this transaction",
+  "Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.": "Shows used Amazon Visa credit including authorizations in the sidebar, account header, current totals and today's balance history. Booked balances, past balance history and statistics remain unchanged.",
   "Zugeordnet: %1": "Assigned: %1",
   "Erstattung zuordnen": "Assign refund",
   "Verknüpfte ursprüngliche Buchungen (%1)": "Linked original transactions (%1)",
@@ -286,6 +288,7 @@
   "Union Investment: Bitte erneut anmelden.": "Union Investment: Please sign in again.",
   "Verbindung gestört – neuer Versuch läuft …": "Connection interrupted – retrying…",
   "Verbindung unterbrochen. Bitte den Abruf neu starten.": "Connection interrupted. Please restart the sync.",
+  "Verbraucht": "Used",
   "Vergrößert die Schrift in der ganzen App. Auch im Menü Darstellung mit %1 / %2 / %3.": "Enlarges the text throughout the app. Also in the View menu with %1 / %2 / %3.",
   "Verschlüsselungsschlüssel": "Encryption key",
   "Verwalten …": "Manage …",
