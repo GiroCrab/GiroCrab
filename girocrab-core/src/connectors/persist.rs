@@ -1482,6 +1482,8 @@ pub(crate) fn store_fetch_with_portal_context(
         }
         let mut account_ids: HashMap<String, i64> = HashMap::new();
         let mut reported_card_zeros = HashSet::new();
+        let visa = kind == ConnectorKind::AmazonVisa;
+        let mut visa_derived = HashSet::new();
         // Archived accounts the bank still delivers: nothing is stored for
         // them (no balance, bookings, positions or documents).
         let mut archived_ids: HashMap<String, i64> = HashMap::new();
@@ -1646,9 +1648,26 @@ pub(crate) fn store_fetch_with_portal_context(
                 }
             }
             let is_new = existing.is_none();
+            // The account identity is resolved inside this transaction. Missing
+            // Visa positions preserve a confirmed balance (including zero) and
+            // its credit metadata, independently of other cards in this fetch.
+            let mut preserve_visa = false;
+            if visa && !data.balances_reported.contains(&acc.external_ref) {
+                if let Some(id) = existing {
+                    preserve_visa = crate::bank_balance::matches_stored(&tx, id)?;
+                }
+                if preserve_visa {
+                    data.balances_unknown.push(acc.external_ref.clone());
+                }
+            }
+            let adjust = if visa {
+                !preserve_visa && !data.balances_reported.contains(&acc.external_ref)
+            } else {
+                data.adjust_balances
+            };
             let id = match existing {
                 Some(id) => {
-                    if !data.adjust_balances {
+                    if !adjust && !preserve_visa {
                         // Check the previous balance before this fetch changes its date,
                         // currency or origin. A placeholder must not revive an old zero (#3419).
                         let mut keep = data.balances_unknown.contains(&acc.external_ref);
@@ -1778,7 +1797,7 @@ pub(crate) fn store_fetch_with_portal_context(
             // card_open_balance below). Depot totals of zero can likewise be placeholders.
             // Their position-based history already has its own sync path.
             if !data.simulated
-                && !data.adjust_balances
+                && !adjust
                 && !data.balances_unknown.contains(&acc.external_ref)
                 && (acc.balance_cents != 0
                     || data.balances_reported.contains(&acc.external_ref)
@@ -1790,10 +1809,11 @@ pub(crate) fn store_fetch_with_portal_context(
             {
                 crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
             }
-            if let Some((_, cents)) = data
-                .credit_limits
-                .iter()
-                .find(|(r, _)| *r == acc.external_ref)
+            if !preserve_visa
+                && let Some((_, cents)) = data
+                    .credit_limits
+                    .iter()
+                    .find(|(r, _)| *r == acc.external_ref)
             {
                 tx.execute(
                     "UPDATE accounts SET credit_limit_cents = ?1 WHERE id = ?2",
@@ -1802,16 +1822,21 @@ pub(crate) fn store_fetch_with_portal_context(
             }
             // The bank's own figure goes with this fetch's balance: a fetch without it clears
             // the old one, which would no longer match the new balance (#2626).
-            tx.execute(
-                "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
-                params![
-                    data.available_credits
-                        .iter()
-                        .find(|(r, _)| *r == acc.external_ref)
-                        .map(|(_, cents)| cents),
-                    id
-                ],
-            )?;
+            if !preserve_visa {
+                tx.execute(
+                    "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
+                    params![
+                        data.available_credits
+                            .iter()
+                            .find(|(r, _)| *r == acc.external_ref)
+                            .map(|(_, cents)| cents),
+                        id
+                    ],
+                )?;
+            }
+            if visa && adjust {
+                visa_derived.insert(id);
+            }
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
@@ -1822,6 +1847,9 @@ pub(crate) fn store_fetch_with_portal_context(
                 "UPDATE accounts SET access_revoked = 0 WHERE id = ?1 AND access_revoked != 0",
                 [id],
             )?;
+        }
+        if visa {
+            crate::importers::portal_import::prepare_amazon_visa_import(&tx, &account_ids, &data)?;
         }
         super::depot_split::share_out(&tx, connection_id, &data)?;
         let mut revoked_accounts: Vec<String> = Vec::new();
@@ -1871,7 +1899,14 @@ pub(crate) fn store_fetch_with_portal_context(
                 if let Some(&id) = account_ids.get(&acc.external_ref) {
                     tx.execute(
                         "UPDATE accounts SET balance_derived = ?1 WHERE id = ?2",
-                        params![data.adjust_balances, id],
+                        params![
+                            if visa {
+                                visa_derived.contains(&id)
+                            } else {
+                                data.adjust_balances
+                            },
+                            id
+                        ],
                     )?;
                 }
             }
@@ -1881,7 +1916,7 @@ pub(crate) fn store_fetch_with_portal_context(
         // `card_balance_derived` flag: a card stored with 0 or with a previously derived balance,
         // never a balance the bank reported (even if its value happens to match the open sum).
         let mut open_cards: Vec<(i64, bool)> = Vec::new();
-        if !data.adjust_balances {
+        if !visa && !data.adjust_balances {
             for acc in data.accounts.iter().filter(|a| {
                 a.balance_cents == 0
                     && !data.balances_reported.contains(&a.external_ref)
@@ -2196,7 +2231,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                 )?
                                 .execute(params![acc_id, t.external_id])?;
                             }
-                            if data.adjust_balances {
+                            if !visa && data.adjust_balances {
                                 tx.prepare_cached(
                                     "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2 WHERE id = ?3",
                                 )?
@@ -2408,6 +2443,18 @@ pub(crate) fn store_fetch_with_portal_context(
                         crate::sync_merge::soft_delete_booking(&tx, row_id)?;
                     }
                 }
+            }
+        }
+        if visa {
+            crate::importers::portal_import::settle_amazon_visa_holds(&tx, &account_ids, &data)?;
+            for id in visa_derived {
+                // A former booked authorization may have been withdrawn, or a
+                // posting restored. Recompute the booked sum, not just new rows.
+                tx.execute(
+                    "UPDATE accounts SET card_balance_derived = 0 WHERE id = ?1",
+                    [id],
+                )?;
+                crate::opening_balance::recompute(&tx, id)?;
             }
         }
         // The open amount of the cards chosen above, now that this sync's bookings are stored

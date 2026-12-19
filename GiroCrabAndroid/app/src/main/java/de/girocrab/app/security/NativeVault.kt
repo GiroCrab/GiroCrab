@@ -135,7 +135,8 @@ interface OwnVault : AutoCloseable {
     /**
      * Legt einen Bankzugang an (`add_bank_connection`) und gibt seine Id zurück. [connector] ist
      * der Name des App-Connectors (`FinTS`, `Comdirect`, `EnableBanking`, `PayPal`,
-     * `TradeRepublic`). Die PIN wird **nicht** gespeichert — sie geht je Abruf in die Session.
+     * `TradeRepublic`). Die PIN geht zunächst **nicht** in den Kern; sie kann danach über
+     * [setConnectionPin] hinterlegt werden (Stufe 3). Ohne hinterlegte PIN fragt der Abruf sie jedes Mal.
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
         throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
@@ -162,6 +163,21 @@ interface OwnVault : AutoCloseable {
     /** Entfernt einen Bankzugang samt seiner Konten (`delete_bank_connection`). */
     fun deleteBankConnection(connectionId: Long): Unit =
         throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Ändert Anzeigename und Anmeldename eines Zugangs (`update_bank_connection`). Der Kern
+     * normalisiert den Namen je Connector, räumt eine gespeicherte Session weg, wenn sich der
+     * Anmeldename ändert, und nimmt die Konten des Zugangs mit um.
+     */
+    fun updateBankConnection(connectionId: Long, displayName: String, loginName: String): Unit =
+        throw UnsupportedOperationException("updateBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Hinterlegt (`Some`) oder entfernt (`null`) die PIN eines Zugangs im verschlüsselten Tresor
+     * (`set_connection_pin`). Sie wird nie in den App-Speicherabzug übernommen und nicht protokolliert.
+     */
+    fun setConnectionPin(connectionId: Long, pin: String?): Unit =
+        throw UnsupportedOperationException("setConnectionPin läuft hier nicht über den Kern")
 
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
@@ -782,6 +798,14 @@ class NativeVaultOpener {
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
+        }
+
+        override fun updateBankConnection(connectionId: Long, displayName: String, loginName: String) {
+            callWith("updateBankConnection", connectionId, displayName, loginName)
+        }
+
+        override fun setConnectionPin(connectionId: Long, pin: String?) {
+            callWith("setConnectionPin", connectionId, pin)
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {

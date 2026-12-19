@@ -2070,6 +2070,60 @@ class AppViewModel(
     }
 
     /**
+     * Bearbeitet Anzeige- und Anmeldename eines Zugangs (`update_bank_connection`, Stufe 3) und
+     * hinterlegt oder entfernt optional dessen PIN (`set_connection_pin`). Beides sind getrennte
+     * Kern-Transaktionen: wenn die PIN schiefgeht, bleibt die Namensänderung trotzdem sichtbar.
+     * Die PIN steht nie in [AppUiState] oder in einer Meldung.
+     */
+    fun updateBankConnection(
+        connectionId: Long,
+        displayName: String,
+        loginName: String,
+        pin: String? = null,
+        clearPin: Boolean = false,
+    ) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        val wantedLogin = loginName.trim()
+        lastWrite = viewModelScope.launch {
+            // Der Kern führt bei gleichem Connector, Anmeldename und Bankleitzahl zusammen und kann
+            // dabei genau diese Zeile löschen (vault/connections.rs, deduplicate). Die PIN käme dann
+            // auf eine verschwundene Id. Lieber vorher sichtbar ablehnen (#3505 Review).
+            val renamed = runBankWrite(
+                "Bankzugang ändern",
+                vault,
+                guard = { current ->
+                    val target = current.firstOrNull { it.id == connectionId }
+                    val collides = current.any { other ->
+                        other.id != connectionId &&
+                            other.connector == target?.connector &&
+                            other.bankCode == target?.bankCode.orEmpty() &&
+                            other.loginName.equals(wantedLogin, ignoreCase = true)
+                    }
+                    if (collides) {
+                        "Zwei Zugänge würden denselben Anmeldenamen tragen — bitte erst zusammenführen."
+                    } else {
+                        null
+                    }
+                },
+            ) {
+                it.updateBankConnection(connectionId, displayName.trim(), wantedLogin)
+            }
+            if (renamed != WriteOutcome.Written && renamed != WriteOutcome.WrittenStaleSnapshot) {
+                return@launch
+            }
+            if (clearPin) {
+                runBankWrite("Gespeicherte PIN entfernen", vault) { it.setConnectionPin(connectionId, null) }
+            } else if (!pin.isNullOrBlank()) {
+                runBankWrite("PIN hinterlegen", vault) { it.setConnectionPin(connectionId, pin.trim()) }
+            }
+        }
+    }
+
+    /**
      * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
      * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
      */

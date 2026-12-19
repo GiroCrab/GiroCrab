@@ -187,6 +187,20 @@ class AppViewModelWriteTest {
             write("deleteBankConnection($connectionId)")
             banks.removeAll { it.id == connectionId }
         }
+
+        /** PIN-Werte werden absichtlich nicht in [calls] protokolliert. */
+        val pins = mutableMapOf<Long, String?>()
+
+        override fun updateBankConnection(connectionId: Long, displayName: String, loginName: String) {
+            write("updateBankConnection($connectionId, $displayName, $loginName)")
+            val i = banks.indexOfFirst { it.id == connectionId }
+            if (i >= 0) banks[i] = coreBank(connectionId, loginName, displayName)
+        }
+
+        override fun setConnectionPin(connectionId: Long, pin: String?) {
+            write("setConnectionPin($connectionId, ${if (pin == null) "null" else "gesetzt"})")
+            pins[connectionId] = pin
+        }
         /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
         val roleQuestions = mutableListOf<String>()
 
@@ -919,6 +933,75 @@ class AppViewModelWriteTest {
 
         assertEquals(listOf("deleteBankConnection(7)"), vault.calls)
         assertEquals("die Liste ist leer", 0, vm.state.value.bankConnections.size)
+    }
+
+    /** Stufe 3: Name und Anmeldename eines Zugangs — und die PIN — gehen über den Kern. */
+    @Test
+    fun aBankConnectionCanBeRenamedAndGivenAPinThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { banks.add(coreBank(7, "alt", "Alte Bank")) }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(7, "  Neue Bank  ", "  neu  ", pin = "1234")
+        await(vm)
+
+        val relevant = vault.calls.filter {
+            it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+        }
+        assertEquals(
+            listOf("updateBankConnection(7, Neue Bank, neu)", "setConnectionPin(7, gesetzt)"),
+            relevant,
+        )
+        assertEquals("1234", vault.pins[7])
+        assertEquals("Neue Bank", vm.state.value.bankConnections.first().displayName)
+        assertEquals("neu", vm.state.value.bankConnections.first().loginName)
+    }
+
+    /** Ein Namenswechsel, der den Kern zum Zusammenführen zweier Zugänge zwingt, wird abgelehnt. */
+    @Test
+    fun aCollidingBankConnectionRenameIsRejectedBeforeThePinWrite() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "alpha", "Erste Bank"))
+            banks.add(coreBank(8, "beta", "Zweite Bank"))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(8, "Zweite Bank", "alpha", pin = "1234")
+        await(vm)
+
+        assertTrue(
+            "weder Umbenennen noch PIN-Schreiben",
+            vault.calls.none {
+                it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+            },
+        )
+        assertNotNull(vm.state.value.error)
+    }
+
+    /** Eine gespeicherte PIN lässt sich entfernen, ohne den Zugang zu löschen. */
+    @Test
+    fun aStoredPinCanBeRemovedThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.updateBankConnection(7, "Testbank", "demo", clearPin = true)
+        await(vm)
+
+        assertEquals(
+            listOf("updateBankConnection(7, Testbank, demo)", "setConnectionPin(7, null)"),
+            vault.calls.filter {
+                it.startsWith("updateBankConnection") || it.startsWith("setConnectionPin")
+            },
+        )
+        assertTrue(vault.pins.getValue(7) == null)
     }
 
     /**

@@ -2185,6 +2185,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Kartenzuordnung nicht eindeutig. Keine Daten übernommen." => {
+            "The card could not be identified unambiguously. No data was imported."
+        }
         "Kein eindeutiges aktives Konto für diese Karte. Bitte zuerst die Umsätze der Karte übernehmen." => {
             "No unique active account for this card. Please import the card's transactions first."
         }
