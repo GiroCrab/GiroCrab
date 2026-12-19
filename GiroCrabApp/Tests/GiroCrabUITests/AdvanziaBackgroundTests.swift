@@ -276,6 +276,10 @@ final class AdvanziaBackgroundTests: XCTestCase {
             keychain: FakeAdvanziaKeychain().client, makeSession: { _, _, _ in driver })
         model.advanziaWorkflow = job; flow = job
         _ = try await started()
+        // The demo's offline savings account is offered as a candidate; pick a new account.
+        XCTAssertEqual(job.candidates.map(\.name), ["Notgroschen"])
+        job.target = 0
+        await job.advance()
         for _ in 0..<200 {
             if job.phase == .finished { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -283,7 +287,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertNil(job.error, job.error ?? "")
         XCTAssertEqual(job.phase, .finished)
         XCTAssertEqual(driver.collected, 1)
-        XCTAssertTrue(job.candidates.isEmpty)
+        XCTAssertEqual(job.candidates.map(\.name), ["Notgroschen"])
         let account = try await pin.run { try $0.listAccounts().first { $0.connectionId == id } }
         XCTAssertEqual(account?.kind, .savings)
         XCTAssertEqual(account?.currency, "EUR")
