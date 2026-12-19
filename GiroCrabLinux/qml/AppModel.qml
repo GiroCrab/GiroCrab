@@ -2399,7 +2399,7 @@ QtObject {
     }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
-                                         Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
+                                         Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
     readonly property var intervalLabels: ({ Monthly: qsTr("Monatlich"), Quarterly: qsTr("Vierteljährlich"), HalfYearly: qsTr("Halbjährlich"),
                                              Yearly: qsTr("Jährlich"), Custom: qsTr("Individuell") })
 

@@ -2718,8 +2718,6 @@ fn english(de: &str) -> Option<&'static str> {
         "PayPal" => "PayPal",
         "Enable Banking (PSD2)" => "Enable Banking (PSD2)",
         // ------------------------------------------------------------ merchants.rs (payment method labels, asset classes)
-        "Saveback" => "Saveback",
-        "Round up" => "Round up",
         "Sparplan" => "Savings plan",
         "Zinsen" => "Interest",
         "Dauerauftrag" => "Standing order",

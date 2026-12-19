@@ -776,6 +776,12 @@ fn categories(conn: &Connection) -> CoreResult<std::collections::HashMap<&'stati
     Ok(map)
 }
 
+#[cfg(test)]
+pub(crate) fn seed_starter_on(conn: &Connection) -> CoreResult<()> {
+    let cats = categories(conn)?;
+    rules(conn, &cats)
+}
+
 /// Monthly budgets the starter tree comes with.
 const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants & Cafés", 15000)];
 
@@ -808,14 +814,16 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     if !same_keys(conn, cats, want)? {
         return Ok(false);
     }
-    let want = starter_rules()
-        .iter()
-        .enumerate()
-        .map(|(i, (name, cat, field, kind, pattern, min, max))| {
-            let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
-            format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t1")
-        })
-        .collect();
+    let want_from = |rules: &[StarterRule]| {
+        rules
+            .iter()
+            .enumerate()
+            .map(|(i, (name, cat, field, kind, pattern, min, max))| {
+                let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
+                format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t1")
+            })
+            .collect::<Vec<_>>()
+    };
     let rules = "SELECT r.name || char(9) || IFNULL(c.name, '') || char(9) || r.field
                 || char(9) || r.match_kind || char(9) || r.pattern
                 || char(9) || IFNULL(r.min_amount_cents, '') || char(9) || IFNULL(r.max_amount_cents, '')
@@ -825,7 +833,16 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
                     AND c.builtin_role IS c.name AND c.deleted_ms IS NULL)
            FROM rules r LEFT JOIN categories c ON c.id = r.category_id
           WHERE r.deleted_ms IS NULL";
-    same_keys(conn, rules, want)
+    if same_keys(conn, rules, want_from(starter_rules()))? {
+        return Ok(true);
+    }
+    // Older vaults carry the pre-#3247 "Saveback & Round up" starter rule; keep treating
+    // them as untouched so DB import still replaces the starter tree.
+    let mut legacy = starter_rules().to_vec();
+    if let Some(sb) = legacy.iter_mut().find(|r| r.0 == LEGACY_SAVEBACK_RULE.0) {
+        *sb = LEGACY_SAVEBACK_RULE;
+    }
+    same_keys(conn, rules, want_from(&legacy))
 }
 
 /// Whether `sql` yields exactly the keys in `want` (in any order).
@@ -852,6 +869,25 @@ type StarterRule = (
     Option<i64>,
 );
 
+/// Pre-#3247 starter rule definition for "Saveback & Round up" (kept for `is_untouched_starter`
+/// and Schema Step 71).
+pub(crate) const LEGACY_SAVEBACK_RULE: StarterRule = (
+    "Saveback & Round up",
+    "Saveback & Round up",
+    "any",
+    "keyword",
+    "Saveback|Round up",
+    None,
+    None,
+);
+
+/// Pattern of the narrowed "Saveback & Round up" starter rule (#3247): matches only bookings
+/// where a field (`counterparty`, `purpose`, or `booking_text` via `RuleField::Any`) is solely
+/// "Saveback", "Round up" / "Round-up" / "Roundup", or "benefits_saveback_execution" — never
+/// card payments carrying a Saveback/Round-up rate note.
+pub(crate) const SAVEBACK_STARTER_PATTERN: &str =
+    r"^\s*(Saveback|Round[\s-]?up|benefits_saveback_execution)\s*$";
+
 /// The starter rules, in priority order.
 fn starter_rules() -> &'static [StarterRule] {
     &[
@@ -859,8 +895,8 @@ fn starter_rules() -> &'static [StarterRule] {
             "Saveback & Round up",
             "Saveback & Round up",
             "any",
-            "keyword",
-            "Saveback|Round up",
+            "regex",
+            SAVEBACK_STARTER_PATTERN,
             None,
             None,
         ),

@@ -985,7 +985,7 @@ pub struct BookingFilter {
     #[cfg_attr(feature = "serde", serde(default))]
     pub amount_max_cents: Option<i64>,
     /// Overall money figures only (#337): the sums below (`income_cents` …
-    /// `perk_cents`, `flow`) count accounts of the effective total set (own
+    /// `investment_cents`, `flow`) count accounts of the effective total set (own
     /// switch, group, archiving) — an empty selection after that exclusion
     /// means "none" (zero sums), never "all accounts". It never touches the
     /// booking list itself: selection, `total_count`, paging, exports and
@@ -1018,12 +1018,10 @@ pub struct BookingPage {
     pub income_cents: i64,
     /// Net sum of all other non-transfer bookings (negative = outflow).
     pub expense_cents: i64,
-    /// Everyday spending only (negative), never includes ETF plans or perks.
+    /// Everyday spending only (negative), never includes investments.
     pub consumption_cents: i64,
     /// Invested via savings plans / purchases (negative).
     pub investment_cents: i64,
-    /// Saveback + Round up movements (net).
-    pub perk_cents: i64,
     /// KPI flows of all matching bookings (not only the loaded page).
     pub flow: SelectionFlow,
     /// Balance after each booking of the page (#577), only with
@@ -1288,7 +1286,7 @@ pub struct MerchantHistory {
 pub struct SelectionFlow {
     /// Everyday spending.
     pub consumption_cents: i64,
-    /// Savings plans / purchases plus perk outflows (Round up).
+    /// Savings plans / purchases and other investments.
     pub invested_cents: i64,
     pub income_cents: i64,
 }
@@ -1301,7 +1299,6 @@ impl SelectionFlow {
         match flow {
             FlowKind::Consumption => self.consumption_cents -= amount_cents,
             FlowKind::Investment => self.invested_cents -= amount_cents,
-            FlowKind::Perk if amount_cents < 0 => self.invested_cents -= amount_cents,
             _ => {}
         }
         if kpi_side(flow, amount_cents) == KpiSide::Income {
@@ -1332,10 +1329,8 @@ pub(crate) fn kpi_side(flow: crate::merchants::FlowKind, amount_cents: i64) -> K
         FlowKind::Income => KpiSide::Income,
         FlowKind::Transfer => KpiSide::Neutral,
         FlowKind::Consumption => KpiSide::Expense,
-        FlowKind::Investment | FlowKind::Perk | FlowKind::Loan if amount_cents < 0 => {
-            KpiSide::Expense
-        }
-        FlowKind::Investment | FlowKind::Perk | FlowKind::Loan => KpiSide::Neutral,
+        FlowKind::Investment | FlowKind::Loan if amount_cents < 0 => KpiSide::Expense,
+        FlowKind::Investment | FlowKind::Loan => KpiSide::Neutral,
     }
 }
 
@@ -1352,7 +1347,6 @@ mod kpi_tests {
         assert_eq!(kpi_side(FlowKind::Investment, 2_000_000), KpiSide::Neutral); // sale
         assert_eq!(kpi_side(FlowKind::Loan, -80_000), KpiSide::Expense); // instalment
         assert_eq!(kpi_side(FlowKind::Loan, 5_000_000), KpiSide::Neutral); // payout
-        assert_eq!(kpi_side(FlowKind::Perk, 300), KpiSide::Neutral); // Saveback
         assert_eq!(kpi_side(FlowKind::Income, 300_000), KpiSide::Income);
         assert_eq!(kpi_side(FlowKind::Transfer, -50_000), KpiSide::Neutral);
     }
@@ -1400,11 +1394,6 @@ pub struct InvestmentDashboard {
     pub plans: Vec<SavingsPlan>,
     /// Sum of all active plans per month (positive cents).
     pub total_monthly_cents: i64,
-    pub saveback_earned_cents: i64,
-    pub saveback_count: u32,
-    pub roundup_invested_cents: i64,
-    pub roundup_count: u32,
-    pub perks_this_month_cents: i64,
     pub monthly: Vec<MonthFlow>,
 }
 

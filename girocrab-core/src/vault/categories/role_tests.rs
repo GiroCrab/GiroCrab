@@ -794,12 +794,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
     ) -> FlowKind {
         let contains_any = |text: &str, needles: &[&str]| needles.iter().any(|n| text.contains(n));
         let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
-        if contains_any(
-            &t,
-            &["saveback", "round up", "roundup", "round-up", "aufrunden"],
-        ) {
-            return FlowKind::Perk;
-        }
         if top_category == "Sparen & Investieren"
             || matches!(
                 merchant_kind,
@@ -976,7 +970,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                 };
                 let is_own = transfer_cat
                     || (cat_id.is_none()
-                        && !matches!(legacy, FlowKind::Investment | FlowKind::Perk)
+                        && legacy != FlowKind::Investment
                         && (own_iban || pair_transfers.contains_key(&b.id)));
                 if is_own {
                     legacy = FlowKind::Transfer;
@@ -991,7 +985,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
             };
 
         let mut expected_flow = SelectionFlow::default();
-        let (mut inc, mut exp, mut cons, mut inv, mut perk) = (0i64, 0i64, 0i64, 0i64, 0i64);
+        let (mut inc, mut exp, mut cons, mut inv) = (0i64, 0i64, 0i64, 0i64);
         let mut by_month: HashMap<String, (i64, i64)> = HashMap::new();
         for b in &page.transactions {
             let legacy = classify_one(b, b.category_id, &b.category_path, b.amount_cents);
@@ -1029,7 +1023,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                     match flow {
                         FlowKind::Consumption => cons += amt,
                         FlowKind::Investment => inv += amt,
-                        FlowKind::Perk => perk += amt,
                         _ => {}
                     }
                     expected_flow.add(flow, amt);
@@ -1048,7 +1041,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
         assert_eq!(page.expense_cents, exp, "{label}: expense_cents");
         assert_eq!(page.consumption_cents, cons, "{label}: consumption_cents");
         assert_eq!(page.investment_cents, inv, "{label}: investment_cents");
-        assert_eq!(page.perk_cents, perk, "{label}: perk_cents");
         let flow_tuple =
             |f: &SelectionFlow| (f.consumption_cents, f.invested_cents, f.income_cents);
         assert_eq!(
@@ -1750,38 +1742,76 @@ fn seeded_salary_category_shows_its_role_in_the_picker() {
 }
 
 #[test]
-fn card_payment_with_a_saveback_note_stays_consumption_in_the_starter_category() {
-    // #2583: the starter rule "Saveback|Round up" files a card payment whose
-    // text only notes the earned perk into "Saveback & Round up" (Investment
-    // role); the payment is still consumption.
+fn card_payment_with_a_saveback_note_is_not_filed_by_the_starter_rule() {
+    // #3247: the narrowed starter rule matches only whole-purpose "Saveback" / "Round up"
+    // bookings, not card payments carrying a Saveback/Round-up rate note.
     let dir = crate::test_support::TempDir::new("roles-saveback-note");
     let v = vault(&dir);
     v.seed_demo_data().unwrap();
-    let booking = v
+    let bookings: Vec<_> = v
         .list_transactions(BookingFilter::default())
         .unwrap()
         .transactions
         .into_iter()
-        .find(|t| t.amount_cents < 0 && t.flow == crate::merchants::FlowKind::Consumption)
-        .unwrap();
-    v.db()
-        .unwrap()
-        .execute(
+        .filter(|t| t.amount_cents < 0 && t.flow == crate::merchants::FlowKind::Consumption)
+        .take(4)
+        .collect();
+    let (card, saveback, roundup, tr_empty_purpose) = (
+        bookings[0].id,
+        bookings[1].id,
+        bookings[2].id,
+        bookings[3].id,
+    );
+    {
+        let db = v.db().unwrap();
+        db.execute(
             "UPDATE transactions SET counterparty='Rewe', purpose='Saveback · 1%: 0,32 €',
                booking_text='Saveback · 1%: 0,32 €', counterparty_iban='', category_id=NULL,
                rule_id=NULL, category_source='none'
              WHERE id=?1",
-            [booking.id],
+            [card],
         )
         .unwrap();
+        db.execute(
+            "UPDATE transactions SET counterparty='Trade Republic', purpose='Saveback',
+               booking_text='Saveback', counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [saveback],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET counterparty='Trade Republic', purpose='Round up',
+               booking_text='Round up', counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [roundup],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET counterparty='Trade Republic', purpose='',
+               booking_text='BENEFITS_SAVEBACK_EXECUTION', counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [tr_empty_purpose],
+        )
+        .unwrap();
+    }
     v.apply_rules(true).unwrap();
-    let after = v
+    let txs = v
         .list_transactions(BookingFilter::default())
         .unwrap()
-        .transactions
-        .into_iter()
-        .find(|t| t.id == booking.id)
-        .unwrap();
-    assert_eq!(after.category_name, "Saveback & Round up");
-    assert_eq!(after.flow, crate::merchants::FlowKind::Consumption);
+        .transactions;
+    let find = |id| txs.iter().find(|t| t.id == id).unwrap();
+    assert_ne!(find(card).category_name, "Saveback & Round up");
+    assert_eq!(find(card).flow, crate::merchants::FlowKind::Consumption);
+    assert_eq!(find(saveback).category_name, "Saveback & Round up");
+    assert_eq!(find(saveback).flow, crate::merchants::FlowKind::Investment);
+    assert_eq!(find(roundup).category_name, "Saveback & Round up");
+    assert_eq!(find(roundup).flow, crate::merchants::FlowKind::Investment);
+    assert_eq!(find(tr_empty_purpose).category_name, "Saveback & Round up");
+    assert_eq!(
+        find(tr_empty_purpose).flow,
+        crate::merchants::FlowKind::Investment
+    );
 }
