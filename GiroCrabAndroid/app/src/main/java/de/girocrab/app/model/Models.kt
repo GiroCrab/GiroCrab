@@ -17,7 +17,8 @@ data class AccountGroup(
 
 /**
  * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
- * der Kern speichert sie nicht, sie geht bei jedem Abruf in die Sitzung.
+ * der Kern hält sie in einer eigenen verschlüsselten Einstellung (`set_connection_pin`), der
+ * Speicherabzug und die UI bekommen sie nie zu sehen.
  */
 data class BankConnection(
     val id: Long,
