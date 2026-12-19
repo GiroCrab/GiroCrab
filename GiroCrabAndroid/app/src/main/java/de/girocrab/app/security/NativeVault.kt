@@ -1,6 +1,7 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.TanMethod
@@ -26,6 +27,7 @@ import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
@@ -104,6 +106,14 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
+    fun ignoreRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
+
+    /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
+    fun resetRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
 
     /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
@@ -282,6 +292,18 @@ interface OwnVault : AutoCloseable {
     /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
     fun deleteTag(tagId: Long)
 
+    /** Benennt einen Tag um (`rename_tag`), ohne Buchungen oder Regeln zu verändern. */
+    fun renameTag(tagId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameTag läuft hier nicht über den Kern")
+
+    /** Führt einen Tag in einen anderen zusammen (`merge_tag_into`); der Quelltag verschwindet. */
+    fun mergeTagInto(sourceId: Long, targetId: Long): Unit =
+        throw UnsupportedOperationException("mergeTagInto läuft hier nicht über den Kern")
+
+    /** Setzt die Farbe eines Tags (`set_tag_color`), übergeben als `#RRGGBB`. */
+    fun setTagColor(tagId: Long, colorHex: String): Unit =
+        throw UnsupportedOperationException("setTagColor läuft hier nicht über den Kern")
+
     /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
     fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
 
@@ -342,6 +364,14 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+
+    /**
+     * Einnahmen/Ausgaben der laufenden Ansicht aus dem Kern (`selection_flow`), wie sie der
+     * Referenzclient für die Liste nutzt. `null` = kein Handle oder der Aufruf lief nicht über
+     * den Kern (Demo) — die Oberfläche darf dann weiter lokal zusammenzählen. Die Kernmethode
+     * kennt nur Konten und Zeitraum, nicht die lokale Suche; das entspricht iOS.
+     */
+    fun selectionFlow(accountIds: List<Long>, dateFrom: String?, dateTo: String?): FlowTotals? = null
 
     /**
      * Income vs. expenses for the last `count` periods over the core (`cashflow_by_period`),
@@ -688,6 +718,22 @@ class NativeVaultOpener {
 
         // Die Auswertung folgt der gewählten Auswahl, nicht dem Gesamtsaldo — der Interface-Default
         // für `respectInTotal` ist `false`; hier wird er als 4. Binding-Parameter durchgerechnet.
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            val flow = callWith("selectionFlow", accountIds, dateFrom, dateTo) as? CoreSelectionFlow
+                ?: throw IllegalStateException("selectionFlow did not return a flow")
+            // Der Kern liefert Konsum und Investition als positive Ausgabenbeträge,
+            // Einnahmen ebenfalls positiv (wie cashflow_by_period). Die Anzeige bildet
+            // den Saldo selbst als Einnahmen minus Ausgaben.
+            return FlowTotals(
+                incomeCents = flow.incomeCents,
+                expenseCents = flow.consumptionCents + flow.investedCents,
+            )
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
@@ -790,6 +836,14 @@ class NativeVaultOpener {
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit {
             callWith("replaceSplitWithCategory", bookingId, categoryId)
         }
+        override fun ignoreRecurring(seriesKey: String) {
+            callWith("ignoreRecurring", seriesKey)
+        }
+
+        override fun resetRecurring(seriesKey: String) {
+            callWith("resetRecurring", seriesKey)
+        }
+
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
                 ?: throw IllegalStateException("listRecurring lieferte keine Liste")
@@ -864,6 +918,18 @@ class NativeVaultOpener {
 
         override fun deleteTag(tagId: Long) {
             callWith("deleteTag", tagId)
+        }
+
+        override fun renameTag(tagId: Long, name: String) {
+            callWith("renameTag", tagId, name)
+        }
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) {
+            callWith("mergeTagInto", sourceId, targetId)
+        }
+
+        override fun setTagColor(tagId: Long, colorHex: String) {
+            callWith("setTagColor", tagId, colorHex)
         }
 
         override fun createCategory(

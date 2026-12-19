@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.os.Looper
 import de.girocrab.app.MainActivity
+import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
@@ -85,6 +86,8 @@ class AppViewModelWriteTest {
         private val beforeWriteBackup: () -> Unit = {},
     ) : OwnVault {
         val calls = mutableListOf<String>()
+        /** selection_flow is a read on the IO dispatcher; keep it out of write-only assertions. */
+        val flowCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
         var reloads = 0
             private set
         private var stored = VaultSnapshot()
@@ -150,6 +153,18 @@ class AppViewModelWriteTest {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
+
+        override fun renameTag(tagId: Long, name: String) = write("renameTag($tagId, $name)")
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) = write("mergeTagInto($sourceId, $targetId)")
+
+        override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
+
+        override fun ignoreRecurring(seriesKey: String) = write("ignoreRecurring($seriesKey)")
+
+        override fun resetRecurring(seriesKey: String) = write("resetRecurring($seriesKey)")
+
+        override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> = emptyList()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
         override fun deleteCategory(categoryId: Long) = write("deleteCategory($categoryId)")
@@ -397,6 +412,16 @@ class AppViewModelWriteTest {
         // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
         var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
         var analyticsUncategorized: List<CoreCategory> = emptyList()
+
+        var flowResult: FlowTotals? = null
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            flowCalls += "selectionFlow($accountIds, $dateFrom, $dateTo)"
+            return flowResult
+        }
 
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
@@ -1216,6 +1241,111 @@ class AppViewModelWriteTest {
         } finally {
             source.delete()
         }
+    }
+
+    /** 4.6: Tag-Pflege geht über den Kern und nimmt die abhängigen Buchungen/Regeln mit. */
+    @Test
+    fun aTagCanBeRenamedMergedAndRecolouredThroughTheCore() {
+        val vm = AppViewModel()
+        val source = Tag("5", "Alt")
+        val target = Tag("9", "Ziel")
+        var stored = VaultSnapshot(
+            tags = listOf(source, target),
+            bookings = listOf(booking().copy(tagIds = setOf("5"))),
+            rules = listOf(
+                Rule(
+                    id = "3", name = "Regel", field = RuleField.Counterparty,
+                    matchKind = MatchKind.Keyword, pattern = "Kiosk", categoryId = null,
+                    tagIds = setOf("5"),
+                ),
+            ),
+        )
+        val vault = RecordingVault(answer = { call ->
+            stored = when {
+                call.startsWith("renameTag") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "5") it.copy(name = "Neu") else it },
+                )
+                call.startsWith("mergeTagInto") -> stored.copy(
+                    tags = stored.tags.filterNot { it.id == "5" },
+                    bookings = stored.bookings.map { b ->
+                        if ("5" in b.tagIds) b.copy(tagIds = (b.tagIds - "5" + "9").toSet()) else b
+                    },
+                    rules = stored.rules.map { r ->
+                        if ("5" in r.tagIds) r.copy(tagIds = (r.tagIds - "5" + "9").toSet()) else r
+                    },
+                )
+                call.startsWith("setTagColor") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "9") it.copy(colorHex = 0xFFD32F2F) else it },
+                )
+                else -> stored
+            }
+            stored
+        })
+        vm.adoptOwnVault(stored, vault)
+
+        vm.renameTag("5", " Neu ")
+        await(vm)
+        assertEquals("Neu", vm.state.value.data.tags.first { it.id == "5" }.name)
+
+        vm.mergeTagInto("5", "9")
+        await(vm)
+        assertEquals(setOf("9"), vm.state.value.data.bookings.first().tagIds)
+        assertEquals(setOf("9"), vm.state.value.data.rules.first().tagIds)
+        assertFalse(vm.state.value.data.tags.any { it.id == "5" })
+
+        vm.setTagColor("9", 0xFFD32F2F)
+        await(vm)
+        assertEquals(0xFFD32F2F, vm.state.value.data.tags.first { it.id == "9" }.colorHex)
+        assertEquals(
+            listOf("renameTag(5, Neu)", "mergeTagInto(5, 9)", "setTagColor(9, #D32F2F)"),
+            vault.calls.filter {
+                it.startsWith("renameTag") || it.startsWith("mergeTagInto") || it.startsWith("setTagColor")
+            },
+        )
+    }
+
+    /** 4.5: „Nicht wiederkehrend" und „Automatisch erkennen" erreichen den Kern. */
+    @Test
+    fun aRecurringSeriesCanBeIgnoredAndRestoredThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.ignoreRecurring("serie-1")
+        await(vm)
+        vm.resetRecurring("serie-1")
+        await(vm)
+
+        assertEquals(
+            listOf("ignoreRecurring(serie-1)", "resetRecurring(serie-1)"),
+            vault.calls.filter { it.startsWith("ignoreRecurring") || it.startsWith("resetRecurring") },
+        )
+    }
+
+    /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */
+    @Test
+    fun theBookingsViewShowsTheCoreClassificationForTheCurrentScope() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "7", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking()))
+        val vault = RecordingVault().apply { flowResult = FlowTotals(incomeCents = 250_00, expenseCents = 40_00) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(from = LocalDate.parse("2026-11-01")))
+
+        val wanted = "selectionFlow([7], 2026-11-01, null)"
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!vault.flowCalls.contains(wanted) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue("the core saw the scoped account and the filter's date", vault.flowCalls.contains(wanted))
+        while (vm.state.value.flowTotals == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
     }
 
     private fun booking(
