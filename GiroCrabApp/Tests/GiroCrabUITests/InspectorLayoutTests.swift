@@ -210,3 +210,25 @@ final class InspectorLayoutTests: XCTestCase {
     }
     #endif
 }
+
+/// Detailgrad des Inspektors: Einfach / Erweitert.
+final class InspectorDetailTests: XCTestCase {
+    func testNewInstallationStartsSimple() {
+        let store = InMemoryDefaults()
+        InspectorDetail.migrate(store: store, hasData: false)
+        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), "simple")
+    }
+
+    func testExistingVaultKeepsAdvanced() {
+        let store = InMemoryDefaults()
+        InspectorDetail.migrate(store: store, hasData: true)
+        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), "advanced")
+    }
+
+    func testStoredChoiceIsNeverOverwritten() {
+        let store = InMemoryDefaults()
+        store.set("simple", forKey: InspectorDetail.defaultsKey)
+        InspectorDetail.migrate(store: store, hasData: true)
+        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), "simple")
+    }
+}

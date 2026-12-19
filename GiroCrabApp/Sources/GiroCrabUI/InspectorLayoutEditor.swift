@@ -62,11 +62,21 @@ struct InspectorSectionCard: View {
 /// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
+    /// Same setting as Einstellungen › Allgemein › Detailgrad.
+    @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void
 
     var controls: some View {
         HStack(spacing: 12) {
+            // switch without text: off = Einfach, on = Erweitert (same setting as Einstellungen › Allgemein)
+            Toggle("Detailgrad", isOn: Binding(get: { detail == .advanced }, set: { detail = $0 ? .advanced : .simple }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.mini)
+                .help(Text("Detailgrad: Einfach / Erweitert"))
+                .accessibilityLabel(Text("Detailgrad"))
+                .accessibilityValue(Text(detail.title))
             if editing {
                 Text("Ziehen zum Verschieben")
                     .appFont(.caption)
@@ -80,17 +90,19 @@ struct InspectorLayoutBar: View {
                     .appFont(.caption)
                     .help(Text("Standard-Reihenfolge wiederherstellen und alle Bereiche einblenden"))
             }
-            Button {
-                withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
-            } label: {
-                if editing {
-                    Text("Fertig").appFont(.caption, weight: .semibold)
-                } else {
-                    Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
+            if detail == .advanced {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
+                } label: {
+                    if editing {
+                        Text("Fertig").appFont(.caption, weight: .semibold)
+                    } else {
+                        Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
+                    }
                 }
+                .buttonStyle(.borderless)
+                .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
             }
-            .buttonStyle(.borderless)
-            .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
         }
     }
 
