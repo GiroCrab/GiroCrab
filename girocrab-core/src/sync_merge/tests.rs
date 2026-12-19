@@ -6531,6 +6531,26 @@ fn folded_twin_hands_over_its_loan_conditions() {
 }
 
 #[test]
+fn folded_twin_hands_over_the_payments_linked_to_the_loan() {
+    let dir = temp_dir("twin-loan-payments");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    let payer = wallet(&v, Some(c), "PAYER", "", "EUR");
+    booking(&v, payer, "rate", "rate");
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank}, {twin})"),
+    );
+    let rate = n(&v, "SELECT id FROM transactions WHERE external_id = 'rate'");
+    v.set_booking_loan(rate, Some(twin)).unwrap();
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(n(&v, "SELECT loan_account_id FROM loan_links"), bank);
+}
+
+#[test]
 fn newer_loan_conditions_win_when_a_twin_is_folded() {
     let stamp = |v: &Vault, bank: i64| {
         n(

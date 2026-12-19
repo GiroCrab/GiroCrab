@@ -726,6 +726,14 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
             )?;
         }
     }
+    // payments linked to a bank or offline loan follow the account (#3376); a manual
+    // loan's links stay with its own setup
+    conn.execute(
+        "UPDATE loan_links SET loan_account_id = ?2
+          WHERE loan_account_id = ?1
+            AND NOT EXISTS (SELECT 1 FROM loan_terms WHERE account_id = ?1)",
+        params![twin, bank],
+    )?;
     // so do securities transactions paid from one of its bookings (#1463 review)
     conn.execute(
         &format!(

@@ -27,6 +27,8 @@ use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 mod account_plan;
 #[cfg(test)]
 mod follow_up_tests;
+#[cfg(test)]
+mod link_tests;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
@@ -989,7 +991,7 @@ impl Vault {
         })
     }
 
-    /// All bookings (and split parts, #2345) currently linked to a manual loan (exclusions left out).
+    /// All bookings (and split parts, #2345) currently linked to a loan account (exclusions left out).
     pub fn list_loan_links(&self) -> Result<Vec<LoanLink>, CoreError> {
         let db = self.db()?;
         let mut st = db.prepare(&format!(
@@ -1015,8 +1017,10 @@ impl Vault {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Links a booking to a manual loan by hand, or (`None`) unlinks it; an
-    /// unlinked booking is not linked again by that loan's expression.
+    /// Links a booking to a loan account by hand, or (`None`) unlinks it; an
+    /// unlinked booking is not linked again by that loan's expression. Only a
+    /// manual loan's balance follows its links: the balance of a bank or offline
+    /// loan stays as it is (#3376).
     pub fn set_booking_loan(
         &self,
         transaction_id: i64,
@@ -1025,7 +1029,7 @@ impl Vault {
         self.set_entry_loan(transaction_id, "", loan_account_id)
     }
 
-    /// Links one part of a split booking to a manual loan by hand, or (`None`)
+    /// Links one part of a split booking to a loan account by hand, or (`None`)
     /// unlinks that part (#2345).
     pub fn set_split_part_loan(
         &self,
@@ -1098,7 +1102,7 @@ impl Vault {
             .optional()?;
         match loan_account_id {
             Some(loan) => {
-                require_setup(&tx, loan)?;
+                conditions::require_loan(&tx, loan)?;
                 let loan_currency: String =
                     tx.query_row("SELECT currency FROM accounts WHERE id = ?1", [loan], |r| {
                         r.get(0)
@@ -1127,7 +1131,9 @@ impl Vault {
                          updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
                     params![transaction_id, part_uuid, loan, now],
                 )?;
-                refresh(&tx, loan)?;
+                if is_manual_loan(&tx, loan)? {
+                    refresh(&tx, loan)?;
+                }
             }
             None => {
                 if let Some((_, src)) = &previous
