@@ -4,17 +4,20 @@ Stand der Android-App (`GiroCrabAndroid/`, `de.girocrab.app`) gegenüber dem Rus
 (`girocrab-core/`) — was heute läuft, was fehlt und in welcher Reihenfolge es dazukommt.
 
 Die einzelnen Arbeitsblöcke stehen als übernehmbare Issues im Tracking-Issue **#1431**.
-Die [Messwerte](#belege-nachprüfen) beziehen sich auf `main` am 7.12.2026 (`00f7c3c9`,
+Die [Messwerte](#belege-nachprüfen) beziehen sich auf `main` am 19.12.2026 (`a31c163d`,
 Android-`versionName` 0.1.0). Ältere Messungen stehen unter [Herkunft](#herkunft).
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
 
-Am 7.12.2026 waren Empfängervorschläge (#2536), Splits (#2656), Bankzugänge (#2659),
-Kategorierollen (#2727) und der einfache Bankabruf (#2660) auf `main`. Android ruft in diesem
-Stand **41** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
-Transfer-/Sync-Sessions). Die Apple-App nutzt **187** verschiedene `vault.*`-Methoden. Die
-Oberflächengröße: iOS zählt 44 Views, Android sieben Screens. Der PR **#2657** (Einstellungen
-über den Kern) war in diesem Stand noch nicht enthalten.
+Am 19.12.2026 sind zusätzlich der Screen-Abgleich #3444 (18 Issues, PRs #3447/#3450/#3453/
+#3458/#3459), Quiet-Sync und Abruf je Konto, Lastschrift-Anzeige ohne Schein-XML (#3458),
+Zahlungsnavigation und Verträge aus dem Kern (#3459), `shown_cents` in der Liste (#3463),
+der Pflicht-Dialog für den Tresor-Schlüssel samt Wiederherstellung (#3465) und die
+Kategorie-Wahl auf Splitbuchungen (#3471) auf `main`. Android ruft in diesem Stand **61**
+Kernmethoden über die Reflection-Schicht auf (plus die typisierten Transfer-/Sync-Sessions);
+die Apple-App nutzt **203** verschiedene `vault.*`-Methoden. Der Kern hat **142**
+`#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **288** Fälle. Der PR **#3469**
+(Tag-Summen aus dem Kern) ist noch offen; `main` hat die Tag-Spalten weiterhin aus Kotlin.
 
 ## Kurzfassung
 
@@ -50,12 +53,14 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   abgelehnte Echtzeitüberweisung (nichts gesendet, Entwurf bleibt) und „Status unklar" (nicht erneut
   senden, Ende-zu-Ende-Kennung zeigen). Der Demo-Tresor hat keinen Kern und bucht weiter lokal — die
   Zeile danach sagt das auch.
-- **Offen.** Der Rest von Stufe 3 (Quiet-Sync, Abruf je Konto, Zugang ändern, Sonder-Konnektoren),
-  manuelle Buchungen/Loans/Sachwerte (nur Demo), das Schreiben von Daueraufträgen/Mandaten/Krediten
-  (3.2b), die Ankündigungen aus der signierten Policy-Datei, 3.3 Cursor-Paging, 3.4
-  Analysesummen über den Kern (#3148)
-  und das Lesen des Snapshots außerhalb des Main-Threads. Der Gesamtvergleich der Oberflächen
-  (iOS 44 Views gegen Android 7 Screens) steht unten unter „Funktionelle Lücken gegen iOS".
+- **Offen.** Von Stufe 3 noch Zugang ändern (PIN-/Session-Hinterlegung) und die
+  konnektorspezifischen Abläufe der Sonder-Konnektoren; Quiet-Sync und Abruf je Konto laufen
+  bereits über den Kern, der echte Hintergrund-Trigger (WorkManager) fehlt noch. Dazu die
+  Lückenblöcke 4.1–4.8 gegen iOS (Dokumente, Kontenpflege, Gruppen, Zahlungsarten, tiefere
+  Buchungs-/Tag-/Depotpflege), manuelle Buchungen/Ankündigungen, 3.3 Cursor-Paging und der
+  Rest von 3.4 (`selection_flow`, Tag-Summen in #3469, Budgetfortschritt mit Konto-Scope,
+  `booking_kpi_shares`) sowie das Lesen des Snapshots außerhalb des Main-Threads. Der
+  Gesamtvergleich steht unten unter „Funktionelle Lücken gegen iOS".
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
   R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
 
@@ -130,37 +135,33 @@ Snapshot**, solche Änderungen verschwinden also beim nächsten über den Kern g
 
 Vier Stufen statt „Android wie macOS" als ein Ziel. Jede Stufe ist für sich benutzbar.
 
-**Stufe 1 — native Schicht und Lesepfad.** *Erledigt bis auf 3.2b, 3.3 und 3.4 (#1427, #1428,
-#1429 über #1688; 3.4 als #3148 gefasst).* Build-Skript,
+**Stufe 1 — native Schicht und Lesepfad.** *Erledigt bis auf 3.2b, 3.3 und den Rest von 3.4
+(#1427, #1428, #1429 über #1688; 3.4 als #3148 gefasst).* Build-Skript,
 NDK/UniFFI in der CI, CI-Gate gegen APKs ohne `.so`, Keystore-umhüllter Tresorschlüssel,
 `openOwnVault()` über die Bindings, Mapper auf `VaultSnapshot`, Import der Desktop-Sicherung.
 
-**Stufe 2 — Schreibpfade.** *Abgeschlossen bis auf den Merge von #2657.* Splits (#2656),
-Empfängervorschläge (#2536) und die Rollenauswahl der Kategorien (#931) sind auf `main`; Buchungsfelder,
-Tag-/Kategorieverwaltung, Regeln (#2309) und Überweisungen (#2311) gehen über die Kern-API und werden
-nach jedem Schreibzugriff neu gelesen (Reload-Disziplin, sichtbare Fehler). Die Einstellungen (#2657)
-liegen als Review vor — ihr Merge schließt die Schreibpfade ab, aber Alpha-Label und Alpha-Hinweis
-im README bleiben bis zur Feature-Parität mit iOS.
+**Stufe 2 — Schreibpfade.** *Abgeschlossen.* Splits (#2656), Einstellungen (#2657),
+Empfängervorschläge (#2536) und die Rollenauswahl der Kategorien (#931) sind auf `main`;
+Buchungsfelder, Tag-/Kategorieverwaltung, Regeln (#2309) und Überweisungen (#2311) gehen über
+die Kern-API und werden nach jedem Schreibzugriff neu gelesen. Nach dem Screen-Abgleich
+#3444 sind wirkungslose Bedienelemente entfernt oder verdrahtet; die Kategorie-Wahl auf
+Splitbuchungen läuft seit #3471 über `replace_split_with_category` mit Nachfrage. Alpha-Label
+und Alpha-Hinweis im README bleiben bis zur Feature-Parität mit iOS.
 
-**Stufe 3 — Konten.** *Teilweise auf main.* 3.1 (Zugänge lesen, anlegen, löschen, #2659) und der
-einfache Abruf über `begin_sync` samt TAN-Pfaden (#2660) sind gemergt — ein aus dem Desktop
-importierter Tresor kann auf Android jetzt echte Zahlen abrufen. Weiter offen, alles über denselben
-FFI-Rand, kein eigener Android-Code (der Kern kann es bereits, `girocrab-core/src/connectors/persist.rs`):
+**Stufe 3 — Konten.** *Größtenteils auf main.* 3.1 (Zugänge lesen, anlegen, löschen, #2659),
+`begin_sync` samt TAN-Pfaden (#2660), `begin_quiet_sync`, `begin_account_sync` und
+`add_enable_banking_connection` sind angebunden; ein aus dem Desktop importierter Tresor kann
+auf Android echte Zahlen abrufen, auch je Konto. Weiter offen:
 
-1. **Quiet-Sync.** `begin_quiet_sync` — der Abruf im Hintergrund ohne Prompt, den die Apple-App
-   beim Start bzw. nach Zeitplan fährt. Ohne ihn fragt Android bei jedem „Abrufen" aktiv nach.
-2. **Abruf je Konto.** `begin_account_sync` — ein einzelnes Konto aktualisieren statt dem ganzen
-   Tresor.
-3. **Zugang ändern.** `update_bank_connection`, PIN-Hinterlegung (`set_connection_pin`,
+1. **Hintergrund-Trigger.** `begin_quiet_sync` ist erreichbar, aber der Android-Teil
+   (WorkManager/periodischer Abruf ohne Prompt) fehlt — der Knopf ruft ihn, der Zeitplan nicht.
+2. **Zugang ändern.** `update_bank_connection`, PIN-Hinterlegung (`set_connection_pin`,
    `set_connection_session`) — Zugänge bearbeiten, nicht nur neu anlegen.
-4. **Sonder-Konnektoren.** Enable Banking (Verbindungs-App-Auswahl, Login-Liste, Application-Check:
-   `add_enable_banking_connection`, `list_enable_banking_aspsps`, `list_enable_banking_logins`,
-   `check_enable_banking_application`), comdirect Postbox und Zugangswechsel, Trade Republic
-   Historie-Reset, Advanzia, BHW-Dokumente, PayPal — die Apple-App deckt die ab. Vom Anlegen
-   her bietet Android Trade Republic und PSD2 (Enable Banking) bereits an, und der Dialog bildet
-   seine Auswahl auf Connector-Arten ab (Trade Republic/comdirect nach Name, PSD2 auf Enable
-   Banking, sonst FinTS — `BankConnectRequest.connector()`); was fehlt, sind die
-   konnektorspezifischen Abläufe dahinter, nicht die Einträge in der Anlage.
+3. **Sonder-Konnektoren im Detail.** Auswahl und Anlegen sind da
+   (`BankConnectRequest.connector()`, `add_enable_banking_connection`); es fehlen
+   `list_enable_banking_aspsps`, `list_enable_banking_logins`,
+   `check_enable_banking_application`, comdirect Postbox und Zugangswechsel,
+   Trade-Republic-Historie-Reset, Advanzia, BHW-Dokumente und PayPal.
 
 **Stufe 4 — Rest.** Import/Export, Dokumente, Depot, und die Pflegefunktionen, die iOS rund um die
 Listen hat. Unten unter „Funktionelle Lücken gegen iOS" als Blöcke 4.1 bis 4.8 aufgeschlüsselt.
@@ -186,10 +187,26 @@ geschlossenen PR #1375):
 
 ## Funktionelle Lücken gegen iOS
 
-Kernaufrufe am 7.12.2026 (`00f7c3c9`): Apple 187 verschiedene
-`vault.*`-Methoden, Android 41 über die Reflection-Schicht plus die typisierten
-Transfer-/Sync-Sessions; iOS 44 Views, Android 7 Screens. Die Lücken in nutzer-sichtbaren Blöcken —
-jeder Block ist ein eigener PR mit CI-Beleg, die Reihenfolge ist Nutzen je Aufwand:
+Kernaufrufe am 19.12.2026 (`a31c163d`): Apple 203 verschiedene
+`vault.*`-Methoden, Android 61 über die Reflection-Schicht plus die typisierten
+Transfer-/Sync-Sessions. Der Screen-Abgleich #3444 hat die vorhandenen Oberflächen an iOS
+angeglichen; die Liste unten sind die **verbleibenden** Lücken, gemessen an den Kernmethoden
+dieses Stands („YES" heißt: in Android vorhanden):
+
+| Block | Stand 19.12.2026 |
+|---|---|
+| 4.1 Dokumente | offen — kein `getDocumentBytes`, kein Anhang, keine Ablage |
+| 4.2 Konten pflegen | offen — nur `createOfflineAccount` angebunden |
+| 4.3 Konto-Gruppen | offen — Gruppen werden gelesen, keine Pflege |
+| 4.4 Zahlungsarten | teilweise — Ziele wie iOS getrennt (#3459), Lastschrift ohne Schein-XML (#3458); Vorlagen/Sammel/Dauerauftrag-anlegen fehlen |
+| 4.5 Buchungspflege | offen — tote „Wiederkehrend"-Sektion entfernt (#3444), Kernpfade fehlen |
+| 4.6 Tags/Kategorien | teilweise — `setCategoryBudget` und Kategorie-Rollen angebunden; `renameTag`/`mergeTagInto`/`reorder*`/`suggestCategories` fehlen (tote Knöpfe entfernt) |
+| 4.7 Depot in die Tiefe | offen |
+| 4.8 Sonstiges | offen — Händler-Historie, Sync-Log, Ankündigungen, Import/Export, Merge, Sprachwahl |
+| 3.3 Cursor-Paging | offen — Kern hat keinen Cursor |
+| 3.4 Analyse-Summen | teilweise — `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`, `replaceSplitWithCategory` und das `shown_cents`-Feld auf `main` (die kategoriegefilterte Kern-Query für das Badge fehlt noch); Tag-Summen #3469 offen; `selection_flow`, `listCategoryBudgetProgress`, `bookingKpiShares` fehlen |
+
+Jeder Block ist ein eigener PR mit CI-Beleg; die Reihenfolge ist Nutzen je Aufwand.
 
 **4.1 Dokumente (Stufe 4, der größte Lücken-Block).** iOS zeigt und verwaltet Dokumente
 (`DocumentsView`): Listen, `getDocumentBytes`, Anhang an Buchungen (`attachDocumentToBooking`,
@@ -238,20 +255,27 @@ sind Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entsche
 Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
 -> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
 
-**3.4 Analysesummen über den Kern (#3148).** Die Auswertungs-Screens rechnen in Kotlin selbst aus
-den Beträgen: Monatssummen nach Vorzeichen (`BookingStreamScreen.kt:113-114`), Cashflow
-(`AnalyticsScreen.kt:124-133`), Kategorie- (`:137`) und Tag-Summen (`:154`), Budgetfortschritt nach
-der Kategorie der Buchung (`:308`). Deshalb wirken Umbuchungen zwischen eigenen Konten als Einnahme
-und Ausgabe, die Rollen der Kategorien (#931) greifen nicht, und Budgets übersehen Splitbuchungen
-(Kategorie steht nur an den Teilen). Der Kern liefert die Summen fertig — `selection_flow`,
+**3.4 Analysesummen über den Kern (#3148).** *Stand 19.12.2026:* Cashflow
+(`AnalyticsScreen.kt:124`), Kategoriesummen (`:137`) und das Speichern von Budgets
+(`AppViewModel.kt:1160`) kommen bereits aus dem Kern; `Booking.shown_cents` zeigt den
+Kernbetrag des Splitteils, sofern die Kern-Query ihn setzt (#3463, gemergt; die kategoriegefilterte
+Abfrage für das Badge fehlt noch), und die Kategorie-Wahl auf Splitbuchungen geht über
+`replace_split_with_category` mit Nachfrage (#3471, gemergt). Noch aus Kotlin stammen die
+Einnahmen/Ausgaben einer Ansicht (`BookingStreamScreen.kt:115`) und die Tag-Summen
+(`AnalyticsScreen.kt:154`, PR #3469 offen). Die Budgetkarte liest bereits
+`listCategoriesFilteredAmount` mit den gewählten Konten aus dem Kern
+(`AppViewModel.kt:510-519`), nicht aber `listCategoryBudgetProgress`; Splitteile und
+Überträge bleiben daher unberücksichtigt. Deshalb wirken Umbuchungen zwischen eigenen
+Konten weiter als Einnahme und Ausgabe.
+Der Kern liefert auch dafür die Summen fertig — `selection_flow`,
 `cashflow_by_period`, `list_categories_filtered_amount`, `tag_totals`,
 `list_category_budget_progress` und `booking_kpi_shares`. Drei Einschränkungen, die der Schritt
 fassen muss:
-- **Tag-Spalten:** `tag_totals` liefert eine **Netto**-Summe je Tag (`TagTotal.sum_cents`,
-  `girocrab-core/src/tags/totals.rs:19-25`); die Android-Karte zeigt Einnahme und Ausgabe
-  getrennt (`AnalyticsScreen.kt:159-160`). Zwei richtungsgefilterte Aufrufe klassifizieren
-  nach Buchungsbetrag statt Kategorie-Rolle (#931) — für die getrennten Spalten braucht es
-  eine rollenbewusste Aggregation (Kern-Erweiterung oder bewusste Netto-Anzeige).
+- **Tag-Spalten — entschieden wie iOS:** `tag_totals` liefert eine **Netto**-Summe je Tag
+  (`TagTotal.sum_cents`); `TagFilterUI.figures` in der Apple-App zeigt genau Anzahl und
+  Nettosumme, keine getrennten Einnahmen/Ausgaben. PR #3469 übernimmt diesen Vertrag auch
+  für Android (offen, 21/21 grün). Die getrennten Spalten sind damit bewusst entfallen,
+  keine Kern-Erweiterung nötig.
 - **Budget-Scope:** die Budget-Karte filtert auf die gewählten Konten
   (`scopeBookings(state)`, `AnalyticsScreen.kt:84`), `list_category_budget_progress`
   (`planning.rs:172-185`) kennt keinen Konto-Scope und summiert den ganzen Tresor — hier
@@ -340,10 +364,9 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
 - **Abschluss Stufe 1/2:**
   - [x] `SECURITY.md` nennt Android mit Schlüsselablage (Keystore) und Import.
   - [ ] Alpha-Hinweis im README entfernen — **erst bei Feature-Parität mit iOS** (alle
-        Lückenblöcke 4.1–4.8 aus #1431 sind umgesetzt), nicht schon nach dem Merge von
-        #2656/#2657. Bis dahin bleibt der Hinweis als ehrliche Erwartung stehen.
-  - [ ] Diese Seite nach dem Merge von #2656/#2657 auf den dann aktuellen Stand ziehen.
-        (#2656 ist gemergt; die 7.12.-Nachträge oben sind der erste Teil davon.)
+        Lückenblöcke 4.1–4.8 aus #1431 sind umgesetzt), nicht schon nach Stufe 2.
+  - [x] Diese Seite auf den Stand vom 19.12.2026 (`a31c163d`) ziehen: #3444 abgeschlossen,
+        #3148 teilweise, #3465/#3463/#3471 gemergt, #3469 offen.
 
 ## Nächste Schritte
 
@@ -352,17 +375,11 @@ zwingend, aber die Reihenfolge ist die mit dem meisten Nutzen je Aufwand. Der Tr
 trägt das Label `post-1.0` — die Blöcke ab 4 warten nach dem Feature-Freeze, die kleinen Schritte
 vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen, früher dran.
 
-1. **#2657 abschließen.** Einstellungen über den Kern — der letzte Schreibpfad von Stufe 2.
-   Beide Review-Befunde sind umgesetzt (Anzeige-Randfall über Änderungszähler, Produkt-ID-Reload
-   nach gescheitertem Bank-Insert); offen sind die Bestätigung der Runde, ein instrumentierter
-   Neulauf (der letzte brach an einem Maven-Netzwerkfehler) und der Merge. Damit ist Stufe 2
-   abgeschlossen — Alpha-Label und README-Hinweis bleiben bis zur Feature-Parität mit iOS (#1431).
-2. **Quiet-Sync und Abruf je Konto (Stufe 3).** `begin_quiet_sync` und `begin_account_sync`
-   anbinden — dieselbe Sync-Session-Maschine wie #2660, wiederverwendbare TAN-/Prompt-Pfade,
-   danach neu lesen. Quiet-Sync braucht zusätzlich die Android-Bausteine für „im Hintergrund
-   ohne Prompt" (WorkManager + verlängerter Zeitraum), das ist der einzige echte Android-Anteil.
-3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — bescheidener
-   Umfang, aber erst damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
+1. [x] ~~#2657 abschließen~~ — gemergt; Stufe 2 ist damit abgeschlossen.
+2. **Hintergrund-Abruf (Stufe 3).** `begin_quiet_sync` ist angebunden; der echte
+   Android-Anteil fehlt: WorkManager/periodischer Abruf ohne Prompt.
+3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — erst
+   damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
 4. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
    (`girocrab-core/src/vault/bookings.rs:1456`), und die App liest dort schon seitenweise über
    `offset` und `limit` **als Felder des Filters** in Blöcken à 1.000 ab Offset 0, bis die
@@ -379,17 +396,15 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    Verbrauch mit dem Tresor. Der Schritt braucht daher auch eine begrenzte Lade- oder
    Haltestrategie (z. B. seitenweise Verarbeiten statt Gesamtsnapshot), sonst tauscht der
    Plan nur den harten Deckel gegen unbegrenztes Wachstum.
-5. **Analysesummen über den Kern (3.4, #3148).** Die Auswertungs-Screens holen die Summen aus
-   `selection_flow`, `cashflow_by_period`, `list_categories_filtered_amount`, `tag_totals`,
-   `list_category_budget_progress` und `booking_kpi_shares` statt eigener Vorzeichen-Rechnung in
-   Kotlin; dazu Kategorie-Wahl an Splitbuchungen (`replace_split_with_category`, Nachfrage statt
-   Fehlermeldung), die kategoriegefilterte Kern-Query für `Booking.shown_cents` in der Liste und
-   der Budget-Schreibpfad über `set_category_budget` mit Neuladen. Der Kotlin-Teil ist
-   Bugfix-Größe (heute stehen falsche Zahlen dastehen); **zwei Kern-Erweiterungen** gehören
-   dazu — die rollenbewusste Tag-Aggregation (Einnahme/Ausgabe getrennt, `tag_totals` liefert
-   nur Netto) und der Konto-Scope für `list_category_budget_progress` — und der Demo-Modus
-   behält bis auf Weiteres seine eigene Rechnung (kein `Vault`-Handle). Details unter
-   „Funktionelle Lücken gegen iOS" › 3.4.
+5. **Rest der Analysesummen (3.4, #3148).** `cashflow_by_period`,
+   `list_categories_filtered_amount`, `set_category_budget`, `replace_split_with_category` und
+   das `shown_cents`-Feld sind auf `main`; Tag-Summen liegen in #3469 (offen, wie iOS Netto aus
+   `tag_totals`). Es fehlen noch die kategoriegefilterte Kern-Query für das Split-Badge,
+   `selection_flow` für die Einnahmen/Ausgaben einer Ansicht, der Budgetfortschritt über
+   `list_category_budget_progress` (kennt keinen Konto-Scope; die Karte nutzt heute
+   `listCategoriesFilteredAmount`) und `booking_kpi_shares` für die Summe ausgewählter Buchungen. Der Demo-Modus behält bis
+   auf Weiteres seine eigene Rechnung (kein `Vault`-Handle). Details unter „Funktionelle
+   Lücken gegen iOS" › 3.4.
 6. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
@@ -403,20 +418,20 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
 
 ## Belege nachprüfen
 
-Im Projektstamm ausführen. Git liest den Commit `00f7c3c9` direkt aus der lokalen Historie,
+Im Projektstamm ausführen. Git liest den Commit `a31c163d` direkt aus der lokalen Historie,
 ohne den Arbeitsstand zu wechseln. Die Methodenzahlen erfassen unterschiedliche Namen
 in direkten `vault.*(`-Aufrufen und in Aufrufen der Reflection-Helfer mit einem Namen
 als erstem Argument. Die typisierten Sitzungsaufrufe zählen nicht mit.
 
 ```sh
-rev=00f7c3c9
-# 135 Exportattribute, ohne die Erwähnung im Kommentar in ffi.rs
+rev=a31c163d
+# 142 Exportattribute, ohne die Erwähnung im Kommentar in ffi.rs
 git grep -hE '^[[:space:]]*#\[uniffi::export\]' "$rev" -- girocrab-core/src | wc -l
 
-# 187 verschiedene Swift-Aufrufe
+# 203 verschiedene Swift-Aufrufe
 git grep -hoE '\bvault\.[a-zA-Z]+\(' "$rev" -- GiroCrabApp/Sources | LC_ALL=C sort -u | wc -l
 
-# 41 Android-Methoden, auch wenn der Name erst in der nächsten Zeile steht
+# 61 Android-Methoden, auch wenn der Name erst in der nächsten Zeile steht
 python3 - "$rev" <<'EOF'
 import re, subprocess, sys
 path = "GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/NativeVault.kt"
@@ -425,7 +440,7 @@ names = re.findall(r'\bcall(?:With|NoArgs)?\(\s*"([A-Za-z0-9_]+)"', s)
 print(len(set(names)))
 EOF
 
-# 211 instrumentierte Tests
+# 288 instrumentierte Tests
 git grep -hE '^[[:space:]]*@Test\b' "$rev" -- GiroCrabAndroid/app/src/androidTest | wc -l
 ```
 
