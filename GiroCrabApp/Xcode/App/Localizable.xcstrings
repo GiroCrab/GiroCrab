@@ -6044,6 +6044,17 @@
         }
       }
     },
+    "Amazon Visa: Verbraucht statt Kontostand anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amazon Visa: Show used credit instead of account balance"
+          }
+        }
+      }
+    },
     "Amazon hat eine unerwartete Antwort geliefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40287,6 +40298,17 @@
         }
       }
     },
+    "Verbraucht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used"
+          }
+        }
+      }
+    },
     "Verbundene Banken" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43227,6 +43249,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the category in every transaction row. When off, it only appears in the transaction's details. An account's menu can also hide it for that account only."
+          }
+        }
+      }
+    },
+    "Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows used Amazon Visa credit including authorizations in the sidebar, account header, current totals and today's balance history. Booked balances, past balance history and statistics remain unchanged."
           }
         }
       }

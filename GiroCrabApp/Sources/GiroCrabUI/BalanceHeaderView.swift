@@ -71,6 +71,19 @@ struct CardAvailability: Equatable {
     let limit: Int64?
     let isEstimated: Bool
 
+    /// Used credit including authorizations, only from an issuer's availability.
+    var used: Int64? {
+        guard !isEstimated, let limit else { return nil }
+        let (value, overflow) = limit.subtractingReportingOverflow(available)
+        return overflow ? nil : value
+    }
+
+    /// Optional display value, never the booked balance. Both issuer values must be known.
+    static func usedForDisplay(enabled: Bool, connector: ConnectorKind?, available: Int64?, limit: Int64?) -> Int64? {
+        guard enabled, connector == .amazonVisa, let available else { return nil }
+        return CardAvailability(available: available, limit: limit, balance: 0)?.used
+    }
+
     init?(available: Int64?, limit: Int64?, balance: Int64) {
         self.limit = limit
         if let available {
@@ -115,6 +128,7 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     #if os(macOS)
     @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
     @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing
@@ -227,7 +241,7 @@ struct StreamHeaderCard: View {
         switch model.shownSelection {
         case .allAccounts, .none:
             let counted = String(localized: "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite.")
-            guard model.headerOverallTotal != nil else { return counted }
+            guard model.displayHeaderOverallTotal(showUsedCredit: showVisaUsedCredit) != nil else { return counted }
             return counted + " " + String(localized: "Die Summe aller Konten steht darunter.")
         default: return ""
         }
@@ -318,7 +332,7 @@ struct StreamHeaderCard: View {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.history, currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
+            BalanceChart(points: model.displayHistory(showUsedCredit: showVisaUsedCredit), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
                          preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }

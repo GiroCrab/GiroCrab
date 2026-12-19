@@ -36,6 +36,38 @@ QtObject {
         const s = Number(cents / 100).toLocaleCurrencyString(locale, currencySymbol(code))
         return s.replace("-", "−")
     }
+    // CardAvailability.usedForDisplay (Swift): optional issuer amount, never an accounting balance.
+    function visaUsedCredit(a, enabled) {
+        if (!enabled || !a || a.connector !== "AmazonVisa" || !Number.isSafeInteger(a.credit_limit_cents)
+                || !Number.isSafeInteger(a.available_credit_cents)) return null
+        const used = a.credit_limit_cents - a.available_credit_cents
+        return Number.isSafeInteger(used) ? used : null
+    }
+    // The card displays used credit as positive, while totals show the signed debt.
+    // Preserve the booked total if issuer figures are missing or arithmetic is unsafe.
+    function adjustUsedCredit(cents, currency, accounts, enabled) {
+        if (!enabled) return cents
+        const code = c => (c || "EUR").toUpperCase()
+        let result = cents
+        for (const a of accounts) {
+            if (a.archived_unix !== null && a.archived_unix !== undefined || code(a.currency) !== code(currency)) continue
+            const used = visaUsedCredit(a, enabled)
+            if (used === null || !Number.isSafeInteger(a.balance_cents)) continue
+            const delta = -used - a.balance_cents
+            if (!Number.isSafeInteger(delta)) continue
+            const next = result + delta
+            if (!Number.isSafeInteger(next)) return cents
+            result = next
+        }
+        return result
+    }
+    function displayUsedCreditHistory(points, today, currency, accounts, enabled) {
+        if (!enabled || !points.length || points[points.length - 1].date !== today) return points
+        const last = points[points.length - 1]
+        const cents = adjustUsedCredit(last.balance_cents, currency, accounts, enabled)
+        if (cents === last.balance_cents) return points
+        return points.slice(0, -1).concat([{ date: last.date, balance_cents: cents }])
+    }
     /// `PrintReportFormat` of the core's print report (#3066): how `money` and `medium` write
     /// amounts and days in this locale (separators, symbol position, day pattern, language).
     function reportFormat() {

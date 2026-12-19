@@ -1669,6 +1669,27 @@ QtObject {
         })
         return { active: active, eligible: eligible }
     }
+    // Match the Core's own-sum rule, skipping independently excluded subgroups.
+    function userGroupBalanceAccounts(uuid) {
+        let skipBelow = null, accounts = []
+        const tree = userGroupSubtree(uuid)
+        const ownSum = tree.length > 0 && !tree[0].in_total
+        tree.forEach((g, n) => {
+            if (skipBelow !== null) { if (g.depth > skipBelow) return; skipBelow = null }
+            if (n > 0 && !g.include_in_total) { skipBelow = g.depth; return }
+            accounts = accounts.concat(g.accounts.filter(a => ownSum ? a.include_in_total && a.archived_unix === null : a.in_total))
+        })
+        return accounts
+    }
+    function displayUserGroupBalances(g) {
+        const totals = g.balances && g.balances.length ? g.balances : [{ currency: "EUR", cents: g.balance_cents }]
+        if (!uiDefaults.amazonVisaUsedCredit) return totals
+        const accounts = userGroupBalanceAccounts(g.uuid)
+        return totals.map(b => ({ currency: b.currency, cents: Fmt.adjustUsedCredit(b.cents, b.currency, accounts, true) }))
+    }
+    function displaySectionBalance(g) {
+        return Fmt.adjustUsedCredit(g.balance_cents, "EUR", g.accounts.filter(a => a.in_total), uiDefaults.amazonVisaUsedCredit)
+    }
     function isUserGroupVisible(g) {
         let parent = g.parent_uuid
         while (parent) {
@@ -1858,12 +1879,17 @@ QtObject {
         collapsedBankGroups = c
     }
     /// AllAccountsTotal.totals: accounts in the total, per currency; other currencies first, euro last.
-    readonly property var allAccountsTotals: {
+    readonly property var allAccountsTotals: accountTotals(false)
+    readonly property var displayAllAccountsTotals: accountTotals(uiDefaults.amazonVisaUsedCredit)
+    function accountTotals(showUsedCredit) {
         const sums = {}
         for (const a of allAccounts) if (a.in_total) {
             const code = a.currency ? a.currency.toUpperCase() : "EUR"
             sums[code] = (sums[code] || 0) + a.balance_cents
         }
+        const counted = allAccounts.filter(a => a.in_total)
+        for (const c of Object.keys(sums))
+            sums[c] = Fmt.adjustUsedCredit(sums[c], c, counted, showUsedCredit)
         // Linux: other currencies that sum to 0 are left out (several of them pushed the euro
         // total out of the narrow row); the euro total always stays.
         return Object.keys(sums).filter(c => c === "EUR" || sums[c] !== 0)
@@ -2002,6 +2028,28 @@ QtObject {
     readonly property var headerBalance: {
         const hb = headerBalanceUnsplit, split = headerTotalSplit
         return hb && split ? { label: hb.label, cents: split.cents } : hb
+    }
+    // These display properties are separate from the booked headerBalance and Core history.
+    readonly property var displayHeaderAccounts: sidebarSelection.startsWith("userGroup:")
+        ? userGroupBalanceAccounts(sidebarSelection.slice(10)) : (headerTotalAccounts || [])
+    readonly property var displayHeaderTotalSplit: {
+        const split = headerTotalSplit
+        if (!split || !uiDefaults.amazonVisaUsedCredit) return split
+        const accounts = displayHeaderAccounts
+        return { currency: split.currency, cents: Fmt.adjustUsedCredit(split.cents, split.currency, accounts, true),
+                 others: split.others.map(b => ({ currency: b.currency, cents: Fmt.adjustUsedCredit(b.cents, b.currency, accounts, true) })) }
+    }
+    readonly property var displayHeaderBalance: {
+        const hb = headerBalance
+        if (!hb || !uiDefaults.amazonVisaUsedCredit) return hb
+        const split = displayHeaderTotalSplit
+        return { label: hb.label, cents: split ? split.cents : Fmt.adjustUsedCredit(hb.cents, "EUR", displayHeaderAccounts, true) }
+    }
+    readonly property var displayHistory: {
+        if (!uiDefaults.amazonVisaUsedCredit || historySelection !== sidebarSelection) return history
+        const ids = historyRequest().ids
+        const accounts = allAccounts.filter(a => ids.indexOf(a.id) >= 0)
+        return Fmt.displayUsedCreditHistory(history, Fmt.iso(new Date()), historyCurrency, accounts, true)
     }
     readonly property var headerBalanceUnsplit: {
         const sel = sidebarSelection
@@ -4253,6 +4301,7 @@ QtObject {
         property string chartColorPalette: "girocrab"
         property bool showBudgets: true
         property bool compactHeader: false
+        property bool amazonVisaUsedCredit: false
     }
     readonly property bool hasUserGroups: userGroups.some(g => !g.is_ungrouped)
     readonly property bool hasArchivedAccounts: allAccounts.some(a => a.archived_unix !== null)

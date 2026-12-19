@@ -14,14 +14,14 @@ enum AllAccountsTotal {
     /// Accounts counted in the total (`inTotal`: not archived, not in a group
     /// left out of the total), summed per currency: other currencies first
     /// (alphabetical), euro last, like MoneyMoney.
-    static func totals(of accounts: [Account]) -> [(currency: String, cents: Int64)] {
+    static func totals(of accounts: [Account], showUsedCredit: Bool = false) -> [(currency: String, cents: Int64)] {
         var sums: [String: Int64] = [:]
         for a in accounts where a.inTotal {
             let code = a.currency.isEmpty ? "EUR" : a.currency.uppercased()
             sums[code, default: 0] += a.balanceCents
         }
         return sums
-            .map { (currency: $0.key, cents: $0.value) }
+            .map { (currency: $0.key, cents: UsedCreditDisplay.adjust($0.value, currency: $0.key, accounts: accounts.filter(\.inTotal), enabled: showUsedCredit)) }
             .sorted { ($0.currency == "EUR" ? 1 : 0, $0.currency) < ($1.currency == "EUR" ? 1 : 0, $1.currency) }
     }
 }
@@ -55,6 +55,7 @@ enum HeaderTotal {
 struct AllAccountsRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
 
     var body: some View {
         let hasAccounts = !model.allAccounts.isEmpty
@@ -79,7 +80,7 @@ struct AllAccountsRow: View {
             }
             SidebarNavigationIcon(systemName: "square.grid.2x2")
             #if os(macOS)
-            let totals = AllAccountsTotal.totals(of: model.allAccounts)
+            let totals = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit)
             SidebarValueRow(hasAmount: !totals.isEmpty) {
                 Text("Alle Konten").fontWeight(.semibold).appDefaultFont()
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -103,7 +104,7 @@ struct AllAccountsRow: View {
                 if !usesLargeText {
                     Spacer(minLength: 2)
                 }
-                ForEach(AllAccountsTotal.totals(of: model.allAccounts), id: \.currency) { total in
+                ForEach(AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit), id: \.currency) { total in
                     totalAmount(total)
                 }
             }
