@@ -151,7 +151,8 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
-        XCTAssertTrue(visibleIDs.contains(picked))
+        // The rows report themselves when they appear, which can trail the settled scroll offset on a slow runner.
+        try await wait(for: "expanded booking back in view") { self.visibleIDs.contains(picked) }
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
