@@ -13,7 +13,7 @@ Im macOS-Standardlayout folgen auf den Buchungskopf die kompakte Händler-Histor
 | Tags | Zugewiesene Tags, Eingabefeld und Vorschläge zum Hinzufügen. |
 | Gehalt / Rente | Einordnung von Zuflüssen als Gehalt oder Rente. |
 | Wiederkehrend | Erkannte Serie oder Aktion zum Markieren der Buchung als wiederkehrend. |
-| Kategorie | Aktuelle Kategorie, Vorschlag aus der Historie, Auswahl bis zur Unterkategorie, Splitbuchung und Regel. Auf dem Mac öffnen `C` und `R` aus der Buchungsliste die Kategorieauswahl und den Regeleditor. |
+| Kategorie | Aktuelle Kategorie als Zeile mit Symbol, Vorschlag aus der Historie, Suchfeld mit Trefferliste (Symbol, Name, übergeordneter Zweig; höchstens 8 Treffer), hinter „Alle Kategorien“ das Raster bis zur Unterkategorie, Splitbuchung und Regel. Ein Treffer mit Unterkategorien klappt das Raster an seinem Zweig auf. Auf dem Mac öffnen `C` und `R` aus der Buchungsliste die Kategorieauswahl und den Regeleditor. |
 | Belege & Abrechnungen | Verknüpfte Dokumente und Aktionen zur Zuordnung. |
 | Händler-Historie | Anzahl, Beträge und Zeitraum bisheriger Buchungen beim Händler. |
 | SEPA & Bank-Rohdaten | Aufklappbare Originalangaben der Bank. |
@@ -26,6 +26,7 @@ Auf dem Mac öffnet ein Klick auf die Kategorie in der Buchungszeile eine scroll
 
 - Jeder Abschnitt steht in einer abgerundeten Gruppe (`.inspectorGroup()`, `InspectorGroups.swift`): auf dem Mac wie in den Systemeinstellungen auf einer leicht abgedunkelten Grundfläche, auf iPhone und iPad mit den Farben gruppierter Listen. Im Anpassen-Modus bleiben die Abschnitte flach, damit sie nicht doppelt gerahmt sind. Hervorhebungen kennzeichnen eine Auswahl oder einen Vorschlag.
 - Der Buchungskopf zeigt Händler, Betrag, Datum und Flussart. Konto, Zahlungsart, Gegenkonto und Verwendungszweck stehen darunter als Label/Wert-Zeilen. „Geprüft“ ist ein Schalter, „Aufteilen …“ und „Regel erstellen“ behalten ihre Symbole. Auf dem Mac haben Kopf und Zeilen eine feste Höhe (300 pt × Schriftfaktor) und scrollen bei langen Texten darin, damit die Abschnitte darunter beim Wechsel der Buchung nicht springen; „Geprüft“ und die Aktionen stehen darunter.
+- Händler-Historie (Buchungen, Summe, Ø Betrag, Zeitraum, Anlage, ISIN, WKN) und aufgeklappte Rohdaten stehen wie der Buchungskopf als Label/Wert-Zeilen (`InspectorValueRow`); lange Rohtexte stehen unter ihrem Label. Mehrere Belege trennt eine Haarlinie. Das Notizfeld hat eine eigene, etwas abgesetzte Fläche, damit es sich von der Gruppe abhebt.
 - IBANs sind gleichbreit gesetzt. Bei einem eigenen Gegenkonto bleibt dessen Name proportional gesetzt.
 - Händlername, Kontoname, IBAN, Zweck, Notiz und Beträge sind sensibel. Auch der Sheet-Titel wird bei der Schwärzung berücksichtigt.
 - Änderungen mit Demo-Daten auf dem Mac und iPhone prüfen. Dazu gehören Hell- und Dunkelmodus, ein schmales Fenster, große Schrift und „Problem melden“ mit Schwärzung.

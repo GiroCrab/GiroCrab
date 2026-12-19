@@ -130,6 +130,8 @@ class AppViewModelWriteTest {
         override fun seedDemoData(): Int = 0
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) =
             write("setTransactionCategory($bookingId, ${categoryId ?: "null"})")
+        override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?) =
+            write("replaceSplitWithCategory($bookingId, ${categoryId ?: "null"})")
         override fun updateTransactionNote(bookingId: Long, note: String) =
             write("updateTransactionNote($bookingId, $note)")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) =
@@ -144,7 +146,8 @@ class AppViewModelWriteTest {
                 } + ")",
             )
 
-        override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = notWired()
+        var splitRows: List<CoreSplit> = emptyList()
+        override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
@@ -1792,6 +1795,35 @@ class AppViewModelWriteTest {
             vault.calls.filter { it.startsWith("setCategoryBudget") },
         )
     }
+    /** #3148: eine Kategorie auf einer Splitbuchung geht über den Kern-Stummel, nicht über den einfachen Pfad. */
+    @Test
+    fun theCategoryOnASplitBookingReplacesTheSplitInTheCore() {
+        val vm = AppViewModel()
+        val splitBooking = booking(id = "7", categoryId = null).copy(
+            splits = listOf(SplitPart(categoryId = "5", amountCents = -4_00, note = "A")),
+        )
+        // Der Fake spiegelt den Kern: die Teile liegen noch vor, bis der Stummel sie entfernt.
+        val vault = RecordingVault(answer = {
+            VaultSnapshot(bookings = listOf(splitBooking.copy(categoryId = "9", splits = emptyList())))
+        }).apply {
+            splitRows = listOf(
+                CoreSplit(1L, "teil-a", 7L, 5L, -400L, "A"),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(splitBooking)), vault)
+        await(vm)
+
+        vm.setCategory("7", "9")
+        await(vm)
+
+        assertEquals(
+            listOf("replaceSplitWithCategory(7, 9)"),
+            vault.calls.filter { it.startsWith("replaceSplitWithCategory") || it.startsWith("setTransactionCategory") },
+        )
+        assertTrue("the local projection drops the removed splits", vm.state.value.data.bookings.first().splits.isEmpty())
+        assertEquals("9", vm.state.value.data.bookings.first().categoryId)
+    }
+
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
     private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
         override val nativeAvailable: Boolean get() = false

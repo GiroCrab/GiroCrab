@@ -208,7 +208,6 @@ private class LockVault(
         throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
     override fun snapshot(): VaultSnapshot = snapshot
-
     private inner class Run : TransferRun {
         private fun next(): TransferStep =
             steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
@@ -250,8 +249,9 @@ private class LockVault(
     override fun previewRule(rule: CoreRule, limit: Int): List<uniffi.girocrab_core.Booking> = unused("previewRule")
     override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
     override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
+    // setCategory liest den Split-Status im Kern (#3148); dieser Fake hat keine Teile.
     override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
-        throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        emptyList()
     override fun setTransactionSplits(
         bookingId: Long,
         splits: List<uniffi.girocrab_core.TransactionSplitInput>,

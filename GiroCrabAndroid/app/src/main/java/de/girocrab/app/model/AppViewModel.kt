@@ -134,6 +134,12 @@ data class AppUiState(
      */
     val knownRecipients: List<KnownRecipient> = emptyList(),
     /**
+     * Einmalig angebotener recovery key nach dem Anlegen eines Tresors (#1472). Nur im
+     * ViewModel-Speicher, nie im Bundle — Activity-Rekreation darf den Dialog nicht verlieren,
+     * aber auch keine Schlüsselkopie in saved state schreiben. ACK löscht ihn.
+     */
+    val recoveryKey: String? = null,
+    /**
      * Die Periodensummen der Auswertung über den Kern (`cashflow_by_period`), eine Zeile pro
      * Monat im Format `JJJJ-MM`; leer im Demo-Modus — dort rechnet die Oberfläche selbst aus den
      * Demodaten.
@@ -652,6 +658,7 @@ class AppViewModel(
                     bankConnections = emptyList(), tanChoice = null,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
+                    recoveryKey = null,
                     // Die Einstellungen liegen im Tresor (#1430), nicht in der Demo.
                     settings = emptyList(), useOwnFintsId = false,
                     // Die Händlererkennung gehört zum eigenen Tresor, nicht in die Demo (#3432 review).
@@ -954,6 +961,7 @@ class AppViewModel(
                 it.copy(
                     knownRecipients = emptyList(),
                     recurring = emptyList(),
+                    recoveryKey = null,
                     recurringError = null,
                     recurringEpoch = it.recurringEpoch + 1,
                 )
@@ -991,6 +999,7 @@ class AppViewModel(
     fun selectGroup(groupId: String) = _state.update { it.copy(scope = Scope.Group(groupId)) }
     fun selectAccount(accountId: String) = _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
     fun setSearch(text: String) = _state.update { it.copy(search = text) }
+    fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
     fun setFilter(filter: BookingFilter) = _state.update { it.copy(filter = filter) }
     fun resetFilter() = _state.update { it.copy(filter = BookingFilter(), search = "") }
 
@@ -1120,16 +1129,33 @@ class AppViewModel(
         "$what: gespeichert, aber die Liste ist veraltet — " +
             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
 
-    fun setCategory(bookingId: String, categoryId: String?) = writeThrough(
-        "Kategorie speichern",
-        local = { d ->
-            d.copy(
-                bookings = d.bookings.map {
-                    if (it.id == bookingId) it.copy(categoryId = categoryId, categoryByRule = false) else it
-                },
-            )
-        },
-    ) { v -> v.setTransactionCategory(coreId(bookingId), categoryId?.let(::coreId)) }
+    fun setCategory(bookingId: String, categoryId: String?) {
+        // Eine Splitbuchung hat keine eigene Kategorie: der Kern entfernt die Teile und setzt
+        // die Kategorie atomar (#3148). Die UI fragt vorher nach, hier wird nur der richtige
+        // Kernpfad gewählt — niemals `setTransactionCategory` auf eine Splitbuchung.
+        // Die Entscheidung fällt im queued Write unter writeLock: eine noch laufende
+        // Split-Speicherung kann sonst nach diesem Aufruf im Kern ankommen (#3471 review).
+        writeThrough(
+            "Kategorie speichern",
+            local = { d ->
+                d.copy(
+                    bookings = d.bookings.map {
+                        if (it.id == bookingId) {
+                            it.copy(
+                                categoryId = categoryId, categoryByRule = false,
+                                splits = emptyList(),
+                            )
+                        } else it
+                    },
+                )
+            },
+        ) { v ->
+            val coreCategoryId = categoryId?.let(::coreId)
+            val splitNow = v.listTransactionSplits(coreId(bookingId)).isNotEmpty()
+            if (splitNow) v.replaceSplitWithCategory(coreId(bookingId), coreCategoryId)
+            else v.setTransactionCategory(coreId(bookingId), coreCategoryId)
+        }
+    }
 
     fun setCategoryBudget(categoryId: String, budgetCents: Long?) {
         writeThrough(

@@ -215,6 +215,8 @@ Buchungsliste und Planung.
 macOS ist die Grundfläche des Inspektors um 3,5 % abgedunkelt, auf iOS ist sie `systemGroupedBackground` mit
 `secondarySystemGroupedBackground` als Gruppenfläche. Im Layout-Editor bleibt es `.flatSection()`. Label/Wert-Zeilen:
 `InspectorValueRow` mit `InspectorRowDivider`; lange Werte (Verwendungszweck) stehen unter dem Label.
+Die Kategorie ist eine solche Zeile mit Symbol; darunter Suchfeld und Trefferzeilen (Symbol, Name, Zweig, Haken), das
+Kachelraster erst hinter „Alle Kategorien“.
 
 ### Cards / Containers
 

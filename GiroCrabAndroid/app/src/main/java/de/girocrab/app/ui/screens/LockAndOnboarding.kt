@@ -83,6 +83,7 @@ fun BiometricLockScreen(
     demoEscape: Boolean = false,
     onImportRequest: (() -> Unit)? = null,
     onSetupRequest: (() -> Unit)? = null,
+    onKeyRestoreRequest: (() -> Unit)? = null,
 ) {
     var previewHint by remember { mutableStateOf<String?>(null) }
 
@@ -146,6 +147,14 @@ fun BiometricLockScreen(
                     Icon(Icons.Default.CloudDownload, null)
                     Spacer(Modifier.width(8.dp))
                     Text("Aus Sicherung einspielen")
+                }
+            }
+            if (!previewMode && onKeyRestoreRequest != null) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onKeyRestoreRequest) {
+                    Icon(Icons.Default.Lock, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tresor-Schlüssel einfügen")
                 }
             }
             if (previewMode) {
@@ -273,6 +282,47 @@ private fun ActionButton(icon: ImageVector, label: String, primary: Boolean, onC
     else OutlinedButton(onClick, Modifier.fillMaxWidth()) { content() }
 }
 
+
+
+/**
+ * Wiederherstellung des Geräteschlüssels nach Keystore-Invalidierung (#1472): die Base64-Kopie
+ * aus dem Passwort-Safe wird eingefügt und über einen authentifizierten Cipher neu umwickelt.
+ */
+@Composable
+fun RestoreKeyDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tresor-Schlüssel einfügen") },
+        text = {
+            Column {
+                Text(
+                    "Fügen Sie den Schlüssel ein, den Sie beim Anlegen des Tresors in Ihrem " +
+                        "Passwort-Safe gespeichert haben. Ohne ihn hilft nur eine vorher erstellte " +
+                        "Sicherung.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Base64-Schlüssel") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSubmit(text) }, enabled = text.isNotBlank()) {
+                Text("Schlüssel wiederherstellen")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
 
 /**
  * Password for a desktop backup ("Tresor sichern"). Importing needs it because the file is

@@ -35,6 +35,7 @@ import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
+import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
 import de.girocrab.app.ui.screens.PaymentsScreen
@@ -49,6 +50,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -262,6 +266,10 @@ fun GiroCrabRoot(
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
     var offerSetup by remember { mutableStateOf(false) }
+    var keyRestoreAvailable by remember { mutableStateOf(false) }
+    var showRestoreKey by remember { mutableStateOf(false) }
+    // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
+    // verlieren, aber ein Bundle darf den Schlüssel nie enthalten.
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
@@ -621,6 +629,7 @@ fun GiroCrabRoot(
                             } else {
                                 describe(result)
                             }
+                            keyRestoreAvailable = result is UnlockResult.KeyInvalidated
                             demoEscape = false
                             // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
                             offerSetup = result is UnlockResult.NoVaultOnDevice
@@ -641,17 +650,28 @@ fun GiroCrabRoot(
                 } else {
                     unlockMessage = null
                     request.setup { result ->
-                        unlockMessage = if (result is UnlockResult.Opened) {
+                        val opened = result as? UnlockResult.Opened
+                        unlockMessage = if (opened != null) {
                             offerSetup = false
+                            // Erst NACH der Übernahme setzen: adoptOwnSnapshot ruft closeOwnVault,
+                            // und das löscht den pending Key (#3465 review).
+                            val newKey = opened.recoveryKey
                             // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
                             // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
                             tab = MainTab.Bookings
-                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                            val message = adoptOwnSnapshot(
+                                vm, opened.vault, "Tresor angelegt, Inhalt aber nicht lesbar",
+                            )
+                            vm.setRecoveryKey(newKey)
+                            message
                         } else {
                             describe(result)
                         }
                     }
                 }
+            }},
+            onKeyRestoreRequest = if (lockPreview || state.backgroundLocked || !keyRestoreAvailable) null else {{
+                showRestoreKey = true
             }},
         )
         pendingBackup?.let { file ->
@@ -687,7 +707,111 @@ fun GiroCrabRoot(
             )
         }
         }
+        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
+        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
+        if (!locked) {
+        if (showRestoreKey) {
+            RestoreKeyDialog(
+                onDismiss = { showRestoreKey = false },
+                onSubmit = { text ->
+                    showRestoreKey = false
+                    val request = unlocker
+                    if (request == null) {
+                        unlockMessage = "Schlüssel-Wiederherstellung ist auf diesem Gerät nicht verfügbar."
+                    } else {
+                        unlockMessage = "Tresor-Schlüssel wird wiederhergestellt …"
+                        request.importKey(text) { result ->
+                            unlockMessage = if (result is UnlockResult.Opened) {
+                                keyRestoreAvailable = false
+                                adoptOwnSnapshot(vm, result.vault, "Schlüssel wiederhergestellt, Inhalt aber nicht lesbar")
+                            } else {
+                                describe(result)
+                            }
+                        }
+                    }
+                },
+            )
+        }
+            state.recoveryKey?.let { key ->
+                RecoveryKeyDialog(
+                    key = key,
+                    onCopied = { copyRecoveryKey(context, key) },
+                    onDone = { vm.setRecoveryKey(null) },
+                )
+            }
+        }
     }
+}
+
+/** Nicht wegklickbar: der Schlüssel wird genau einmal gezeigt und muss aktiv bestätigt werden. */
+@Composable
+private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = {},
+        properties = androidx.compose.ui.window.DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        androidx.compose.material3.Card(
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+            shape = MaterialTheme.shapes.medium,
+        ) {
+            Column(
+                Modifier.padding(24.dp)
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Tresor-Schlüssel jetzt sichern", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Dieser Schlüssel ist die einzige Möglichkeit, den Tresor wieder zu öffnen, " +
+                        "wenn das Gerät oder die Biometrie verloren geht. Die App zeigt ihn " +
+                        "nur dieses eine Mal. Speichern Sie ihn jetzt in Ihrem Passwort-Safe.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Nicht teilen, nicht in einem Notizfeld oder Chat ablegen. Ohne Schlüssel " +
+                        "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(onClick = onCopied) {
+                        Text("Schlüssel kopieren")
+                    }
+                    androidx.compose.material3.TextButton(onClick = onDone) {
+                        Text("Ich habe ihn sicher gespeichert")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Kopiert den Schlüssel und löscht die Zwischenablage nach 60 s, falls sie unverändert blieb. */
+private fun copyRecoveryKey(context: android.content.Context, key: String) {
+    val manager = context.getSystemService(android.content.ClipboardManager::class.java)
+    val clip = android.content.ClipData.newPlainText("GiroCrab Tresor-Schlüssel", key)
+    // Ohne diesen Extra zeigt Android 13+ den Schlüssel in der Clipboard-Vorschau (#3465).
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        clip.description.setExtras(android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        })
+    }
+    manager.setPrimaryClip(clip)
+    // Kein Listener: unter Android 10 wird er ohne Eingabefokus nicht informiert, und ein
+    // Klassifizierungs-Update sieht wie eine Änderung aus (#3465 review). Stattdessen beim
+    // Timer den aktuellen Text lesen: nur wenn es noch unser Schlüssel ist, löschen. Ein
+    // Lese-Fehler (App im Hintergrund) bedeutet „nicht löschen“ — fremde Clips bleiben erhalten.
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        val current = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+        if (current == key && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            manager.clearPrimaryClip()
+        }
+    }, 60_000L)
 }
 
 enum class ManagementDialog { AddBank, Rules, Tags, Categories }

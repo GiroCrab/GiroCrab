@@ -2471,6 +2471,17 @@
         }
       }
     },
+    "%lld weitere – Suche eingrenzen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld more – narrow the search"
+          }
+        }
+      }
+    },
     "%lld × Umsaetze-….pdf" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7261,6 +7272,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Which transactions should this rule apply to?"
+          }
+        }
+      }
+    },
+    "Aufgeklappt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expanded"
           }
         }
       }
@@ -23959,17 +23981,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Category"
-          }
-        }
-      }
-    },
-    "Kategorie filtern …" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Filter categories …"
           }
         }
       }
@@ -43623,6 +43634,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Create Access Key"
+          }
+        }
+      }
+    },
+    "Zugeklappt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapsed"
           }
         }
       }

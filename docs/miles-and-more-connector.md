@@ -85,7 +85,8 @@ The SEPA account list (`HKSPA`) is empty ("keine Einträge").
    initialisations with `3075` and `HITANS` (902/903 photoTAN, 920/921 BestSign) but
    without `3920`. Signed one-step, every order is then rejected with
    `9960 Kein aktives TAN Verfahren ermittelt` (#1023). Only BestSign takes a TAN medium
-   name (`HITANS`: required = 2).
+   name (`HITANS`: required = 2). Signed two-step with 921 the bank accepts the login
+   (`3076`) but still rejects `HKSPA` and `HKKKU` with `9960`; the cause is open.
 
 ## Implementation
 
@@ -151,4 +152,6 @@ in the live test: every booking group returned was parsed (63 of 63 and 162 of 1
   the first fetch.
 - 2026-12-18 – Logins without `3920` (#1023): the two-step function comes from `HITANS`
   when the bank answers `3075`; with a TAN medium entered, BestSign (921 with approval
-  in the app) instead of one-step. Unit-tested on the reported answer, not yet live.
+  in the app) instead of one-step. Live with one such login: the login is accepted,
+  `HKSPA`/`HKKKU` still answer `9960`. The TAN methods learned by a fetch that then
+  fails are kept, so the user can choose another one (e.g. 920) before the next.

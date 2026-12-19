@@ -325,10 +325,12 @@ impl SyncSession {
                             if let Some(state) = kept_state
                                 && let Ok(db) = self.vault.db()
                             {
-                                let _ = crate::vault::connections::store_state(
-                                    &db,
-                                    f.connection_id,
-                                    &state,
+                                // not into a login deleted meanwhile: deleting it dropped its
+                                // bank session, adding it again revives the row
+                                let _ = db.execute(
+                                    "UPDATE bank_connections SET state_json = ?1
+                                     WHERE id = ?2 AND deleted_ms IS NULL",
+                                    rusqlite::params![state, f.connection_id],
                                 );
                             }
                             return Err(e);

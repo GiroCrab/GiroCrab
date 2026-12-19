@@ -5,13 +5,14 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import java.io.File
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 
 /** What the lock screen has to show after asking for the device key. */
 sealed interface UnlockResult {
     /** The device key was unwrapped and the vault is open. Caller owns the handle. */
-    class Opened(val vault: OwnVault) : UnlockResult
+    class Opened(val vault: OwnVault, val recoveryKey: String? = null) : UnlockResult
 
     /** Nothing is stored on this device yet — the vault has to be restored from a backup (2.6). */
     data object NoVaultOnDevice : UnlockResult
@@ -267,7 +268,11 @@ class VaultUnlocker(
                 onResult(UnlockResult.Unavailable)
                 return
             }
-            onResult(UnlockResult.Opened(vault))
+            // Der Schlüssel existiert nur bei diesem einen Anlege-Vorgang roh (#1472). Er wird
+            // Base64-kodiert genau einmal an die UI gegeben und danach wie jeder Rohschlüssel
+            // überschrieben. Die UI zeigt ihn in einem nicht wegklickbaren Dialog zum Sichern.
+            val recovery = Base64.getEncoder().encodeToString(key)
+            onResult(UnlockResult.Opened(vault, recoveryKey = recovery))
         } catch (e: Exception) {
             // Der Kern ist daran gescheitert, die Datei anzulegen: ohne ihn ist der neue
             // Schlüssel nutzlos, also zurück auf „nicht eingerichtet“ statt `VaultMissing`.
@@ -276,6 +281,88 @@ class VaultUnlocker(
         } finally {
             // Der Kern hat den Schlüssel; die rohen Bytes sterben hier.
             key.fill(0)
+        }
+    }
+
+    /**
+     * Wiederherstellung nach Keystore-Invalidierung (#1472): der Nutzer fügt die Base64-Kopie
+     * ein, die er beim Anlegen im Passwort-Safe gespeichert hat. Der alte, tote Geräteschlüssel
+     * wird erst nach erfolgreicher Authentifizierung ersetzt; eine bestehende Tresordatei wird
+     * nie durch einen neuen, leeren Tresor überschrieben.
+     */
+    fun importKey(keyBase64: String, onResult: (UnlockResult) -> Unit) {
+        if (prompting) return
+        val delivered = AtomicBoolean(false)
+        val deliver: (UnlockResult) -> Unit = { result ->
+            if (delivered.compareAndSet(false, true)) onResult(result)
+        }
+        val key = try {
+            Base64.getDecoder().decode(keyBase64.trim())
+        } catch (e: IllegalArgumentException) {
+            deliver(UnlockResult.Refused("Der Schlüssel ist kein gültiger Base64-Text."))
+            return
+        }
+        if (key.size != VaultKeyStore.VAULT_KEY_BYTES) {
+            key.fill(0)
+            deliver(UnlockResult.Refused("Der Schlüssel muss genau 32 Bytes lang sein."))
+            return
+        }
+        val vaultFile = File(opener.defaultVaultPath(filesDir))
+        if (!vaultFile.isFile || vaultFile.length() == 0L) {
+            key.fill(0)
+            deliver(UnlockResult.VaultMissing)
+            return
+        }
+        val cipher = try {
+            keyStore.resetForNewSetup()
+            keyStore.setupCipher()
+        } catch (e: Exception) {
+            key.fill(0)
+            deliver(UnlockResult.Refused("Schlüssel konnte nicht vorbereitet werden (${e.javaClass.simpleName}: ${e.message})"))
+            return
+        }
+        prompting = true
+        try {
+            prompt.authenticate(
+                cipher,
+                "Tresor-Schlüssel wiederherstellen",
+                "Mit dem Gerät bestätigen, um den eingegebenen Schlüssel zu speichern.",
+            ) { result ->
+                prompting = false
+                when (result) {
+                    PromptResult.Cancelled -> { key.fill(0); deliver(UnlockResult.Refused(null)) }
+                    is PromptResult.Unavailable -> { key.fill(0); deliver(UnlockResult.Unavailable) }
+                    is PromptResult.Failed -> { key.fill(0); deliver(UnlockResult.Refused(result.message)) }
+                    is PromptResult.Succeeded -> {
+                        if (result.cipher !== cipher) {
+                            key.fill(0)
+                            deliver(UnlockResult.Refused("Der Prompt lieferte einen anderen Cipher als angefordert."))
+                            return@authenticate
+                        }
+                        val vault = try {
+                            keyStore.storeWrapped(key, result.cipher)
+                            opener.open(vaultFile.path, key)
+                        } catch (e: Exception) {
+                            keyStore.clearWrapped()
+                            key.fill(0)
+                            deliver(UnlockResult.Refused("Schlüssel konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})"))
+                            return@authenticate
+                        } finally {
+                            key.fill(0)
+                        }
+                        if (vault == null) {
+                            keyStore.clearWrapped()
+                            deliver(UnlockResult.Unavailable)
+                        } else {
+                            deliver(UnlockResult.Opened(vault))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            prompting = false
+            key.fill(0)
+            deliver(UnlockResult.Refused("Wiederherstellen nicht möglich (${e.javaClass.simpleName}: ${e.message})"))
         }
     }
 

@@ -1304,6 +1304,31 @@ fn the_users_choice_among_hitans_functions_is_taken() {
     assert!(c.st.tan_function_chosen);
 }
 
+/// #1023: the login learned the bank's TAN methods, then the fetch failed (9960). The methods
+/// stay, so the user can choose another one in the connection settings (#2047).
+#[test]
+fn a_failed_fetch_keeps_the_tan_methods_the_login_learned() {
+    let mut c = FinTsConnector::new("50070439");
+    c.st.tan_medium = "Telefon".into();
+    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    let state = c.state_after_failed_fetch().expect("TAN methods learned");
+    let offered: Vec<String> = offered_tan_functions(&state)
+        .into_iter()
+        .map(|(code, _)| code)
+        .collect();
+    assert_eq!(offered, ["902", "920", "903", "921"]);
+    // the next fetch starts from that state, with BestSign (920) chosen in the settings
+    let kept: FinTsState = state.decode().unwrap();
+    let mut next = FinTsConnector::new("50070439");
+    next.stored = kept.clone();
+    next.st = kept;
+    next.tan_function_override = "920".into();
+    next.apply_tan_function_choice();
+    assert_eq!(next.sec(), "920");
+    // nothing new learned: a failure then stores nothing
+    assert!(next.state_after_failed_fetch().is_none());
+}
+
 #[tokio::test]
 async fn dialog_init_9200_on_hktan_tries_the_other_function() {
     const REJECT_9200: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+9200::[HKTAN #5] Gewähltes Zwei-Schritt-Verfahren nicht unterstüzt.'";

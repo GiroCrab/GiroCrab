@@ -372,13 +372,16 @@ struct NoteCard: View {
                 .frame(minHeight: 54 * textScale, maxHeight: 120 * textScale)
                 .sensitive()
                 .scrollContentBackground(.hidden)
-                .background(Theme.systemSurface)
+                .padding(4)
+                // the group itself is `Theme.systemSurface`: the field needs its own recessed surface
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.canvas))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.border, lineWidth: 0.5))
                 // an empty editor read as a blank box; the label ties it to the heading for VoiceOver (UI-Audit INS-10)
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty && !focused {
                         Text("Notiz hinzufügen …")
                             .appFont(.callout).foregroundStyle(Theme.tertiary)
-                            .padding(.leading, 5).padding(.top, 1)
+                            .padding(.leading, 9).padding(.top, 5) // 5/1 plus the field's 4 pt padding
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -641,7 +644,7 @@ struct MerchantHistoryCard: View {
 
     var body: some View {
         if presentation != .details || accountStats != nil || hasSecurityDetails {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 if presentation == .summary {
                     HStack {
                         historyLink
@@ -651,17 +654,17 @@ struct MerchantHistoryCard: View {
                         }
                     }
                     // Reserve the same space before and after the merchant statistics arrive (#492).
-                    statsRow(label: nil, stats, reservesPeriod: true)
+                    statsRows(label: nil, stats, reservesPeriod: true)
                 } else {
                     if presentation == .full {
                         historyLink
-                        if let stats { statsRow(label: accountStats == nil ? nil : "Alle Konten", stats) }
+                        if let stats { statsRows(label: accountStats == nil ? nil : "Alle Konten", stats) }
                     }
                     if let accountStats {
-                        statsRow(label: "Dieses Konto", accountName: booking.accountName, accountStats)
+                        statsRows(label: "Dieses Konto", accountName: booking.accountName, accountStats)
                     }
                     if hasSecurityDetails {
-                        if presentation == .full || accountStats != nil { Divider() }
+                        if presentation == .full || accountStats != nil { InspectorRowDivider() }
                         securityDetails
                     }
                 }
@@ -689,65 +692,66 @@ struct MerchantHistoryCard: View {
     }
 
     private var securityDetails: some View {
-        HStack(spacing: 14) {
-            if !booking.merchant.assetClass.isEmpty { labeled("Anlage", booking.merchant.assetClass) }
-            if !booking.merchant.isin.isEmpty { labeled("ISIN", booking.merchant.isin) }
-            if !booking.merchant.wkn.isEmpty { labeled("WKN", booking.merchant.wkn) }
+        VStack(spacing: 0) {
+            if !booking.merchant.assetClass.isEmpty {
+                InspectorValueRow("Anlage") { Text(booking.merchant.assetClass).sensitive(.labels) }
+            }
+            if !booking.merchant.isin.isEmpty { securityRow("ISIN", booking.merchant.isin, divided: !booking.merchant.assetClass.isEmpty) }
+            if !booking.merchant.wkn.isEmpty {
+                securityRow("WKN", booking.merchant.wkn, divided: !booking.merchant.assetClass.isEmpty || !booking.merchant.isin.isEmpty)
+            }
         }
     }
 
-    private func statsRow(
+    private func securityRow(_ title: LocalizedStringKey, _ value: String, divided: Bool) -> some View {
+        VStack(spacing: 0) {
+            if divided { InspectorRowDivider() }
+            InspectorValueRow(title) {
+                Text(value).appFont(.callout, design: .monospaced).textSelection(.enabled).sensitive(.labels)
+            }
+        }
+    }
+
+    /// Count, sum, average and period as label/value rows; without statistics the values read "–".
+    private func statsRows(
         label: LocalizedStringKey?, accountName: String? = nil, _ stats: MerchantStats?, reservesPeriod: Bool = false
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             if let label {
                 HStack(spacing: 4) {
                     Text(label)
                     if let accountName { Text("·"); Text(accountName).sensitive(.personal) }
                 }
                 .appFont(.caption, weight: .medium).foregroundStyle(Theme.secondary).lineLimit(1)
+                .padding(.vertical, 4)
             }
-            HStack(spacing: 10) {
-                stat("Buchungen", stats.map { "\($0.count)×" } ?? "–")
-                stat("Summe", stats.map { Money.format($0.totalCents) } ?? "–", sensitive: true)
-                stat("Ø Betrag", stats.map { Money.format($0.averageCents) } ?? "–", sensitive: true)
-            }
+            InspectorValueRow("Buchungen") { statValue(stats.map { "\($0.count)×" } ?? "–") }
+            InspectorRowDivider()
+            InspectorValueRow("Summe") { statValue(stats.map { Money.format($0.totalCents) } ?? "–", sensitive: true) }
+            InspectorRowDivider()
+            InspectorValueRow("Ø Betrag") { statValue(stats.map { Money.format($0.averageCents) } ?? "–", sensitive: true) }
             let hasPeriod = stats.map { !$0.firstDate.isEmpty } ?? false
             if hasPeriod || reservesPeriod {
-                let period = if let stats, hasPeriod {
-                    Text("Seit \(DateText.medium(stats.firstDate)) · zuletzt \(DateText.medium(stats.lastDate))")
-                } else {
-                    Text(verbatim: "–")
-                }
-                Group {
-                    if reservesPeriod {
-                        period.lineLimit(2, reservesSpace: true)
+                InspectorRowDivider()
+                InspectorValueRow("Zeitraum", stacked: true) {
+                    let period = if let stats, hasPeriod {
+                        Text("Seit \(DateText.medium(stats.firstDate)) · zuletzt \(DateText.medium(stats.lastDate))")
                     } else {
-                        period
+                        Text(verbatim: "–")
+                    }
+                    Group {
+                        if reservesPeriod { period.lineLimit(2, reservesSpace: true) } else { period }
                     }
                 }
-                .appFont(.caption2)
-                .foregroundStyle(Theme.tertiary)
                 .opacity(hasPeriod ? 1 : 0)
                 .accessibilityHidden(!hasPeriod)
             }
         }
     }
 
-    private func stat(_ title: LocalizedStringKey, _ value: String, sensitive: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).appFont(.caption2).foregroundStyle(Theme.secondary)
-            Text(value).appFont(.callout, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.7)
-                .sensitive(sensitive ? .amounts : [])
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func labeled(_ title: LocalizedStringKey, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title).appFont(.caption2).foregroundStyle(Theme.secondary)
-            Text(value).appFont(.caption, design: .monospaced).textSelection(.enabled).sensitive(.labels)
-        }
+    private func statValue(_ value: String, sensitive: Bool = false) -> some View {
+        Text(value).appFont(.callout, weight: .semibold, monospacedDigit: true)
+            .sensitive(sensitive ? .amounts : [])
     }
 }
 
@@ -763,6 +767,8 @@ struct CategoryGridCard: View {
     @State private var openPath: [Int64]?
     /// Live filter over the whole tree; non-empty shows the matches flat.
     @State private var query = ""
+    /// The full grid hides behind "Alle Kategorien".
+    @State private var showAll = false
     /// A hidden receipt card would take „Geprüft“ and the actions with it: they come here then.
     @AppStorage(InspectorLayout.defaultsKey) private var layoutValue = ""
 
@@ -787,9 +793,9 @@ struct CategoryGridCard: View {
     }
 
     /// Every category of the tree whose name contains the query, parents before children.
-    private func matches(_ nodes: [CategoryNode]) -> [CategoryNode] {
+    static func matches(_ nodes: [CategoryNode], query: String) -> [CategoryNode] {
         nodes.flatMap { node in
-            (node.category.name.localizedStandardContains(query) ? [node] : []) + matches(node.children ?? [])
+            (node.category.name.localizedStandardContains(query) ? [node] : []) + matches(node.children ?? [], query: query)
         }
     }
 
@@ -801,10 +807,10 @@ struct CategoryGridCard: View {
         if node.children == nil {
             model.setCategory(node.id, for: booking)
             openPath = nil   // show the assigned category's branch, not one opened before
+            query = ""
         } else {
-            openPath = ancestry(of: node.id)
+            openBranch(of: node)
         }
-        query = ""
     }
 
     /// A category with sub-categories opens the next level, a leaf is assigned.
@@ -816,52 +822,45 @@ struct CategoryGridCard: View {
         }
     }
 
+    /// Opens the full grid at a parent category's branch (a parent is not assigned directly).
+    private func openBranch(of node: CategoryNode) {
+        openPath = ancestry(of: node.id)
+        showAll = true
+        query = ""
+    }
+
+    private var current: GiroCrabCore.Category? {
+        booking.categoryId.flatMap { id in model.categories.first { $0.id == id } }
+    }
+
     var body: some View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Kategorie").paneCaption()
-                Spacer()
-                // the list's shortcut for this picker
-                Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
-            }
+            InspectorValueRow("Kategorie") { currentValue }
+            Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
             #if !os(macOS)
             suggestionBox
             #endif
-            PillSearchField(placeholder: "Kategorie filtern …", text: $query)
+            PillSearchField(placeholder: "Kategorie suchen …", text: $query)
                 .sensitive(.labels)
-            if !query.isEmpty {
-                LazyVGrid(columns: Self.columns, spacing: 6) {
-                    ForEach(matches(model.categoryTree)) { node in
-                        CategoryChip(category: node.category, selected: node.id == booking.categoryId, usesSystemSurface: true) {
-                            pickMatch(node)
-                        }
-                    }
+            if !query.isEmpty { resultList }
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { showAll.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right").rotationEffect(.degrees(showAll ? 90 : 0)).accessibilityHidden(true)
+                    Text("Alle Kategorien")
+                    Spacer(minLength: 0)
                 }
-            } else {
-            LazyVGrid(columns: Self.columns, spacing: 6) {
-                ForEach(model.categoryTree) { node in
-                    CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
-                        pick(node, level: 0, in: path)
-                    }
-                }
+                .appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
             }
-            ForEach(Array(path.enumerated()), id: \.element) { level, id in
-                if let kids = model.categoryTree.node(id)?.children {
-                    let selected = level + 1 < path.count ? path[level + 1] : booking.categoryId
-                    Divider()
-                    LazyVGrid(columns: Self.columns, spacing: 6) {
-                        ForEach(kids) { kid in
-                            CategoryChip(category: kid.category, selected: kid.id == selected, usesSystemSurface: true) {
-                                pick(kid, level: level + 1, in: path)
-                            }
-                        }
-                    }
-                }
-            }
-            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(showAll ? Text("Aufgeklappt") : Text("Zugeklappt"))
+            if showAll { grid(path: path) }
             #if os(macOS)
-            // A late suggestion must not move the category grid under the pointer.
+            // A late suggestion must not move the search results or the grid under the pointer.
             suggestionBox
             #endif
             if !booking.parts.isEmpty {
@@ -873,7 +872,96 @@ struct CategoryGridCard: View {
             }
         }
         .inspectorGroup()
-        .onChange(of: booking.id) { _, _ in openPath = nil; query = "" }
+        .onChange(of: booking.id) { _, _ in openPath = nil; query = ""; showAll = false }
+    }
+
+    /// The assigned category with its symbol, or the empty state.
+    @ViewBuilder private var currentValue: some View {
+        if let c = current {
+            HStack(spacing: 5) {
+                Image(systemName: c.sfSymbol)
+                    .foregroundStyle(Color.readable(hex: c.colorHex.isEmpty ? "#64748B" : c.colorHex))
+                    .accessibilityHidden(true)
+                Text(c.path).sensitive(.labels)
+            }
+        } else {
+            Text("Ohne Kategorie").foregroundStyle(Theme.secondary)
+        }
+    }
+
+    /// Matches of the search as rows: symbol, name, the branch above it, a check on the current one.
+    @ViewBuilder private var resultList: some View {
+        let found = Self.matches(model.categoryTree, query: query)
+        if found.isEmpty {
+            Text("Keine Treffer").appFont(.caption).foregroundStyle(Theme.secondary)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(found.prefix(Self.resultLimit).enumerated()), id: \.element.id) { index, node in
+                    if index > 0 { InspectorRowDivider() }
+                    resultRow(node)
+                }
+            }
+            if found.count > Self.resultLimit {
+                Text("\(found.count - Self.resultLimit) weitere – Suche eingrenzen")
+                    .appFont(.caption2).foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    private static let resultLimit = 8
+
+    private func resultRow(_ node: CategoryNode) -> some View {
+        let c = node.category
+        let parent = c.path == c.name ? "" : c.path
+        return Button { pickMatch(node) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: c.sfSymbol)
+                    .foregroundStyle(Color.readable(hex: c.colorHex.isEmpty ? "#64748B" : c.colorHex))
+                    .frame(minWidth: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(c.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
+                    if !parent.isEmpty {
+                        Text(parent).appFont(.caption2).foregroundStyle(Theme.secondary).sensitive(.labels)
+                    }
+                }
+                Spacer(minLength: 0)
+                if node.id == booking.categoryId {
+                    Image(systemName: "checkmark").foregroundStyle(Theme.accent).accessibilityHidden(true)
+                } else if node.children != nil {
+                    Image(systemName: "chevron.right").appFont(.caption2).foregroundStyle(Theme.tertiary).accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(node.id == booking.categoryId ? .isSelected : [])
+    }
+
+    /// Top level, then one grid per opened level (#101).
+    @ViewBuilder private func grid(path: [Int64]) -> some View {
+        LazyVGrid(columns: Self.columns, spacing: 6) {
+            ForEach(model.categoryTree) { node in
+                CategoryChip(category: node.category, selected: node.id == path.first, usesSystemSurface: true) {
+                    pick(node, level: 0, in: path)
+                }
+            }
+        }
+        ForEach(Array(path.enumerated()), id: \.element) { level, id in
+            if let kids = model.categoryTree.node(id)?.children {
+                let selected = level + 1 < path.count ? path[level + 1] : booking.categoryId
+                Divider()
+                LazyVGrid(columns: Self.columns, spacing: 6) {
+                    ForEach(kids) { kid in
+                        CategoryChip(category: kid.category, selected: kid.id == selected, usesSystemSurface: true) {
+                            pick(kid, level: level + 1, in: path)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private var suggestionBox: some View {
@@ -1064,20 +1152,20 @@ struct RawDataCard: View {
                 Text("Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen.")
                     .appFont(.caption2).foregroundStyle(Theme.secondary)
                     .padding(.top, 4)
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
                     row("Verwendungszweck (roh)", booking.purpose.isEmpty ? "–" : booking.purpose)
                     if !booking.bookingText.isEmpty { row("Buchungstext", booking.bookingText) }
                     if let ref = AmazonOrderRef.parse(purpose: booking.purpose, merchantDomain: booking.merchantDomain, bookingText: booking.bookingText) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Bestellnummer").appFont(.caption2).foregroundStyle(Theme.secondary)
-                            if let url = ref.orderURL {
+                        if let url = ref.orderURL {
+                            InspectorRowDivider()
+                            InspectorValueRow("Bestellnummer") {
                                 Link(ref.code, destination: url)
                                     .appFont(.caption, design: .monospaced)
                                     .foregroundStyle(Theme.accent)
                                     .help("Bestellung auf \(ref.domain) öffnen")
+                                    .sensitive() // order numbers identify the purchase (#301)
                             }
                         }
-                        .sensitive() // order numbers identify the purchase (#301)
                         if ref.isSubscription {
                             row("Bestelltyp", "Abonnement (Spar-Abo) – wiederkehrende Abbuchung", hides: [])
                         }
@@ -1099,12 +1187,15 @@ struct RawDataCard: View {
     }
 
     /// `hides`: what the bug report screenshot covers (#301); raw data is personal.
+    /// The value sits below its label (`stacked`): raw texts are long and monospaced.
     private func row(_ title: LocalizedStringKey, _ value: String, hides: ReportRedaction = .personal) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title).appFont(.caption2).foregroundStyle(Theme.secondary)
-            Text(value).appFont(.caption, design: .monospaced).foregroundStyle(Theme.text).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .sensitive(hides)
+        VStack(spacing: 0) {
+            InspectorRowDivider()
+            InspectorValueRow(title, stacked: true) {
+                Text(value).appFont(.caption, design: .monospaced).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .sensitive(hides)
+            }
         }
     }
 }
