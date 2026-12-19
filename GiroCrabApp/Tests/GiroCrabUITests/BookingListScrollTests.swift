@@ -151,13 +151,7 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
-        let list = findList()
-        let rows = model.visibleBookings.enumerated().compactMap { visibleIDs.contains($1.id) ? $0 : nil }
-        XCTAssertTrue(visibleIDs.contains(picked), "DIAG picked row \(model.visibleBookings.firstIndex { $0.id == picked } ?? -1), "
-            + "visible rows \(rows), viewport \(String(describing: list?.contentView.bounds)), "
-            + "document \(String(describing: list?.documentView?.frame)), window \(window.frame), "
-            + "content \(window.contentLayoutRect), screen \(String(describing: window.screen?.visibleFrame)), "
-            + "toolbar \(String(describing: window.toolbar?.items.count)), accessories \(window.titlebarAccessoryViewControllers.count)")
+        XCTAssertTrue(visibleIDs.contains(picked))
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
