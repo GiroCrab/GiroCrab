@@ -92,6 +92,35 @@ pub(crate) fn tan_function_key(connection_id: i64) -> String {
     format!("fints.tan_function.{connection_id}")
 }
 
+/// `state` without its customer system ID, `None` if it holds none: the address that
+/// assigned it is no longer used, so the next login synchronises again.
+pub(crate) fn without_system_id(state: &SecretJson) -> Option<SecretJson> {
+    let mut st: FinTsState = state.decode().ok()?;
+    if st.system_id.is_empty() {
+        return None;
+    }
+    st.system_id.clear();
+    SecretJson::encode(&st).ok()
+}
+
+/// Forgets the customer system IDs of every login of `connector` (one FinTS bank code, so one
+/// address) after its address moved (`replacement_for_retired_url`, #1023).
+pub(crate) fn forget_system_ids(db: &rusqlite::Connection, connector: &str) -> CoreResult<()> {
+    let rows: Vec<(i64, SecretJson)> = db
+        .prepare(
+            "SELECT id, state_json FROM bank_connections
+             WHERE connector = ?1 AND deleted_ms IS NULL",
+        )?
+        .query_map([connector], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, state) in rows {
+        if let Some(state) = without_system_id(&state) {
+            crate::vault::connections::store_state(db, id, &state)?;
+        }
+    }
+    Ok(())
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {

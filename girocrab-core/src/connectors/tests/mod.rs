@@ -4662,6 +4662,56 @@ fn sync_moves_a_retired_fints_url_to_the_current_endpoint() {
     );
 }
 
+/// #1023: the address Miles & More card logins move off assigned their customer system IDs;
+/// every login of the bank code synchronises again, the rest of its state stays.
+#[test]
+fn moving_a_fints_address_forgets_the_system_ids_it_assigned() {
+    let (v, _path) = demo_vault();
+    let add = |login: &str| {
+        v.add_fints_connection(
+            "50070439".into(),
+            "https://fints.deutsche-bank.de/".into(),
+            "Miles & More".into(),
+            login.into(),
+            String::new(),
+        )
+        .unwrap()
+    };
+    let (a, b) = (add("karte1"), add("karte2"));
+    let state = r#"{"system_id":"SYS1","sec_func":"921","tan_method_name":"BestSign",
+        "tan_medium":"","versions":{},"tan_required":{}}"#;
+    let stored = |id: i64| -> serde_json::Value {
+        let db = v.db().unwrap();
+        let text: String = db
+            .query_row(
+                "SELECT state_json FROM bank_connections WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    for id in [a, b] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+                rusqlite::params![state, id],
+            )
+            .unwrap();
+    }
+    let session = v.clone().begin_sync(a, "12345".into(), true).unwrap();
+    assert_eq!(
+        v.get_setting("fints.url.50070439".into()).unwrap(),
+        Some("https://fints.miles-and-more-kreditkarte.com/".into())
+    );
+    let running: serde_json::Value = session.clone_context().unwrap().state.decode().unwrap();
+    for st in [running, stored(a), stored(b)] {
+        assert_eq!(st["system_id"], "");
+        assert_eq!(st["sec_func"], "921");
+    }
+}
+
 #[test]
 fn single_account_ref_refuses_switched_account_excluded_in_selection() {
     let res = crate::connectors::persist::single_account_ref(
