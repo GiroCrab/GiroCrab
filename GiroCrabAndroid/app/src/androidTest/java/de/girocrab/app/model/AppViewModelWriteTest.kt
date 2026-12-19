@@ -398,6 +398,16 @@ class AppViewModelWriteTest {
         var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
         var analyticsUncategorized: List<CoreCategory> = emptyList()
 
+        var flowResult: FlowTotals? = null
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            calls += "selectionFlow($accountIds, $dateFrom, $dateTo)"
+            return flowResult
+        }
+
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
             count: Int,
@@ -1216,6 +1226,31 @@ class AppViewModelWriteTest {
         } finally {
             source.delete()
         }
+    }
+
+    /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */
+    @Test
+    fun theBookingsViewShowsTheCoreClassificationForTheCurrentScope() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "7", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking()))
+        val vault = RecordingVault().apply { flowResult = FlowTotals(incomeCents = 250_00, expenseCents = 40_00) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(from = LocalDate.parse("2026-11-01")))
+
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vm.state.value.flowTotals == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
+        assertTrue(
+            "the core saw the scoped account and the filter's date",
+            vault.calls.any { it == "selectionFlow([7], 2026-11-01, null)" },
+        )
     }
 
     private fun booking(

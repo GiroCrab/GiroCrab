@@ -69,6 +69,7 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.BookingFilter
 import de.girocrab.app.model.Category
+import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Direction
 import de.girocrab.app.model.Scope
@@ -236,7 +237,9 @@ fun BookingStreamScreen(
             )
         }
         item {
-            AnimatedVisibility(analytics) { AnalyticsPanel(shown, data.categories, masked) }
+            AnimatedVisibility(analytics) {
+                AnalyticsPanel(shown, data.categories, masked, state.flowTotals)
+            }
         }
         if (groups.isEmpty()) {
             item {
@@ -488,9 +491,19 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
 }
 
 @Composable
-private fun AnalyticsPanel(bookings: List<Booking>, categories: List<Category>, masked: Boolean) {
-    val income = bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
-    val expense = bookings.filter { it.amountCents < 0 }.sumOf { it.amountCents }
+private fun AnalyticsPanel(
+    bookings: List<Booking>,
+    categories: List<Category>,
+    masked: Boolean,
+    flowTotals: FlowTotals?,
+) {
+    // Im eigenen Tresor klassifiziert der Kern (#3148, wie iOS): Umbuchungen zwischen eigenen
+    // Konten zählen nicht doppelt, Erstattungen senken die Ausgaben. Die lokale Rechnung bleibt
+    // nur für Demo und solange die Kernabfrage noch nicht zurück ist.
+    val income = flowTotals?.incomeCents
+        ?: bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
+    val expense = flowTotals?.expenseCents
+        ?: bookings.filter { it.amountCents < 0 }.sumOf { it.amountCents }
     val top = bookings.filter { it.amountCents < 0 }
         .groupBy { it.categoryId }
         .mapValues { -it.value.sumOf { b -> b.amountCents } }

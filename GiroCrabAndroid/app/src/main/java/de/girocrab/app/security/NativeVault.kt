@@ -1,6 +1,7 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.TanMethod
@@ -26,6 +27,7 @@ import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
@@ -342,6 +344,14 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+
+    /**
+     * Einnahmen/Ausgaben der laufenden Ansicht aus dem Kern (`selection_flow`), wie sie der
+     * Referenzclient für die Liste nutzt. `null` = kein Handle oder der Aufruf lief nicht über
+     * den Kern (Demo) — die Oberfläche darf dann weiter lokal zusammenzählen. Die Kernmethode
+     * kennt nur Konten und Zeitraum, nicht die lokale Suche; das entspricht iOS.
+     */
+    fun selectionFlow(accountIds: List<Long>, dateFrom: String?, dateTo: String?): FlowTotals? = null
 
     /**
      * Income vs. expenses for the last `count` periods over the core (`cashflow_by_period`),
@@ -688,6 +698,21 @@ class NativeVaultOpener {
 
         // Die Auswertung folgt der gewählten Auswahl, nicht dem Gesamtsaldo — der Interface-Default
         // für `respectInTotal` ist `false`; hier wird er als 4. Binding-Parameter durchgerechnet.
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            val flow = callWith("selectionFlow", accountIds, dateFrom, dateTo) as? CoreSelectionFlow
+                ?: throw IllegalStateException("selectionFlow did not return a flow")
+            // Der Kern hält Konsum und Investition als negative Beträge; die Anzeige will
+            // positive Ausgaben wie bei cashflow_by_period.
+            return FlowTotals(
+                incomeCents = flow.incomeCents,
+                expenseCents = -(flow.consumptionCents + flow.investedCents),
+            )
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
