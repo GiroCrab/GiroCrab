@@ -559,7 +559,11 @@ struct DocumentsView: View {
         #endif
         // System search field in the toolbar, like the booking list: ⌘F, clear
         // button and Esc come with it.
+        #if os(iOS)
+        .mobileToolbarSearch(text: $search, prompt: "Belege durchsuchen")
+        #else
         .searchable(text: $search, placement: .toolbar, prompt: "Belege durchsuchen")
+        #endif
         // The account filter is only set on purpose ("Belege anzeigen" on an account);
         // opening the section later starts at "Alle Konten" again (#670).
         .onDisappear {
