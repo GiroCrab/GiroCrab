@@ -141,6 +141,48 @@ final class UncategorizedArchivedTests: XCTestCase {
         XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
     }
 
+    func testHidingEveryAccountEmptiesTheListAndShowingThemRestoresIt() throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .allAccounts
+        for account in model.allAccounts where !account.isArchived {
+            try vault.setAccountArchived(accountId: account.id, archived: true)
+        }
+        model.reloadAccounts()
+        model.reloadBookings()
+        let shown = model.bookingCountLabel
+        XCTAssertGreaterThan(shown, 0)
+
+        model.showArchivedAccounts = false
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertEqual(model.bookingCountLabel, 0)
+        XCTAssertEqual(try vault.countTransactions(filter: model.currentFilter), 0)
+        XCTAssertEqual(model.uncategorizedCount, 0)
+
+        model.showArchivedAccounts = true
+        XCTAssertEqual(model.bookingCountLabel, shown)
+    }
+
+    func testExportCanSelectAnArchivedAccountWithoutShowingItInTheList() async throws {
+        let archived = try archiveOneAccount()
+        model.showArchivedAccounts = false
+        model.sidebarSelection = .allAccounts
+        let exported = try await model.loadExportPage(
+            accountIDs: [archived], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let rows = try XCTUnwrap(exported?.bookings)
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertTrue(rows.allSatisfy { $0.accountId == archived })
+        XCTAssertFalse(model.bookings.contains { $0.accountId == archived })
+
+        // An active loan can match instalments owned by the hidden account (#2317).
+        let active = model.allAccounts.filter { !$0.isArchived }.map(\.id)
+        let activeOnly = try await model.loadExportPage(
+            accountIDs: active, period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let visible = try XCTUnwrap(activeOnly?.bookings)
+        XCTAssertFalse(visible.isEmpty)
+        XCTAssertFalse(visible.contains { $0.accountId == archived })
+    }
+
     func testChosenAccountsStayInAllAccountsWhileArchivedAreHidden() throws {
         let archived = try archiveOneAccount()
         model.showArchivedAccounts = false

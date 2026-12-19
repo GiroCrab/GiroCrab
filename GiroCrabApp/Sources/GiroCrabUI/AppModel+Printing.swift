@@ -154,7 +154,13 @@ extension AppModel {
         var filter = currentFilter
         filter.limit = 0
         filter.offset = 0
-        if let accountIDs, !accountIDs.isEmpty { filter.accountIds = accountIDs }
+        if let accountIDs, !accountIDs.isEmpty {
+            filter.accountIds = accountIDs
+            // The export sheet can explicitly include accounts hidden in the sidebar (#3485).
+            if filter.excludeArchivedAccounts, accountIDs.contains(where: { account(for: $0)?.isArchived == true }) {
+                filter.excludeArchivedAccounts = false
+            }
+        }
         if ignoreListFilters {
             filter.categoryId = nil
             filter.includeSubcategories = true
