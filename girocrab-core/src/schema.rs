@@ -144,6 +144,8 @@
 //!   (rate, interval, start date; newest edit wins on merge).
 //! - 72: search expression of a bank or offline loan account (#3376): `loan_match_rules`,
 //!   stamped by `updated_ms`; newest edit wins on merge.
+//! - 73: disable untouched legacy "Saveback & Round up" starter rule and re-evaluate its
+//!   rule-assigned bookings (#3247).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -232,7 +234,55 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::documents::sync::schema), // 70 (#2124)
     Step::Sql(crate::savings::SCHEMA), // 71: automatic interest for offline savings accounts (#1785)
     Step::Sql(crate::loans::match_rule::SCHEMA), // 72 (#3376)
+    Step::Hook(disable_saveback_starter_rule), // 73 (#3247)
 ];
+
+const STEP_DISABLE_SAVEBACK_RULE: i64 = 73;
+
+/// Finds untouched legacy "Saveback & Round up" starter rules with the given `enabled`
+/// state (`1` inside step 73, `0` after the migration loop finishes). Uses only frozen
+/// v73 columns so future schema steps never break v72->vN upgrades.
+fn find_untouched_saveback_rules(conn: &Connection, enabled: i64) -> CoreResult<Vec<i64>> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT r.id
+               FROM rules r
+               JOIN categories c ON c.id = r.category_id
+              WHERE r.deleted_ms IS NULL
+                AND r.name = 'Saveback & Round up'
+                AND r.field = 'any'
+                AND r.match_kind = 'keyword'
+                AND r.pattern = 'Saveback|Round up'
+                AND r.enabled = ?1
+                AND r.case_sensitive = 0
+                AND r.min_amount_cents IS NULL
+                AND r.max_amount_cents IS NULL
+                AND r.account_id IS NULL
+                AND r.updated_ms = 0
+                AND r.tag_uuids = ''
+                AND r.merged_into IS NULL
+                AND c.name = 'Saveback & Round up'
+                AND c.builtin_role = 'Saveback & Round up'
+                AND c.deleted_ms IS NULL
+                AND NOT EXISTS (SELECT 1 FROM rule_accounts ra WHERE ra.rule_id = r.id)",
+        )?
+        .query_map([enabled], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// Step 73 (#3247): disables the untouched legacy "Saveback & Round up" starter rule
+/// (`enabled = 0`, keeping `updated_ms = 0` and `deleted_ms IS NULL` so user edits on
+/// other devices win on iCloud merge). Only runs frozen v73 SQL here; booking
+/// re-evaluation (`Vault::refresh_rule_categories`) runs at the end of
+/// `migrate_transaction` once all schema steps have completed so future steps 74+
+/// cannot break v72->vN upgrades.
+fn disable_saveback_starter_rule(conn: &Connection) -> CoreResult<()> {
+    for id in find_untouched_saveback_rules(conn, 1)? {
+        conn.execute("UPDATE rules SET enabled = 0 WHERE id = ?1", [id])?;
+    }
+    Ok(())
+}
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
 DROP INDEX IF EXISTS categories_unique_name;
@@ -550,6 +600,15 @@ fn builtin_roles(conn: &Connection) -> CoreResult<()> {
                 )?;
             }
         }
+        // Historical starter child removed from `STARTER_TREE` in #3247; keep stamping
+        // its `builtin_role` so pre-v27 vaults still migrate cleanly through step 73.
+        conn.execute(
+            "UPDATE categories SET builtin_role='Saveback & Round up'
+              WHERE name='Saveback & Round up'
+                AND parent_id IN (SELECT id FROM categories WHERE builtin_role='Sparen & Investieren')
+                AND sf_symbol='gift.fill' AND color_hex='#1F7A5C' AND name_ms=0",
+            [],
+        )?;
     }
     if groups_need_roles {
         // The sections as this step found them (frozen: `group_for` has changed since, #1003).
@@ -781,6 +840,20 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
         match step {
             Step::Sql(sql) => tx.execute_batch(sql)?,
             Step::Hook(f) => f(&tx)?,
+        }
+    }
+    // Post-migration booking refresh for step 73 (#3247): runs only once the DB is at
+    // SCHEMA_VERSION so `Vault::load_rules` / `refresh_rule_categories` always see the
+    // current columns even when future steps 74+ exist.
+    if done < STEP_DISABLE_SAVEBACK_RULE {
+        let disabled = find_untouched_saveback_rules(&tx, 0)?;
+        if !disabled.is_empty() {
+            // Skip any uncompilable user rule so migration can never block Vault::open.
+            let mut rules = crate::vault::Vault::load_rules(&tx)?;
+            rules.retain(|r| crate::rules::CompiledRule::compile(r.clone()).is_ok());
+            for id in disabled {
+                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, 0)?;
+            }
         }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1658,7 +1731,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 72);
+        assert_eq!(SCHEMA_VERSION, 73);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2117,5 +2190,300 @@ pub(crate) mod tests {
             .query_row("SELECT count(*) FROM account_groups", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    /// Step 73 (#3247): disables the untouched legacy "Saveback & Round up" starter rule,
+    /// re-evaluates only rule-placed bookings of that rule, preserves manual categories,
+    /// leaves the category itself intact, and leaves user-edited rules alone.
+    #[test]
+    fn step_73_disables_untouched_saveback_starter_rule_and_preserves_manual_and_edited() {
+        let mut conn = schema_at(72);
+        crate::demo::seed_starter_on(&conn).unwrap();
+        let invest_parent: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name = 'Sparen & Investieren'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role, role)
+             VALUES (?1, 'Saveback & Round up', 'gift.fill', '#1F7A5C', 3, 'Saveback & Round up', NULL)",
+            [invest_parent],
+        )
+        .unwrap();
+        let sb_cat = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+             VALUES ('Saveback & Round up', ?1, 'any', 'keyword', 'Saveback|Round up', 5, 1, 0)",
+            [sb_cat],
+        )
+        .unwrap();
+        let sb_rule = conn.last_insert_rowid();
+        // Also insert an uncompilable user regex rule to prove step 73's post-migration
+        // refresh skips corrupt rules instead of aborting Vault::open.
+        conn.execute(
+            "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+             VALUES ('Kaputte Regex', ?1, 'any', 'regex', '[unclosed', 1000, 1, 500)",
+            [sb_cat],
+        )
+        .unwrap();
+
+        conn.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+            .unwrap();
+        let grp = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, currency, balance_cents)
+             VALUES (?1, 'giro', 'Giro', 'checking', 'EUR', 0)",
+            [grp],
+        )
+        .unwrap();
+        let acc = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, currency, balance_cents, archived_unix)
+             VALUES (?1, 'old-giro', 'Altes Giro', 'checking', 'EUR', 0, 1700000000)",
+            [grp],
+        )
+        .unwrap();
+        let archived_acc = conn.last_insert_rowid();
+        // 1: Rewe card payment placed by old rule -> leaves Saveback & Round up for Supermarkt
+        //    (existing positive category_ms = 777 is preserved without advancing)
+        // 2: Core MSCI World Saveback execution placed by old rule -> moves to ETF-Sparpläne
+        // 3: Trade Republic Saveback credit placed by old rule -> becomes uncategorized
+        // 4: card payment placed manually in Saveback & Round up -> stays manual
+        // 5: archived-account booking placed by old rule -> stays untouched
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
+                counterparty, purpose, booking_text, category_id, rule_id, category_source, category_ms)
+             VALUES
+                (?1, 'tx1', '2026-10-01', '2026-10-01', -3200, 'EUR', 'Rewe',
+                 'Saveback · 1%: 0,32 €', 'Saveback · 1%: 0,32 €', ?2, ?3, 'rule', 777),
+                (?1, 'tx2', '2026-10-02', '2026-10-02', -547, 'EUR', 'Core MSCI World',
+                 'Saveback', 'Saveback', ?2, ?3, 'rule', 0),
+                (?1, 'tx3', '2026-10-02', '2026-10-02', 547, 'EUR', 'Trade Republic',
+                 'Saveback', 'Saveback', ?2, ?3, 'rule', 0),
+                (?1, 'tx4', '2026-10-03', '2026-10-03', -1500, 'EUR', 'Bäcker',
+                 'Saveback · 1%: 0,15 €', 'Saveback · 1%: 0,15 €', ?2, NULL, 'manual', 12345),
+                (?4, 'tx5', '2026-10-04', '2026-10-04', -2000, 'EUR', 'Rewe',
+                 'Saveback · 1%: 0,20 €', 'Saveback · 1%: 0,20 €', ?2, ?3, 'rule', 0)",
+            rusqlite::params![acc, sb_cat, sb_rule, archived_acc],
+        )
+        .unwrap();
+
+        migrate_to_latest(&mut conn);
+
+        let (enabled, updated_ms, deleted_ms): (i64, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT enabled, updated_ms, deleted_ms FROM rules WHERE id = ?1",
+                [sb_rule],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((enabled, updated_ms, deleted_ms), (0, 0, None));
+
+        // Category itself stays live.
+        let cat_deleted: Option<i64> = conn
+            .query_row(
+                "SELECT deleted_ms FROM categories WHERE id = ?1",
+                [sb_cat],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cat_deleted, None);
+
+        let rows: Vec<(String, Option<String>, String, i64)> = conn
+            .prepare(
+                "SELECT t.counterparty, c.name, t.category_source, t.category_ms
+                   FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+                  ORDER BY t.id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("Rewe".into(), Some("Supermarkt".into()), "rule".into(), 777),
+                (
+                    "Core MSCI World".into(),
+                    Some("ETF-Sparpläne".into()),
+                    "rule".into(),
+                    0
+                ),
+                ("Trade Republic".into(), None, "none".into(), 0),
+                (
+                    "Bäcker".into(),
+                    Some("Saveback & Round up".into()),
+                    "manual".into(),
+                    12345
+                ),
+                (
+                    "Rewe".into(),
+                    Some("Saveback & Round up".into()),
+                    "rule".into(),
+                    0
+                ),
+            ]
+        );
+
+        // User-edited rule (updated_ms > 0) must not be touched by step 73.
+        let mut edited = schema_at(72);
+        crate::demo::seed_starter_on(&edited).unwrap();
+        let edited_parent: i64 = edited
+            .query_row(
+                "SELECT id FROM categories WHERE name = 'Sparen & Investieren'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        edited
+            .execute(
+                "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role, role)
+                 VALUES (?1, 'Saveback & Round up', 'gift.fill', '#1F7A5C', 3, 'Saveback & Round up', NULL)",
+                [edited_parent],
+            )
+            .unwrap();
+        let edited_cat = edited.last_insert_rowid();
+        edited
+            .execute(
+                "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+                 VALUES ('Saveback & Round up', ?1, 'any', 'keyword', 'Saveback|Round up', 5, 1, 999)",
+                [edited_cat],
+            )
+            .unwrap();
+        migrate_to_latest(&mut edited);
+        let still_enabled: i64 = edited
+            .query_row(
+                "SELECT enabled FROM rules WHERE name = 'Saveback & Round up'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(still_enabled, 1);
+
+        // Renamed category with untouched rule must not be touched by step 73.
+        let mut renamed = schema_at(72);
+        crate::demo::seed_starter_on(&renamed).unwrap();
+        let renamed_parent: i64 = renamed
+            .query_row(
+                "SELECT id FROM categories WHERE name = 'Sparen & Investieren'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        renamed
+            .execute(
+                "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role, role)
+                 VALUES (?1, 'Mein Saveback', 'gift.fill', '#1F7A5C', 3, 'Saveback & Round up', NULL)",
+                [renamed_parent],
+            )
+            .unwrap();
+        let renamed_cat = renamed.last_insert_rowid();
+        renamed
+            .execute(
+                "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+                 VALUES ('Saveback & Round up', ?1, 'any', 'keyword', 'Saveback|Round up', 5, 1, 0)",
+                [renamed_cat],
+            )
+            .unwrap();
+        migrate_to_latest(&mut renamed);
+        let renamed_enabled: i64 = renamed
+            .query_row(
+                "SELECT enabled FROM rules WHERE name = 'Saveback & Round up'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(renamed_enabled, 1);
+    }
+
+    /// Pre-#3247 untouched vault (legacy Saveback category + rule at priority 10, remaining
+    /// starter rules shifted by +10) stays `is_untouched_starter == true` both before and
+    /// after step 73, and becomes `false` once edited.
+    #[test]
+    fn legacy_saveback_starter_vault_stays_untouched_across_step_73() {
+        let mut conn = schema_at(72);
+        crate::demo::seed_starter_on(&conn).unwrap();
+        let invest_parent: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name = 'Sparen & Investieren'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order, builtin_role, role)
+             VALUES (?1, 'Saveback & Round up', 'gift.fill', '#1F7A5C', 3, 'Saveback & Round up', NULL)",
+            [invest_parent],
+        )
+        .unwrap();
+        let sb_cat = conn.last_insert_rowid();
+        conn.execute("UPDATE rules SET priority = priority + 10", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+             VALUES ('Saveback & Round up', ?1, 'any', 'keyword', 'Saveback|Round up', 10, 1, 0)",
+            [sb_cat],
+        )
+        .unwrap();
+
+        assert!(crate::demo::is_untouched_starter(&conn).unwrap());
+        migrate_to_latest(&mut conn);
+        assert!(crate::demo::is_untouched_starter(&conn).unwrap());
+
+        conn.execute(
+            "UPDATE rules SET updated_ms = 500 WHERE name = 'Saveback & Round up'",
+            [],
+        )
+        .unwrap();
+        assert!(!crate::demo::is_untouched_starter(&conn).unwrap());
+    }
+
+    /// Pre-v27 vault migrating through step 27 (`builtin_roles`) to latest still gets
+    /// `builtin_role = 'Saveback & Round up'` stamped and its legacy rule disabled by step 73.
+    #[test]
+    fn pre_v27_saveback_category_migrates_through_step_27_and_step_73() {
+        let mut conn = schema_at(26);
+        conn.execute(
+            "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order)
+             VALUES (NULL, 'Sparen & Investieren', 'chart.line.uptrend.xyaxis.circle.fill', '#1F7A5C', 10)",
+            [],
+        )
+        .unwrap();
+        let parent = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO categories(parent_id, name, sf_symbol, color_hex, sort_order)
+             VALUES (?1, 'Saveback & Round up', 'gift.fill', '#1F7A5C', 3)",
+            [parent],
+        )
+        .unwrap();
+        let sb_cat = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled)
+             VALUES ('Saveback & Round up', ?1, 'any', 'keyword', 'Saveback|Round up', 10, 1)",
+            [sb_cat],
+        )
+        .unwrap();
+
+        migrate_to_latest(&mut conn);
+
+        let builtin_role: Option<String> = conn
+            .query_row(
+                "SELECT builtin_role FROM categories WHERE id = ?1",
+                [sb_cat],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let enabled: i64 = conn
+            .query_row(
+                "SELECT enabled FROM rules WHERE name = 'Saveback & Round up'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(builtin_role.as_deref(), Some("Saveback & Round up"));
+        assert_eq!(enabled, 0);
     }
 }
