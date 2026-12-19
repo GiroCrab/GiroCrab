@@ -2413,7 +2413,10 @@ class AppViewModel(
     }
 
     /** Stillabgleich über alle Zugänge: der Abruf des Hintergrundes, ohne Frage an den Nutzer. */
-    fun startQuietSyncAll() {
+    fun startQuietSyncAll() = startQuietSync(_state.value.bankConnections)
+
+    /** Gemeinsamer Stillabgleich-Helfer für Knopf und Zeitplan. */
+    fun startQuietSync(connections: List<BankConnection>) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update { it.copy(error = "Ein Abruf braucht einen offenen Tresor.") }
@@ -2423,7 +2426,6 @@ class AppViewModel(
             _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
             return
         }
-        val connections = _state.value.bankConnections
         if (connections.isEmpty()) {
             _state.update { it.copy(error = "Kein Bankzugang im Tresor.") }
             return
