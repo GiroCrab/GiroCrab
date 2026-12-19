@@ -2552,3 +2552,32 @@ fn camt_booking_that_took_over_an_imported_row_keeps_the_imported_name() {
     store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![later])).unwrap();
     assert_eq!(names_of(&v, -1_299), ["Landesbank Hessen-Thueringen"]);
 }
+
+/// A name the bank replaced does not come back with a later delivery (another camt view, an
+/// older period), else merchant, rules and category would jump with every sync.
+#[test]
+fn camt_booking_does_not_return_to_a_payee_name_the_bank_replaced() {
+    for original in ["", "Landesbank Hessen-Thueringen"] {
+        let (v, conn) = setup();
+        let (first, later) = clearing_then_merchant("camt:REF1", original);
+        for delivery in [&first, &later, &first, &later, &later, &first] {
+            store_fetch(
+                &v,
+                ConnectorKind::Comdirect,
+                conn,
+                fetch(vec![delivery.clone()]),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            names_of(&v, -1_299),
+            ["SP Wundermix GmbH"],
+            "original counterparty {original:?}"
+        );
+        // a name the booking never had still is a correction
+        let mut third = later.clone();
+        third.counterparty = "SP Wundermix Muenchen".into();
+        store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![third])).unwrap();
+        assert_eq!(names_of(&v, -1_299), ["SP Wundermix Muenchen"]);
+    }
+}
