@@ -204,17 +204,91 @@ fn parse_statement(t: &Value, account_ref: &str) -> Option<RemoteTransaction> {
     })
 }
 
-/// The Go & Grow account of `/gogrow` (the first entry).
-fn parse_account(v: &Value) -> CoreResult<RemoteAccount> {
-    let a = v
+/// The accounts of `/gogrow`: one per product ("Classic", "Reserve", …).
+fn parse_accounts(v: &Value) -> CoreResult<Vec<RemoteAccount>> {
+    let list = v
         .as_array()
-        .and_then(|l| l.first())
+        .filter(|l| !l.is_empty())
         .ok_or_else(|| CoreError::protocol(tr("Go & Grow: Kein Konto in der Antwort gefunden.")))?;
-    let id = match &a["Id"] {
-        Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        _ => "account".into(),
+    let accounts = list
+        .iter()
+        .map(parse_account)
+        .collect::<CoreResult<Vec<_>>>()?;
+    // With several products the Id is what keeps their balances apart: a missing or
+    // repeated one would let one product overwrite the other, so nothing is taken over.
+    let mut seen = std::collections::HashSet::new();
+    if accounts.len() > 1
+        && (list.iter().any(|a| account_id(a).is_none())
+            || !accounts
+                .iter()
+                .all(|a| seen.insert(a.external_ref.as_str())))
+    {
+        return Err(CoreError::protocol(tr(
+            "Go & Grow: Die Konten in der Antwort lassen sich nicht eindeutig unterscheiden. Es wurden keine Daten übernommen.",
+        )));
+    }
+    Ok(accounts)
+}
+
+/// The `Id` of a `/gogrow` entry, `None` when it is missing or blank.
+fn account_id(a: &Value) -> Option<String> {
+    match &a["Id"] {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// "Go & Grow Classic" for the product "Classic"; a name that says Go & Grow stays.
+fn account_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name.contains("Go & Grow") {
+        return if name.is_empty() {
+            "Go & Grow".into()
+        } else {
+            name.into()
+        };
+    }
+    format!("Go & Grow {name}")
+}
+
+/// The account the statement list belongs to. The list names no account, so
+/// with several accounts it is the one whose balance the newest statement
+/// ends on, else the only one that holds money. `None` when neither tells:
+/// the bookings are then left out instead of landing on the wrong account.
+fn statement_account(accounts: &[RemoteAccount], statements: &[Value]) -> Option<usize> {
+    if accounts.len() == 1 {
+        return Some(0);
+    }
+    // The API lists the newest first, so of several statements of the newest day
+    // the first one carries the balance the day ends on (`max_by_key` would take the last).
+    let newest = statements
+        .iter()
+        .fold(None::<&Value>, |best, t| match best {
+            Some(b)
+                if b["Date"].as_str().unwrap_or_default()
+                    >= t["Date"].as_str().unwrap_or_default() =>
+            {
+                Some(b)
+            }
+            _ => Some(t),
+        })
+        .and_then(|t| json_number_to_cents_rounded(&t["Balance"]).ok());
+    let only = |hit: &dyn Fn(&RemoteAccount) -> bool| {
+        let mut hits = accounts.iter().enumerate().filter(|(_, a)| hit(a));
+        match (hits.next(), hits.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
     };
+    newest
+        .and_then(|cents| only(&|a| a.balance_cents == cents))
+        .or_else(|| only(&|a| a.balance_cents != 0))
+}
+
+/// One entry of `/gogrow`.
+fn parse_account(a: &Value) -> CoreResult<RemoteAccount> {
+    let id = account_id(a).unwrap_or_else(|| "account".into());
     // "6007939 Erika Mustermann GG1234567": the leading number identifies the account
     let number = a["ReferenceNumber"]
         .as_str()
@@ -222,7 +296,7 @@ fn parse_account(v: &Value) -> CoreResult<RemoteAccount> {
         .unwrap_or_default();
     Ok(RemoteAccount {
         external_ref: format!("{REF_PREFIX}{id}"),
-        name: a["Name"].as_str().unwrap_or("Go & Grow").trim().to_string(),
+        name: account_name(a["Name"].as_str().unwrap_or_default()),
         owner: String::new(),
         iban: String::new(),
         account_number: number.to_string(),
@@ -364,27 +438,38 @@ impl BankConnector for GoAndGrowConnector {
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
-        let account = parse_account(&self.api("/gogrow").await?)?;
+        let accounts = parse_accounts(&self.api("/gogrow").await?)?;
         let statements = self.api("/statements").await?;
-        let since = ctx.since_for(&account.external_ref).to_string();
-        let mut ids = ContentIds::default();
-        let mut out = FetchResult::default();
         let Some(statements) = statements.as_array() else {
             return Err(unexpected(200));
         };
-        for t in statements {
-            let Some(mut b) = parse_statement(t, &account.external_ref) else {
-                return Err(CoreError::invalid(tr(
-                    "Go & Grow: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
-                )));
-            };
-            b.external_id = ids.next(&b);
-            if b.booking_date.as_str() >= since.as_str() {
-                out.transactions.push(b);
+        let mut out = FetchResult::default();
+        match statement_account(&accounts, statements).map(|i| accounts[i].external_ref.clone()) {
+            Some(account_ref) => {
+                let since = ctx.since_for(&account_ref).to_string();
+                let mut ids = ContentIds::default();
+                for t in statements {
+                    let Some(mut b) = parse_statement(t, &account_ref) else {
+                        return Err(CoreError::invalid(tr(
+                            "Go & Grow: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
+                        )));
+                    };
+                    b.external_id = ids.next(&b);
+                    if b.booking_date.as_str() >= since.as_str() {
+                        out.transactions.push(b);
+                    }
+                }
             }
+            None if statements.is_empty() => {}
+            None => out.warnings.push(
+                tr("Go & Grow: Die Umsätze ließen sich keinem der Konten zuordnen und wurden nicht übernommen. Die Kontostände sind aktuell.")
+                    .into(),
+            ),
         }
-        out.balances_reported.push(account.external_ref.clone());
-        out.accounts.push(account);
+        for account in accounts {
+            out.balances_reported.push(account.external_ref.clone());
+            out.accounts.push(account);
+        }
         out.accounts_complete = true;
         Ok(out)
     }
@@ -533,17 +618,100 @@ mod tests {
         assert_ne!(ids.next(&a), ids.next(&b));
     }
 
+    /// `/gogrow` since December 2026: the empty "Reserve" before "Classic".
+    fn two_products() -> Value {
+        json!([
+            {"Id": "r9", "ReferenceNumber": "1234567 GG7654321", "Name": "Reserve", "ClientValue": 0,
+             "TierName": "Reserve"},
+            {"Id": "a1b2", "ReferenceNumber": "1234567 GG7654321", "Name": "Classic", "ClientValue": 41130.38,
+             "TierName": "Classic"}
+        ])
+    }
+
+    fn statement(date: &str, balance: f64) -> Value {
+        json!({"Type": "Return", "Description": "Go & Grow Zinsen", "Amount": 6.56,
+               "Date": format!("{date}T00:00:00"), "Balance": balance})
+    }
+
+    #[test]
+    fn every_product_is_an_account_with_its_own_balance() {
+        let all = parse_accounts(&two_products()).unwrap();
+        let listed: Vec<(&str, &str, i64)> = all
+            .iter()
+            .map(|a| (a.external_ref.as_str(), a.name.as_str(), a.balance_cents))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("goandgrow:r9", "Go & Grow Reserve", 0),
+                ("goandgrow:a1b2", "Go & Grow Classic", 4_113_038)
+            ]
+        );
+        assert!(parse_accounts(&json!([])).is_err());
+        assert!(parse_accounts(&json!({"Id": "a1b2"})).is_err());
+        // several products must be told apart by their Id
+        let no_id = json!([{"Name": "Reserve", "ClientValue": 0},
+                           {"Id": "a1b2", "Name": "Classic", "ClientValue": 5}]);
+        assert!(parse_accounts(&no_id).is_err());
+        let twice = json!([{"Id": "a1b2", "Name": "Reserve", "ClientValue": 0},
+                           {"Id": " a1b2 ", "Name": "Classic", "ClientValue": 5}]);
+        assert!(parse_accounts(&twice).is_err());
+        // a single product still works without an Id
+        let single = parse_accounts(&json!([{"Name": "Classic", "ClientValue": 5}])).unwrap();
+        assert_eq!(single[0].external_ref, "goandgrow:account");
+    }
+
+    #[test]
+    fn statements_go_to_the_account_their_balance_ends_on() {
+        let all = parse_accounts(&two_products()).unwrap();
+        // newest first, as the API lists them
+        let list = [
+            statement("2026-12-17", 41130.38),
+            statement("2026-12-16", 41123.82),
+        ];
+        assert_eq!(statement_account(&all, &list), Some(1));
+        // the balance moved on since the newest statement: the only account with money
+        let stale = [statement("2026-12-16", 41123.82)];
+        assert_eq!(statement_account(&all, &stale), Some(1));
+        assert_eq!(statement_account(&all, &[]), Some(1));
+        // two accounts with money and no balance that tells them apart: nobody's bookings
+        let both = parse_accounts(&json!([{"Id": "r9", "Name": "Reserve", "ClientValue": 500},
+                                          {"Id": "c1", "Name": "Classic", "ClientValue": 700}]))
+        .unwrap();
+        assert_eq!(statement_account(&both, &stale), None);
+        assert_eq!(
+            statement_account(&both, &[statement("2026-12-17", 500.0)]),
+            Some(0)
+        );
+        let same = parse_accounts(&json!([{"Id": "r9", "Name": "Reserve", "ClientValue": 500},
+                                          {"Id": "c1", "Name": "Classic", "ClientValue": 500}]))
+        .unwrap();
+        assert_eq!(
+            statement_account(&same, &[statement("2026-12-17", 500.0)]),
+            None
+        );
+        // several statements on the newest day: the first listed holds the day's balance
+        let same_day = [
+            statement("2026-12-17", 500.0),
+            statement("2026-12-17", 700.0),
+        ];
+        assert_eq!(statement_account(&both, &same_day), Some(0));
+        // a single account needs no telling
+        assert_eq!(statement_account(&all[1..], &stale), Some(0));
+    }
+
     #[test]
     fn account_takes_id_number_and_balance() {
         let a = parse_account(
-            &json!([{"Id": "a1b2", "ReferenceNumber": "1234567 Erika Mustermann GG7654321",
-                                        "Name": "Go & Grow", "ClientValue": 41130.38}]),
+            &json!({"Id": "a1b2", "ReferenceNumber": "1234567 Erika Mustermann GG7654321",
+                                        "Name": "Go & Grow", "ClientValue": 41130.38}),
         )
         .unwrap();
+        assert_eq!(a.name, "Go & Grow");
         assert_eq!(a.external_ref, "goandgrow:a1b2");
         assert_eq!(a.account_number, "1234567");
         assert_eq!(a.balance_cents, 4_113_038);
         assert_eq!(a.kind, AccountKind::Savings);
-        assert!(parse_account(&json!([])).is_err());
+        assert!(parse_account(&json!({"Id": "a1b2", "Name": "Classic"})).is_err());
     }
 }

@@ -126,6 +126,7 @@ Hex-Werte in `Theme.surfaces`, übernommen aus der Golden-Gate-Workbench (#1866)
 Stile dieselben ruhigen hellen Flächen, im Dunkelmodus Graphit bzw. Schieferblau. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
 Auf macOS teilen Seitenleiste und Inspektor die Grundfläche der Buchungszeilen.
 Die Seitenleiste einschließlich Fußleiste ist deckend; die Symbolleiste verwendet dieselbe Fläche.
+Mac-Symbolleiste: 38 pt hoch; über der Seitenleiste nur ihr Schalter, Vor/Zurück und der Rest beginnen an der Hauptspalte (`MacToolbarGeometry`).
 Farbe und Kopfband-Stärke sind eine Auswahl (Einstellungen › Darstellung › Farbstil, `AppColorLook`): Schiefer oder Graphit, jeweils mit Akzent oder Dezent, Standard Schiefer · Akzent, mit Live-Vorschau
 ([Optionen](docs/KOPFBAND_UI.md#darstellungsoptionen), [Werte und Kontrast](docs/BUCHUNGSLISTE_UI.md#kopfbereich-macos)).
 Beide Seitenleistendichten nutzen eine flache Liste ohne eingerückte, gerundete Listenfläche;
