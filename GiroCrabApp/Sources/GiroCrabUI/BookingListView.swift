@@ -323,10 +323,8 @@ struct BookingStreamView: View {
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
         VStack(spacing: ViewLayout.sectionSpacing) {
             #if os(iOS)
-            MobileScopePicker(title: "Ansicht", values: BookingScope.ordered,
-                              selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
-                Text(scopeSizeClass == .compact ? $0.shortTitle : $0.title)
-            }
+            BookingScopeSegments(selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) }),
+                                 short: scopeSizeClass == .compact)
             #endif
             if !emptyVault { StreamHeaderCard(part: .band) }
             if model.demoActive && !LaunchOptions.current.hidesDemoBanner {
@@ -3152,3 +3150,29 @@ struct SplitPartList: View {
         }
     }
 }
+
+#if os(iOS)
+/// iPhone and iPad: the system segmented control for Alle / Alltag / Sparpläne. With accessibility text sizes
+/// the segments would cut the names, so the system menu picker takes over.
+private struct BookingScopeSegments: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: BookingScope
+    let short: Bool
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Picker("Ansicht", selection: $selection) {
+                ForEach(BookingScope.ordered, id: \.self) { Text(short ? $0.shortTitle : $0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("bookings.scope")
+        } else {
+            Picker("Ansicht", selection: $selection) {
+                ForEach(BookingScope.ordered, id: \.self) { Text(short ? $0.shortTitle : $0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("bookings.scope")
+        }
+    }
+}
+#endif

@@ -9,11 +9,11 @@ extension XCTestCase {
     /// Abschnitt `initialView`: alle, vermoegen, belege, geplant, lastschriften, abos …) und
     /// wartet, bis eine Navigationsleiste steht. Ein Sperr- oder Ladebildschirm hat keine.
     @discardableResult
-    func launchApp(view: String = "alle", file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
+    func launchApp(view: String = "alle", extraArguments: [String] = [], file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         // Deutsch erzwingen: die Tests suchen deutsche Beschriftungen, egal in welcher Sprache der Simulator läuft
-        app.launchArguments = ["--demo-seed", "--view", view, "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
+        app.launchArguments = ["--demo-seed", "--view", view, "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"] + extraArguments
         app.launchEnvironment["GIROCRAB_DEMO_SEED"] = "1"
         app.launchEnvironment["GIROCRAB_NO_KEYCHAIN"] = "1"
         app.launch()

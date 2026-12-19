@@ -537,6 +537,9 @@ struct MainSplitView: View {
         $0 == "sidebar" || $0.hasPrefix("icon-color")
     } ?? false
     @State private var lastDestination: [MobileArea: SidebarItem] = [:]
+    /// iPad landscape: the sidebar can be hidden with the system toggle; visible by default. The choice
+    /// survives a rotation and a resize within the session.
+    @State private var columns: NavigationSplitViewVisibility = .all
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var span = WindowSpan()
@@ -712,18 +715,19 @@ struct MainSplitView: View {
 
     /// Use the shape of the window, including when it occupies only part of the display.
     /// A compact landscape window still needs the main view to fit next to its sidebar.
-    private var usesFixedSidebar: Bool { isPad && span.full > span.height && span.full >= 700 }
+    private var usesSplitSidebar: Bool { isPad && span.full > span.height && span.full >= 700 }
+
+    /// The sidebar column is on screen (split layout, not hidden by the user).
+    private var sidebarColumnShown: Bool { usesSplitSidebar && columns != .detailOnly }
 
     private var splitView: some View {
         HStack(spacing: 0) {
-            if usesFixedSidebar {
-                NavigationSplitView(columnVisibility: .constant(.all)) {
+            if usesSplitSidebar {
+                NavigationSplitView(columnVisibility: $columns) {
                     sidebar
-                        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 300)
-                        .toolbar(removing: .sidebarToggle)
+                        .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
                 } detail: {
                     mobileBookingColumn
-                        .toolbar(removing: .sidebarToggle)
                 }
                 .navigationSplitViewStyle(.balanced)
                 mobileInspectorColumn
@@ -740,6 +744,10 @@ struct MainSplitView: View {
                 .ignoresSafeArea(.keyboard)
         }
         .task(id: isPad && columnHasContent) { await followContent() }
+        .capturableSheet(isPresented: Binding(
+            get: { showsAccounts && !usesSplitSidebar },
+            set: { showsAccounts = $0 }
+        )) { accountsSheet }
         .capturableSheet(isPresented: Binding(
             get: { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection },
             // Only a dismissal by the user ends it: when the window gets wide
@@ -769,7 +777,7 @@ struct MainSplitView: View {
         .onChange(of: model.showsBookingInspector) { _, shows in
             if !shows { model.showBookingSheet = false }
         }
-        .onChange(of: usesFixedSidebar) { _, fixed in
+        .onChange(of: usesSplitSidebar) { _, fixed in
             if fixed { showsAccounts = false }
         }
         .onChange(of: model.sidebarSelection, initial: true) { old, item in
@@ -778,6 +786,13 @@ struct MainSplitView: View {
             lastDestination[MobileArea(MainColumn(item))] = item
         }
         .onChange(of: model.vaultRevision) { _, _ in lastDestination.removeAll() }
+        // Settings and other sheets belong to the root: the sidebar sheet gives way to them.
+        .onChange(of: model.showSettings) { _, shown in
+            if shown { showsAccounts = false }
+        }
+        .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
+        .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
     }
 
     private var mobileTabs: some View {
@@ -817,7 +832,6 @@ struct MainSplitView: View {
             NavigationStack {
                 if area == .bookings {
                     mobileBookingColumn
-                        .navigationDestination(isPresented: $showsAccounts) { sidebar }
                 } else {
                     mobileBookingColumn
                 }
@@ -842,10 +856,10 @@ struct MainSplitView: View {
             bookingColumn
                 .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
             // In a tab, the detail pane shares the content, leaving the full top bar for navigation.
-            if !usesFixedSidebar { mobileInspectorColumn }
+            if !usesSplitSidebar { mobileInspectorColumn }
         }
         .toolbar {
-            if !usesFixedSidebar && model.mainColumn == .bookings {
+            if !usesSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         showsAccounts = true
@@ -855,18 +869,35 @@ struct MainSplitView: View {
                     .accessibilityIdentifier("navigation.accounts")
                 }
             }
-            if !usesFixedSidebar && MobileArea(model.mainColumn) == .payments {
+            if !usesSplitSidebar && MobileArea(model.mainColumn) == .payments {
                 ToolbarItem(placement: .topBarLeading) { paymentDestinationMenu }
             }
             // On smaller windows, reserve the trailing toolbar for search and actions.
             if model.mainColumn == .bookings || model.mainColumn == .wealth {
                 ToolbarItem(placement: .topBarLeading) { DiagramToolbarToggle() }
             }
-            if isPad && usesFixedSidebar && navigationFits { NavigationToolbar() }
+            if isPad && usesSplitSidebar && navigationFits { NavigationToolbar() }
             if inspectorFits {
                 ToolbarItem(placement: .primaryAction) { inspectorToggle }
             }
         }
+    }
+
+    /// Konten, Kategorien, Zahlungsansichten and Belege: the sidebar as a sheet over every tab.
+    private var accountsSheet: some View {
+        NavigationStack {
+            sidebar
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Fertig") { showsAccounts = false }
+                            .accessibilityIdentifier("navigation.accounts.done")
+                    }
+                }
+        }
+        .preferredColorScheme(colorScheme)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 
     private var paymentDestinationMenu: some View {
@@ -887,7 +918,7 @@ struct MainSplitView: View {
 
     /// Reserve room for the fixed sidebar before deciding whether a detail pane fits.
     private var inspectorFits: Bool {
-        let available = span.full - (usesFixedSidebar ? 300 : 0)
+        let available = span.full - (sidebarColumnShown ? 340 : 0)
         return model.showsBookingInspector && available >= 760 * textScale
     }
 

@@ -142,6 +142,82 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(app.buttons["navigation.accounts"].exists)
     }
 
+    /// Konten, Kategorien, Zahlungsansichten und Belege sind auf iPhone und iPad hoch aus jedem Tab erreichbar.
+    func testSidebarButtonOpensFromEveryTab() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "alle")
+        for tab in ["Umsätze", "Vermögen", "Zahlungen", "Belege"] {
+            let target = mainTab(tab, in: app)
+            XCTAssertTrue(target.waitForExistence(timeout: 10), "kein Tab „\(tab)“")
+            target.tap()
+            let accounts = app.buttons["navigation.accounts"].firstMatch
+            XCTAssertTrue(accounts.waitForExistence(timeout: 10), "kein Seitenleisten-Knopf im Tab „\(tab)“")
+            accounts.tap()
+            XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10),
+                          "Seitenleiste öffnet sich im Tab „\(tab)“ nicht")
+            app.buttons["navigation.accounts.done"].firstMatch.tap()
+            XCTAssertTrue(accounts.waitForExistence(timeout: 10), "Seitenleiste schließt sich im Tab „\(tab)“ nicht")
+        }
+    }
+
+    /// Auswahl in der Seitenleiste schließt das Blatt und wechselt die Ansicht.
+    func testSidebarSelectionClosesTheSheet() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "alle")
+        showSidebar(in: app)
+        app.staticTexts["Vermögen"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10), "Vermögen öffnet sich nicht")
+        XCTAssertFalse(app.staticTexts["Neue Umsätze"].exists, "Die Seitenleiste bleibt offen")
+    }
+
+    /// iPad quer: die Seitenleiste steht zunächst da, lässt sich mit dem Systemknopf aus- und einblenden.
+    func testIPadLandscapeSidebarCanBeHidden() throws {
+        try XCTSkipUnless(isPad, "Feste Seitenleiste nur auf dem iPad")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(view: "alle", extraArguments: ["--screenshot", "/dev/null"]) // ohne Demo-Hinweis
+        XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10), "Seitenleiste steht nicht")
+        attachNavigationScreenshot("navigation-landscape-visible")
+        let toggle = app.buttons.matching(NSPredicate(format: "identifier == 'ToggleSidebar' OR label BEGINSWITH 'Seitenleiste'")).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "kein Seitenleisten-Umschalter")
+        toggle.tap()
+        let hidden = NSPredicate(format: "exists == false")
+        expectation(for: hidden, evaluatedWith: app.staticTexts["Neue Umsätze"].firstMatch)
+        waitForExpectations(timeout: 10)
+        attachNavigationScreenshot("navigation-landscape-hidden")
+        toggle.tap()
+        XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10), "Seitenleiste kommt nicht zurück")
+    }
+
+    /// Alle / Alltag / Sparpläne ist auf iPhone und iPad eine System-Segmentleiste und schaltet die Ansicht um.
+    func testScopeSegmentsSwitchTheView() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "alle")
+        let segments = app.segmentedControls["bookings.scope"].firstMatch
+        XCTAssertTrue(segments.waitForExistence(timeout: 10), "keine Segmentleiste")
+        XCTAssertEqual(segments.buttons.count, 3)
+        segments.buttons.element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["Alltag & Konsum"].firstMatch.waitForExistence(timeout: 10), "Alltag öffnet sich nicht")
+        segments.buttons.element(boundBy: 2).tap()
+        XCTAssertTrue(app.staticTexts["Sparpläne & Perks"].firstMatch.waitForExistence(timeout: 10), "Sparpläne öffnen sich nicht")
+        segments.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    /// Mit Bedienungshilfen-Textgrößen würden Segmente Namen abschneiden: dann wählt ein System-Menü die Ansicht.
+    func testScopeMenuWithAccessibilityTextSize() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "alle", extraArguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"])
+        XCTAssertFalse(app.segmentedControls["bookings.scope"].exists)
+        let menu = app.buttons["bookings.scope"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "kein Auswahlmenü")
+        menu.tap()
+        let entry = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alltag")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "„Alltag“ fehlt im Menü")
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["Alltag & Konsum"].firstMatch.waitForExistence(timeout: 10))
+    }
+
     func testPortraitTabsRestorePaymentView() {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(view: "alle")
