@@ -385,6 +385,7 @@ class AppViewModel(
                 )
             }
         }
+        autoSyncStart()
         reloadFlowTotals()
         loadKnownRecipients(vault)
     }
@@ -646,6 +647,7 @@ class AppViewModel(
     }
 
     fun showDemo() {
+        autoSyncStop()
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
 
@@ -738,6 +740,7 @@ class AppViewModel(
      * here would mean reading the whole vault again on every app switch for nothing.
      */
     fun lockForBackground() {
+        autoSyncStop()
         if (_state.value.vaultState != VaultState.Own) {
             // A running import: the vault arrives after the app is gone. Remember the lock, or the
             // imported data would be readable on return without a new prompt.
@@ -751,9 +754,11 @@ class AppViewModel(
         pendingBackgroundLock = false
         backgroundedAtMs = null
         _state.update { it.copy(backgroundLocked = false) }
+        autoSyncStart()
     }
 
     fun lock() {
+        autoSyncStop()
         // A running transfer belongs to the vault that is about to be closed: drop the session with
         // it, and let no late answer of it land in the fresh state (#2311 review). Closing is not a
         // cancellation — the bank is told nothing here.
@@ -996,6 +1001,7 @@ class AppViewModel(
     /** The activity is gone for good; the session handle must not outlive it. */
     override fun onCleared() {
         cleared = true
+        autoSyncStop()
         pendingExportPassword = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
@@ -2410,6 +2416,69 @@ class AppViewModel(
      */
     fun startAccountSync(accountId: String) = launchSync {
         it.beginAccountSync(coreId(accountId), "", demo = false)
+    }
+
+        // ---- Auto-Sync (Stillabgleich nach Zeitplan, iOS-Parität) ----
+
+    private var autoSyncJob: Job? = null
+
+    /** Wie iOS: 60 s nach dem Entsperren, dann alle 15 Minuten. */
+    fun autoSyncStart() {
+        autoSyncStop()
+        if (_state.value.vaultState != VaultState.Own || _state.value.demoActive) return
+        autoSyncJob = viewModelScope.launch {
+            delay(AutoSync.tickDelaySeconds * 1000)
+            while (isActive) {
+                autoSyncTick(System.currentTimeMillis() / 1000)
+                delay(AutoSync.tickPeriodSeconds * 1000)
+            }
+        }
+    }
+
+    fun autoSyncStop() {
+        autoSyncJob?.cancel()
+        autoSyncJob = null
+    }
+
+    /**
+     * Ein Tick des Zeitplans: höchstens ein fälliger Zugang, nur bei entsperrtem, nicht im
+     * Hintergrund gesperrtem Tresor und ohne laufenden Abruf/Dialog.
+     */
+    fun autoSyncTick(nowUnix: Long = System.currentTimeMillis() / 1000) {
+        val vault = ownVault ?: return
+        if (_state.value.vaultState != VaultState.Own || _state.value.demoActive ||
+            _state.value.backgroundLocked || activeSync != null || syncStarting ||
+            _state.value.syncBusy || _state.value.tanChoice != null || _state.value.syncPinFor != null
+        ) return
+        val due = _state.value.bankConnections.firstOrNull { conn ->
+            val hours = AutoSync.hours(vault.getSetting(AutoSync.scheduleKey(conn.id)))
+            val status = runCatching { vault.connectionStatus(conn.id) }.getOrNull()
+                ?: return@firstOrNull false
+            if (conn.allAccountsArchived) return@firstOrNull false
+            if (conn.connector == ConnectorKind.Import || conn.connector == ConnectorKind.Manual ||
+                conn.connector == ConnectorKind.TradeRepublic || conn.connector == ConnectorKind.PayPal
+            ) return@firstOrNull false
+            (status.hasPin || status.hasSession) &&
+                !AutoSync.scaBackOffActive(
+                    vault.getSetting(AutoSync.scaBlockKey(conn.id))?.toLongOrNull(), nowUnix,
+                ) &&
+                AutoSync.decide(
+                    hours, true, conn.lastSyncUnix,
+                    vault.getSetting(AutoSync.attemptKey(conn.id))?.toLongOrNull(), nowUnix,
+                ) == AutoSync.Decision.Run
+        } ?: return
+        // attempt vor dem Start, sonst wiederholt jeder Tick eine TAN-fordernde Bank.
+        runCatching { vault.setSetting(AutoSync.attemptKey(due.id), nowUnix.toString()) }
+        startQuietSync(listOf(due))
+    }
+
+    /** Test-Hooks für den Zeitplan; nur für instrumentierte Tests sichtbar. */
+    internal fun setScheduleForTest(id: Long, hours: Int) {
+        ownVault?.setSetting(AutoSync.scheduleKey(id), hours.toString())
+    }
+
+    internal fun markBackgroundForTest() {
+        lockForBackground()
     }
 
     /** Stillabgleich über alle Zugänge: der Abruf des Hintergrundes, ohne Frage an den Nutzer. */

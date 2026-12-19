@@ -314,7 +314,7 @@ class AppViewModelWriteTest {
         override fun getSetting(key: String): String? = tanStored[key] ?: "geheim:$key"
         override fun setSetting(key: String, value: String) {
             write("setSetting($key, $value)")
-            if (key.startsWith("fints.tan_function.")) tanStored[key] = value
+            tanStored[key] = value
         }
 
         // „TAN-Verfahren" (#2047): die Verfahren des letzten Abrufs, die gespeicherte Wahl, der Schlüssel.
@@ -1620,6 +1620,46 @@ class AppViewModelWriteTest {
             "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
             vm.state.value.error.orEmpty().contains("keine Kern-Id"),
         )
+    }
+
+    /** Der Zeitplan startet nicht, solange die Oberfläche im Hintergrund gesperrt ist. */
+    @Test
+    fun autoSyncSkipsWhenBackgroundLocked() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vm.markBackgroundForTest()
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue("kein stiller Abruf bei Hintergrundsperre", vault.quietSecrets.isEmpty())
+    }
+
+    /** Mehrere fällige Zugänge: pro Tick wird genau ein Zugang still abgerufen. */
+    @Test
+    fun autoSyncRunsExactlyOneDueConnectionPerTick() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "alpha", "Erste"))
+            banks.add(coreBank(8, "beta", "Zweite"))
+            pins[7] = "1234"
+            pins[8] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vm.setScheduleForTest(8, 6)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("ein Zugang pro Tick", 1, vault.quietSecrets.size)
     }
 
     /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */

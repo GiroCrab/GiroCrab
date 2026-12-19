@@ -5,7 +5,7 @@ object AutoSync {
     const val never = -1
     val hourOptions = listOf(0, 1, 2, 4, 6, 12, 24)
     const val scaBackOffHours = 24
-    private const val tickDelaySeconds = 60L
+    const val tickDelaySeconds = 60L
     const val tickPeriodSeconds = 15L * 60
 
     fun scheduleKey(id: Long) = "sync.schedule.$id"
