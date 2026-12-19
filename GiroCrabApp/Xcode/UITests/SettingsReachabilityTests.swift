@@ -14,11 +14,9 @@ final class SettingsReachabilityTests: XCTestCase {
     func testDirectDebits() { assertMenuReachable(view: "lastschriften") }
     func testSubscriptions() { assertMenuReachable(view: "abos") }
 
-    /// iPhone: die Wurzelansicht, zu der „Zurück“ führt. iPad: die Seitenleiste als Overlay über dem Detail.
     func testSidebar() {
         let app = launchApp(view: "alle")
         showSidebar(in: app)
-        // nur die Navigationsleiste der Seitenleiste („GiroCrab“): als Overlay liegt die Buchungsliste noch dahinter
         assertMenuOffersSettings(in: app, bar: app.navigationBars["GiroCrab"], where: "Seitenleiste")
     }
 

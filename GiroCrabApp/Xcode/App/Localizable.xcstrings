@@ -26081,6 +26081,17 @@
         }
       }
     },
+    "Konten und Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accounts and Categories"
+          }
+        }
+      }
+    },
     "Konten, Fondspositionen und Umsatzhistorie abrufen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43205,6 +43216,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Payments already ordered at the bank but not booked yet."
+          }
+        }
+      }
+    },
+    "Zahlungsansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Payment View"
           }
         }
       }

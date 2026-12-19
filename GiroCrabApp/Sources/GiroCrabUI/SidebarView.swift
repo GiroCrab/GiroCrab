@@ -380,6 +380,16 @@ struct SidebarView: View {
         .navigationTitle("GiroCrab")
         #if os(iOS)
         .modifier(AppMenuToolbar())
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    creationActions
+                } label: {
+                    Label("Hinzufügen", systemImage: "plus")
+                }
+                .disabled(!model.isUnlocked)
+            }
+        }
         #endif
         .safeAreaInset(edge: .bottom, spacing: footerSpacing) {
             HStack(spacing: 6) {
@@ -394,14 +404,9 @@ struct SidebarView: View {
                     Text("Verschlüsselt · \(model.lastSyncText)")
                 }
                 Spacer(minLength: 0)
+                #if os(macOS)
                 Menu {
-                    Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
-                    Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
-                    Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
-                    Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
-                    Divider()
-                    Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
-                    Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+                    creationActions
                 } label: {
                     Image(systemName: "plus").frame(width: 24, height: 18).contentShape(Rectangle())
                 }
@@ -411,6 +416,7 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #endif
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
@@ -450,6 +456,17 @@ struct SidebarView: View {
         }
         .capturableSheet(item: $editedAccount) { box in AccountSettingsView(accountID: box.id).environment(model) }
         .capturableSheet(item: $budgetCategory) { box in BudgetEditorSheet(categoryID: box.id).environment(model) }
+    }
+
+    @ViewBuilder
+    private var creationActions: some View {
+        Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
+        Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
+        Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
+        Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
+        Divider()
+        Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
+        Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
     }
 
     /// A selected category becomes the parent of „Neue Kategorie“; otherwise a main category.
