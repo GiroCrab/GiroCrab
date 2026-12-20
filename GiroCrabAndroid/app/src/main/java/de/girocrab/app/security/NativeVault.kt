@@ -5,6 +5,8 @@ import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
+import de.girocrab.app.model.CoreCategoryBudgetProgress
+import de.girocrab.app.model.CoreKpiShare
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
@@ -28,6 +30,8 @@ import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.CategoryBudgetStatus as CoreCategoryBudgetStatus
+import uniffi.girocrab_core.BookingKpiShare as CoreBookingKpiShare
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
@@ -408,6 +412,19 @@ interface OwnVault : AutoCloseable {
 
     /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
     fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
+
+    /**
+     * Monatsbudgets mit Verbrauch über den Kern (`list_category_budget_progress`), tresorweit —
+     * der Kern kennt keinen Konto-Scope. [month] ist 1..12 (wie `u32` im Kern, auf der JVM als
+     * `Int` übergeben wie `count` bei `cashflowByPeriod`).
+     */
+    fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress>
+
+    /**
+     * KPI-Anteile der genannten Buchungen über den Kern (`booking_kpi_shares`), je Währung
+     * getrennt und nach Kategorierolle klassifiziert; fehlende Ids lässt der Kern weg.
+     */
+    fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare>
     // ---- Einstellungen (#1430) ----
     //
     // Die Einstellungen liegen im Tresor, nicht in der App: sonst überschreibt der nächste
@@ -777,6 +794,39 @@ class NativeVaultOpener {
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) {
             callWith("setCategoryBudget", categoryId, budgetCents)
+        }
+
+        override fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress> {
+            // `month` ist im Kern ein `u32`; die generierte Methode erwartet auf der JVM ein `Int`
+            // (wie `cashflowByPeriod`), ein boxed `UInt` lehnt Reflection ab.
+            val rows = callWith("listCategoryBudgetProgress", year, month) as? List<*>
+                ?: throw IllegalStateException("listCategoryBudgetProgress did not return a list")
+            return rows.map { raw ->
+                val row = raw as? CoreCategoryBudgetStatus
+                    ?: throw IllegalStateException("listCategoryBudgetProgress returned an unexpected row")
+                CoreCategoryBudgetProgress(
+                    categoryId = row.categoryId,
+                    name = row.name,
+                    budgetCents = row.budgetCents,
+                    spentCents = row.spentCents,
+                    percent = row.percent,
+                )
+            }
+        }
+
+        override fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare> {
+            val rows = callWith("bookingKpiShares", ids) as? List<*>
+                ?: throw IllegalStateException("bookingKpiShares did not return a list")
+            return rows.map { raw ->
+                val row = raw as? CoreBookingKpiShare
+                    ?: throw IllegalStateException("bookingKpiShares returned an unexpected row")
+                CoreKpiShare(
+                    bookingId = row.bookingId,
+                    currency = row.currency,
+                    incomeCents = row.incomeCents,
+                    expenseCents = row.expenseCents,
+                )
+            }
         }
 
         @Suppress("UNCHECKED_CAST")

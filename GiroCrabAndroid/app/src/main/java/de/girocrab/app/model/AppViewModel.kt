@@ -176,6 +176,16 @@ data class AppUiState(
      * (# CodeRabbit #3189 review).
      */
     val analyticsBudgetUsage: Map<String, Long> = emptyMap(),
+    /**
+     * Monatsbudgets mit Verbrauch aus dem Kern (`list_category_budget_progress`), tresorweit ohne
+     * Kontoauswahl — wie die Budgetkarte in iOS (`PlanningUI.swift`). Leer im Demo-Modus.
+     */
+    val analyticsBudgetProgress: List<CoreCategoryBudgetProgress> = emptyList(),
+    /**
+     * KPI-Anteile einer ausdrücklich angefragten Buchungsauswahl (`booking_kpi_shares`); `null`,
+     * solange keine Auswahl geladen wurde. Die Auswahl-UI folgt in einem eigenen PR.
+     */
+    val selectionKpi: SelectionKpi? = null,
     /** Zuletzt geladener Auswertungszeitraum in Monaten (# CodeRabbit #3189 review). */
     val analyticsMonths: Int = 6,
     /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
@@ -311,6 +321,13 @@ class AppViewModel(
      */
     @Volatile private var flowTotalsGen = 0
     @Volatile private var analyticsGen = 0
+    @Volatile private var selectionKpiGen = 0
+    /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
+    var analyticsLoad: Job? = null
+        private set
+    /** Die letzte KPI-Ladung; Tests warten darauf, statt zu schlafen. */
+    var selectionKpiLoad: Job? = null
+        private set
     /** Auswahlrahmen des zuletzt geladenen Analytics-Stands; Abweichung ⇒ Listen leeren. */
     private var analyticsScopeKey: String? = null
     /** A background lock that arrived before the vault did (import still running). */
@@ -394,6 +411,8 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    analyticsBudgetProgress = emptyList(),
+                    selectionKpi = null,
                     flowTotals = null,
                 )
             }
@@ -476,12 +495,13 @@ class AppViewModel(
                         // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
                         // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
                         analyticsBudgetUsage = demoUsage,
+                        analyticsBudgetProgress = emptyList(),
                     )
                 }
             }
             return
         }
-        viewModelScope.launch(ioDispatcher) {
+        analyticsLoad = viewModelScope.launch(ioDispatcher) {
             // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
             // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
             val generation = synchronized(recipientLock) {
@@ -495,6 +515,7 @@ class AppViewModel(
                             analyticsMonths = months, analyticsLoading = true,
                             analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                             analyticsBudgetUsage = emptyMap(),
+                            analyticsBudgetProgress = emptyList(),
                         )
                     } else {
                         it.copy(analyticsMonths = months, analyticsLoading = true)
@@ -530,19 +551,9 @@ class AppViewModel(
                     tagIds = emptyList(),
                     untaggedOnly = false,
                 )
-                // Monatsaggregat für die Budgetnutzung, gleiche Grenze wie der Drill-down
-                // (# CodeRabbit #3189 review).
-                val monthCategories = vault.listCategoriesFilteredAmount(
-                    dateFrom = today.withDayOfMonth(1).toString(),
-                    dateTo = today.toString(),
-                    accountIds = accountIds,
-                    checked = null,
-                    direction = CoreBookingDirection.EXPENSE,
-                    amountMinCents = null,
-                    amountMaxCents = null,
-                    tagIds = emptyList(),
-                    untaggedOnly = false,
-                )
+                // Budgetfortschritt kommt tresorweit aus dem Kern (`list_category_budget_progress`);
+                // der Kern kennt keinen Konto-Scope, iOS zeigt die Budgetkarte bewusst ungescoped.
+                val budgetProgress = vault.listCategoryBudgetProgress(today.year, today.monthValue)
                 val categoryAmounts = categories.map(::categoryAmount).toMutableList()
                 val uncategorizedRow = vault.listCategoriesFilteredAmount(
                     dateFrom = periodStart.toString(),
@@ -572,7 +583,7 @@ class AppViewModel(
                     AnalyticsResult(
                         cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
                         categoryAmounts,
-                        monthCategories.associate { row -> row.id.toString() to abs(row.ownTotalCents) },
+                        budgetProgress,
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -593,7 +604,8 @@ class AppViewModel(
                             it.copy(
                                 analyticsCashflow = r.cashflow,
                                 analyticsCategoryAmounts = r.categories,
-                                analyticsBudgetUsage = r.budgetUsage,
+                                analyticsBudgetUsage = emptyMap(),
+                                analyticsBudgetProgress = r.budgetProgress,
                                 analyticsLoading = false,
                             )
                         }
@@ -606,6 +618,7 @@ class AppViewModel(
                                 analyticsCashflow = emptyList(),
                                 analyticsCategoryAmounts = emptyList(),
                                 analyticsBudgetUsage = emptyMap(),
+                                analyticsBudgetProgress = emptyList(),
                                 analyticsLoading = false,
                                 error = errorText("Auswertung", e),
                             )
@@ -640,7 +653,7 @@ class AppViewModel(
     private data class AnalyticsResult(
         val cashflow: List<PeriodCashflow>,
         val categories: List<CategoryAmount>,
-        val budgetUsage: Map<String, Long>,
+        val budgetProgress: List<CoreCategoryBudgetProgress>,
     )
 
     private fun categoryAmount(row: CoreCategory): CategoryAmount =
@@ -701,6 +714,8 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    analyticsBudgetProgress = emptyList(),
+                    selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
@@ -1105,6 +1120,59 @@ class AppViewModel(
                 val current = gen == flowTotalsGen &&
                     _state.value.vaultState == VaultState.Own && ownVault === vault
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
+            }
+        }
+    }
+
+    /**
+     * KPI-Anteile einer ausdrücklich genannten Buchungsauswahl über den Kern (`booking_kpi_shares`),
+     * getrennt je Währung und nach Kategorierolle klassifiziert. Eine leere Auswahl leerte den
+     * Zustand, ohne den Kern zu fragen; eine späte Antwort wird verworfen, wenn Tresor, Modus oder
+     * Generation gewechselt haben. Kein Screen ruft das heute auf — die Auswahl-UI folgt separat.
+     */
+    fun loadSelectionKpi(ids: List<Long>) {
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            ++selectionKpiGen
+            _state.update { it.copy(selectionKpi = null) }
+            selectionKpiGen
+        }
+        val wanted = ids.distinct()
+        if (wanted.isEmpty() || !own || vault == null) return
+        selectionKpiLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.bookingKpiShares(wanted))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    selectionKpiGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        val shares = rows.associateBy { it.bookingId }
+                        _state.update {
+                            it.copy(
+                                selectionKpi = SelectionKpi(
+                                    shares = shares,
+                                    complete = wanted.all { id -> shares.containsKey(id) },
+                                ),
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(selectionKpi = null, error = errorText("KPI", e))
+                        }
+                    },
+                )
             }
         }
     }

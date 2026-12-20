@@ -469,6 +469,41 @@ class AppViewModelWriteTest {
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) =
             write("setCategoryBudget($categoryId, ${budgetCents ?: "null"})")
 
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares lesen aus dem Kern; der Fake hält steuerbare
+        // Ergebnisse und getrennte Aufruflisten (nicht in `calls`, das bleibt write-only).
+        var budgetProgress: List<CoreCategoryBudgetProgress> = emptyList()
+        var kpiShares: List<CoreKpiShare> = emptyList()
+        val budgetProgressCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val kpiCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var budgetProgressGate: CountDownLatch? = null
+        val budgetProgressEntered = CountDownLatch(1)
+        val budgetProgressDone = CountDownLatch(1)
+        var kpiGate: CountDownLatch? = null
+        val kpiEntered = CountDownLatch(1)
+        val kpiDone = CountDownLatch(1)
+
+        override fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress> {
+            budgetProgressCalls += "listCategoryBudgetProgress($year, $month)"
+            budgetProgressEntered.countDown()
+            budgetProgressGate?.await(5, TimeUnit.SECONDS)
+            try {
+                return budgetProgress
+            } finally {
+                budgetProgressDone.countDown()
+            }
+        }
+
+        override fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare> {
+            kpiCalls += "bookingKpiShares(${ids.joinToString(",")})"
+            kpiEntered.countDown()
+            kpiGate?.await(5, TimeUnit.SECONDS)
+            try {
+                return kpiShares
+            } finally {
+                kpiDone.countDown()
+            }
+        }
+
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
 
@@ -2008,14 +2043,11 @@ class AppViewModelWriteTest {
                 inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
             ),
         )
+        vault.budgetProgress = listOf(CoreCategoryBudgetProgress(3L, "Wohnen", 10_000L, 5_000L, 50.0))
         vm.adoptOwnVault(VaultSnapshot(), vault)
 
         vm.reloadAnalytics(6)
-        // Der Read-Path läuft asynchron (ioDispatcher) und schreibt NICHT `lastWrite` — polling mit Deadline statt await(vm).
-        val deadline = System.currentTimeMillis() + 15_000
-        while (vm.state.value.analyticsCashflow.isEmpty() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(100)
-        }
+        runBlocking { vm.analyticsLoad?.join() }
 
         assertEquals(2, vm.state.value.analyticsCashflow.size)
         assertEquals("2026-11", vm.state.value.analyticsCashflow.first().key)
@@ -2025,11 +2057,14 @@ class AppViewModelWriteTest {
         assertEquals("3", vm.state.value.analyticsCategoryAmounts.first().id)
         assertEquals(12000L, vm.state.value.analyticsCategoryAmounts.first().amountCents)
         assertEquals(10000L, vm.state.value.analyticsCategoryAmounts.first().monthlyBudgetCents)
-        assertEquals(5000L, vm.state.value.analyticsBudgetUsage["3"])
+        assertEquals(1, vm.state.value.analyticsBudgetProgress.size)
+        assertEquals(5_000L, vm.state.value.analyticsBudgetProgress.single().spentCents)
+        assertTrue("kein lokales Monatsaggregat im Own-Modus", vm.state.value.analyticsBudgetUsage.isEmpty())
         assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
         // „Ohne Kategorie" kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
         // wie die Kategorie-Summen) und nicht als Differenz zum Cashflow (# CodeRabbit #3189 review).
-        assertEquals(3, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertEquals(2, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertEquals(1, vault.budgetProgressCalls.size)
         assertTrue(vault.calls.any { it.contains("untaggedOnly=true") })
     }
 
@@ -2146,6 +2181,121 @@ class AppViewModelWriteTest {
         assertEquals("9", vm.state.value.data.bookings.first().categoryId)
     }
 
+    /** 3.4 (#3148): Budgetfortschritt kommt tresorweit aus dem Kern, nicht aus einer lokalen Karte. */
+    @Test
+    fun theBudgetProgressComesFromTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            budgetProgress = listOf(
+                CoreCategoryBudgetProgress(3L, "Wohnen", 100_000L, 40_000L, 40.0),
+                CoreCategoryBudgetProgress(5L, "Essen", 30_000L, 32_500L, 108.333),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.reloadAnalytics(6)
+        runBlocking { vm.analyticsLoad?.join() }
+
+        val rows = vm.state.value.analyticsBudgetProgress
+        assertEquals(2, rows.size)
+        assertEquals("Wohnen", rows[0].name)
+        assertEquals(40_000L, rows[0].spentCents)
+        assertEquals(100_000L, rows[0].budgetCents)
+        assertEquals(108.333, rows[1].percent, 0.0001)
+        val today = LocalDate.now()
+        assertEquals(
+            listOf("listCategoryBudgetProgress(${today.year}, ${today.monthValue})"),
+            vault.budgetProgressCalls,
+        )
+        assertTrue("im Own-Modus keine lokale Budget-Map", vm.state.value.analyticsBudgetUsage.isEmpty())
+    }
+
+    /** 3.4 (#3148): die Budgets bleiben wie in iOS tresorweit, auch bei gewähltem Konto. */
+    @Test
+    fun theBudgetIgnoresTheAccountSelection() {
+        val vm = AppViewModel()
+        val progress = listOf(CoreCategoryBudgetProgress(3L, "Wohnen", 100_000L, 40_000L, 40.0))
+        val vault = RecordingVault().apply { budgetProgress = progress }
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+        vm.selectAccount("1")
+
+        vm.reloadAnalytics(6)
+        runBlocking { vm.analyticsLoad?.join() }
+
+        val today = LocalDate.now()
+        assertEquals(
+            "die Budgetabfrage hat keine Kontoargumente, nur Jahr und Monat",
+            listOf("listCategoryBudgetProgress(${today.year}, ${today.monthValue})"),
+            vault.budgetProgressCalls,
+        )
+        assertEquals(progress, vm.state.value.analyticsBudgetProgress)
+        // Die Kategoriesummen nutzen die Kontoauswahl weiterhin.
+        assertTrue(vault.calls.any { it.startsWith("listCategoriesFilteredAmount(") && it.contains("[1]") })
+    }
+
+    /** 3.4 (#3148): der KPI-Loader fragt exakt die genannten Ids und meldet unvollständige Antworten. */
+    @Test
+    fun theKpiLoaderUsesExactIds() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(
+                CoreKpiShare(7L, "EUR", incomeCents = 1_000L, expenseCents = 0L),
+                CoreKpiShare(9L, "USD", incomeCents = 0L, expenseCents = 4_00L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.loadSelectionKpi(listOf(7L, 9L))
+        runBlocking { vm.selectionKpiLoad?.join() }
+
+        assertEquals(listOf("bookingKpiShares(7,9)"), vault.kpiCalls)
+        val kpi = vm.state.value.selectionKpi!!
+        assertTrue(kpi.complete)
+        assertEquals(setOf(7L, 9L), kpi.shares.keys)
+        assertEquals("EUR", kpi.shares.getValue(7L).currency)
+        assertEquals(1_000L, kpi.shares.getValue(7L).incomeCents)
+        assertEquals("USD", kpi.shares.getValue(9L).currency)
+        assertEquals(4_00L, kpi.shares.getValue(9L).expenseCents)
+
+        // Leere Auswahl: Zustand leeren, kein Kernaufruf.
+        vm.loadSelectionKpi(emptyList())
+        assertNull(vm.state.value.selectionKpi)
+        assertEquals(1, vault.kpiCalls.size)
+
+        // Fehlt eine angefragte Id in der Antwort, ist die Auswertung nicht vollständig.
+        vault.kpiShares = vault.kpiShares.take(1)
+        vm.loadSelectionKpi(listOf(7L, 9L))
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertFalse(vm.state.value.selectionKpi!!.complete)
+        assertEquals(setOf(7L), vm.state.value.selectionKpi!!.shares.keys)
+    }
+
+    /** 3.4 (#3148): eine späte Budgetantwort nach dem Sperren wird nicht mehr veröffentlicht. */
+    @Test
+    fun theLateBudgetResultIsDiscarded() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            budgetProgress = listOf(CoreCategoryBudgetProgress(3L, "Wohnen", 100_000L, 40_000L, 40.0))
+            budgetProgressGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.reloadAnalytics(6)
+        assertTrue("die Budgetabfrage läuft", vault.budgetProgressEntered.await(5, TimeUnit.SECONDS))
+        vm.lock()
+        vault.budgetProgressGate!!.countDown()
+        runBlocking { vm.analyticsLoad?.join() }
+
+        assertTrue(
+            "das alte Ergebnis darf nach dem Sperren nicht ankommen",
+            vm.state.value.analyticsBudgetProgress.isEmpty(),
+        )
+    }
+
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
     private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
         override val nativeAvailable: Boolean get() = false
@@ -2191,6 +2341,10 @@ class AppViewModelWriteTest {
         }
         // 12,34 € einfache Ausgabe + 4,00 € Split-Teil, Vormonat ausgeschlossen.
         assertEquals(mapOf("5" to 12_34L + 4_00L), vm.state.value.analyticsBudgetUsage)
+        assertTrue(
+            "die Demo fragt keinen Kern-Budgetfortschritt",
+            vm.state.value.analyticsBudgetProgress.isEmpty(),
+        )
     }
 
 }
