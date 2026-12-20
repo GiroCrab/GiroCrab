@@ -581,7 +581,7 @@ fun GiroCrabRoot(
                         account = acc,
                         privacyMode = state.privacyMode,
                         onDismiss = { editingAccount = null },
-                        onSave = { n, owner, iban, include -> vm.saveAccountDetails(acc, n, owner, iban, include) },
+                        onSave = { draft -> vm.saveAccountAll(acc, draft) },
                     )
                 }
             }

@@ -1456,6 +1456,84 @@ class AppViewModel(
         }
     }
 
+    /** 4.2, zweite Hälfte: Notiz, Farbe, Kontoart und Archiv — Archiv zuletzt wie in iOS. */
+    fun saveAccountMoreDetails(
+        account: Account,
+        note: String,
+        colorHex: Long?,
+        archived: Boolean,
+        kind: AccountKind,
+    ) {
+        val changes = accountMoreChanges(account, note, colorHex, archived, kind)
+        writeThrough(
+            "Kontodaten speichern",
+            local = { d ->
+                d.copy(
+                    accounts = d.accounts.map { a ->
+                        if (a.id != account.id) a else a.copy(
+                            note = changes.note ?: a.note,
+                            colorHex = changes.colorHex?.removePrefix("#")?.toLongOrNull(16)
+                                ?.let { 0xFF000000L or it }
+                                ?: if (changes.resetColor) 0xFF607D8B else a.colorHex,
+                            archived = changes.archived ?: a.archived,
+                            kind = changes.kind ?: a.kind,
+                        )
+                    },
+                )
+            },
+        ) { v ->
+            val id = coreId(account.id)
+            changes.note?.let { v.setAccountNote(id, it) }
+            changes.colorHex?.let { v.setAccountColor(id, it) }
+            if (changes.resetColor) v.setAccountColor(id, null)
+            changes.kind?.let { v.setAccountKind(id, VaultSnapshotMapper.coreAccountKind(it)) }
+            changes.archived?.let { v.setAccountArchived(id, it) }
+        }
+    }
+
+    /** Ein Sheet, ein Schreibvorgang: alle geänderten Felder in einem queued Write. */
+    fun saveAccountAll(account: Account, draft: AccountEditDraft) {
+        val basic = accountDetailChanges(
+            account, draft.name, draft.owner, draft.iban, draft.includeInTotal,
+        )
+        val more = accountMoreChanges(
+            account, draft.note, draft.colorHex, draft.archived, draft.kind,
+        )
+        writeThrough(
+            "Kontodaten speichern",
+            local = { d ->
+                d.copy(
+                    accounts = d.accounts.map { a ->
+                        if (a.id != account.id) a else a.copy(
+                            name = basic.name ?: a.name,
+                            holder = basic.owner ?: a.holder,
+                            iban = (basic.iban ?: (a.iban ?: "")).ifBlank { null },
+                            includeInTotal = basic.includeInTotal ?: a.includeInTotal,
+                            note = more.note ?: a.note,
+                            colorHex = more.colorHex?.removePrefix("#")?.toLongOrNull(16)
+                                ?.let { 0xFF000000L or it }
+                                ?: if (more.resetColor) 0xFF607D8B else a.colorHex,
+                            archived = more.archived ?: a.archived,
+                            kind = more.kind ?: a.kind,
+                        )
+                    },
+                )
+            },
+        ) { v ->
+            val id = coreId(account.id)
+            basic.name?.let { v.renameAccount(id, it) }
+            basic.owner?.let { v.setAccountOwner(id, it) }
+            basic.iban?.let { v.setAccountIban(id, it) }
+            basic.includeInTotal?.let { v.setAccountIncludeInTotal(id, it) }
+            more.note?.let { v.setAccountNote(id, it) }
+            more.colorHex?.let { v.setAccountColor(id, it) }
+            if (more.resetColor) v.setAccountColor(id, null)
+            more.kind?.let { v.setAccountKind(id, VaultSnapshotMapper.coreAccountKind(it)) }
+            // Archivieren fällt in iOS zuletzt: es lädt danach alles neu.
+            more.archived?.let { v.setAccountArchived(id, it) }
+        }
+    }
+
     /**
      * The tag set is replaced as a whole in the core, so it is computed inside the write — under
      * the lock, after the previous write's reload. Two quick taps therefore both count; reading the

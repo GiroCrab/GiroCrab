@@ -107,21 +107,27 @@ fun formatMoney(cents: Long, currency: String = "EUR", masked: Boolean = false):
 fun accountKindLabel(k: AccountKind) = when (k) {
     AccountKind.Giro -> "Girokonto"
     AccountKind.Savings -> "Sparkonto"
+    AccountKind.TimeDeposit -> "Festgeld"
+    AccountKind.BuildingSavings -> "Bausparen"
     AccountKind.CreditCard -> "Kreditkarte"
     AccountKind.Depot -> "Depot"
     AccountKind.Loan -> "Kredit"
     AccountKind.Wallet -> "Wallet"
     AccountKind.Cash -> "Bargeld"
+    AccountKind.Order -> "Bestellkonto"
 }
 
 fun accountKindIcon(k: AccountKind): ImageVector = when (k) {
     AccountKind.Giro -> Icons.Default.AccountBalance
     AccountKind.Savings -> Icons.Default.Savings
+    AccountKind.TimeDeposit -> Icons.Default.Savings
+    AccountKind.BuildingSavings -> Icons.Default.Savings
     AccountKind.CreditCard -> Icons.Default.CreditCard
     AccountKind.Depot -> Icons.Default.ShowChart
     AccountKind.Loan -> Icons.Default.RequestQuote
     AccountKind.Wallet -> Icons.Default.Wallet
     AccountKind.Cash -> Icons.Default.Money
+    AccountKind.Order -> Icons.Default.Wallet
 }
 
 /** Pure composition of the net worth figures, kept out of the UI for testability. */
@@ -167,7 +173,10 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val cards = sumOf(AccountKind.CreditCard)
     val loanAccounts = sumOf(AccountKind.Loan)
     return WealthBreakdown(
-        cash = sumOf(AccountKind.Giro, AccountKind.Savings, AccountKind.Wallet, AccountKind.Cash),
+        cash = sumOf(
+            AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
+            AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
+        ),
         depot = if (depotFromHoldings > 0) depotFromHoldings else depotAccounts,
         tangibles = d.assets
             .filter { it.accountId.isBlank() || it.accountId in countedIds }

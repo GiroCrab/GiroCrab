@@ -179,6 +179,9 @@ object VaultSnapshotMapper {
         includeInTotal = row.includeInTotal,
         effectiveInTotal = row.inTotal,
         ibanEditable = row.ibanEditable,
+        note = row.note,
+        colorHex = color(row.colorHex, 0xFF607D8B),
+        archived = row.archivedUnix != null,
         connector = row.connector?.let(::connector),
     )
 
@@ -494,18 +497,28 @@ object VaultSnapshotMapper {
     private fun accountKind(kind: CoreAccountKind): AccountKind = when (kind) {
         CoreAccountKind.CHECKING -> AccountKind.Giro
         CoreAccountKind.SAVINGS -> AccountKind.Savings
-        // Festgeld (#1002) und Bausparen gibt es in der App-Kind-Liste nicht; beide zählen zu den
-        // Sparformen.
-        CoreAccountKind.TIME_DEPOSIT -> AccountKind.Savings
-        CoreAccountKind.BUILDING_SAVINGS -> AccountKind.Savings
+        CoreAccountKind.TIME_DEPOSIT -> AccountKind.TimeDeposit
+        CoreAccountKind.BUILDING_SAVINGS -> AccountKind.BuildingSavings
         CoreAccountKind.CREDIT_CARD -> AccountKind.CreditCard
         CoreAccountKind.BROKERAGE -> AccountKind.Depot
         CoreAccountKind.LOAN -> AccountKind.Loan
         CoreAccountKind.CASH -> AccountKind.Cash
         CoreAccountKind.PAYMENT_SERVICE -> AccountKind.Wallet
-        // Ein Bestellkonto (#337) ist ein Zahlungsdienst in Nachweisform; einen eigenen App-Kind
-        // gibt es dafür nicht. Ob es in den Summen zählt, entscheidet weiterhin `includeInTotal`.
-        CoreAccountKind.ORDER -> AccountKind.Wallet
+        CoreAccountKind.ORDER -> AccountKind.Order
+    }
+
+    /** Rückweg für die Kontoart beim Schreiben (4.2). */
+    fun coreAccountKind(kind: AccountKind): CoreAccountKind = when (kind) {
+        AccountKind.Giro -> CoreAccountKind.CHECKING
+        AccountKind.Savings -> CoreAccountKind.SAVINGS
+        AccountKind.TimeDeposit -> CoreAccountKind.TIME_DEPOSIT
+        AccountKind.BuildingSavings -> CoreAccountKind.BUILDING_SAVINGS
+        AccountKind.CreditCard -> CoreAccountKind.CREDIT_CARD
+        AccountKind.Depot -> CoreAccountKind.BROKERAGE
+        AccountKind.Loan -> CoreAccountKind.LOAN
+        AccountKind.Cash -> CoreAccountKind.CASH
+        AccountKind.Wallet -> CoreAccountKind.PAYMENT_SERVICE
+        AccountKind.Order -> CoreAccountKind.ORDER
     }
 
     /**

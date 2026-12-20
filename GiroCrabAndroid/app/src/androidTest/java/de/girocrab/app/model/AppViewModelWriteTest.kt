@@ -118,6 +118,11 @@ class AppViewModelWriteTest {
         override fun setAccountIban(accountId: Long, iban: String) = write("setAccountIban($accountId, $iban)")
         override fun setAccountIncludeInTotal(accountId: Long, include: Boolean) =
             write("setAccountIncludeInTotal($accountId, $include)")
+        override fun setAccountNote(accountId: Long, note: String) = write("setAccountNote($accountId, $note)")
+        override fun setAccountColor(accountId: Long, colorHex: String?) = write("setAccountColor($accountId, $colorHex)")
+        override fun setAccountArchived(accountId: Long, archived: Boolean) = write("setAccountArchived($accountId, $archived)")
+        override fun setAccountKind(accountId: Long, kind: uniffi.girocrab_core.AccountKind) =
+            write("setAccountKind($accountId, $kind)")
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
@@ -2360,6 +2365,42 @@ class AppViewModelWriteTest {
         vm.saveAccountDetails(account, " neu ", account.holder, account.iban ?: "", !account.includeInTotal)
 
         assertEquals("neu", vm.state.value.data.accounts.first { it.id == id }.name)
+    }
+
+    /** 4.2 Rest: Notiz/Farbe/Art/Archiv gehen in einem Write, Archiv zuletzt. */
+    @Test
+    fun accountMoreDetailsWriteChangedFieldsInOneWrite() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "Hans", includeInTotal = true, note = "alt",
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountAll(
+            account,
+            AccountEditDraft(
+                name = "Giro", owner = "Hans", iban = "DE00", includeInTotal = true,
+                note = "  Notiz  ", colorHex = 0xFF2563EB, archived = true,
+                kind = AccountKind.Savings,
+            ),
+        )
+        await(vm)
+
+        assertEquals(
+            listOf(
+                "setAccountNote(42, Notiz)",
+                "setAccountColor(42, #2563EB)",
+                "setAccountKind(42, SAVINGS)",
+                "setAccountArchived(42, true)",
+            ),
+            vault.calls.filter {
+                it.startsWith("setAccountNote") || it.startsWith("setAccountColor") ||
+                    it.startsWith("setAccountKind") || it.startsWith("setAccountArchived")
+            },
+        )
     }
 
     /** #3148: eine Kategorie auf einer Splitbuchung geht über den Kern-Stummel, nicht über den einfachen Pfad. */

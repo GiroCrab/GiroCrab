@@ -15,6 +15,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.time.LocalDate
 import uniffi.girocrab_core.Account as CoreAccount
+import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
@@ -235,6 +236,18 @@ interface OwnVault : AutoCloseable {
 
     fun setAccountIncludeInTotal(accountId: Long, include: Boolean): Unit =
         throw UnsupportedOperationException("setAccountIncludeInTotal läuft hier nicht über den Kern")
+
+    fun setAccountNote(accountId: Long, note: String): Unit =
+        throw UnsupportedOperationException("setAccountNote läuft hier nicht über den Kern")
+
+    fun setAccountColor(accountId: Long, colorHex: String?): Unit =
+        throw UnsupportedOperationException("setAccountColor läuft hier nicht über den Kern")
+
+    fun setAccountArchived(accountId: Long, archived: Boolean): Unit =
+        throw UnsupportedOperationException("setAccountArchived läuft hier nicht über den Kern")
+
+    fun setAccountKind(accountId: Long, kind: CoreAccountKind): Unit =
+        throw UnsupportedOperationException("setAccountKind läuft hier nicht über den Kern")
 
     /**
      * Reads the whole vault into the app's snapshot format (#1429, 3.1).
@@ -643,6 +656,22 @@ class NativeVaultOpener {
 
         override fun setAccountIncludeInTotal(accountId: Long, include: Boolean) {
             callWith("setAccountIncludeInTotal", accountId, include)
+        }
+
+        override fun setAccountNote(accountId: Long, note: String) {
+            callWith("setAccountNote", accountId, note)
+        }
+
+        override fun setAccountColor(accountId: Long, colorHex: String?) {
+            callWith("setAccountColor", accountId, colorHex)
+        }
+
+        override fun setAccountArchived(accountId: Long, archived: Boolean) {
+            callWith("setAccountArchived", accountId, archived)
+        }
+
+        override fun setAccountKind(accountId: Long, kind: CoreAccountKind) {
+            callWith("setAccountKind", accountId, kind)
         }
 
         @Suppress("UNCHECKED_CAST")

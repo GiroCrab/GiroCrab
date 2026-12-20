@@ -6,7 +6,9 @@ import java.time.LocalDate
 
 enum class ConnectorKind { FinTS, Comdirect, TradeRepublic, EnableBanking, PayPal, Import, Manual }
 
-enum class AccountKind { Giro, Savings, CreditCard, Depot, Loan, Wallet, Cash }
+enum class AccountKind {
+    Giro, Savings, TimeDeposit, BuildingSavings, CreditCard, Depot, Loan, Wallet, Cash, Order,
+}
 
 data class AccountGroup(
     val id: String,
@@ -109,6 +111,12 @@ data class Account(
     val connector: ConnectorKind? = null,
     /** Kern-Id des Bankzugangs; `null` bei Offline-/Demo-Konten. */
     val connectionId: Long? = null,
+    /** Notiz unter dem Kontonamen (#512); leer = keine. */
+    val note: String = "",
+    /** Markerfarbe als ARGB (aus `color_hex` des Kerns). */
+    val colorHex: Long = 0xFF607D8B,
+    /** Das Konto wurde aufgelöst (`archived_unix` im Kern). */
+    val archived: Boolean = false,
 )
 
 /** Nur geänderte, getrimmte Felder; `null` heißt „nicht schreiben“ (wie iOS `saveAccount`). */
@@ -135,6 +143,47 @@ fun accountDetailChanges(
         // Eine von der Bank gelieferte IBAN lässt der Kern nicht überschreiben (#3584 review).
         iban = newIban.takeIf { account.ibanEditable && it != (account.iban ?: "").trim() },
         includeInTotal = includeInTotal.takeIf { it != account.includeInTotal },
+    )
+}
+
+/** Der gesamte Bearbeitungsstand des Kontos, wie ihn das Sheet zurückgibt. */
+data class AccountEditDraft(
+    val name: String,
+    val owner: String,
+    val iban: String,
+    val includeInTotal: Boolean,
+    val note: String,
+    /** `null` = Standardfarbe des Kerns. */
+    val colorHex: Long?,
+    val archived: Boolean,
+    val kind: AccountKind,
+)
+
+private fun hex(color: Long): String = "#%06X".format(color and 0xFFFFFF)
+
+/** 4.2, zweite Hälfte: nur geänderte Werte; `null` heißt „nicht schreiben“. */
+data class AccountMoreChanges(
+    val note: String? = null,
+    val colorHex: String? = null,
+    val resetColor: Boolean = false,
+    val archived: Boolean? = null,
+    val kind: AccountKind? = null,
+)
+
+fun accountMoreChanges(
+    account: Account,
+    note: String,
+    colorHex: Long?,
+    archived: Boolean,
+    kind: AccountKind,
+): AccountMoreChanges {
+    val newNote = note.trim()
+    return AccountMoreChanges(
+        note = newNote.takeIf { it != account.note.trim() },
+        colorHex = colorHex?.let(::hex)?.takeIf { it != hex(account.colorHex) && it != "#000000" },
+        resetColor = colorHex == null && hex(account.colorHex) != "#607D8B",
+        archived = archived.takeIf { it != account.archived },
+        kind = kind.takeIf { it != account.kind },
     )
 }
 

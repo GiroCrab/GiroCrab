@@ -327,6 +327,23 @@ class VaultSnapshotMapperTest {
         }
     }
 
+    /** 4.2 Rest: der Snapshot trägt Notiz, Archiv und den eigenen Summen-Schalter. */
+    @Test
+    fun snapshotCarriesNoteArchiveAndOwnTotalSwitch() {
+        val key = newKey()
+        withVault(key) { vault ->
+            val id = vault.createOfflineAccount("Notiz Konto", "CHECKING", "EUR", 0)
+            vault.setAccountNote(id, "  Meine Notiz  ")
+            vault.setAccountArchived(id, true)
+        }
+
+        val account = read(key).accounts.single()
+
+        assertEquals("Meine Notiz", account.note)
+        assertTrue("archiviert kommt aus archived_unix", account.archived)
+        assertTrue("der eigene Schalter bleibt trotz Archiv an", account.includeInTotal)
+    }
+
     /** 3.2b: a mandate carries the core's fields — debtor, scheme, sequence, last collection. */
     @Test
     fun mandateCarriesWhatTheCoreStores() {

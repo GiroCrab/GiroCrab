@@ -1,10 +1,19 @@
 package de.girocrab.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -21,14 +30,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Account
+import de.girocrab.app.model.AccountEditDraft
+import de.girocrab.app.model.AccountKind
+
+/** Die zwölf Farben aus `ACCOUNT_COLOR_PALETTE` im Kern (`user_groups.rs`), in derselben Reihenfolge. */
+private val ACCOUNT_COLORS = listOf(
+    "#2563EB", "#D97706", "#059669", "#DC2626", "#C026D3", "#65A30D",
+    "#DB2777", "#7C3AED", "#0891B2", "#EA580C", "#4F46E5", "#0D9488",
+)
+
+private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
 
 /**
- * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountGroupsModel`.
- * Nur der eigene Tresor schreibt über den Kern; die Demo ändert lokal. Fehler erscheinen im
+ * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountSettingsView`.
+ * Der eigene Tresor schreibt über den Kern, die Demo ändert lokal. Fehler erscheinen im
  * bestehenden Snackbar der Activity, nicht still im Sheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -37,12 +58,19 @@ fun AccountEditSheet(
     account: Account,
     privacyMode: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (name: String, owner: String, iban: String, includeInTotal: Boolean) -> Unit,
+    onSave: (AccountEditDraft) -> Unit,
 ) {
     var name by rememberSaveable(account.id) { mutableStateOf(account.name) }
     var owner by rememberSaveable(account.id) { mutableStateOf(account.holder) }
     var iban by rememberSaveable(account.id) { mutableStateOf(account.iban ?: "") }
     var includeInTotal by rememberSaveable(account.id) { mutableStateOf(account.includeInTotal) }
+    var note by rememberSaveable(account.id) { mutableStateOf(account.note) }
+    // null = die Standardfarbe des Kerns zurücksetzen, statt eine Farbe zu schreiben.
+    var color by rememberSaveable(account.id) { mutableStateOf<Long?>(account.colorHex) }
+    var archived by rememberSaveable(account.id) { mutableStateOf(account.archived) }
+    var kind by rememberSaveable(account.id) { mutableStateOf(account.kind) }
+    var kindMenuOpen by remember(account.id) { mutableStateOf(false) }
+    var confirmArchive by remember(account.id) { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -89,23 +117,99 @@ fun AccountEditSheet(
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = includeInTotal, onCheckedChange = { includeInTotal = it })
                 Text("In Gesamtsummen einbeziehen", style = MaterialTheme.typography.bodyMedium)
+            }
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text("Notiz") },
+                supportingText = { Text("Erscheint unter dem Kontonamen.") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text("Farbe", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ACCOUNT_COLORS.forEach { hex ->
+                    val value = argb(hex)
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(value))
+                            .then(
+                                if (color == value) {
+                                    Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                } else Modifier,
+                            ),
+                    )
+                }
+            }
+            TextButton(onClick = { color = null }) { Text("Standardfarbe") }
+
+            ExposedDropdownMenuBox(expanded = kindMenuOpen, onExpandedChange = { kindMenuOpen = it }) {
+                OutlinedTextField(
+                    value = accountKindLabel(kind),
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Kontoart") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(kindMenuOpen) },
+                    modifier = Modifier.menuAnchor().fillMaxWidth(),
+                )
+                ExposedDropdownMenu(expanded = kindMenuOpen, onDismissRequest = { kindMenuOpen = false }) {
+                    AccountKind.values().forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(accountKindLabel(option)) },
+                            onClick = { kind = option; kindMenuOpen = false },
+                        )
+                    }
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = archived,
+                    onCheckedChange = { checked ->
+                        if (checked && !account.archived) confirmArchive = true else archived = checked
+                    },
+                )
+                Text("Das Konto wurde aufgelöst", style = MaterialTheme.typography.bodyMedium)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
                 TextButton(
                     enabled = name.isNotBlank(),
                     onClick = {
-                        onSave(name, owner, iban, includeInTotal)
+                        onSave(
+                            AccountEditDraft(
+                                name = name,
+                                owner = owner,
+                                iban = iban,
+                                includeInTotal = includeInTotal,
+                                note = note,
+                                colorHex = color,
+                                archived = archived,
+                                kind = kind,
+                            ),
+                        )
                         onDismiss()
                     },
                 ) { Text("Speichern") }
             }
         }
+    }
+
+    if (confirmArchive) {
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            title = { Text("Konto archivieren?") },
+            text = { Text("Buchungen, Notizen und Dokumente bleiben erhalten. Das Konto erscheint nicht mehr in den Summen und wird nicht mehr abgerufen.") },
+            confirmButton = {
+                TextButton(onClick = { archived = true; confirmArchive = false }) { Text("Archivieren") }
+            },
+            dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("Abbrechen") } },
+        )
     }
 }
