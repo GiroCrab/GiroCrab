@@ -60,6 +60,7 @@ fun AccountEditSheet(
                 onValueChange = { name = it },
                 label = { Text("Name") },
                 singleLine = true,
+                visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -67,6 +68,7 @@ fun AccountEditSheet(
                 onValueChange = { owner = it },
                 label = { Text("Kontoinhaber") },
                 singleLine = true,
+                visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -74,6 +76,8 @@ fun AccountEditSheet(
                 onValueChange = { iban = it },
                 label = { Text("IBAN") },
                 singleLine = true,
+                readOnly = !account.ibanEditable,
+                supportingText = if (!account.ibanEditable) { { Text("Die IBAN kommt von der Bank.") } } else null,
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )

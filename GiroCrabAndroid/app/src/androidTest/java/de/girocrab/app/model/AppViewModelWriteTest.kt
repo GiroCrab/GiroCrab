@@ -2352,7 +2352,7 @@ class AppViewModelWriteTest {
     @Test
     fun accountDetailsInDemoStayLocal() {
         val vm = AppViewModel()
-        vm.showDemo()
+        // Der Konstruktor startet schon den Demo-Load; ein zweites showDemo() wuerde ihn ersetzen.
         runBlocking { vm.demoLoad?.join() }
         val account = vm.state.value.data.accounts.first()
         val id = account.id

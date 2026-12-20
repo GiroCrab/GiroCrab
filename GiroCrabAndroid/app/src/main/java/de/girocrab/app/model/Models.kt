@@ -97,8 +97,12 @@ data class Account(
     val balanceCents: Long,
     val currency: String = "EUR",
     val hidden: Boolean = false,
-    /** The core's `inTotal`: false = the account is excluded from overall sums. */
+    /** Der eigene Schalter des Nutzers — fuer die Bearbeitung, nicht die wirksame Summenzugehoerigkeit. */
     val includeInTotal: Boolean = true,
+    /** Das wirksame `inTotal` aus Kern: eigener Schalter, Gruppe und Archiv. */
+    val effectiveInTotal: Boolean = true,
+    /** False = die IBAN kommt von der Bank und laesst sich nicht aendern (`iban_editable`). */
+    val ibanEditable: Boolean = true,
     /** Account holder (#587). */
     val holder: String = "",
     /** Connector of this account's connection (`CoreAccount.connector`); null for offline accounts. */

@@ -3759,7 +3759,7 @@ class AppViewModel(
     fun netWorthCents(currency: String = _state.value.data.primaryCurrency()): Long {
         val d = _state.value.data
         val counted = d.accounts.filter {
-            !it.hidden && it.includeInTotal && it.currency.ifBlank { "EUR" } == currency
+            !it.hidden && it.effectiveInTotal && it.currency.ifBlank { "EUR" } == currency
         }
         val countedIds = counted.map { it.id }.toSet()
         // A tangible asset whose account is counted is already inside that account's balance; only
@@ -3770,7 +3770,7 @@ class AppViewModel(
         // A manual loan is an account whose balance already is the outstanding debt. Its record is
         // the progress behind that figure, so it counts only when that account is missing from the
         // snapshot (`allIds`, not `countedIds`): a loan account the user excluded — hidden,
-        // includeInTotal = false, another currency — keeps its debt out of the total too, instead of
+        // effectiveInTotal = false, another currency — keeps its debt out of the total too, instead of
         // sneaking it back in through the record. Same predicate as the Kredite bucket.
         val looseLoans = d.loans.filter { it.accountId !in allIds }
         return counted.sumOf { it.balanceCents } + looseAssets.sumOf { it.valueCents } -

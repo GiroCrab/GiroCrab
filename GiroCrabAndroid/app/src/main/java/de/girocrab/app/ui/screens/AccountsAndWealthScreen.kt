@@ -143,9 +143,9 @@ data class WealthBreakdown(
 
 fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val d = s.data
-    // `includeInTotal` is the core's own flag: an account excluded there must not appear in any
-    // overall sum, however visible it is in the list.
-    val visible = d.accounts.filterNot { it.hidden || !it.includeInTotal }
+    // `effectiveInTotal` ist der wirksame Wert aus Gruppe/Archiv und eigenem Schalter.
+    // Der eigene Schalter bleibt in `includeInTotal` und wird nur im Bearbeitungs-Sheet benutzt.
+    val visible = d.accounts.filterNot { it.hidden || !it.effectiveInTotal }
     // No conversion anywhere in the vault: a total across currencies would have no unit.
     val currency = d.primaryCurrency()
     val counted = visible.filter { it.currency.ifBlank { "EUR" } == currency }
