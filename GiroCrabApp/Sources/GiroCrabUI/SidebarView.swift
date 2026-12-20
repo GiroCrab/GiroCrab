@@ -934,6 +934,9 @@ private struct SidebarSelectionList<Content: View>: View {
     }
     #endif
     @Environment(\.textScale) private var textScale
+    #if os(iOS)
+    @Environment(\.sidebarPicked) private var sidebarPicked
+    #endif
     let density: SidebarDensity
     let content: Content
 
@@ -986,8 +989,9 @@ private struct SidebarSelectionList<Content: View>: View {
             styled
         }
         #else
-        @Bindable var model = model
-        List(selection: $model.interactiveSidebarSelection) { content }
+        // A tap on the entry that is already selected also sets the binding: the sidebar sheet closes on every pick.
+        List(selection: Binding(get: { model.interactiveSidebarSelection },
+                                set: { model.interactiveSidebarSelection = $0; sidebarPicked?() })) { content }
             .listStyle(.sidebar)
         #endif
     }
@@ -2030,6 +2034,18 @@ struct AccentCountBadge: View {
             .padding(.vertical, 1)
             .background(Capsule().fill(Theme.accent.opacity(0.18)))
             .accessibilityLabel(Text("\(count) neu"))
+    }
+}
+#endif
+
+#if os(iOS)
+private struct SidebarPickedKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+
+extension EnvironmentValues {
+    /// iPhone and iPad sheet: called when the user picks a sidebar entry, also the one that is already selected.
+    var sidebarPicked: (() -> Void)? {
+        get { self[SidebarPickedKey.self] }
+        set { self[SidebarPickedKey.self] = newValue }
     }
 }
 #endif

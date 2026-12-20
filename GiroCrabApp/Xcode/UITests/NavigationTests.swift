@@ -249,6 +249,44 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
     }
 
+    /// Wiederwahl des aktuellen Eintrags im Seitenleisten-Sheet schließt es ebenfalls.
+    func testReselectingCurrentEntryClosesTheSheet() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "vermoegen")
+        XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
+        showSidebar(in: app)
+        app.staticTexts["Vermögen"].firstMatch.tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: app.staticTexts["Neue Umsätze"].firstMatch)
+        waitForExpectations(timeout: 10)
+    }
+
+    /// iPad drehen mit offenen Belegen: Suchbegriff bleibt erhalten (die Ansicht wird unter neuem Parent gebaut).
+    func testIPadRotationKeepsDocumentsSearch() throws {
+        try XCTSkipUnless(isPad, "Layoutwechsel nur auf dem iPad")
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(view: "belege")
+        let search = app.buttons.matching(NSPredicate(format: "label IN %@", ["Suche", "Suchen", "Search"])).firstMatch
+        let field = app.searchFields.firstMatch
+        if !field.exists || !field.isHittable {
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            search.tap()
+        } else {
+            field.tap()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.typeText("Rechnung")
+        XCTAssertTrue(app.searchFields.matching(NSPredicate(format: "value == %@", "Rechnung")).firstMatch
+            .waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10), "Seitenleiste steht nicht")
+        // Quer sitzt die Suche zugeklappt in der Symbolleiste: aufklappen, dann steht der Begriff im Feld.
+        let kept = app.searchFields.matching(NSPredicate(format: "value == %@", "Rechnung")).firstMatch
+        if !kept.exists, search.waitForExistence(timeout: 5) { search.tap() }
+        XCTAssertTrue(kept.waitForExistence(timeout: 10), "Suchbegriff ging beim Drehen verloren")
+    }
+
     func testToolbarSearchFocusesInPortrait() {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(view: "alle")
