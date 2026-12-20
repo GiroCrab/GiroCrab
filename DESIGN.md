@@ -202,6 +202,21 @@ Bewegung ist knapp und funktional (meist 0,15–0,25 s). Animationen laufen übe
 
 ## Components
 
+### Wiederkehrende UI-Muster
+
+Für vergleichbare Aufgaben sind bewährte Muster der Standard. Vertraute Begriffe, Symbole und Positionen
+helfen, dieselbe Funktion wiederzufinden. Entscheidend ist, welchen Zweck das Muster erfüllt. Wo Platz,
+Bedienung oder Plattformkonventionen eine andere Darstellung nahelegen, begründe die Abweichung kurz.
+
+In der [Buchungsliste](docs/BUCHUNGSLISTE_UI.md) auf dem Mac teilen sich Neu-Punkt und Prüfhaken einen
+festen Platz. So verschieben sich die übrigen Spalten beim Statuswechsel nicht. In
+[Belege & Postbox](docs/BELEGE_UND_POSTBOX_UI.md) sitzt der Punkt für ungelesene Dokumente direkt am
+Dokumentsymbol. Beim Lesen verschwindet der Punkt, ohne den Titel seitlich zu verschieben. Ein Prüfhaken
+würde hier eine inhaltliche Prüfung nahelegen.
+
+Wird eine Verbesserung am Muster akzeptiert, prüfe, welche anderen Ansichten davon profitieren und wie
+sich das Muster dort sinnvoll anpassen lässt.
+
 ### Flat Sections
 
 `.flatSection()` (`Formatting.swift`): kein Hintergrund, kein Rahmen, `sectionInset` / `sectionPadding` als
