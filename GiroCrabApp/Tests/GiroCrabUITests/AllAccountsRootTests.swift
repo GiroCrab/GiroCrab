@@ -27,6 +27,22 @@ final class AllAccountsRootTests: XCTestCase {
         return a
     }
 
+    #if os(macOS)
+    func testCompactSidebarUsesLargestIndividualCountInArchiveScope() throws {
+        var active = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
+        active.newCount = 9
+        var other = active
+        other.newCount = 99
+        var archived = active
+        archived.archivedUnix = 1_700_000_000
+        archived.newCount = 1_000
+        let accounts = [active, archived, other]
+        XCTAssertEqual(SidebarValueColumns.largestCount(in: accounts, includeArchived: false), 99)
+        XCTAssertEqual(SidebarValueColumns.largestCount(in: accounts, includeArchived: true), 1_000)
+        XCTAssertEqual(SidebarValueColumns.largestCount(in: [archived], includeArchived: false), 0)
+    }
+    #endif
+
     func testTotalsPerCurrencyForeignFirstAndOnlyCountedAccounts() throws {
         let base = try XCTUnwrap(model.allAccounts.first)
         let accounts = [
