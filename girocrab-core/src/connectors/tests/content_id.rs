@@ -1363,6 +1363,62 @@ fn copy_stays_when_the_adopted_moneymoney_row_was_deleted() {
     assert_eq!(live(&v), [(copy, String::new())]);
 }
 
+/// The adopted row of [`adopted`] with the end-to-end reference an older import
+/// stored: the first word of the bank's (#3571); `bank` names the whole one.
+fn adopted_with_cut_e2e() -> (Arc<Vault>, i64, RemoteTransaction) {
+    let (v, conn, mut bank) = adopted("2026-11-05", "Abschlag Strom Vertr. 4711 November");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = '123/456/78901'
+              WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    bank.end_to_end_id = "123/456/78901 EINKG2025".into();
+    (v, conn, bank)
+}
+
+#[test]
+fn adopted_moneymoney_row_with_a_cut_end_to_end_reference_stays_one() {
+    let (v, conn, bank) = adopted_with_cut_e2e();
+    for _ in 0..2 {
+        let s = store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            conn,
+            fetch(vec![bank.clone()]),
+        )
+        .unwrap();
+        assert_eq!(s.transactions_imported, 0);
+        assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+    }
+}
+
+#[test]
+fn copy_beside_a_cut_end_to_end_reference_goes_with_the_next_fetch() {
+    let (v, conn, bank) = adopted_with_cut_e2e();
+    let copy = stored_copy(&v, &bank, "");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = ?1 WHERE external_id = ?2",
+            rusqlite::params![bank.end_to_end_id, copy],
+        )
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+#[test]
+fn another_first_word_of_the_end_to_end_reference_is_another_payment() {
+    let (v, conn, mut bank) = adopted_with_cut_e2e();
+    bank.end_to_end_id = "123/456/78902 EINKG2025".into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(live(&v).len(), 2);
+}
+
 #[test]
 fn reference_moving_to_another_card_keeps_both_fees() {
     let (v, conn) = setup();

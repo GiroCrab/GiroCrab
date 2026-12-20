@@ -231,6 +231,15 @@ impl MmRow {
         e2e_ref(&self.end_to_end).or_else(|| e2e_in_purpose(&self.purpose))
     }
 
+    /// The end-to-end reference as stored: the whole EREF column, as the bank sends it
+    /// (it can hold spaces, #3571), else [`Self::e2e`].
+    fn stored_e2e(&self) -> &str {
+        match e2e_ref(&self.end_to_end) {
+            Some(_) => self.end_to_end.trim(),
+            None => self.e2e().unwrap_or(""),
+        }
+    }
+
     /// Date, amount and name (see `Existing::named`); only for a row without
     /// counterparty IBAN but with a name.
     fn named_fp(&self) -> Option<String> {
@@ -2339,7 +2348,7 @@ pub(crate) fn merge_rows(
             // Stored directly: `stored_purpose` skips an EREF already in the text,
             // so the next import could not recover it from the purpose (#1995).
             // The column is NOT NULL, "" = unknown (`e2e_ref` reads it as none).
-            r.e2e().unwrap_or("")
+            r.stored_e2e()
         ])?;
         let id = conn.last_insert_rowid();
         remember_source(conn, st.account_id, r, id)?;
@@ -3753,6 +3762,28 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         .unwrap();
         let p = v
             .preview_moneymoney_import(own("").into_bytes(), "Giro.csv".into(), Some(a.account_id))
+            .unwrap();
+        assert_eq!((p.new_bookings, p.duplicates_skipped_or_enriched), (0, 1));
+    }
+
+    /// A bank's end-to-end reference can hold a space: it is stored whole (#3571),
+    /// and the same row imported again is still a duplicate.
+    #[test]
+    fn end_to_end_reference_with_a_space_is_stored_whole() {
+        let (_dir, v) = vault();
+        let csv = "Datum;Name;Verwendungszweck;Konto;Betrag;Notiz;EREF\n\
+                   16.12.2026;Finanzamt;Erstattung;;723,00;;123/456/78901 EINKG2025\n";
+        let a = v
+            .import_moneymoney_data(csv.into(), "a.csv".into(), None, true, true)
+            .unwrap();
+        let stored: String = v
+            .db()
+            .unwrap()
+            .query_row("SELECT end_to_end_id FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, "123/456/78901 EINKG2025");
+        let p = v
+            .preview_moneymoney_import(csv.into(), "b.csv".into(), Some(a.account_id))
             .unwrap();
         assert_eq!((p.new_bookings, p.duplicates_skipped_or_enriched), (0, 1));
     }
