@@ -457,11 +457,22 @@ component TableLine inherits Rectangle {
         clicked => { root.clicked(); }
         double-clicked => { root.double-clicked(); }
     }
+    // Keep the unread dot in the existing gutter so titles stay aligned with the header.
+    if data.unread: Rectangle {
+        x: 3px; y: (parent.height - self.height) / 2;
+        width: 8px; height: 8px; border-radius: 4px;
+        background: Theme.dark ? Theme.accent.brighter(0.3) : Theme.accent;
+    }
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 10px;
-        Text { text: data.c0; color: Theme.text; font-size: 12px; font-weight: data.unread ? 800 : 600; horizontal-stretch: 3; vertical-alignment: center; overflow: elide; }
+        Text {
+            text: data.c0;
+            accessible-label: data.unread ? "Ungelesen, " + self.text : self.text;
+            color: Theme.text; font-size: 12px; font-weight: data.unread ? 800 : 600;
+            horizontal-stretch: 3; vertical-alignment: center; overflow: elide;
+        }
         Text { text: data.c1; color: Theme.muted; font-size: 12px; horizontal-stretch: 2; vertical-alignment: center; overflow: elide; }
         Text { text: data.c2; color: Theme.text; font-size: 12px; horizontal-stretch: 2; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
         Text { text: data.c3; color: Theme.text; font-size: 12px; horizontal-stretch: 2; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
