@@ -34,7 +34,7 @@ Sheet {
         if (!req || initialized || !SavingsInterest.loaded) return
         const info = SavingsInterest.info(req.accountId)
         wasConfigured = info !== null
-        rateField.text = info ? Fmt.percentText(info.setup.rate_ppm) : ""
+        rateField.text = info ? SavingsInterest.rateText(info.setup.rate_ppm) : ""
         interval = info ? info.setup.interval : "Monthly"
         start = info ? Fmt.date(info.setup.start_date) || new Date() : new Date()
         initialized = true
