@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.os.Looper
 import de.girocrab.app.MainActivity
+import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
@@ -152,6 +153,18 @@ class AppViewModelWriteTest {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
+
+        override fun renameTag(tagId: Long, name: String) = write("renameTag($tagId, $name)")
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) = write("mergeTagInto($sourceId, $targetId)")
+
+        override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
+
+        override fun ignoreRecurring(seriesKey: String) = write("ignoreRecurring($seriesKey)")
+
+        override fun resetRecurring(seriesKey: String) = write("resetRecurring($seriesKey)")
+
+        override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> = emptyList()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
         override fun deleteCategory(categoryId: Long) = write("deleteCategory($categoryId)")
@@ -203,13 +216,17 @@ class AppViewModelWriteTest {
         }
 
         /** Harmlos und ohne Protokoll: der Auto-Sync-Pfad liest das nur als Vorbedingung. */
-        override fun connectionStatus(connectionId: Long): ConnectionStatus =
-            ConnectionStatus(
+        var onConnectionStatus: ((Long) -> Unit)? = null
+
+        override fun connectionStatus(connectionId: Long): ConnectionStatus {
+            onConnectionStatus?.invoke(connectionId)
+            return ConnectionStatus(
                 hasPin = pins[connectionId] != null,
                 hasSession = false,
                 sessionSavedUnix = null,
                 consentValidUntil = null,
             )
+        }
         /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
         val roleQuestions = mutableListOf<String>()
 
@@ -468,6 +485,41 @@ class AppViewModelWriteTest {
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) =
             write("setCategoryBudget($categoryId, ${budgetCents ?: "null"})")
+
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares lesen aus dem Kern; der Fake hält steuerbare
+        // Ergebnisse und getrennte Aufruflisten (nicht in `calls`, das bleibt write-only).
+        var budgetProgress: List<CoreCategoryBudgetProgress> = emptyList()
+        var kpiShares: List<CoreKpiShare> = emptyList()
+        val budgetProgressCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val kpiCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var budgetProgressGate: CountDownLatch? = null
+        val budgetProgressEntered = CountDownLatch(1)
+        val budgetProgressDone = CountDownLatch(1)
+        var kpiGate: CountDownLatch? = null
+        val kpiEntered = CountDownLatch(1)
+        val kpiDone = CountDownLatch(1)
+
+        override fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress> {
+            budgetProgressCalls += "listCategoryBudgetProgress($year, $month)"
+            budgetProgressEntered.countDown()
+            budgetProgressGate?.await(5, TimeUnit.SECONDS)
+            try {
+                return budgetProgress
+            } finally {
+                budgetProgressDone.countDown()
+            }
+        }
+
+        override fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare> {
+            kpiCalls += "bookingKpiShares(${ids.joinToString(",")})"
+            kpiEntered.countDown()
+            kpiGate?.await(5, TimeUnit.SECONDS)
+            try {
+                return kpiShares
+            } finally {
+                kpiDone.countDown()
+            }
+        }
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
@@ -1327,6 +1379,85 @@ class AppViewModelWriteTest {
         }
     }
 
+    /** 4.6: Tag-Pflege geht über den Kern und nimmt die abhängigen Buchungen/Regeln mit. */
+    @Test
+    fun aTagCanBeRenamedMergedAndRecolouredThroughTheCore() {
+        val vm = AppViewModel()
+        val source = Tag("5", "Alt")
+        val target = Tag("9", "Ziel")
+        var stored = VaultSnapshot(
+            tags = listOf(source, target),
+            bookings = listOf(booking().copy(tagIds = setOf("5"))),
+            rules = listOf(
+                Rule(
+                    id = "3", name = "Regel", field = RuleField.Counterparty,
+                    matchKind = MatchKind.Keyword, pattern = "Kiosk", categoryId = null,
+                    tagIds = setOf("5"),
+                ),
+            ),
+        )
+        val vault = RecordingVault(answer = { call ->
+            stored = when {
+                call.startsWith("renameTag") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "5") it.copy(name = "Neu") else it },
+                )
+                call.startsWith("mergeTagInto") -> stored.copy(
+                    tags = stored.tags.filterNot { it.id == "5" },
+                    bookings = stored.bookings.map { b ->
+                        if ("5" in b.tagIds) b.copy(tagIds = (b.tagIds - "5" + "9").toSet()) else b
+                    },
+                    rules = stored.rules.map { r ->
+                        if ("5" in r.tagIds) r.copy(tagIds = (r.tagIds - "5" + "9").toSet()) else r
+                    },
+                )
+                call.startsWith("setTagColor") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "9") it.copy(colorHex = 0xFFD32F2F) else it },
+                )
+                else -> stored
+            }
+            stored
+        })
+        vm.adoptOwnVault(stored, vault)
+
+        vm.renameTag("5", " Neu ")
+        await(vm)
+        assertEquals("Neu", vm.state.value.data.tags.first { it.id == "5" }.name)
+
+        vm.mergeTagInto("5", "9")
+        await(vm)
+        assertEquals(setOf("9"), vm.state.value.data.bookings.first().tagIds)
+        assertEquals(setOf("9"), vm.state.value.data.rules.first().tagIds)
+        assertFalse(vm.state.value.data.tags.any { it.id == "5" })
+
+        vm.setTagColor("9", 0xFFD32F2F)
+        await(vm)
+        assertEquals(0xFFD32F2F, vm.state.value.data.tags.first { it.id == "9" }.colorHex)
+        assertEquals(
+            listOf("renameTag(5, Neu)", "mergeTagInto(5, 9)", "setTagColor(9, #D32F2F)"),
+            vault.calls.filter {
+                it.startsWith("renameTag") || it.startsWith("mergeTagInto") || it.startsWith("setTagColor")
+            },
+        )
+    }
+
+    /** 4.5: „Nicht wiederkehrend" und „Automatisch erkennen" erreichen den Kern. */
+    @Test
+    fun aRecurringSeriesCanBeIgnoredAndRestoredThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.ignoreRecurring("serie-1")
+        await(vm)
+        vm.resetRecurring("serie-1")
+        await(vm)
+
+        assertEquals(
+            listOf("ignoreRecurring(serie-1)", "resetRecurring(serie-1)"),
+            vault.calls.filter { it.startsWith("ignoreRecurring") || it.startsWith("resetRecurring") },
+        )
+    }
+
     /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */
     @Test
     fun theBookingsViewShowsTheCoreClassificationForTheCurrentScope() {
@@ -1641,9 +1772,33 @@ class AppViewModelWriteTest {
         vm.markBackgroundForTest()
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertTrue("kein stiller Abruf bei Hintergrundsperre", vault.quietSecrets.isEmpty())
+    }
+
+    /** Ein während des Lookups geöffneter Dialog verbraucht keinen Zeitplan-Timer (#3516-Review). */
+    @Test
+    fun autoSyncDoesNotConsumeAttemptWhenABlockerAppearsDuringLookup() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vault.onConnectionStatus = { vm.markBackgroundForTest() }
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
+
+        assertEquals(
+            "verworfener Tick schreibt keinen attempt-Zeitstempel",
+            null,
+            vault.getSetting(AutoSync.attemptKey(7))?.toLongOrNull(),
+        )
+        assertTrue("kein stiller Abruf ohne Timer-Verbrauch", vault.quietSecrets.isEmpty())
     }
 
     /** Mehrere fällige Zugänge: pro Tick wird genau ein Zugang still abgerufen. */
@@ -1662,7 +1817,7 @@ class AppViewModelWriteTest {
         vm.setScheduleForTest(8, 6)
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertEquals("ein Zugang pro Tick", 1, vault.quietSecrets.size)
     }
@@ -1686,7 +1841,7 @@ class AppViewModelWriteTest {
         val now = 1_700_000_000L
 
         vm.autoSyncTick(nowUnix = now)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("erster Versuch", 1, vault.quietSecrets.size)
         assertEquals(
             "die SCA-Sperre trägt den Tick-Zeitpunkt",
@@ -1695,11 +1850,11 @@ class AppViewModelWriteTest {
         )
 
         vm.autoSyncTick(nowUnix = now + 3600)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("innerhalb der 24-h-Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
 
         vm.autoSyncTick(nowUnix = now + AutoSync.scaBackOffHours * 3600 + 1)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("nach Ablauf genau ein neuer Versuch", 2, vault.quietSecrets.size)
         assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
     }
@@ -1719,7 +1874,7 @@ class AppViewModelWriteTest {
         val now = 1_700_000_000L
 
         vm.autoSyncTick(nowUnix = now)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals(
             "approvalSkipped setzt die 24-h-Sperre neu",
             now.toString(),
@@ -1727,8 +1882,55 @@ class AppViewModelWriteTest {
         )
 
         vm.autoSyncTick(nowUnix = now + 7 * 3600)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("innerhalb der Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
+    }
+
+    /** Ein manueller Stillabgleich schreibt bei approvalSkipped keine 24-h-Sperre. */
+    @Test
+    fun manualQuietSyncApprovalSkippedDoesNotSetScaBlock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            quietSteps += SyncStep.Finished(SyncSummary(approvalSkipped = true))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        assertNull(
+            "nur der geplante Pfad setzt die SCA-Sperre",
+            vault.tanStored[AutoSync.scaBlockKey(7)],
+        )
+    }
+
+    /** Ein erneutes Vorzeigen desselben Handles leert die gemerkten attempt-Fehler nicht. */
+    @Test
+    fun adoptOwnWithSameHandleKeepsAttemptedConnections() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "setSetting(autoSync.attempt").apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        val snapshot = VaultSnapshot(bookings = listOf(booking()))
+        vm.adoptOwnVault(snapshot, vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
+        vm.adoptOwnVault(snapshot, vault)
+        vm.autoSyncTick(nowUnix = 1_700_000_000L + 7 * 3600)
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
+
+        assertEquals(
+            "derselbe Zugang wird in dieser Sitzung nicht erneut versucht",
+            1,
+            vault.calls.count { it.startsWith("setSetting(autoSync.attempt") },
+        )
+        assertTrue("kein stiller Abruf ohne attempt-Zeitstempel", vault.quietSecrets.isEmpty())
     }
 
     /** Eine SCA-Ablehnung des Kerns direkt aus dem Start (`CoreError::Bank`) sperrt im geplanten Pfad. */
@@ -1749,7 +1951,7 @@ class AppViewModelWriteTest {
         val now = 1_700_000_000L
 
         vm.autoSyncTick(nowUnix = now)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertEquals(
             "CoreError::Bank SCA sperrt 24 h",
@@ -1801,13 +2003,13 @@ class AppViewModelWriteTest {
         vm.setScheduleForTest(7, 6)
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertTrue("ohne attempt-Zeitstempel kein stiller Abruf", vault.quietSecrets.isEmpty())
         assertNotNull("der Schreibfehler ist sichtbar", vm.state.value.error)
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L + 7 * 3600)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertTrue(
             "derselbe Zugang wird in dieser Sitzung nicht erneut versucht",
             vault.quietSecrets.isEmpty(),
@@ -2008,14 +2210,11 @@ class AppViewModelWriteTest {
                 inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
             ),
         )
+        vault.budgetProgress = listOf(CoreCategoryBudgetProgress(3L, "Wohnen", 10_000L, 5_000L, 50.0))
         vm.adoptOwnVault(VaultSnapshot(), vault)
 
         vm.reloadAnalytics(6)
-        // Der Read-Path läuft asynchron (ioDispatcher) und schreibt NICHT `lastWrite` — polling mit Deadline statt await(vm).
-        val deadline = System.currentTimeMillis() + 15_000
-        while (vm.state.value.analyticsCashflow.isEmpty() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(100)
-        }
+        runBlocking { vm.analyticsLoad?.join() }
 
         assertEquals(2, vm.state.value.analyticsCashflow.size)
         assertEquals("2026-11", vm.state.value.analyticsCashflow.first().key)
@@ -2025,11 +2224,14 @@ class AppViewModelWriteTest {
         assertEquals("3", vm.state.value.analyticsCategoryAmounts.first().id)
         assertEquals(12000L, vm.state.value.analyticsCategoryAmounts.first().amountCents)
         assertEquals(10000L, vm.state.value.analyticsCategoryAmounts.first().monthlyBudgetCents)
-        assertEquals(5000L, vm.state.value.analyticsBudgetUsage["3"])
+        assertEquals(1, vm.state.value.analyticsBudgetProgress.size)
+        assertEquals(5_000L, vm.state.value.analyticsBudgetProgress.single().spentCents)
+        assertTrue("kein lokales Monatsaggregat im Own-Modus", vm.state.value.analyticsBudgetUsage.isEmpty())
         assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
         // „Ohne Kategorie" kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
         // wie die Kategorie-Summen) und nicht als Differenz zum Cashflow (# CodeRabbit #3189 review).
-        assertEquals(3, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertEquals(2, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertEquals(1, vault.budgetProgressCalls.size)
         assertTrue(vault.calls.any { it.contains("untaggedOnly=true") })
     }
 
@@ -2146,6 +2348,121 @@ class AppViewModelWriteTest {
         assertEquals("9", vm.state.value.data.bookings.first().categoryId)
     }
 
+    /** 3.4 (#3148): Budgetfortschritt kommt tresorweit aus dem Kern, nicht aus einer lokalen Karte. */
+    @Test
+    fun theBudgetProgressComesFromTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            budgetProgress = listOf(
+                CoreCategoryBudgetProgress(3L, "Wohnen", 100_000L, 40_000L, 40.0),
+                CoreCategoryBudgetProgress(5L, "Essen", 30_000L, 32_500L, 108.333),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.reloadAnalytics(6)
+        runBlocking { vm.analyticsLoad?.join() }
+
+        val rows = vm.state.value.analyticsBudgetProgress
+        assertEquals(2, rows.size)
+        assertEquals("Wohnen", rows[0].name)
+        assertEquals(40_000L, rows[0].spentCents)
+        assertEquals(100_000L, rows[0].budgetCents)
+        assertEquals(108.333, rows[1].percent, 0.0001)
+        val today = LocalDate.now()
+        assertEquals(
+            listOf("listCategoryBudgetProgress(${today.year}, ${today.monthValue})"),
+            vault.budgetProgressCalls,
+        )
+        assertTrue("im Own-Modus keine lokale Budget-Map", vm.state.value.analyticsBudgetUsage.isEmpty())
+    }
+
+    /** 3.4 (#3148): die Budgets bleiben wie in iOS tresorweit, auch bei gewähltem Konto. */
+    @Test
+    fun theBudgetIgnoresTheAccountSelection() {
+        val vm = AppViewModel()
+        val progress = listOf(CoreCategoryBudgetProgress(3L, "Wohnen", 100_000L, 40_000L, 40.0))
+        val vault = RecordingVault().apply { budgetProgress = progress }
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+        vm.selectAccount("1")
+
+        vm.reloadAnalytics(6)
+        runBlocking { vm.analyticsLoad?.join() }
+
+        val today = LocalDate.now()
+        assertEquals(
+            "die Budgetabfrage hat keine Kontoargumente, nur Jahr und Monat",
+            listOf("listCategoryBudgetProgress(${today.year}, ${today.monthValue})"),
+            vault.budgetProgressCalls,
+        )
+        assertEquals(progress, vm.state.value.analyticsBudgetProgress)
+        // Die Kategoriesummen nutzen die Kontoauswahl weiterhin.
+        assertTrue(vault.calls.any { it.startsWith("listCategoriesFilteredAmount(") && it.contains("[1]") })
+    }
+
+    /** 3.4 (#3148): der KPI-Loader fragt exakt die genannten Ids und meldet unvollständige Antworten. */
+    @Test
+    fun theKpiLoaderUsesExactIds() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(
+                CoreKpiShare(7L, "EUR", incomeCents = 1_000L, expenseCents = 0L),
+                CoreKpiShare(9L, "USD", incomeCents = 0L, expenseCents = 4_00L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.loadSelectionKpi(listOf(7L, 9L))
+        runBlocking { vm.selectionKpiLoad?.join() }
+
+        assertEquals(listOf("bookingKpiShares(7,9)"), vault.kpiCalls)
+        val kpi = vm.state.value.selectionKpi!!
+        assertTrue(kpi.complete)
+        assertEquals(setOf(7L, 9L), kpi.shares.keys)
+        assertEquals("EUR", kpi.shares.getValue(7L).currency)
+        assertEquals(1_000L, kpi.shares.getValue(7L).incomeCents)
+        assertEquals("USD", kpi.shares.getValue(9L).currency)
+        assertEquals(4_00L, kpi.shares.getValue(9L).expenseCents)
+
+        // Leere Auswahl: Zustand leeren, kein Kernaufruf.
+        vm.loadSelectionKpi(emptyList())
+        assertNull(vm.state.value.selectionKpi)
+        assertEquals(1, vault.kpiCalls.size)
+
+        // Fehlt eine angefragte Id in der Antwort, ist die Auswertung nicht vollständig.
+        vault.kpiShares = vault.kpiShares.take(1)
+        vm.loadSelectionKpi(listOf(7L, 9L))
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertFalse(vm.state.value.selectionKpi!!.complete)
+        assertEquals(setOf(7L), vm.state.value.selectionKpi!!.shares.keys)
+    }
+
+    /** 3.4 (#3148): eine späte Budgetantwort nach dem Sperren wird nicht mehr veröffentlicht. */
+    @Test
+    fun theLateBudgetResultIsDiscarded() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            budgetProgress = listOf(CoreCategoryBudgetProgress(3L, "Wohnen", 100_000L, 40_000L, 40.0))
+            budgetProgressGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.reloadAnalytics(6)
+        assertTrue("die Budgetabfrage läuft", vault.budgetProgressEntered.await(5, TimeUnit.SECONDS))
+        vm.lock()
+        vault.budgetProgressGate!!.countDown()
+        runBlocking { vm.analyticsLoad?.join() }
+
+        assertTrue(
+            "das alte Ergebnis darf nach dem Sperren nicht ankommen",
+            vm.state.value.analyticsBudgetProgress.isEmpty(),
+        )
+    }
+
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
     private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
         override val nativeAvailable: Boolean get() = false
@@ -2191,6 +2508,10 @@ class AppViewModelWriteTest {
         }
         // 12,34 € einfache Ausgabe + 4,00 € Split-Teil, Vormonat ausgeschlossen.
         assertEquals(mapOf("5" to 12_34L + 4_00L), vm.state.value.analyticsBudgetUsage)
+        assertTrue(
+            "die Demo fragt keinen Kern-Budgetfortschritt",
+            vm.state.value.analyticsBudgetProgress.isEmpty(),
+        )
     }
 
 }

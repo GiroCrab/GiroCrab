@@ -76,6 +76,12 @@ Schlüsselprüfung beantwortet.
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
+Geteilte Konten können zusätzlich `credit_limit_cents` (Kreditlimit) und
+`available_credit_cents` (von der Bank gemeldeter verfügbarer Kreditrahmen) enthalten.
+Fehlende Werte werden weggelassen. `last_sync_unix` und `balance_date` helfen beim Einordnen des Datenstands.
+Die Kreditrahmenwerte werden unabhängig von der Anzeigeoption geliefert. `balance_cents` ist weiterhin der Kontosaldo;
+der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
+
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
 für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
 Verwendungszweck, Kontonummern und Notizen geteilt sind, weil sie auch diese Felder durchsucht (Notizen

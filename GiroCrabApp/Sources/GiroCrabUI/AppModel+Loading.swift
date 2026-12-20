@@ -1914,14 +1914,13 @@ extension AppModel {
 
     func displayHeaderBalance(showUsedCredit: Bool) -> (label: String, cents: Int64)? {
         guard let hb = headerBalance else { return nil }
-        guard showUsedCredit, !isOrderSelection else { return hb }
+        guard !isOrderSelection else { return hb }
         if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
         return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: balanceCurrency,
                                                  accounts: displayHeaderAccounts, enabled: showUsedCredit))
     }
 
     func displayHeaderOverallTotal(showUsedCredit: Bool) -> Int64? {
-        guard showUsedCredit else { return headerOverallTotal }
         switch shownSelection {
         case .allAccounts, .none: break
         default: return nil

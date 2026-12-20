@@ -527,6 +527,7 @@ QtObject {
             scrollOnSelect = false
             selectedBookingID = pick ? pick.id : null
             scrollOnSelect = true
+            SavingsInterest.bookDue()
         } catch (e) {
             failure = e.message
             vaultState = "failed"
@@ -604,6 +605,7 @@ QtObject {
             selectionFlow = null; salaryCycle = null
             vaultState = "open"
             refreshAssetPrices(false)
+            SavingsInterest.bookDue()
         }, err => {
             vaultLoaded = false
             failure = parseCoreError(err).message
@@ -796,6 +798,7 @@ QtObject {
     }
     function rebuildAccountIndex() {
         reloadLoans()
+        SavingsInterest.reload()
         const byID = {}, markers = {}, count = {}
         const accounts = allAccounts
         const base = a => a.name.replace(" (MoneyMoney)", "")
@@ -6422,6 +6425,11 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
+        case "savings": {
+            const a = allAccounts.find(a => SavingsInterest.canConfigure(a))
+            if (a) SavingsInterest.openEditor(a.id)
+            break
+        }
         case "categories": openCategoryManager(); break
         case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break

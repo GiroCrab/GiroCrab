@@ -159,7 +159,9 @@ struct AccountsSectionHeader: View {
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
     /// Selected header: hierarchical styles so macOS can draw them light on the
     /// accent-coloured selection (fixed theme colours stay dark there).
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }

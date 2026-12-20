@@ -81,6 +81,13 @@ private data class CategoryShare(
     val budgetCents: Long? = null,
 )
 
+private data class BudgetRow(
+    val id: String,
+    val name: String,
+    val budgetCents: Long,
+    val spentCents: Long,
+)
+
 /**
  * Anzeige im Budget-Dropdown: der Hierarchiepfad trennt gleichnamige Blätter
  * („Reisen › Essen" vs. „Zuhause › Essen"; CodeRabbit #3189 review), sonst der Name.
@@ -350,18 +357,45 @@ fun AnalyticsScreen(
                         "Sparquote diesen Monat: " + (if (hide) "•••" else "%.0f %%".format(Locale.GERMANY, rate)),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    categories.filter { it.budgetCents != null }.sortedBy { it.name }.forEach { c ->
-                        val limit = c.budgetCents ?: return@forEach
-                        // Monatsaggregat aus dem Kern statt Periodensumme (# CodeRabbit #3189 review).
-                        val used = state.analyticsBudgetUsage[c.id] ?: 0L
+                    // Own: tresorweite Kernwerte (list_category_budget_progress) — wie iOS bewusst
+                    // ohne Kontoauswahl; Demo: weiter die lokale Monatsrechnung.
+                    val budgetRows: List<BudgetRow> = if (state.demoActive) {
+                        categories.filter { it.budgetCents != null }.sortedBy { it.name }.map { c ->
+                            BudgetRow(
+                                id = c.id.orEmpty(),
+                                name = c.name,
+                                budgetCents = c.budgetCents ?: 0L,
+                                spentCents = state.analyticsBudgetUsage[c.id] ?: 0L,
+                            )
+                        }
+                    } else {
+                        state.analyticsBudgetProgress.map { p ->
+                            BudgetRow(
+                                id = p.categoryId.toString(),
+                                name = p.name,
+                                budgetCents = p.budgetCents,
+                                spentCents = p.spentCents,
+                            )
+                        }
+                    }
+                    if (!state.demoActive) {
+                        Text(
+                            "Budgets gelten für alle Konten",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    budgetRows.forEach { row ->
+                        val limit = row.budgetCents
+                        val used = row.spentCents
                         val frac = if (limit > 0) used.toFloat() / limit else 0f
                         val col = if (frac > 1f) ExpenseColor else if (frac > 0.85f) Color(0xFFFF9500) else IncomeColor
                         Column(Modifier.clickable {
-                            editing = c.id; addingBudget = false; selectedCategoryId = c.id
+                            editing = row.id; addingBudget = false; selectedCategoryId = row.id
                             categoryMissing = false; editText = (limit / 100).toString()
                         }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(c.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(row.name, style = MaterialTheme.typography.bodyMedium)
                                 Text("${formatEur(used, hide)} / ${formatEur(limit, hide)}", style = MaterialTheme.typography.bodySmall, color = col)
                             }
                             ShareBar(frac, col)
