@@ -10,13 +10,19 @@ Item {
     // OfflineAccountSheet: name, kind, starting balance (a loan: original amount and remaining debt) and note
     Sheet {
         id: newAccount
-        sheetWidth: 440
+        sheetWidth: withInterest ? 560 : 440
         visible: OfflineAccounts.showNewAccount
         property string kind: "Cash"
         readonly property bool isLoan: kind === "Loan"
+        // automatic interest (#1785)
+        property string interval: "Monthly"
+        property date interestStart: new Date()
+        readonly property bool withInterest: kind === "Savings" && interestSwitch.checked
+        readonly property var rate: SavingsInterest.rate(rateField.text)
         onAboutToShow: {
             kind = "Cash"
             nameField.text = ""; balanceField.text = ""; loanOriginalField.text = ""; loanRemainingField.text = ""; noteField.text = ""
+            interestSwitch.checked = false; rateField.text = ""; interval = "Monthly"; interestStart = new Date()
             Qt.callLater(() => nameField.forceActiveFocus())
         }
         onClosed: OfflineAccounts.showNewAccount = false
@@ -30,14 +36,15 @@ Item {
             const c = Fmt.parseCents(loanOriginalField.text)
             return c !== null && c > 0 ? c : null
         }
-        readonly property bool canCreateAccount: openingCents !== null && (!isLoan || originalLoanCents !== null)
+        readonly property bool canCreateAccount: openingCents !== null && (!isLoan || originalLoanCents !== null) && (!withInterest || rate !== null)
         function create() {
             if (!canCreateAccount) return
             const cents = openingCents, kind = newAccount.kind, original = originalLoanCents
+            const setup = withInterest ? { rate_ppm: rate, interval: interval, start_date: Fmt.iso(interestStart) } : null
             const trimmed = nameField.text.trim()
             const name = trimmed === "" ? OfflineAccounts.kindTitle(kind) : nameField.text, note = noteField.text
             close()
-            OfflineAccounts.createOfflineAccount(name, note, cents, kind, original)
+            OfflineAccounts.createOfflineAccount(name, note, cents, kind, original, setup)
         }
         ColumnLayout {
             width: newAccount.availableWidth
@@ -68,6 +75,21 @@ Item {
                 Text { visible: newAccount.isLoan; text: qsTr("Restschuld zum Start"); font.pixelSize: Theme.body; color: Theme.text; Layout.alignment: Qt.AlignRight }
                 TextField { id: loanRemainingField; visible: newAccount.isLoan; Layout.fillWidth: true; horizontalAlignment: TextInput.AlignRight
                             font.features: { "tnum": 1 }; onAccepted: newAccount.create(); Sensitive { amounts: true } }
+                Switch { id: interestSwitch; visible: newAccount.kind === "Savings"; text: qsTr("Zinsen automatisch gutschreiben"); Layout.columnSpan: 2 }
+                Text { visible: newAccount.withInterest; text: qsTr("Zinssatz p. a. in %"); font.pixelSize: Theme.body; color: Theme.text; Layout.alignment: Qt.AlignRight }
+                TextField { id: rateField; visible: newAccount.withInterest; Layout.fillWidth: true; placeholderText: qsTr("z. B. 3,5")
+                            onAccepted: newAccount.create(); Sensitive { amounts: true; when: parent.text !== "" } }
+                Text { visible: newAccount.withInterest; text: qsTr("Gutschrift"); font.pixelSize: Theme.body; color: Theme.text; Layout.alignment: Qt.AlignRight }
+                AppComboBox {
+                    visible: newAccount.withInterest
+                    Layout.fillWidth: true
+                    model: SavingsInterest.intervals
+                    textRole: "title"
+                    currentIndex: SavingsInterest.intervals.findIndex(i => i.id === newAccount.interval)
+                    onActivated: i => newAccount.interval = SavingsInterest.intervals[i].id
+                }
+                Text { visible: newAccount.withInterest; text: qsTr("Zinsen ab"); font.pixelSize: Theme.body; color: Theme.text; Layout.alignment: Qt.AlignRight }
+                DateField { visible: newAccount.withInterest; date: newAccount.interestStart; onPicked: d => newAccount.interestStart = d }
             }
             ColumnLayout {
                 Layout.fillWidth: true

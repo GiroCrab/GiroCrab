@@ -20,8 +20,7 @@ Sheet {
     property string saveError: ""
     property string interval: "Monthly"
     property date start: new Date()
-    /// "3,5" / "3.5" / "3,5 %" -> 35000; null while no usable rate is typed.
-    readonly property var rate: { const p = Fmt.percentPpm(rateField.text); return p !== null && p >= 0 && p <= 1000000 ? p : null }
+    readonly property var rate: SavingsInterest.rate(rateField.text)
     readonly property bool canSave: initialized && !saving && rate !== null
 
     onAboutToShow: { initialized = false; saving = false; saveError = ""; load() }
