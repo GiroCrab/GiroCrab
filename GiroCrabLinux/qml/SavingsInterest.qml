@@ -18,7 +18,8 @@ QtObject {
     property bool booking: false
 
     function reload() {
-        AppModel.loadOffMain("savings", () => [["list_savings_accounts"]], r => { accounts = r[0]; loaded = true })
+        // always off the GUI thread: `demoActive` still holds while the own vault loads (useVault)
+        AppModel.loadOffMain("savings", () => [["list_savings_accounts"]], r => { accounts = r[0]; loaded = true }, null, true)
     }
     function info(accountId) { return accounts.find(i => i.account_id === accountId) || null }
 
@@ -42,6 +43,12 @@ QtObject {
         return qsTr("%1 % p. a. · %2").arg(Fmt.percentText(setup.rate_ppm)).arg(intervals.find(i => i.id === setup.interval).term)
     }
 
+    /// The stored rate for the editor: all four digits where `terms` shows three.
+    function rateText(ppm) {
+        const s = Fmt.percentText(ppm)
+        return Fmt.percentPpm(s) === ppm ? s : Number(ppm / 10000).toLocaleString(Fmt.locale, "f", 4)
+    }
+
     /// A write in the vault on screen (`vault_identity`): one that reaches the core after a lock or
     /// switch fails there, and its answer is dropped here.
     function write(method, args, done, failed) {
@@ -56,6 +63,9 @@ QtObject {
     /// Changes the terms; credits that are already booked stay.
     function save(accountId, setup, done, failed) {
         write("update_savings_setup", { account_id: accountId, setup: setup }, () => {
+            // an editor opened again waits for the new terms
+            loaded = false
+            reload()
             OfflineAccounts.reloadAfterManualChange()
             done()
         }, failed)

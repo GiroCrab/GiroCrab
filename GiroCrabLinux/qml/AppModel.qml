@@ -6425,7 +6425,11 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
-        case "savings": if (SavingsInterest.accounts.length) SavingsInterest.openEditor(SavingsInterest.accounts[0].account_id); break
+        case "savings": {
+            const a = allAccounts.find(a => SavingsInterest.canConfigure(a))
+            if (a) SavingsInterest.openEditor(a.id)
+            break
+        }
         case "categories": openCategoryManager(); break
         case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break
