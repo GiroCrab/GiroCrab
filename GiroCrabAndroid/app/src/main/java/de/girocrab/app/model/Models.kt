@@ -103,6 +103,8 @@ data class Account(
     val holder: String = "",
     /** Connector of this account's connection (`CoreAccount.connector`); null for offline accounts. */
     val connector: ConnectorKind? = null,
+    /** Kern-Id des Bankzugangs; `null` bei Offline-/Demo-Konten. */
+    val connectionId: Long? = null,
 )
 
 /** Eine Einstellung, wie der Kern sie führt (`SettingEntry`, `Vault::list_settings`). */

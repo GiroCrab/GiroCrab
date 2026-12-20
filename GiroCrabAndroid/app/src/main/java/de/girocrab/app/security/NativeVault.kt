@@ -1195,4 +1195,5 @@ private fun CoreSyncSummary.toApp(): SyncSummary = SyncSummary(
     warnings = warnings,
     hints = hints,
     historyIncomplete = historyIncomplete,
+    approvalSkipped = approvalSkipped,
 )

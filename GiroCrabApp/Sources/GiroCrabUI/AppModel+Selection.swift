@@ -359,6 +359,7 @@ extension AppModel {
         bookings = []
         listBalances = ListBalances()
         history = []
+        historyCreditSnapshot = nil
         categoryHistory = []
         categoryOtherCurrencies = []
     }
@@ -415,6 +416,7 @@ extension AppModel {
                 let held = self.heldReadRequest
                 let (from, to) = self.periodRange
                 let chart = self.historyRequest
+                let credit = self.historyCreditContext(for: chart.ids)
                 let categoryChart = self.categoryHistoryRequest
                 let sums = self.categorySumsRequest
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
@@ -442,9 +444,7 @@ extension AppModel {
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
-                    let history = chart.aggregate
-                        ? try vault.balanceHistoryAggregate(accountIds: chart.ids, days: chart.days)
-                        : try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
+                    let history = try vault.balanceHistoryWithVisa(accountIds: chart.ids, days: chart.days, aggregate: chart.aggregate)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []
@@ -492,7 +492,7 @@ extension AppModel {
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
-                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to)
+                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)

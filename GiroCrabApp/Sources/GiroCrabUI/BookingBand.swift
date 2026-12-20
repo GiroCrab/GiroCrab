@@ -5,7 +5,7 @@ import GiroCrabCore
 /// do not belong on it, the diagram and the figure row. The filter row stays in `StreamHeaderCard`.
 extension StreamHeaderCard {
     var band: some View {
-        let figure = model.bookingBandFigure
+        let figure = model.bookingBandFigure(showUsedCredit: showVisaUsedCredit)
         let amountHelp = model.showsInvestmentDashboard ? "" : availableHelp
         let credit = bandCreditLine
         return ViewBand {
@@ -28,12 +28,17 @@ extension StreamHeaderCard {
             if let figure { Text(figure.caption).help(amountHelp) }
         } extra: {
             if let credit {
-                credit.sensitive(.amounts)
+                if visaUsedCredit != nil {
+                    credit.appFont(.title2, weight: .regular, monospacedDigit: true)
+                        .sensitive(.amounts)
+                } else {
+                    credit.sensitive(.amounts)
+                }
             } else if let account {
                 accountIdentityLine(account)
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
-            } else if let overall = model.headerOverallTotal {
+            } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: showVisaUsedCredit) {
                 OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: false)
             }
         }
@@ -56,19 +61,23 @@ extension StreamHeaderCard {
         return Text("Verfügbar \(available)")
     }
 
+    private var visaUsedCredit: Int64? {
+        account?.usedCreditForDisplay(enabled: showVisaUsedCredit)
+    }
+
     private var bandCreditLine: Text? {
         #if os(macOS)
-        creditPlacement == .trailing ? creditLine : nil
+        return creditPlacement == .trailing ? creditLine : nil
         #else
-        creditLine
+        return creditLine
         #endif
     }
 
     private var belowBandCreditLine: Text? {
         #if os(macOS)
-        creditPlacement == .belowBalance ? creditLine : nil
+        return creditPlacement == .belowBalance ? creditLine : nil
         #else
-        nil
+        return nil
         #endif
     }
 
@@ -77,7 +86,7 @@ extension StreamHeaderCard {
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }
-        if account == nil, let split = model.headerTotalSplit { return (split.others.map { ($0.currency, $0.cents) }, false) }
+        if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: showVisaUsedCredit) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
         return ([], false)
     }
@@ -101,8 +110,8 @@ extension StreamHeaderCard {
                 }
                 if let cardIdentity { accountIdentityLine(cardIdentity) }
                 if let credit {
-                    credit.sensitive(.amounts)
-                        .monospacedDigit()
+                    credit.appFont(visaUsedCredit != nil ? .title2 : .caption, weight: .regular, monospacedDigit: true)
+                        .sensitive(.amounts)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 if !others.values.isEmpty {

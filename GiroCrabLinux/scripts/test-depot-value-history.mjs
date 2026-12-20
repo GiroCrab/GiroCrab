@@ -412,10 +412,12 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
         history: [],
         historyCurrency: "EUR",
         historySelection: "",
+        historyCreditSnapshot: null,
         bankGroup: (k) => bankMap[k] || null,
         userGroupHistoryAccounts: () => ({ active: [usdCheck], eligible: [usdCheck, archEur] }),
         periodRange: () => ["2026-01-01", "2026-03-01"],
-        Fmt: { date: (s) => new Date(`${s}T00:00:00`) },
+        // Use the same pure Fmt functions as AppModel, not a second implementation.
+        Fmt: load("Fmt.qml", ["date", "iso", "visaUsedCredit", "usedCreditHistorySnapshot", "sameUsedCreditHistorySnapshot"]),
     };
     const ctx = {
         get sidebarSelection() { return state.sidebarSelection; },
@@ -425,6 +427,8 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
         set historyCurrency(v) { state.historyCurrency = v; },
         get historySelection() { return state.historySelection; },
         set historySelection(v) { state.historySelection = v; },
+        get historyCreditSnapshot() { return state.historyCreditSnapshot; },
+        set historyCreditSnapshot(v) { state.historyCreditSnapshot = v; },
         groups: state.groups,
         allAccounts: state.allAccounts,
         liquidAccounts: state.liquidAccounts,
@@ -467,6 +471,9 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
     assert.equal(singleReq.aggregate, false);
     assert.equal(singleReq.currency, "USD");
     assert.equal(singleReq.selection, "account:4");
+    assert.deepEqual(Array.from(singleReq.credit.ids), [4]);
+    assert.equal(singleReq.credit.currency, "USD");
+    assert.equal(singleReq.credit.entries.length, 0);
 
     state.sidebarSelection = "bank:mixed";
     const bankReq = app.historyRequest();
@@ -474,13 +481,17 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
     assert.deepEqual(Array.from(bankReq.ids), [1, 6]);
     assert.equal(bankReq.currency, "EUR");
     assert.equal(bankReq.selection, "bank:mixed");
+    assert.deepEqual(Array.from(bankReq.credit.ids), [1, 6]);
 
     // publishHistory keeps the request's currency & selection even after sidebarSelection moved elsewhere.
+    // Previously retained issuer metadata must not survive the mismatched publication.
+    state.historyCreditSnapshot = singleReq.credit;
     state.sidebarSelection = "bank:mixed";
-    app.publishHistory([{ date: "2026-02-01", balance_cents: 12300 }], ["2026-01-01", "2026-03-01"], singleReq);
+    app.publishHistory({points: [{ date: "2026-02-01", balance_cents: 12300 }], active_account_ids: [4], contributions: []}, ["2026-01-01", "2026-03-01"], singleReq);
     assert.equal(state.historyCurrency, "USD");
     assert.equal(state.historySelection, "account:4");
     assert.equal(state.history.length, 1);
+    assert.equal(state.historyCreditSnapshot, null);
 });
 
 test("DepotValueChart accessibleSummary handles unknown-only, covered zero and amount redaction toggles", () => {
