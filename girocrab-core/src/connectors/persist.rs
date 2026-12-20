@@ -1108,6 +1108,35 @@ fn ultimate_rename<'a>(stored: &str, t: &'a RemoteTransaction) -> Option<&'a str
         .then_some(t.counterparty.as_str())
 }
 
+/// The new name for a booking that already has one: an ultimate party replacing the
+/// `Cdtr`/`Dbtr` name (#1721) or a name the bank corrected (#2009). A name replaced
+/// before does not come back: deliveries of one booking can disagree (another camt
+/// view, an older period), and merchant, rules and category would move with the name
+/// on every sync. The replaced names stay in the vault under the row's id and the
+/// booking's bank id: SQLite reuses the row id of a deleted booking.
+fn replacing_name<'a>(
+    tx: &rusqlite::Connection,
+    s: &Stored,
+    t: &'a RemoteTransaction,
+) -> CoreResult<Option<&'a str>> {
+    let Some(name) = ultimate_rename(&s.counterparty, t).or_else(|| corrected_name(s, t)) else {
+        return Ok(None);
+    };
+    let key = format!("tx.replaced_names.{}.{}", s.id, t.external_id);
+    let replaced: String = tx
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+        .query_row([&key], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default();
+    let fresh = squash(name);
+    if replaced.lines().any(|old| old == fresh) {
+        return Ok(None);
+    }
+    let replaced = format!("{replaced}\n{}", squash(&s.counterparty));
+    Vault::set_setting_inner(tx, &key, &replaced)?;
+    Ok(Some(name))
+}
+
 /// The name the bank gives a booking now when it corrects the one it gave before
 /// (#2009: first the clearing house, later the merchant). Only for a booking
 /// with a bank reference (`camt:`): it is the same booking whatever its name, while
@@ -1115,10 +1144,13 @@ fn ultimate_rename<'a>(stored: &str, t: &'a RemoteTransaction) -> Option<&'a str
 /// (an empty one is filled by `named`), and one the user edited is kept by the caller.
 /// A row an import created (`import_fp`) is no proof that its name is the bank's: the
 /// import may carry a name the user chose there, so it keeps it.
+/// A damaged name is no correction: the repair of damaged names (`heal`) would bring
+/// the former one back, and the two would alternate.
 fn corrected_name<'a>(s: &Stored, t: &'a RemoteTransaction) -> Option<&'a str> {
     let stored = &s.counterparty;
-    (t.external_id.starts_with("camt:")
+    (t.external_id.starts_with(CAMT_ID_PREFIX)
         && s.import_fp.is_empty()
+        && crate::text::is_clean(&t.counterparty)
         && !squash(&t.counterparty).is_empty()
         && !squash(stored).is_empty()
         && squash(stored) != squash(&t.counterparty))
@@ -1281,11 +1313,10 @@ fn refresh_existing(
     let counterparty_update = if s.text_ms != 0 {
         None
     } else {
-        // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
-        heal(&s.counterparty, &t.counterparty)
-            .or(named)
-            .or_else(|| ultimate_rename(&s.counterparty, t))
-            .or_else(|| corrected_name(s, t))
+        match heal(&s.counterparty, &t.counterparty).or(named) {
+            Some(name) => Some(name),
+            None => replacing_name(tx, s, t)?,
+        }
     };
     let set = [
         counterparty_update,

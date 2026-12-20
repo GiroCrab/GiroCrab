@@ -380,6 +380,16 @@ struct SidebarView: View {
         .navigationTitle("GiroCrab")
         #if os(iOS)
         .modifier(AppMenuToolbar())
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    creationActions
+                } label: {
+                    Label("Hinzufügen", systemImage: "plus")
+                }
+                .disabled(!model.isUnlocked)
+            }
+        }
         #endif
         .safeAreaInset(edge: .bottom, spacing: footerSpacing) {
             HStack(spacing: 6) {
@@ -394,14 +404,9 @@ struct SidebarView: View {
                     Text("Verschlüsselt · \(model.lastSyncText)")
                 }
                 Spacer(minLength: 0)
+                #if os(macOS)
                 Menu {
-                    Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
-                    Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
-                    Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
-                    Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
-                    Divider()
-                    Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
-                    Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+                    creationActions
                 } label: {
                     Image(systemName: "plus").frame(width: 24, height: 18).contentShape(Rectangle())
                 }
@@ -411,6 +416,7 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #endif
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
@@ -450,6 +456,17 @@ struct SidebarView: View {
         }
         .capturableSheet(item: $editedAccount) { box in AccountSettingsView(accountID: box.id).environment(model) }
         .capturableSheet(item: $budgetCategory) { box in BudgetEditorSheet(categoryID: box.id).environment(model) }
+    }
+
+    @ViewBuilder
+    private var creationActions: some View {
+        Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
+        Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
+        Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
+        Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
+        Divider()
+        Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
+        Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
     }
 
     /// A selected category becomes the parent of „Neue Kategorie“; otherwise a main category.
@@ -910,7 +927,8 @@ private struct SidebarSelectionList<Content: View>: View {
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
                          sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
-        return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
+        return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale,
+                                   density: density)
     }
     #endif
     @Environment(\.textScale) private var textScale
@@ -1032,12 +1050,14 @@ struct SidebarValueColumns: Equatable {
         return amountWidth + countSpacing + labelWidth + 2 * NewCountBadge.horizontalPadding
     }
 
-    init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat) {
+    /// Compact never stacks: one line per row, the name truncates (#3502).
+    init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat, density: SidebarDensity = .spacious) {
         // Leave room for list insets, disclosure, symbol and one level of
         // indentation, plus a readable name column at the current text size.
         let leadingSpace = 72 * textScale + SidebarIconColumn.titleInset(textScale: textScale)
         let minimumNameWidth = 128 * textScale
-        stacked = sidebarWidth < leadingSpace + minimumNameWidth + valueWidth + Self.spacing
+        stacked = !density.usesTighterAccountSpacing
+            && sidebarWidth < leadingSpace + minimumNameWidth + valueWidth + Self.spacing
     }
 }
 
@@ -1083,6 +1103,7 @@ extension SidebarValueRow where Count == EmptyView {
 
 struct SectionHeader: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let name: String
     let sfSymbol: String
     let balanceCents: Int64
@@ -1160,7 +1181,7 @@ struct SectionHeader: View {
     private var groupTitle: some View {
         Text(name)
             .sensitive(nameRedaction)
-            .lineLimit(2)
+            .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.primary)
     }
@@ -1381,7 +1402,7 @@ struct AccountRow: View {
         Text(account.name)
             .appFont(density == .compact ? .callout : .body, weight: .medium)
             #if os(macOS)
-            .lineLimit(2)
+            .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
             #else
             .lineLimit(usesLargeText ? nil : 1)
@@ -1583,6 +1604,7 @@ struct CategoryRow: View {
         #endif
     }()
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let category: GiroCrabCore.Category
 
     var body: some View {
@@ -1629,7 +1651,7 @@ struct CategoryRow: View {
         return HStack(spacing: 4) {
             Text(category.name)
                 #if os(macOS)
-                .lineLimit(2)
+                .lineLimit(density.nameLineLimit)
                 .fixedSize(horizontal: false, vertical: true)
                 #else
                 .lineLimit(1)

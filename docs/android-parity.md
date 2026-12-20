@@ -55,7 +55,11 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   Zeile danach sagt das auch.
 - **Offen.** Von Stufe 3 noch Zugang ändern (PIN-/Session-Hinterlegung) und die
   konnektorspezifischen Abläufe der Sonder-Konnektoren; Quiet-Sync und Abruf je Konto laufen
-  bereits über den Kern, der echte Hintergrund-Trigger (WorkManager) fehlt noch. Dazu die
+  bereits über den Kern, der automatische Stillabgleich folgt dem iOS-Zeitplan in-process (60 s
+  nach dem Entsperren, danach alle 15 min, ein fälliger Zugang pro Tick, 24 h SCA-Rückstellung);
+  WorkManager bleibt eine offene Entscheidung, weil der Keystore-Schlüssel eine 0-Sekunden-
+  Authentifizierung verlangt und ein OS-Hintergrundjob ihn nicht ohne Änderung der
+  Sicherheitsentscheidung (#3032) entsperren könnte. Dazu die
   Lückenblöcke 4.1–4.8 gegen iOS (Dokumente, Kontenpflege, Gruppen, Zahlungsarten, tiefere
   Buchungs-/Tag-/Depotpflege), manuelle Buchungen/Ankündigungen, 3.3 Cursor-Paging und der
   Rest von 3.4 (`selection_flow`, Tag-Summen in #3469, Budgetfortschritt mit Konto-Scope,
@@ -153,8 +157,12 @@ und Alpha-Hinweis im README bleiben bis zur Feature-Parität mit iOS.
 `add_enable_banking_connection` sind angebunden; ein aus dem Desktop importierter Tresor kann
 auf Android echte Zahlen abrufen, auch je Konto. Weiter offen:
 
-1. **Hintergrund-Trigger.** `begin_quiet_sync` ist erreichbar, aber der Android-Teil
-   (WorkManager/periodischer Abruf ohne Prompt) fehlt — der Knopf ruft ihn, der Zeitplan nicht.
+1. **Hintergrund-Trigger.** Der automatische Stillabgleich läuft in-process nach dem iOS-Zeitplan
+   (60 s nach dem Entsperren, danach alle 15 min, höchstens ein fälliger Zugang pro Tick,
+   Einstellung `sync.schedule.<id>` je Zugang, 24 h SCA-Rückstellung, sichtbarer Akku-Hinweis im
+   Dialog ohne neue Berechtigung). WorkManager ist eine offene Entscheidung: der Keystore-Schlüssel
+   verlangt eine 0-Sekunden-Authentifizierung (`AUTH_BIOMETRIC_STRONG`), ein OS-Hintergrundjob
+   könnte ihn nicht entsperren, ohne #3032 aufzugeben.
 2. **Zugang ändern.** `update_bank_connection`, PIN-Hinterlegung (`set_connection_pin`,
    `set_connection_session`) — Zugänge bearbeiten, nicht nur neu anlegen.
 3. **Sonder-Konnektoren im Detail.** Auswahl und Anlegen sind da
@@ -386,8 +394,12 @@ trägt das Label `post-1.0` — die Blöcke ab 4 warten nach dem Feature-Freeze,
 vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen, früher dran.
 
 1. [x] ~~#2657 abschließen~~ — gemergt; Stufe 2 ist damit abgeschlossen.
-2. **Hintergrund-Abruf (Stufe 3).** `begin_quiet_sync` ist angebunden; der echte
-   Android-Anteil fehlt: WorkManager/periodischer Abruf ohne Prompt.
+2. [x] **Hintergrund-Abruf (Stufe 3).** Der automatische Stillabgleich läuft in-process nach dem
+   iOS-Zeitplan (60 s nach dem Entsperren, danach alle 15 min, höchstens ein fälliger Zugang pro
+   Tick, 24 h SCA-Rückstellung, Einstellung `sync.schedule.<id>` je Zugang, Akku-Hinweis ohne
+   neue Berechtigung). WorkManager bleibt eine offene Entscheidung: der Keystore-Schlüssel
+   verlangt eine 0-Sekunden-Authentifizierung, ein OS-Hintergrundjob könnte ihn nicht entsperren,
+   ohne die Sicherheitsentscheidung aus #3032 aufzugeben.
 3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — erst
    damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
 4. **Tresor auf Android anlegen (#1472, pre-1.0).** Tresor-Verwaltung über die FFI

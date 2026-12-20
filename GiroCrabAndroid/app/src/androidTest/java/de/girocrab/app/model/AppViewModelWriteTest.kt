@@ -201,6 +201,15 @@ class AppViewModelWriteTest {
             write("setConnectionPin($connectionId, ${if (pin == null) "null" else "gesetzt"})")
             pins[connectionId] = pin
         }
+
+        /** Harmlos und ohne Protokoll: der Auto-Sync-Pfad liest das nur als Vorbedingung. */
+        override fun connectionStatus(connectionId: Long): ConnectionStatus =
+            ConnectionStatus(
+                hasPin = pins[connectionId] != null,
+                hasSession = false,
+                sessionSavedUnix = null,
+                consentValidUntil = null,
+            )
         /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
         val roleQuestions = mutableListOf<String>()
 
@@ -305,7 +314,7 @@ class AppViewModelWriteTest {
         override fun getSetting(key: String): String? = tanStored[key] ?: "geheim:$key"
         override fun setSetting(key: String, value: String) {
             write("setSetting($key, $value)")
-            if (key.startsWith("fints.tan_function.")) tanStored[key] = value
+            tanStored[key] = value
         }
 
         // „TAN-Verfahren" (#2047): die Verfahren des letzten Abrufs, die gespeicherte Wahl, der Schlüssel.
@@ -1611,6 +1620,83 @@ class AppViewModelWriteTest {
             "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
             vm.state.value.error.orEmpty().contains("keine Kern-Id"),
         )
+    }
+
+    /** Der Zeitplan startet nicht, solange die Oberfläche im Hintergrund gesperrt ist. */
+    @Test
+    fun autoSyncSkipsWhenBackgroundLocked() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vm.markBackgroundForTest()
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertTrue("kein stiller Abruf bei Hintergrundsperre", vault.quietSecrets.isEmpty())
+    }
+
+    /** Mehrere fällige Zugänge: pro Tick wird genau ein Zugang still abgerufen. */
+    @Test
+    fun autoSyncRunsExactlyOneDueConnectionPerTick() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "alpha", "Erste"))
+            banks.add(coreBank(8, "beta", "Zweite"))
+            pins[7] = "1234"
+            pins[8] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vm.setScheduleForTest(8, 6)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.lastSync?.join() }
+
+        assertEquals("ein Zugang pro Tick", 1, vault.quietSecrets.size)
+    }
+
+    /**
+     * Verlangt die Bank beim stillen Abruf einen Code, stellt der Zeitplan den Zugang 24 h
+     * zurück; danach genau ein neuer Versuch, und ein Erfolg löscht die Sperre.
+     */
+    @Test
+    fun autoSyncBacksOff24HoursAfterScaChallengeAndRetriesAfterThat() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            pins[7] = "1234"
+            quietSteps += SyncStep.NeedsChallenge(syncChallenge(ChallengeKind.CODE))
+            quietSteps += SyncStep.Finished(SyncSummary(transactionsImported = 1))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        val now = 1_700_000_000L
+
+        vm.autoSyncTick(nowUnix = now)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("erster Versuch", 1, vault.quietSecrets.size)
+        assertEquals(
+            "die SCA-Sperre trägt den Tick-Zeitpunkt",
+            now.toString(),
+            vault.getSetting(AutoSync.scaBlockKey(7)),
+        )
+
+        vm.autoSyncTick(nowUnix = now + 3600)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("innerhalb der 24-h-Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
+
+        vm.autoSyncTick(nowUnix = now + AutoSync.scaBackOffHours * 3600 + 1)
+        runBlocking { vm.lastSync?.join() }
+        assertEquals("nach Ablauf genau ein neuer Versuch", 2, vault.quietSecrets.size)
+        assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
     }
 
     /** Der Stillabgleich fährt alle Zugänge nacheinander mit der gespeicherten PIN (leer). */
