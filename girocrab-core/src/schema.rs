@@ -144,6 +144,9 @@
 //!   (rate, interval, start date; newest edit wins on merge).
 //! - 72: search expression of a bank or offline loan account (#3376): `loan_match_rules`,
 //!   stamped by `updated_ms`; newest edit wins on merge.
+//! - 73: repair (#3575): a Vorabpauschale of Trade Republic stored as a dividend becomes the
+//!   tax line a fresh import writes (`security_transactions::repair_trade_republic_vorabpauschale`);
+//!   one without a charge goes. Stamped by `changed_ms`, so the merge carries it.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -232,6 +235,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::documents::sync::schema), // 70 (#2124)
     Step::Sql(crate::savings::SCHEMA), // 71: automatic interest for offline savings accounts (#1785)
     Step::Sql(crate::loans::match_rule::SCHEMA), // 72 (#3376)
+    Step::Hook(crate::security_transactions::repair_trade_republic_vorabpauschale), // 73: repair (#3575)
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1658,7 +1662,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 72);
+        assert_eq!(SCHEMA_VERSION, 73);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -1874,6 +1878,61 @@ pub(crate) mod tests {
         category_roles(&conn).unwrap();
         assert_eq!(read(4), (Some("consumption".into()), 500));
         assert_eq!(read(1), (None, 600));
+    }
+
+    /// Step 73 (#3575): a Trade Republic Vorabpauschale stored as a dividend (worth the charge
+    /// plus the same charge as tax) becomes a tax worth the charge, read from the linked cash
+    /// booking, else value less tax; one without a charge goes. A price the import derived from
+    /// the value changes nothing. Real distributions, other depots and deleted rows stay as they
+    /// are. Invented amounts.
+    #[test]
+    fn trade_republic_vorabpauschale_dividends_become_taxes() {
+        let mut conn = schema_at(72);
+        conn.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO bank_connections(id, connector, display_name) VALUES
+               (1, 'traderepublic', 'TR'), (2, 'fints:12345678', 'Bank');
+             INSERT INTO accounts(id, group_id, connection_id, external_ref, name) VALUES
+               (1, 1, 1, 'tr:depot', 'Depot'), (2, 1, 2, 'D', 'Anderes Depot'),
+               (3, 1, 1, 'tr:cash', 'Verrechnungskonto');
+             INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES
+               (1, 3, 'charged', '2026-01-23', -415), (2, 3, 'derived', '2026-01-23', -415);
+             INSERT INTO security_transactions(account_id, external_id, booking_date, isin,
+                    direction, quantity, price_cents, value_cents, taxes_cents, booking_text,
+                    cash_transaction_id, changed_ms, deleted_ms) VALUES
+               (1, 'charged', '2026-01-23', 'IE00B4L5Y983', 'dividend', 0, 0, 830, 415,
+                'vorabpauschale ausschüttung msci world', 1, 5, NULL),
+               (1, 'derived', '2026-01-23', 'IE00BK5BQT80', 'dividend', 5, 83, 415, 0,
+                'vorabpauschale ausschüttung msci acwi', 2, 5, NULL),
+               (1, 'unlinked', '2026-01-23', 'IE00BKM4GZ66', 'dividend', 0, 0, 300, 150,
+                'vorabpauschale ausschüttung msci em', NULL, 5, NULL),
+               (1, 'free', '2026-01-23', 'IE00B3RBWM25', 'dividend', 0, 0, 0, 0,
+                'vorabpauschale ausschüttung ftse all-world', NULL, 5, NULL),
+               (1, 'paid', '2026-03-02', 'IE00B3RBWM25', 'dividend', 0, 0, 1200, 200,
+                'ausschüttung ftse all-world', NULL, 5, NULL),
+               (1, 'gone', '2026-01-23', 'IE00B0M62Q58', 'dividend', 0, 0, 300, 150,
+                'vorabpauschale ausschüttung msci world', NULL, 5, 9),
+               (2, 'other', '2026-01-23', 'IE00B4L5Y983', 'dividend', 0, 0, 830, 415,
+                'vorabpauschale', NULL, 5, NULL);",
+        )
+        .unwrap();
+        migrate_to_latest(&mut conn);
+        let row = |id: &str| -> (String, i64, i64, bool, bool) {
+            conn.query_row(
+                "SELECT direction, value_cents, taxes_cents, changed_ms > 5, deleted_ms IS NOT NULL
+                 FROM security_transactions WHERE external_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(row("charged"), ("tax".into(), 415, 0, true, false));
+        assert_eq!(row("derived"), ("tax".into(), 415, 0, true, false));
+        assert_eq!(row("unlinked"), ("tax".into(), 150, 0, true, false));
+        assert_eq!(row("free"), ("tax".into(), 0, 0, true, true));
+        assert_eq!(row("paid"), ("dividend".into(), 1200, 200, false, false));
+        assert_eq!(row("gone"), ("dividend".into(), 300, 150, false, true));
+        assert_eq!(row("other"), ("dividend".into(), 830, 415, false, false));
     }
 
     /// #931 step 63: on the update, an earning category nobody gave a role starts as income
