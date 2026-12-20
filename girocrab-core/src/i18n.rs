@@ -2377,6 +2377,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The interest rate of a manual loan is kept in its settings."
         }
+        "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The search expression of a manual loan is kept in its settings."
+        }
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
         }
