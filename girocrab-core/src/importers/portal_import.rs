@@ -203,7 +203,7 @@ fn value_cents(v: &Value) -> Option<i64> {
         // `-`) downstream would overflow near i64::MAX.
         Value::Number(_) => json_number_to_cents_rounded(v)
             .ok()
-            .filter(|c| c.abs() <= MAX_PORTAL_CENTS),
+            .filter(|c| c.unsigned_abs() <= MAX_PORTAL_CENTS as u64),
         Value::String(s) => parse_cents(s).ok(),
         // a single-currency list such as Open Bank's `amounts: [{…}]`
         Value::Array(a) => a.first().and_then(value_cents),
@@ -370,6 +370,25 @@ pub(crate) struct Capture {
     /// (`total_count` 0, empty list). Only a verdict when nothing else held a booking.
     pub period_empty: bool,
     pub balance: Option<(String, i64)>,
+    credit: CardCredit,
+}
+
+/// Bank-reported credit metadata, separate from the booked balance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CardCredit {
+    available: Option<i64>,
+    limit: Option<i64>,
+}
+
+impl CardCredit {
+    fn add_to(self, fetch: &mut FetchResult, account_ref: &str) {
+        if let Some(cents) = self.available {
+            fetch.available_credits.push((account_ref.into(), cents));
+        }
+        if let Some(cents) = self.limit {
+            fetch.credit_limits.push((account_ref.into(), cents));
+        }
+    }
 }
 
 /// Status fields that mark a single item as pending.
@@ -379,6 +398,19 @@ const STATUS_KEYS: &[&str] = &["status", "transaction_status", "transactionstatu
 /// id is an authorisation number. Amex delivers open charges in a plain `transactions`
 /// list; their ids are `P` + digits, posted ones never are (`AT…`, `1000…`).
 fn item_is_pending(obj: &serde_json::Map<String, Value>, p: &Parsed, kind: ConnectorKind) -> bool {
+    // Open Bank's actual list distinguishes these two statuses. Its explicit
+    // transaction code wins over generic status fields.
+    if kind == ConnectorKind::AmazonVisa
+        && let Some(code) = get_ci(obj, &["transactionstatuscode"]).and_then(value_text)
+    {
+        match code.to_ascii_lowercase().as_str() {
+            "authorized" | "authorised" | "autorisiert" | "pending" | "pdng" | "vorgemerkt" => {
+                return true;
+            }
+            "liquidated" => return false,
+            _ => {}
+        }
+    }
     let status = get_ci(obj, STATUS_KEYS)
         .and_then(value_text)
         .map(|s| s.to_lowercase())
@@ -458,6 +490,15 @@ fn is_balance_summary(o: &serde_json::Map<String, Value>) -> bool {
     o.keys().filter(|k| norm_key(k).contains("balance")).count() >= 3
 }
 
+/// Open Bank puts its balance at a statement's closing date into the statement
+/// document too (see the anonymized sample in portal_statements.rs). It must
+/// not be mistaken for the current card position just because the key matches.
+fn is_openbank_statement(o: &serde_json::Map<String, Value>) -> bool {
+    let has = |key| o.keys().any(|k| norm_key(k) == key);
+    (has("statementdate") && (has("statementstatus") || has("documentid")))
+        || (has("settlementperiod") && has("documentdate"))
+}
+
 fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     match v {
         Value::Object(o) => {
@@ -470,6 +511,46 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
             o.values().find_map(|x| find_key(x, key))
         }
         Value::Array(a) => a.iter().find_map(|x| find_key(x, key)),
+        _ => None,
+    }
+}
+
+/// Live Open Bank card overview, identified by the fields observed together
+/// in the portal. The used credit (currentAmountAuthorized) includes card
+/// authorizations; it is not the booked balance. Never take a position from
+/// the historical statement document or mix fields from different objects.
+fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
+    match v {
+        Value::Object(o) => {
+            if is_openbank_statement(o) {
+                return None;
+            }
+            let has = |key| o.keys().any(|k| norm_key(k) == key);
+            let amount = |key| {
+                get_norm(o, &[key])
+                    .filter(|v| v.is_number() || v.is_string())
+                    .and_then(value_cents)
+                    .filter(|c| c.unsigned_abs() <= MAX_PORTAL_CENTS as u64)
+            };
+            if has("currentbalance")
+                && has("currentamountauthorized")
+                && has("availableamount")
+                && has("limit")
+            {
+                let balance = amount("currentbalance");
+                let credit = CardCredit {
+                    available: amount("availableamount"),
+                    limit: amount("limit").filter(|c| *c >= 0),
+                };
+                if balance.is_some() || credit.available.is_some() || credit.limit.is_some() {
+                    return Some((balance, credit));
+                }
+            }
+            o.iter()
+                .filter(|(k, _)| norm_key(k) != "composedata")
+                .find_map(|(_, x)| openbank_position(x))
+        }
+        Value::Array(a) => a.iter().find_map(openbank_position),
         _ => None,
     }
 }
@@ -700,9 +781,14 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
         };
         walk(&v, kind, false, &mut c);
         card_directory(&v, &mut cards);
-        // Edenred reloads its card list while the portal is open: the latest
-        // reported balance counts; a body without one keeps the earlier one.
-        if kind == ConnectorKind::Edenred {
+        // Open Bank reloads the card overview while the portal is open: keep
+        // the latest usable position, with its own credit metadata.
+        if kind == ConnectorKind::AmazonVisa {
+            if let Some((Some(balance), credit)) = openbank_position(&v) {
+                c.balance = Some(("currentbalance".into(), balance));
+                c.credit = credit;
+            }
+        } else if kind == ConnectorKind::Edenred {
             if let Some(b) = find_balance(&v, kind) {
                 c.balance = Some(b);
             }
@@ -1057,6 +1143,7 @@ fn to_fetch(
         parsed,
         holds,
         balance,
+        kind == ConnectorKind::AmazonVisa,
     );
     // a benefit card holds a credit: no credit-card rules (open amount, settlement)
     if kind == ConnectorKind::Edenred {
@@ -1078,8 +1165,8 @@ fn to_fetch(
     }
 }
 
-/// One card account with its bookings and (with a reported balance) its pending
-/// charges as holds.
+/// One card account with its bookings and pending charges as holds. Visa's
+/// explicit authorization status is usable even without a balance.
 fn card_account(
     account_ref: &str,
     name: &str,
@@ -1087,6 +1174,7 @@ fn card_account(
     parsed: Vec<Parsed>,
     holds: Vec<Parsed>,
     balance: Option<i64>,
+    visa: bool,
 ) -> (RemoteAccount, Vec<RemoteTransaction>) {
     let mut transactions = Vec::new();
     let mut push = |list: Vec<Parsed>, prefix: &str, pending: bool| {
@@ -1121,7 +1209,7 @@ fn card_account(
         }
     };
     push(parsed, "", false);
-    if balance.is_some() {
+    if balance.is_some() || visa {
         push(holds, HOLD_PREFIX, true);
     }
     let account = RemoteAccount {
@@ -1192,25 +1280,41 @@ pub struct PortalCard {
     pub number: String,
 }
 
-/// Bodies grouped by card key, in first-seen order. Bodies without a key
-/// (profile, navigation) join the first group.
-fn group_by_card(bodies: &[String], keys: &[String]) -> Vec<(String, Vec<String>)> {
+/// Bodies grouped by card key, in original capture order. Unknown ownership
+/// can be resolved to a single card only, never to an arbitrary Visa card.
+fn group_by_card(
+    bodies: &[String],
+    keys: &[String],
+    allow_unkeyed: bool,
+    visa: bool,
+) -> Vec<(String, Vec<String>)> {
+    let first = keys
+        .iter()
+        .take(bodies.len())
+        .map(|k| k.trim())
+        .find(|k| !k.is_empty())
+        .unwrap_or("");
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    let mut unkeyed = Vec::new();
-    for (i, b) in bodies.iter().enumerate() {
+    let mut order: Vec<usize> = (0..bodies.len()).collect();
+    if !visa {
+        // Other portals have historically preferred keyed responses.
+        order.sort_by_key(|&i| keys.get(i).is_none_or(|k| k.trim().is_empty()));
+    }
+    for i in order {
+        let b = &bodies[i];
         let k = keys.get(i).map(|k| k.trim()).unwrap_or("");
-        if k.is_empty() {
-            unkeyed.push(b.clone());
-            continue;
-        }
+        let k = if k.is_empty() {
+            if !allow_unkeyed {
+                continue;
+            }
+            first
+        } else {
+            k
+        };
         match groups.iter_mut().find(|(g, _)| g == k) {
             Some((_, v)) => v.push(b.clone()),
             None => groups.push((k.to_string(), vec![b.clone()])),
         }
-    }
-    match groups.first_mut() {
-        Some((_, first)) => first.extend(unkeyed),
-        None => groups.push((String::new(), unkeyed)),
     }
     groups
 }
@@ -1221,23 +1325,39 @@ struct CardCapture {
     posted: Vec<Parsed>,
     pending: Vec<Parsed>,
     balance: Option<i64>,
+    credit: CardCredit,
 }
 
 /// Bookings, pending charges and balance per card; only cards with any of them.
 fn parse_cards(bodies: &[String], keys: &[String], kind: ConnectorKind) -> Vec<CardCapture> {
-    group_by_card(bodies, keys)
-        .into_iter()
-        .map(|(key, group)| {
-            let c = parse_capture(&group, kind);
-            CardCapture {
-                key,
-                posted: c.posted,
-                pending: c.pending,
-                balance: c.balance.map(|(_, b)| b),
-            }
-        })
-        .filter(|c| !c.posted.is_empty() || !c.pending.is_empty() || c.balance.is_some())
-        .collect()
+    parse_cards_with_ownership(bodies, keys, kind, true)
+}
+
+fn parse_cards_with_ownership(
+    bodies: &[String],
+    keys: &[String],
+    kind: ConnectorKind,
+    allow_unkeyed: bool,
+) -> Vec<CardCapture> {
+    group_by_card(
+        bodies,
+        keys,
+        allow_unkeyed,
+        kind == ConnectorKind::AmazonVisa,
+    )
+    .into_iter()
+    .map(|(key, group)| {
+        let c = parse_capture(&group, kind);
+        CardCapture {
+            key,
+            posted: c.posted,
+            pending: c.pending,
+            balance: c.balance.map(|(_, b)| b),
+            credit: c.credit,
+        }
+    })
+    .filter(|c| !c.posted.is_empty() || !c.pending.is_empty() || c.balance.is_some())
+    .collect()
 }
 
 /// An account this login already has (earlier portal syncs, MoneyMoney import).
@@ -1259,12 +1379,29 @@ fn cards_fetch(
     cards: Vec<CardCapture>,
     labels: &[PortalCard],
     stored: &[StoredCard],
+    visa: bool,
 ) -> FetchResult {
     let label = |key: &str| labels.iter().find(|c| c.key == key);
     let mut target: Vec<Option<String>> = vec![None; cards.len()];
     let mut used = std::collections::HashSet::new();
-    // 1. same card number
+    // 1. an already stored keyed account (including a balance-only capture).
+    if visa {
+        for (i, c) in cards.iter().enumerate() {
+            let key_ref = format!("{base_ref}-{}", c.key);
+            if target[i].is_none()
+                && !used.contains(&key_ref)
+                && stored.iter().any(|s| s.account_ref == key_ref)
+            {
+                used.insert(key_ref.clone());
+                target[i] = Some(key_ref);
+            }
+        }
+    }
+    // 2. same card number
     for (i, c) in cards.iter().enumerate() {
+        if target[i].is_some() {
+            continue;
+        }
         let number: String = label(&c.key)
             .map(|l| l.number.chars().filter(char::is_ascii_digit).collect())
             .unwrap_or_default();
@@ -1274,12 +1411,20 @@ fn cards_fetch(
         if let Some(s) = stored
             .iter()
             .find(|s| !used.contains(&s.account_ref) && s.digits.ends_with(&number))
+            .filter(|_| {
+                !visa
+                    || stored
+                        .iter()
+                        .filter(|s| s.digits.ends_with(&number))
+                        .count()
+                        == 1
+            })
         {
             used.insert(s.account_ref.clone());
             target[i] = Some(s.account_ref.clone());
         }
     }
-    // 2. the account that holds the card's bookings
+    // 3. the account that holds the card's bookings
     for (i, c) in cards.iter().enumerate() {
         if target[i].is_some() {
             continue;
@@ -1287,9 +1432,12 @@ fn cards_fetch(
         let overlap = |s: &StoredCard| {
             c.posted
                 .iter()
+                .chain(c.pending.iter().filter(|_| visa))
                 .filter(|p| {
-                    p.id.as_ref()
-                        .is_some_and(|id| s.ids.contains(&format!("id:{id}")))
+                    p.id.as_ref().is_some_and(|id| {
+                        s.ids.contains(&format!("id:{id}"))
+                            || (visa && s.ids.contains(&format!("{HOLD_PREFIX}id:{id}")))
+                    })
                 })
                 .count()
         };
@@ -1298,24 +1446,36 @@ fn cards_fetch(
             .filter(|s| !used.contains(&s.account_ref))
             .max_by_key(|s| overlap(s))
             .filter(|s| overlap(s) > 0)
+            .filter(|s| {
+                !visa
+                    || stored
+                        .iter()
+                        .filter(|other| overlap(other) == overlap(s))
+                        .count()
+                        == 1
+            })
         {
             used.insert(s.account_ref.clone());
             target[i] = Some(s.account_ref.clone());
         }
     }
-    // 3. the login's own account: for the first card left, unless other accounts
+    // 4. the login's own account: for the first card left, unless other accounts
     //    of this login are there that it may belong to
     let base_free = !used.contains(base_ref)
         && (cards.len() == 1
             || stored.is_empty()
             || stored.iter().any(|s| s.account_ref == base_ref));
-    if base_free && let Some(t) = target.iter_mut().find(|t| t.is_none()) {
+    let ambiguous_visa = visa && (cards.len() > 1 || labels.len() > 1 || stored.len() > 1);
+    if base_free
+        && (!ambiguous_visa || stored.is_empty())
+        && let Some(t) = target.iter_mut().find(|t| t.is_none())
+    {
         *t = Some(base_ref.to_string());
     }
     let adjust_balances = cards.iter().all(|c| c.balance.is_none());
     let mut out = FetchResult {
         adjust_balances,
-        confirm_new_accounts: cards.len() > 1,
+        confirm_new_accounts: cards.len() > 1 || ambiguous_visa,
         ..Default::default()
     };
     for (i, (c, t)) in cards.into_iter().zip(target).enumerate() {
@@ -1345,11 +1505,233 @@ fn cards_fetch(
             c.posted,
             c.pending,
             c.balance,
+            visa,
         );
+        c.credit.add_to(&mut out, &account_ref);
         out.accounts.push(account);
         out.transactions.extend(transactions);
     }
     out
+}
+
+/// Links and import identities must not disappear along with an erroneous copy.
+const VISA_NO_LINKED_WORK: &str = "
+    AND t.import_fp = ''
+    AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM booking_documents d WHERE d.booking_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM document_links l
+                     WHERE l.booking_id = t.id AND l.deleted_ms IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM loan_links l WHERE l.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM refund_links r
+                     WHERE r.deleted_ms IS NULL
+                       AND (r.refund_id = t.id OR r.original_id = t.id
+                         OR r.moved_from_refund_id = t.id OR r.moved_from_original_id = t.id))
+    AND NOT EXISTS (SELECT 1 FROM security_transactions s WHERE s.cash_transaction_id = t.id)";
+
+/// t is the copy to retire, h the survivor. Stamps alone are not user work:
+/// equal values can share their stamps, and booking edits can be reconciled.
+/// Independent, conflicting values and linked work still protect a copy.
+const VISA_COMPATIBLE_EDITS: &str = "
+    AND t.currency = h.currency
+    AND t.counterparty_iban = h.counterparty_iban
+    AND (t.salary_flag IS NULL OR h.salary_flag IS NULL OR t.salary_flag = h.salary_flag)
+    AND (t.note = h.note OR (trim(t.note) = '' AND t.note_ms <= h.note_ms)
+                         OR (trim(h.note) = '' AND h.note_ms <= t.note_ms))
+    AND (t.category_source != 'manual' OR h.category_source != 'manual'
+         OR t.category_id IS h.category_id)
+    AND (t.category_source != 'manual' OR h.category_source = 'manual'
+         OR h.category_ms <= t.category_ms)
+    AND (t.category_source != 'manual' OR t.category_ms > 0
+         OR (h.category_source = 'manual' AND t.category_id IS h.category_id))
+    AND (h.category_source != 'manual' OR t.category_source = 'manual'
+         OR t.category_ms <= h.category_ms)
+    AND (t.text_ms = 0 OR h.text_ms = 0
+         OR (t.counterparty = h.counterparty AND t.purpose = h.purpose))
+    AND (t.splits_ms <= h.splits_ms OR NOT EXISTS
+         (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = h.id))
+    AND (t.tags_ms <= h.tags_ms OR NOT EXISTS
+         (SELECT 1 FROM transaction_tags g WHERE g.transaction_id = h.id))";
+
+/// Use the vault's existing stamped-field merge, not a second rule for user edits.
+fn fold_visa_copy(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
+    crate::sync_merge::fold_booking_edits(db, to, from)?;
+    db.execute(
+        "UPDATE transactions AS h SET
+            salary_flag = COALESCE(h.salary_flag, t.salary_flag),
+            date_ms = MAX(h.date_ms, t.date_ms),
+            amount_ms = MAX(h.amount_ms, t.amount_ms),
+            splits_ms = MAX(h.splits_ms, t.splits_ms),
+            tags_ms = MAX(h.tags_ms, t.tags_ms)
+          FROM transactions t WHERE t.id = ?1 AND h.id = ?2",
+        params![from, to],
+    )?;
+    Ok(())
+}
+
+/// Correct a formerly booked authorization without changing its sync identity:
+/// create a hold and keep the original ID as a reversible tombstone. Only
+/// accounts actually accepted by persistence are eligible.
+pub(crate) fn prepare_amazon_visa_import(
+    db: &rusqlite::Connection,
+    account_ids: &HashMap<String, i64>,
+    fetch: &FetchResult,
+) -> Result<(), CoreError> {
+    // Same copy mechanism as convert_legacy_copies; the existing ID keeps its
+    // own sync tombstone. Do not copy the withdrawal marker to the new hold.
+    let cols: Vec<String> = db
+        .prepare("SELECT name FROM pragma_table_info('transactions')")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|c| {
+            ![
+                "id",
+                "external_id",
+                "booking_text",
+                "deleted_ms",
+                "advanzia_hold_ms",
+                "restored_ms",
+            ]
+            .contains(&c.as_str())
+        })
+        .collect();
+    let list = cols.join(", ");
+    let mut copy = db.prepare_cached(&format!(
+        "INSERT INTO transactions(external_id, booking_text, {list})
+          SELECT ?2, ?3, {list} FROM transactions t
+          WHERE t.id = ?1 AND t.deleted_ms IS NULL {VISA_NO_LINKED_WORK}
+            AND NOT EXISTS (SELECT 1 FROM transactions h
+                WHERE h.account_id = t.account_id AND h.external_id = ?2)"
+    ))?;
+    let mut old_row = db.prepare_cached(
+        "SELECT id FROM transactions
+          WHERE account_id = ?1 AND external_id = ?2
+            AND booking_date = ?3 AND value_date = ?4 AND amount_cents = ?5 AND currency = ?6
+            AND (deleted_ms IS NULL OR (advanzia_hold_ms < 0 AND deleted_ms = -advanzia_hold_ms))",
+    )?;
+    let mut pair = db.prepare_cached(&format!(
+        "SELECT h.id, t.deleted_ms IS NOT NULL FROM transactions t
+          JOIN transactions h ON h.account_id = t.account_id
+                AND h.external_id = ?2 AND h.deleted_ms IS NULL
+          WHERE t.id = ?1
+            AND t.booking_date = h.booking_date AND t.value_date = h.value_date
+            AND t.amount_cents = h.amount_cents
+            {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_EDITS}"
+    ))?;
+    let ids: std::collections::HashSet<(&str, &str)> = fetch
+        .transactions
+        .iter()
+        .map(|t| (t.account_ref.as_str(), t.external_id.as_str()))
+        .collect();
+    let now = crate::dates::now_ms();
+    for t in &fetch.transactions {
+        let Some(&account_id) = account_ids.get(&t.account_ref) else {
+            continue;
+        };
+        if let Some(old_id) = t.external_id.strip_prefix(HOLD_PREFIX)
+            && old_id.strip_prefix("id:").is_some_and(|id| !id.is_empty())
+            && !ids.contains(&(t.account_ref.as_str(), old_id))
+            && let Some(old) = old_row
+                .query_row(
+                    params![
+                        account_id,
+                        old_id,
+                        t.booking_date,
+                        t.value_date,
+                        t.amount_cents,
+                        t.currency
+                    ],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+        {
+            copy.execute(params![old, t.external_id, t.booking_text])?;
+            let found: Option<(i64, bool)> = pair
+                .query_row(params![old, t.external_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            if let Some((hold, withdrawn)) = found {
+                fold_visa_copy(db, old, hold)?;
+                if !withdrawn {
+                    crate::sync_merge::withdraw_booking(db, old, now)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Settle only a hold whose exact ID the bank now reports as posted. Run after
+/// ordinary persistence created/restored the booking, but in the same transaction.
+/// A changed bank amount/date is normal; conflicting manual edits or linked work
+/// are not silently retired. A simultaneously reported authorization stays open.
+pub(crate) fn settle_amazon_visa_holds(
+    db: &rusqlite::Connection,
+    account_ids: &HashMap<String, i64>,
+    fetch: &FetchResult,
+) -> Result<(), CoreError> {
+    let posted_no_linked_work = VISA_NO_LINKED_WORK.replace("t.", "h.");
+    let mut posted_pair = db.prepare_cached(&format!(
+        "SELECT h.id, t.id FROM transactions t
+          JOIN transactions h ON h.account_id = t.account_id
+            AND h.external_id = ?2 AND h.deleted_ms IS NULL
+          WHERE t.account_id = ?1 AND t.external_id = ?3 AND t.deleted_ms IS NULL
+            AND t.currency = ?4 AND h.currency = ?4
+            AND (t.amount_ms = 0 OR t.amount_cents = ?5)
+            AND (h.amount_ms = 0 OR h.amount_cents = ?5)
+            AND (t.date_ms = 0 OR (t.booking_date = ?6 AND t.value_date = ?7))
+            AND (h.date_ms = 0 OR (h.booking_date = ?6 AND h.value_date = ?7))
+            AND ((h.amount_cents = ?5 AND h.booking_date = ?6 AND h.value_date = ?7)
+                 OR (1 = 1 {posted_no_linked_work}))
+            {VISA_NO_LINKED_WORK} {VISA_COMPATIBLE_EDITS}"
+    ))?;
+    let ids: std::collections::HashSet<(&str, &str)> = fetch
+        .transactions
+        .iter()
+        .map(|t| (t.account_ref.as_str(), t.external_id.as_str()))
+        .collect();
+    for t in &fetch.transactions {
+        let Some(&account_id) = account_ids.get(&t.account_ref) else {
+            continue;
+        };
+        if t.external_id
+            .strip_prefix("id:")
+            .is_some_and(|id| !id.is_empty())
+        {
+            let hold_id = format!("{HOLD_PREFIX}{}", t.external_id);
+            if ids.contains(&(t.account_ref.as_str(), hold_id.as_str())) {
+                continue;
+            }
+            let found: Option<(i64, i64)> = posted_pair
+                .query_row(
+                    params![
+                        account_id,
+                        t.external_id,
+                        hold_id,
+                        t.currency,
+                        t.amount_cents,
+                        t.booking_date,
+                        t.value_date
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((posted, hold)) = found {
+                // Both manual values, if any, already agree with the bank.
+                db.execute(
+                    "UPDATE transactions SET
+                        amount_cents = CASE WHEN amount_ms = 0 THEN ?2 ELSE amount_cents END,
+                        booking_date = CASE WHEN date_ms = 0 THEN ?3 ELSE booking_date END,
+                        value_date = CASE WHEN date_ms = 0 THEN ?4 ELSE value_date END
+                      WHERE id = ?1",
+                    params![posted, t.amount_cents, t.booking_date, t.value_date],
+                )?;
+                fold_visa_copy(db, hold, posted)?;
+                crate::sync_merge::soft_delete_booking(db, hold)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// SQL condition for the open holds of an account (`t` = transactions). Amex syncs
@@ -1870,6 +2252,10 @@ impl Vault {
         connection_id: i64,
         refs: &[String],
     ) -> Result<(), CoreError> {
+        if kind == ConnectorKind::AmazonVisa {
+            // Exact IDs were settled atomically by persistence.
+            return Ok(());
+        }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let mut n = 0;
@@ -1902,26 +2288,31 @@ impl Vault {
         balance: Option<i64>,
         listed_empty: bool,
         unkeyed_capture: bool,
+        credit: CardCredit,
     ) -> Result<SyncSummary, CoreError> {
         let (kind, name) = self.portal_connection(connection_id)?;
-        // Edenred: the balance alone is worth storing (a card without bookings)
-        let balance_only = kind == ConnectorKind::Edenred && balance.is_some();
+        // A live balance alone is worth storing (a card without bookings).
+        let visa = kind == ConnectorKind::AmazonVisa;
+        let balance_only = (visa || kind == ConnectorKind::Edenred) && balance.is_some();
         // Amex: the portal's own list says there is nothing in the period and no other
         // source held a booking or a hold: a complete fetch ("0 neue Buchungen"), not an
         // unreadable page
         if parsed.is_empty()
             && !balance_only
             && !listed_empty
-            && (holds.is_empty() || balance.is_none())
+            && (holds.is_empty() || (!visa && balance.is_none()))
         {
             return Err(CoreError::InvalidInput {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
         }
-        let fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
+        let mut fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
+        credit.add_to(&mut fetch, &account_ref(kind, connection_id));
         let summary =
             store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
-        if let Some(account) = self.portal_account(kind, connection_id)? {
+        if kind != ConnectorKind::AmazonVisa
+            && let Some(account) = self.portal_account(kind, connection_id)?
+        {
             let db = self.db()?;
             let tx = db.unchecked_transaction()?;
             let n = resolve_holds(&tx, account, kind == ConnectorKind::AmericanExpress)?;
@@ -1975,10 +2366,27 @@ impl Vault {
         dom_rows_json: String,
     ) -> Result<SyncSummary, CoreError> {
         let (kind, name) = self.portal_connection(connection_id)?;
-        let mut per_card = parse_cards(&json_bodies, &card_keys, kind);
-        // a card seen only in side requests (no bookings) counts only when the
-        // card switcher named it
-        per_card.retain(|c| !c.posted.is_empty() || cards.iter().any(|l| l.key == c.key));
+        let visa = kind == ConnectorKind::AmazonVisa;
+        let stored = if visa || card_keys.iter().any(|k| !k.trim().is_empty()) {
+            self.portal_stored_cards(connection_id)?
+        } else {
+            Vec::new()
+        };
+        let distinct_keys: std::collections::HashSet<&str> = card_keys
+            .iter()
+            .take(json_bodies.len())
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .collect();
+        let allow_unkeyed =
+            !visa || (distinct_keys.len() <= 1 && cards.len() <= 1 && stored.len() <= 1);
+        let mut per_card = if allow_unkeyed {
+            parse_cards(&json_bodies, &card_keys, kind)
+        } else {
+            parse_cards_with_ownership(&json_bodies, &card_keys, kind, false)
+        };
+        // Explicitly keyed Visa positions and authorizations are sufficient.
+        per_card.retain(|c| visa || !c.posted.is_empty() || cards.iter().any(|l| l.key == c.key));
         if per_card.iter().any(|c| !c.key.is_empty()) {
             crate::depot_debug::log(&format!(
                 "portal import: {:?} cards={} named={} bodies={}",
@@ -1988,8 +2396,7 @@ impl Vault {
                 json_bodies.len()
             ));
             let base_ref = account_ref(kind, connection_id);
-            let stored = self.portal_stored_cards(connection_id)?;
-            let fetch = cards_fetch(&base_ref, &name, per_card, &cards, &stored);
+            let fetch = cards_fetch(&base_ref, &name, per_card, &cards, &stored, visa);
             let refs: Vec<String> = fetch
                 .accounts
                 .iter()
@@ -1999,6 +2406,13 @@ impl Vault {
             self.settle_holds(kind, connection_id, &refs)?;
             let _ = self.checkpoint();
             return Ok(summary);
+        }
+        if !allow_unkeyed {
+            // A capture can contain recognizable data without identifying its card.
+            // Neither guess an existing account nor create a duplicate unkeyed card.
+            return Err(CoreError::InvalidInput {
+                message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
+            });
         }
         let capture = parse_capture(&json_bodies, kind);
         let balance = capture.balance.as_ref().map(|(_, c)| *c);
@@ -2039,6 +2453,7 @@ impl Vault {
             pending_listed,
             bookings_listed,
             period_empty,
+            credit,
             ..
         } = capture;
         let from_json = parsed.len();
@@ -2069,6 +2484,7 @@ impl Vault {
             balance,
             listed_empty,
             unkeyed,
+            credit,
         )
     }
 
@@ -2082,7 +2498,7 @@ impl Vault {
         let (kind, _) = self.portal_connection(connection_id)?;
         let c = parse_capture(&json_bodies, kind);
         // pending charges count only where they would be stored (as holds)
-        let holds = if c.balance.is_some() {
+        let holds = if c.balance.is_some() || kind == ConnectorKind::AmazonVisa {
             c.pending.len()
         } else {
             0
@@ -2093,7 +2509,10 @@ impl Vault {
             n = parse_dom_rows(&rows, kind).len();
         }
         // Edenred: a card without bookings (new or used up) still brings its balance
-        if n == 0 && kind == ConnectorKind::Edenred && c.balance.is_some() {
+        if n == 0
+            && matches!(kind, ConnectorKind::Edenred | ConnectorKind::AmazonVisa)
+            && c.balance.is_some()
+        {
             n = 1;
         }
         // Amex: a period the portal lists as empty still completes the fetch, so the
@@ -2121,7 +2540,15 @@ impl Vault {
     ) -> Result<SyncSummary, CoreError> {
         let (kind, _) = self.portal_connection(connection_id)?;
         let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(connection_id, parsed, Vec::new(), None, false, false)
+        self.import_parsed(
+            connection_id,
+            parsed,
+            Vec::new(),
+            None,
+            false,
+            false,
+            CardCredit::default(),
+        )
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -2649,10 +3076,10 @@ mod tests {
     #[test]
     fn openbank_card_transactions_shape() {
         // shape of kunden.openbankpay.com …/cards/transactions (invented values)
-        let page1 = r#"{"elements":[{"id":"T1","date":"2025-04-03","dateTime":"2025-04-03T10:15:00Z","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"merchantDetails":{"id":"M1","name":"Beispiel Shop"},"transactionStatusCode":"X"},{"id":"T2","date":"2025-04-04","description":"GUTSCHRIFT","amounts":[{"currency":"EUR","totalAmount":50}]}],"hasMultipleCards":false,"metadata":{"hasPendingRecords":false,"nextCursor":"c1"}}"#;
+        let page1 = r#"{"elements":[{"id":"T1","date":"2025-04-03","dateTime":"2025-04-03T10:15:00Z","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"merchantDetails":{"id":"M1","name":"Beispiel Shop"},"transactionStatusCode":"LIQUIDATED"},{"id":"T2","date":"2025-04-04","description":"GUTSCHRIFT","amounts":[{"currency":"EUR","totalAmount":50}]}],"hasMultipleCards":false,"metadata":{"hasPendingRecords":false,"nextCursor":"c1"}}"#;
         // next page overlaps by one booking
         let page2 = r#"{"elements":[{"id":"T2","date":"2025-04-04","description":"GUTSCHRIFT","amounts":[{"currency":"EUR","totalAmount":50}]},{"id":"T3","date":"2025-03-30","description":"ANDERER SHOP","amounts":[{"currency":"EUR","totalAmount":-5.5}]}],"metadata":{"hasPendingRecords":false}}"#;
-        let position = r#"{"cards":[{"currentBalance":-123.45,"availableBalance":876.55}]}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
         let (p, bal) = parse_json_bodies(
             &[page1.into(), page2.into(), position.into()],
             ConnectorKind::AmazonVisa,
@@ -2670,6 +3097,767 @@ mod tests {
         assert_eq!(p[1].cents, 5000);
         assert_eq!(p[2].cents, -550);
         assert_eq!(bal, Some(-12345));
+    }
+
+    #[test]
+    fn openbank_explicit_authorization_status_is_not_a_posted_booking() {
+        let body = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},{"id":"T2","date":"2025-04-04","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-5.50}],"transactionStatusCode":"LIQUIDATED"}]}"#;
+        let capture = parse_capture(&[body.into()], ConnectorKind::AmazonVisa);
+        assert_eq!(capture.pending.len(), 1);
+        assert_eq!(capture.pending[0].id.as_deref(), Some("T1"));
+        assert_eq!(capture.posted.len(), 1);
+        assert_eq!(capture.posted[0].id.as_deref(), Some("T2"));
+    }
+
+    #[test]
+    fn openbank_current_balance_wins_over_statements() {
+        let statement = r#"{"statementBalanceAmount":456.78}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000,"statementBalanceAmount":456.78}]}"#;
+        let kind = ConnectorKind::AmazonVisa;
+        for bodies in [
+            vec![statement.into(), position.into()],
+            vec![position.into(), statement.into()],
+            vec![position.into()],
+        ] {
+            assert_eq!(parse_json_bodies(&bodies, kind).1, Some(-12345));
+        }
+        assert_eq!(parse_json_bodies(&[statement.into()], kind).1, None);
+    }
+
+    #[test]
+    fn openbank_ignores_statement_current_balance() {
+        // Shape of a paid statement in the Open Bank statements list, with invented values.
+        // Its composeData.currentBalance is the amount at the old closing date.
+        let statement = r#"{"elements":[{"statementDate":"2025-03-24","statementStatus":"PAID","composeData":{"documentDate":"2025-03-25","settlementPeriod":"2025-03-24","currentBalance":456.78,"availableBalance":543.22,"creditLimit":1000}}]}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
+        let composed = r#"{"composeData":{"currentBalance":456.78,"availableBalance":543.22}}"#;
+        let detail = r#"{"documentDate":"2025-03-25","settlementPeriod":"2025-03-24","currentBalance":456.78,"availableBalance":543.22}"#;
+        let kind = ConnectorKind::AmazonVisa;
+        for body in [statement, composed, detail] {
+            assert_eq!(parse_json_bodies(&[body.into()], kind).1, None);
+            assert_eq!(
+                parse_json_bodies(&[position.into(), body.into()], kind).1,
+                Some(-12345)
+            );
+            assert_eq!(
+                parse_json_bodies(&[body.into(), position.into()], kind).1,
+                Some(-12345)
+            );
+        }
+        let combined = format!(r#"{{"statementList":{statement},"position":{position}}}"#);
+        assert_eq!(parse_json_bodies(&[combined], kind).1, Some(-12345));
+    }
+
+    #[test]
+    fn openbank_current_balance_updates_and_accepts_zero() {
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
+        let paid = r#"{"cards":[{"currentBalance":0,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}]}"#;
+        let incomplete = r#"{"cards":[{"currentBalance":null,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}]}"#;
+        let credit = r#"{"cards":[{"currentBalance":12.34,"availableAmount":1012.34,"currentAmountAuthorized":-12.34,"limit":1000}]}"#;
+        let placeholder = r#"{"currentBalance":0}"#;
+        let kind = ConnectorKind::AmazonVisa;
+        assert_eq!(
+            parse_json_bodies(
+                &[position.into(), incomplete.into(), placeholder.into()],
+                kind,
+            )
+            .1,
+            Some(-12345)
+        );
+        assert_eq!(
+            parse_json_bodies(&[position.into(), paid.into(), incomplete.into()], kind).1,
+            Some(0)
+        );
+        assert_eq!(parse_json_bodies(&[incomplete.into()], kind).1, None);
+        assert_eq!(
+            parse_json_bodies(&[paid.into(), credit.into()], kind).1,
+            Some(1234)
+        );
+    }
+
+    #[test]
+    fn openbank_credit_metadata_stays_with_its_live_overview() {
+        let kind = ConnectorKind::AmazonVisa;
+        let old = r#"{"statementDate":"2025-03-24","statementStatus":"PAID","composeData":{"currentBalance":999,"availableAmount":1,"currentAmountAuthorized":999,"limit":1000}}"#;
+        let stray = r#"{"currentBalance":777,"limit":999}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000,"lastStmtBalance":700,"statementBalance":800,"totalCycleAmountToDate":900}]}"#;
+        let zero = r#"{"cards":[{"currentBalance":-990,"availableAmount":0,"currentAmountAuthorized":1000,"limit":1000}]}"#;
+        let invalid = r#"{"cards":[{"currentBalance":null,"availableAmount":false,"currentAmountAuthorized":null,"limit":-1}]}"#;
+        // Observe through the existing import and account APIs, so this test
+        // also builds on the unmodified base for Fix-Proof.
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-credit");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let tx = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}]}"#;
+        let fetch = |mut bodies: Vec<String>| {
+            bodies.push(tx.into());
+            v.clone()
+                .import_portal_capture(conn, bodies, "[]".into())
+                .unwrap();
+            let accounts = v.list_accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            let a = &accounts[0];
+            (
+                a.balance_cents,
+                a.available_credit_cents,
+                a.credit_limit_cents,
+            )
+        };
+        assert_eq!(fetch(vec![stray.into(), old.into()]), (-1999, None, None));
+        assert_eq!(
+            fetch(vec![
+                stray.into(),
+                position.into(),
+                old.into(),
+                invalid.into()
+            ]),
+            (-12345, Some(85656), Some(100000))
+        );
+        assert_eq!(
+            fetch(vec![position.into(), zero.into(), old.into()]),
+            (-99000, Some(0), Some(100000))
+        );
+    }
+
+    #[test]
+    fn openbank_derived_history_requires_local_fresh_credit_observation() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-credit-freshness");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let booking = Parsed {
+            date: "2025-04-03".into(),
+            text: "MUSTER SHOP".into(),
+            cents: -2000,
+            id: Some("T1".into()),
+            ..Default::default()
+        };
+        // The portal only accepts credit metadata alongside a reported balance.
+        // Exercise the derived-balance persistence contract using a fetch result
+        // with issuer credit metadata, rather than an incomplete portal overview.
+        let fetch = |limit: Option<i64>| {
+            let mut data = to_fetch(
+                conn,
+                "Amazon Visa",
+                kind,
+                vec![booking.clone()],
+                vec![],
+                None,
+            );
+            CardCredit {
+                available: Some(75_000),
+                limit,
+            }
+            .add_to(&mut data, &account_ref(kind, conn));
+            store_fetch(&v, kind, conn, data).unwrap();
+        };
+        fetch(Some(100_000));
+        let a = v.list_accounts().unwrap().remove(0);
+        assert!(a.balance_derived);
+        assert_eq!(a.balance_cents, -2000);
+        assert_eq!(a.available_credit_cents, Some(75_000));
+        assert_eq!(a.credit_limit_cents, Some(100_000));
+        let history = || v.balance_history_with_visa(vec![a.id], 2, false).unwrap();
+        assert_eq!(history().contributions.len(), 1);
+        assert_eq!(history().contributions[0].used_cents, 25_000);
+
+        // A later booking date or a newer synced fetch time is not evidence that
+        // the locally cached issuer amounts were read again.
+        let today = crate::dates::today();
+        let yesterday = crate::dates::iso(today - crate::dates::days(1));
+        let key = format!("amazon_visa.credit_observation_date.{}", a.id);
+        {
+            let db = v.db().unwrap();
+            Vault::set_setting_inner(&db, &key, &yesterday).unwrap();
+            db.execute(
+                "UPDATE accounts SET balance_date = ?2, last_fetch_unix = strftime('%s','now')
+                   WHERE id = ?1",
+                rusqlite::params![a.id, crate::dates::iso(today)],
+            )
+            .unwrap();
+        }
+        let stale = history();
+        assert!(stale.contributions.is_empty());
+        assert_eq!(stale.points.last().unwrap().balance_cents, -2000);
+
+        // Old vaults without an observation date also fall back to booked history.
+        Vault::set_setting_inner(&v.db().unwrap(), &key, "").unwrap();
+        assert!(history().contributions.is_empty());
+        fetch(Some(100_000));
+        assert_eq!(history().contributions.len(), 1);
+
+        // A partial report must not renew the date using a retained credit limit.
+        fetch(None);
+        let partial = v.list_accounts().unwrap().remove(0);
+        assert!(partial.balance_derived);
+        assert_eq!(partial.available_credit_cents, Some(75_000));
+        assert_eq!(partial.credit_limit_cents, Some(100_000));
+        assert!(history().contributions.is_empty());
+        fetch(Some(100_000));
+        assert_eq!(history().contributions.len(), 1);
+    }
+
+    #[test]
+    fn openbank_reclassifies_an_old_authorization_without_duplicating_it() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-authorization");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let old = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}]}"#;
+        let pending = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"}]}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
+        v.clone()
+            .import_portal_capture(conn, vec![old.into(), position.into()], "[]".into())
+            .unwrap();
+        let old_id: i64 = {
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE transactions SET note = 'Beispielnotiz' WHERE external_id = 'id:T1'",
+                [],
+            )
+            .unwrap();
+            db.query_row(
+                "SELECT id FROM transactions WHERE external_id = 'id:T1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // A peer still has the old booked identity. Both merge directions must
+        // retain only the hold, not revive the obsolete booking.
+        let peer_path = dir.join("peer.db").to_string_lossy().to_string();
+        v.write_snapshot(peer_path.clone()).unwrap();
+        for _ in 0..2 {
+            v.clone()
+                .import_portal_capture(conn, vec![pending.into(), position.into()], "[]".into())
+                .unwrap();
+        }
+        let peer = Vault::open(peer_path, vec![3u8; 32]).unwrap();
+        v.merge_peer_snapshot(peer.file_path()).unwrap();
+        peer.merge_peer_snapshot(v.file_path()).unwrap();
+        let peer_live: String = peer
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(external_id) FROM transactions WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(peer_live, format!("{HOLD_PREFIX}id:T1"));
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts[0].balance_cents, -12345);
+        assert_eq!(accounts[0].available_credit_cents, Some(85656));
+        assert_eq!(accounts[0].credit_limit_cents, Some(100000));
+        let db = v.db().unwrap();
+        let (id, ext, note): (i64, String, String) = db
+            .query_row(
+                "SELECT id, external_id, note FROM transactions WHERE deleted_ms IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_ne!(id, old_id);
+        let withdrawn: bool = db
+            .query_row(
+                "SELECT deleted_ms = -advanzia_hold_ms AND advanzia_hold_ms < 0
+               FROM transactions WHERE id = ?1",
+                [old_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(withdrawn);
+        assert_eq!(ext, format!("{HOLD_PREFIX}id:T1"));
+        assert_eq!(note, "Beispielnotiz");
+        let count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn openbank_repairs_existing_duplicate_and_revives_it_when_posted() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-duplicate");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
+        let old = r#"{"elements":[
+            {"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+            {"id":"T2","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+            {"id":"T4","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}
+        ]}"#;
+        let pending = r#"{"elements":[
+            {"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},
+            {"id":"T2","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED"},
+            {"id":"T3","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED"},
+            {"id":"T4","date":"2025-04-04","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED"}
+        ]}"#;
+        v.clone()
+            .import_portal_capture(conn, vec![old.into(), position.into()], "[]".into())
+            .unwrap();
+        // Reproduce a vault that already imported both forms before the repair.
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                    amount_cents, currency, counterparty, booking_text)
+                 SELECT account_id, 'pending-hold-portal-' || external_id, booking_date,
+                    value_date, amount_cents, currency, counterparty, 'Kartenumsatz (vorgemerkt)'
+                   FROM transactions WHERE external_id IN ('id:T1', 'id:T2', 'id:T4')",
+                [],
+            )
+            .unwrap();
+            // A checked booking and synced field stamps are not independent
+            // bookings. Preserve them on the surviving authorization.
+            db.execute(
+                "UPDATE transactions SET checked = 1, checked_ms = 100, note_ms = 100,
+                        text_ms = 100, date_ms = 100, amount_ms = 100,
+                        splits_ms = 100, tags_ms = 100, salary_flag = 0
+                   WHERE external_id = 'id:T1'",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE transactions SET note = 'Geschützte Notiz' WHERE external_id = 'id:T2'",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE transactions SET note = 'Andere Notiz'
+                   WHERE external_id = 'pending-hold-portal-id:T2'",
+                [],
+            )
+            .unwrap();
+        }
+        let live_ids = || {
+            let db = v.db().unwrap();
+            let mut q = db
+                .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY external_id")
+                .unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        for _ in 0..2 {
+            v.clone()
+                .import_portal_capture(conn, vec![pending.into(), position.into()], "[]".into())
+                .unwrap();
+            assert_eq!(
+                live_ids(),
+                [
+                    "id:T2",
+                    "id:T3",
+                    "id:T4",
+                    "pending-hold-portal-id:T1",
+                    "pending-hold-portal-id:T2"
+                ]
+            );
+        }
+        {
+            let db = v.db().unwrap();
+            let reversible: bool = db
+                .query_row(
+                    "SELECT advanzia_hold_ms < 0 AND deleted_ms = -advanzia_hold_ms
+                       FROM transactions WHERE external_id = 'id:T1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(reversible);
+            let preserved: bool = db
+                .query_row(
+                    "SELECT checked = 1 AND checked_ms = 100 AND note_ms = 100
+                            AND text_ms = 100 AND date_ms = 100 AND amount_ms = 100
+                            AND splits_ms = 100 AND tags_ms = 100 AND salary_flag = 0
+                       FROM transactions WHERE external_id = 'pending-hold-portal-id:T1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(preserved);
+            db.execute(
+                "UPDATE transactions SET note = 'Testnotiz' WHERE external_id = 'pending-hold-portal-id:T1'",
+                [],
+            )
+            .unwrap();
+        }
+        // The bank can subsequently post under the very same id. Despite the
+        // old row preceding the hold, it must revive, not disappear forever.
+        let posted = pending.replace(
+            r#""id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"AUTHORIZED""#,
+            r#""id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}],"transactionStatusCode":"LIQUIDATED""#,
+        );
+        for _ in 0..2 {
+            v.clone()
+                .import_portal_capture(conn, vec![posted.clone(), position.into()], "[]".into())
+                .unwrap();
+        }
+        assert_eq!(
+            live_ids(),
+            [
+                "id:T1",
+                "id:T2",
+                "id:T3",
+                "id:T4",
+                "pending-hold-portal-id:T2"
+            ]
+        );
+        // T4 was already booked before the repair could withdraw its old
+        // copy. It must not be reported as a missing authorization either.
+        assert!(
+            v.clone()
+                .portal_open_holds(conn, vec![posted, position.into()])
+                .unwrap()
+                .is_empty()
+        );
+        let db = v.db().unwrap();
+        let booking_date: String = db
+            .query_row(
+                "SELECT booking_date FROM transactions WHERE external_id = 'id:T4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(booking_date, "2025-04-04");
+        let note: String = db
+            .query_row(
+                "SELECT note FROM transactions WHERE external_id = 'id:T1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "Testnotiz");
+        let note: String = db
+            .query_row(
+                "SELECT note FROM transactions WHERE external_id = 'id:T2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "Geschützte Notiz");
+        let note: String = db
+            .query_row(
+                "SELECT note FROM transactions WHERE external_id = 'pending-hold-portal-id:T2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "Andere Notiz");
+    }
+
+    #[test]
+    fn openbank_reported_balance_is_the_displayed_balance() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-balance");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let tx = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"BEISPIEL SHOP","amounts":[{"currency":"EUR","totalAmount":-19.99}]}]}"#;
+        let statement = r#"{"statementBalanceAmount":456.78}"#;
+        let position = r#"{"cards":[{"currentBalance":-123.45,"availableAmount":856.56,"currentAmountAuthorized":143.44,"limit":1000}]}"#;
+        let paid = r#"{"cards":[{"currentBalance":0,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}]}"#;
+        for (body, expected) in [
+            (statement, -1999), // no live balance yet: derived from bookings
+            (position, -12345),
+            (statement, -12345), // no usable balance this time: keep the bank value
+            (paid, 0),
+            (statement, 0),
+            (paid, 0),
+        ] {
+            v.clone()
+                .import_portal_capture(
+                    conn,
+                    vec![tx.into(), statement.into(), body.into()],
+                    "[]".into(),
+                )
+                .unwrap();
+            let accounts = v.list_accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            assert_eq!(accounts[0].balance_cents, expected);
+            assert_eq!(accounts[0].transaction_count, 1);
+            let history = v.balance_history(vec![accounts[0].id], 3).unwrap();
+            assert_eq!(history.last().unwrap().balance_cents, expected);
+        }
+    }
+
+    #[test]
+    fn openbank_positionless_authorizations_and_exact_posting() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-positionless");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(
+                ConnectorKind::AmazonVisa,
+                String::new(),
+                "Amazon Visa".into(),
+            )
+            .unwrap();
+        let hold = r#"{"elements":[{"id":"A","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-20}],"transactionStatusCode":"AUTHORIZED"}]}"#;
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![hold.into()], "[]".into())
+                .unwrap(),
+            1
+        );
+        v.clone()
+            .import_portal_capture(conn, vec![hold.into()], "[]".into())
+            .unwrap();
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 0);
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE transactions SET note = 'Beispielnotiz', note_ms = 100
+               WHERE external_id = 'pending-hold-portal-id:A'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        // Same date/amount and merchant, different bank identity. A remains open.
+        let other = hold
+            .replace(r#""id":"A""#, r#""id":"B""#)
+            .replace("AUTHORIZED", "LIQUIDATED");
+        v.clone()
+            .import_portal_capture(conn, vec![hold.into(), other], "[]".into())
+            .unwrap();
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, -2000);
+        let count: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        // The bank settles A for a higher amount on another day; no old booked row.
+        let booked = hold
+            .replace("AUTHORIZED", "LIQUIDATED")
+            .replace("-20", "-25")
+            .replace("2025-04-03", "2025-04-04");
+        v.clone()
+            .import_portal_capture(conn, vec![booked.clone()], "[]".into())
+            .unwrap();
+        v.clone()
+            .import_portal_capture(conn, vec![booked.clone()], "[]".into())
+            .unwrap();
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, -4500);
+        assert!(
+            v.clone()
+                .portal_open_holds(conn, vec![booked])
+                .unwrap()
+                .is_empty()
+        );
+        let db = v.db().unwrap();
+        let row: (i64, String, String) = db
+            .query_row(
+                "SELECT amount_cents, booking_date, note FROM transactions
+               WHERE external_id = 'id:A' AND deleted_ms IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (-2500, "2025-04-04".into(), "Beispielnotiz".into()));
+        let live: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(live, 2);
+    }
+
+    #[test]
+    fn openbank_balance_only_capture_and_grouped_amounts() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-position-only");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(
+                ConnectorKind::AmazonVisa,
+                String::new(),
+                "Amazon Visa".into(),
+            )
+            .unwrap();
+        let grouped = r#"{"currentBalance":"-1.234.567","availableAmount":"765.433","currentAmountAuthorized":"1.234.567","limit":"2.000.000"}"#;
+        let zero = r#"{"currentBalance":0,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}"#;
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec![grouped.into()], "[]".into())
+                .unwrap(),
+            1
+        );
+        v.clone()
+            .import_portal_capture(conn, vec![grouped.into()], "[]".into())
+            .unwrap();
+        let a = v.list_accounts().unwrap().remove(0);
+        assert_eq!(
+            (a.balance_cents, a.credit_limit_cents),
+            (-123456700, Some(200000000))
+        );
+        // A later keyed overview wins over the earlier unkeyed one.
+        v.clone()
+            .import_portal_capture_cards(
+                conn,
+                vec![grouped.into(), zero.into()],
+                vec![String::new(), "a".into()],
+                vec![],
+                "[]".into(),
+            )
+            .unwrap();
+        let a = v.list_accounts().unwrap().remove(0);
+        assert_eq!(
+            (a.balance_cents, a.available_credit_cents),
+            (0, Some(100000))
+        );
+        assert_eq!(
+            v.clone()
+                .preview_portal_capture(conn, vec!["{}".into()], "[]".into())
+                .unwrap(),
+            0
+        );
+        assert!(
+            v.clone()
+                .import_portal_capture(conn, vec!["{}".into()], "[]".into())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn openbank_keyed_balances_are_per_account() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-card-balances");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let account = |r: &str, number: &str| RemoteAccount {
+            external_ref: r.into(),
+            name: "Amazon Visa".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: number.into(),
+            currency: "EUR".into(),
+            kind: AccountKind::CreditCard,
+            balance_cents: 0,
+            balance_date: "2025-04-03".into(),
+        };
+        store_fetch(
+            &v,
+            kind,
+            conn,
+            FetchResult {
+                accounts: vec![account("card-a", "11111"), account("card-b", "22222")],
+                balances_reported: vec!["card-a".into()],
+                available_credits: vec![("card-a".into(), 100000)],
+                credit_limits: vec![("card-a".into(), 100000)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cards = || {
+            vec![
+                PortalCard {
+                    key: "a".into(),
+                    name: "Visa A".into(),
+                    number: "11111".into(),
+                },
+                PortalCard {
+                    key: "b".into(),
+                    name: "Visa B".into(),
+                    number: "22222".into(),
+                },
+            ]
+        };
+        let booking = |id: &str| {
+            format!(
+                r#"{{"elements":[{{"id":"{id}","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":-20}}],"transactionStatusCode":"LIQUIDATED"}}]}}"#
+            )
+        };
+        let stray = r#"{"currentBalance":-999,"availableAmount":1,"currentAmountAuthorized":999,"limit":1000}"#;
+        v.clone()
+            .import_portal_capture_cards(
+                conn,
+                vec![booking("A1"), booking("B1"), stray.into()],
+                vec!["a".into(), "b".into(), String::new()],
+                cards(),
+                "[]".into(),
+            )
+            .unwrap();
+        let balances = || {
+            let accounts = v.list_accounts().unwrap();
+            let a = accounts
+                .iter()
+                .find(|a| a.account_number == "11111")
+                .unwrap();
+            let b = accounts
+                .iter()
+                .find(|a| a.account_number == "22222")
+                .unwrap();
+            (
+                (a.balance_cents, a.available_credit_cents, a.balance_derived),
+                (b.balance_cents, b.available_credit_cents, b.balance_derived),
+            )
+        };
+        assert_eq!(balances(), ((0, Some(100000), false), (-2000, None, true)));
+        let position = r#"{"currentBalance":-123.45,"availableAmount":876.55,"currentAmountAuthorized":123.45,"limit":1000}"#;
+        v.clone()
+            .import_portal_capture_cards(
+                conn,
+                vec![position.into(), booking("B2")],
+                vec!["a".into(), "b".into()],
+                cards(),
+                "[]".into(),
+            )
+            .unwrap();
+        assert_eq!(
+            balances(),
+            ((-12345, Some(87655), false), (-4000, None, true))
+        );
     }
 
     #[test]

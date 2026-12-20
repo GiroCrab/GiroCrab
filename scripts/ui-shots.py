@@ -560,7 +560,7 @@ def why(row, pl, shot):
     if PLAT_TABLE[pl] not in row["platforms"]:
         if row["exclusive"]:  # z. B. Einstellungen: Dokumente: im Code nur für macOS
             return f"Gibt es auf {PLAT_NAME[pl]} nicht (nur auf {' und '.join(PLAT_NAME[k] for k, v in PLAT_TABLE.items() if v in row['platforms'])})"
-        if row["launch"] and row["test"]:  # z. B. die Seitenleiste: auf dem iPhone nur der UI-Test öffnet sie
+        if row["launch"] and row["test"]:
             return f"Auf {PLAT_NAME[pl]} aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar ({row['test']})"
         if row["launch"]:  # `platforms` nennt bei einem Startweg nur die Plattformen, auf denen er geprüft funktioniert
             return f"Startweg funktioniert auf {PLAT_NAME[pl]} nicht (oder ist dort nicht geprüft)"

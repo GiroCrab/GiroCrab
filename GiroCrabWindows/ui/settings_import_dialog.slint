@@ -30,6 +30,7 @@ export global SettingsImportState {
     in-out property <string> db-password;
     in property <string> db-info;
     in-out property <string> db-info-named;
+    in-out property <string> db-progress-named;
     in property <bool> db-ready: false;
     callback pick-db();
     callback run-db();
@@ -432,6 +433,10 @@ export component SettingsImportPanel inherits VerticalLayout {
         }
     }
 
-    if SettingsImportState.status != "": Text { text: SettingsImportState.status; color: root.negative; font-size: 12px; wrap: word-wrap; }
+    if SettingsImportState.status != "": Text {
+        text: root.privacy || SettingsImportState.db-progress-named == ""
+            ? SettingsImportState.status : SettingsImportState.db-progress-named;
+        color: root.negative; font-size: 12px; wrap: word-wrap;
+    }
     HorizontalLayout { alignment: end; Button { text: "Schließen"; clicked => { root.close(); } } }
 }

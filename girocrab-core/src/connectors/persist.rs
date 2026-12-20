@@ -1108,6 +1108,55 @@ fn ultimate_rename<'a>(stored: &str, t: &'a RemoteTransaction) -> Option<&'a str
         .then_some(t.counterparty.as_str())
 }
 
+/// The new name for a booking that already has one: an ultimate party replacing the
+/// `Cdtr`/`Dbtr` name (#1721) or a name the bank corrected (#2009). A name replaced
+/// before does not come back: deliveries of one booking can disagree (another camt
+/// view, an older period), and merchant, rules and category would move with the name
+/// on every sync. The replaced names stay in the vault under the row's id and the
+/// booking's bank id: SQLite reuses the row id of a deleted booking.
+fn replacing_name<'a>(
+    tx: &rusqlite::Connection,
+    s: &Stored,
+    t: &'a RemoteTransaction,
+) -> CoreResult<Option<&'a str>> {
+    let Some(name) = ultimate_rename(&s.counterparty, t).or_else(|| corrected_name(s, t)) else {
+        return Ok(None);
+    };
+    let key = format!("tx.replaced_names.{}.{}", s.id, t.external_id);
+    let replaced: String = tx
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+        .query_row([&key], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default();
+    let fresh = squash(name);
+    if replaced.lines().any(|old| old == fresh) {
+        return Ok(None);
+    }
+    let replaced = format!("{replaced}\n{}", squash(&s.counterparty));
+    Vault::set_setting_inner(tx, &key, &replaced)?;
+    Ok(Some(name))
+}
+
+/// The name the bank gives a booking now when it corrects the one it gave before
+/// (#2009: first the clearing house, later the merchant). Only for a booking
+/// with a bank reference (`camt:`): it is the same booking whatever its name, while
+/// a booking with a content id would be another row. The name is not empty here
+/// (an empty one is filled by `named`), and one the user edited is kept by the caller.
+/// A row an import created (`import_fp`) is no proof that its name is the bank's: the
+/// import may carry a name the user chose there, so it keeps it.
+/// A damaged name is no correction: the repair of damaged names (`heal`) would bring
+/// the former one back, and the two would alternate.
+fn corrected_name<'a>(s: &Stored, t: &'a RemoteTransaction) -> Option<&'a str> {
+    let stored = &s.counterparty;
+    (t.external_id.starts_with(CAMT_ID_PREFIX)
+        && s.import_fp.is_empty()
+        && crate::text::is_clean(&t.counterparty)
+        && !squash(&t.counterparty).is_empty()
+        && !squash(stored).is_empty()
+        && squash(stored) != squash(&t.counterparty))
+    .then_some(t.counterparty.as_str())
+}
+
 /// A MoneyMoney row that just took over a fetched booking (adoption or twin
 /// merge) gets the ultimate party's name like a known row in
 /// [`refresh_existing`] (#1721), but only while it still holds exactly the
@@ -1179,6 +1228,7 @@ struct Stored {
     item_refs: String,
     booking_text: String,
     text_ms: i64,
+    import_fp: String,
 }
 
 impl Stored {
@@ -1190,7 +1240,7 @@ impl Stored {
         Ok(tx
             .prepare_cached(
                 "SELECT id, deleted_ms IS NOT NULL, counterparty, purpose, purpose_code, gvc,
-                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms
+                        end_to_end_id, mandate_id, creditor_id, item_refs, booking_text, text_ms, import_fp
                    FROM transactions WHERE account_id = ?1 AND external_id = ?2",
             )?
             .query_row(params![account_id, external_id], |r| {
@@ -1207,6 +1257,7 @@ impl Stored {
                     item_refs: r.get(9)?,
                     booking_text: r.get(10)?,
                     text_ms: r.get(11)?,
+                    import_fp: r.get(12)?,
                 })
             })
             .optional()?)
@@ -1262,10 +1313,10 @@ fn refresh_existing(
     let counterparty_update = if s.text_ms != 0 {
         None
     } else {
-        // an ultimate party replaces the `Cdtr`/`Dbtr` name an older version stored (#1721)
-        heal(&s.counterparty, &t.counterparty)
-            .or(named)
-            .or_else(|| ultimate_rename(&s.counterparty, t))
+        match heal(&s.counterparty, &t.counterparty).or(named) {
+            Some(name) => Some(name),
+            None => replacing_name(tx, s, t)?,
+        }
     };
     let set = [
         counterparty_update,
@@ -1462,6 +1513,9 @@ pub(crate) fn store_fetch_with_portal_context(
         }
         let mut account_ids: HashMap<String, i64> = HashMap::new();
         let mut reported_card_zeros = HashSet::new();
+        let visa = kind == ConnectorKind::AmazonVisa;
+        let visa_date = (visa && !data.simulated).then(crate::dates::today_iso);
+        let mut visa_derived = HashSet::new();
         // Archived accounts the bank still delivers: nothing is stored for
         // them (no balance, bookings, positions or documents).
         let mut archived_ids: HashMap<String, i64> = HashMap::new();
@@ -1626,9 +1680,26 @@ pub(crate) fn store_fetch_with_portal_context(
                 }
             }
             let is_new = existing.is_none();
+            // The account identity is resolved inside this transaction. Missing
+            // Visa positions preserve a confirmed balance (including zero) and
+            // its credit metadata, independently of other cards in this fetch.
+            let mut preserve_visa = false;
+            if visa && !data.balances_reported.contains(&acc.external_ref) {
+                if let Some(id) = existing {
+                    preserve_visa = crate::bank_balance::matches_stored(&tx, id)?;
+                }
+                if preserve_visa {
+                    data.balances_unknown.push(acc.external_ref.clone());
+                }
+            }
+            let adjust = if visa {
+                !preserve_visa && !data.balances_reported.contains(&acc.external_ref)
+            } else {
+                data.adjust_balances
+            };
             let id = match existing {
                 Some(id) => {
-                    if !data.adjust_balances {
+                    if !adjust && !preserve_visa {
                         // Check the previous balance before this fetch changes its date,
                         // currency or origin. A placeholder must not revive an old zero (#3419).
                         let mut keep = data.balances_unknown.contains(&acc.external_ref);
@@ -1758,7 +1829,7 @@ pub(crate) fn store_fetch_with_portal_context(
             // card_open_balance below). Depot totals of zero can likewise be placeholders.
             // Their position-based history already has its own sync path.
             if !data.simulated
-                && !data.adjust_balances
+                && !adjust
                 && !data.balances_unknown.contains(&acc.external_ref)
                 && (acc.balance_cents != 0
                     || data.balances_reported.contains(&acc.external_ref)
@@ -1770,11 +1841,12 @@ pub(crate) fn store_fetch_with_portal_context(
             {
                 crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
             }
-            if let Some((_, cents)) = data
+            let credit_limit = data
                 .credit_limits
                 .iter()
                 .find(|(r, _)| *r == acc.external_ref)
-            {
+                .map(|(_, cents)| *cents);
+            if !preserve_visa && let Some(cents) = credit_limit {
                 tx.execute(
                     "UPDATE accounts SET credit_limit_cents = ?1 WHERE id = ?2",
                     params![cents, id],
@@ -1782,16 +1854,33 @@ pub(crate) fn store_fetch_with_portal_context(
             }
             // The bank's own figure goes with this fetch's balance: a fetch without it clears
             // the old one, which would no longer match the new balance (#2626).
-            tx.execute(
-                "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
-                params![
-                    data.available_credits
-                        .iter()
-                        .find(|(r, _)| *r == acc.external_ref)
-                        .map(|(_, cents)| cents),
-                    id
-                ],
-            )?;
+            if !preserve_visa {
+                let available_credit = data
+                    .available_credits
+                    .iter()
+                    .find(|(r, _)| *r == acc.external_ref)
+                    .map(|(_, cents)| *cents);
+                tx.execute(
+                    "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
+                    params![available_credit, id],
+                )?;
+                if visa {
+                    // Only this card's own complete issuer observation is evidence of freshness.
+                    // Keep the date device-local alongside the credit values, not the login sync.
+                    let observed = match (credit_limit, available_credit) {
+                        (Some(limit), Some(_)) if limit > 0 => visa_date.as_deref().unwrap_or(""),
+                        _ => "",
+                    };
+                    Vault::set_setting_inner(
+                        &tx,
+                        &Vault::visa_credit_observation_key(id),
+                        observed,
+                    )?;
+                }
+            }
+            if visa && adjust {
+                visa_derived.insert(id);
+            }
             accounts_updated += 1;
             account_ids.insert(acc.external_ref.clone(), id);
             if is_new && had_accounts > 0 {
@@ -1802,6 +1891,9 @@ pub(crate) fn store_fetch_with_portal_context(
                 "UPDATE accounts SET access_revoked = 0 WHERE id = ?1 AND access_revoked != 0",
                 [id],
             )?;
+        }
+        if visa {
+            crate::importers::portal_import::prepare_amazon_visa_import(&tx, &account_ids, &data)?;
         }
         super::depot_split::share_out(&tx, connection_id, &data)?;
         let mut revoked_accounts: Vec<String> = Vec::new();
@@ -1851,7 +1943,14 @@ pub(crate) fn store_fetch_with_portal_context(
                 if let Some(&id) = account_ids.get(&acc.external_ref) {
                     tx.execute(
                         "UPDATE accounts SET balance_derived = ?1 WHERE id = ?2",
-                        params![data.adjust_balances, id],
+                        params![
+                            if visa {
+                                visa_derived.contains(&id)
+                            } else {
+                                data.adjust_balances
+                            },
+                            id
+                        ],
                     )?;
                 }
             }
@@ -1861,7 +1960,7 @@ pub(crate) fn store_fetch_with_portal_context(
         // `card_balance_derived` flag: a card stored with 0 or with a previously derived balance,
         // never a balance the bank reported (even if its value happens to match the open sum).
         let mut open_cards: Vec<(i64, bool)> = Vec::new();
-        if !data.adjust_balances {
+        if !visa && !data.adjust_balances {
             for acc in data.accounts.iter().filter(|a| {
                 a.balance_cents == 0
                     && !data.balances_reported.contains(&a.external_ref)
@@ -2176,7 +2275,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                 )?
                                 .execute(params![acc_id, t.external_id])?;
                             }
-                            if data.adjust_balances {
+                            if !visa && data.adjust_balances {
                                 tx.prepare_cached(
                                     "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2 WHERE id = ?3",
                                 )?
@@ -2388,6 +2487,18 @@ pub(crate) fn store_fetch_with_portal_context(
                         crate::sync_merge::soft_delete_booking(&tx, row_id)?;
                     }
                 }
+            }
+        }
+        if visa {
+            crate::importers::portal_import::settle_amazon_visa_holds(&tx, &account_ids, &data)?;
+            for id in visa_derived {
+                // A former booked authorization may have been withdrawn, or a
+                // posting restored. Recompute the booked sum, not just new rows.
+                tx.execute(
+                    "UPDATE accounts SET card_balance_derived = 0 WHERE id = ?1",
+                    [id],
+                )?;
+                crate::opening_balance::recompute(&tx, id)?;
             }
         }
         // The open amount of the cards chosen above, now that this sync's bookings are stored
@@ -3249,7 +3360,7 @@ impl Vault {
             let kind = ConnectorKind::from_str(&kind)
                 .ok_or_else(|| CoreError::invalid(format!("unknown connector {kind}")))?;
             // a statement the user deleted is fetched again: the remembered ones follow the vault
-            let state = if kind == ConnectorKind::VolkswagenBank && !demo {
+            let mut state = if kind == ConnectorKind::VolkswagenBank && !demo {
                 super::volkswagen_bank::forget_missing(&db, &state)?.unwrap_or(state)
             } else if !demo
                 && ConnectorKind::fints_blz(&key_str)
@@ -3290,6 +3401,11 @@ impl Vault {
                         // stored before the directory fix: move to the bank's current endpoint
                         let v = match fints_directory::replacement_for_retired_url(blz, &v) {
                             Some(url) => {
+                                // the old endpoint assigned the customer system IDs
+                                fints::forget_system_ids(&db, &key_str)?;
+                                if let Some(s) = fints::without_system_id(&state) {
+                                    state = s;
+                                }
                                 db.execute(
                                     "UPDATE settings SET value = ?1 WHERE key = ?2",
                                     params![url, k],

@@ -134,6 +134,7 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
@@ -380,6 +381,16 @@ struct SidebarView: View {
         .navigationTitle("GiroCrab")
         #if os(iOS)
         .modifier(AppMenuToolbar())
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    creationActions
+                } label: {
+                    Label("Hinzufügen", systemImage: "plus")
+                }
+                .disabled(!model.isUnlocked)
+            }
+        }
         #endif
         .safeAreaInset(edge: .bottom, spacing: footerSpacing) {
             HStack(spacing: 6) {
@@ -394,14 +405,9 @@ struct SidebarView: View {
                     Text("Verschlüsselt · \(model.lastSyncText)")
                 }
                 Spacer(minLength: 0)
+                #if os(macOS)
                 Menu {
-                    Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
-                    Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
-                    Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
-                    Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
-                    Divider()
-                    Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
-                    Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+                    creationActions
                 } label: {
                     Image(systemName: "plus").frame(width: 24, height: 18).contentShape(Rectangle())
                 }
@@ -411,6 +417,7 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #endif
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
@@ -452,6 +459,17 @@ struct SidebarView: View {
         .capturableSheet(item: $budgetCategory) { box in BudgetEditorSheet(categoryID: box.id).environment(model) }
     }
 
+    @ViewBuilder
+    private var creationActions: some View {
+        Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
+        Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
+        Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
+        Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
+        Divider()
+        Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
+        Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+    }
+
     /// A selected category becomes the parent of „Neue Kategorie“; otherwise a main category.
     private var selectedCategoryID: Int64? {
         if case .category(let id) = model.sidebarSelection { id } else { nil }
@@ -474,7 +492,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
+                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -512,7 +530,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
+                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -880,6 +898,7 @@ private struct SidebarSelectionList<Content: View>: View {
     #if os(macOS)
     @FocusState private var focused: Bool
     @State private var sidebarWidth: CGFloat = 0
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
 
     private var valueColumns: SidebarValueColumns {
         let amountStyle: Font.TextStyle = density == .compact ? .subheadline : .callout
@@ -891,17 +910,17 @@ private struct SidebarSelectionList<Content: View>: View {
         // Only a badge on the same row competes with the amount for space.
         let accountWidths = model.allAccounts.lazy.filter { !$0.isArchived }
             .map { account in
-                let width = amountWidth(account.displayBalanceCents, currency: account.currency)
+                let width = amountWidth(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit),
+                                        currency: account.currency)
                 return SidebarValueColumns.accountValueWidth(width, newCount: Int(account.newCount), textScale: textScale)
             }
-        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts)
+        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit)
             .map { amountWidth($0.cents, currency: $0.currency) }
         let groupWidths = model.userGroups.flatMap { group in
-            group.balances.isEmpty ? [amountWidth(group.balanceCents)] :
-                group.balances.map { amountWidth($0.cents, currency: $0.currency) }
+            model.displayUserGroupBalances(group, enabled: showVisaUsedCredit).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth($0.balanceCents) }
-            + model.bankGroups.map { amountWidth($0.balanceCents) }
+        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
+            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
@@ -910,7 +929,8 @@ private struct SidebarSelectionList<Content: View>: View {
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
                          sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
-        return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
+        return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale,
+                                   density: density)
     }
     #endif
     @Environment(\.textScale) private var textScale
@@ -1032,12 +1052,14 @@ struct SidebarValueColumns: Equatable {
         return amountWidth + countSpacing + labelWidth + 2 * NewCountBadge.horizontalPadding
     }
 
-    init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat) {
+    /// Compact never stacks: one line per row, the name truncates (#3502).
+    init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat, density: SidebarDensity = .spacious) {
         // Leave room for list insets, disclosure, symbol and one level of
         // indentation, plus a readable name column at the current text size.
         let leadingSpace = 72 * textScale + SidebarIconColumn.titleInset(textScale: textScale)
         let minimumNameWidth = 128 * textScale
-        stacked = sidebarWidth < leadingSpace + minimumNameWidth + valueWidth + Self.spacing
+        stacked = !density.usesTighterAccountSpacing
+            && sidebarWidth < leadingSpace + minimumNameWidth + valueWidth + Self.spacing
     }
 }
 
@@ -1083,6 +1105,7 @@ extension SidebarValueRow where Count == EmptyView {
 
 struct SectionHeader: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let name: String
     let sfSymbol: String
     let balanceCents: Int64
@@ -1160,7 +1183,7 @@ struct SectionHeader: View {
     private var groupTitle: some View {
         Text(name)
             .sensitive(nameRedaction)
-            .lineLimit(2)
+            .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.primary)
     }
@@ -1264,6 +1287,7 @@ struct AccountRow: View {
     @Environment(\.textScale) private var textScale
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     let account: Account
     var syncing: Bool = false
 
@@ -1381,7 +1405,7 @@ struct AccountRow: View {
         Text(account.name)
             .appFont(density == .compact ? .callout : .body, weight: .medium)
             #if os(macOS)
-            .lineLimit(2)
+            .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
             #else
             .lineLimit(usesLargeText ? nil : 1)
@@ -1516,13 +1540,19 @@ struct AccountRow: View {
     /// their own calm tone, an order account's negative balance is the evidence value
     /// (sum of the orders) — plain text colour, no alarm (#337).
     private var balanceColor: Color {
+        if let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) {
+            return used > 0 ? Theme.negative : Theme.text
+        }
         if account.kind == .loan { return Theme.loan }
         if account.kind == .order || account.balanceCents >= 0 { return Theme.text }
         return Theme.negative
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        Text(Money.format(account.displayBalanceCents, currency: account.currency))
+        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit), currency: account.currency)
+        let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) != nil
+        return Text(amount)
+            .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)
@@ -1583,6 +1613,7 @@ struct CategoryRow: View {
         #endif
     }()
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let category: GiroCrabCore.Category
 
     var body: some View {
@@ -1629,7 +1660,7 @@ struct CategoryRow: View {
         return HStack(spacing: 4) {
             Text(category.name)
                 #if os(macOS)
-                .lineLimit(2)
+                .lineLimit(density.nameLineLimit)
                 .fixedSize(horizontal: false, vertical: true)
                 #else
                 .lineLimit(1)

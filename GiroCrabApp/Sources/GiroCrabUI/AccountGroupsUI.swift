@@ -158,6 +158,8 @@ struct AccountsSectionHeader: View {
 /// Header of a user group: chevron, symbol, name, sum.
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     /// Selected header: hierarchical styles so macOS can draw them light on the
     /// accent-coloured selection (fixed theme colours stay dark there).
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }
@@ -213,7 +215,8 @@ struct UserGroupHeader: View {
     }
 
     @ViewBuilder private var groupTitle: some View {
-        Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
+        Text(group.name).lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
+            .sensitive(.labels)
             .foregroundStyle(.primary)
         if !group.inTotal {
             Image(systemName: "eye.slash")
@@ -226,8 +229,7 @@ struct UserGroupHeader: View {
 
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
-        let totals = group.balances.isEmpty
-            ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+        let totals = model.displayUserGroupBalances(group, enabled: showVisaUsedCredit)
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
                 Text(Money.format(groupSumCents(total.cents), currency: total.currency))

@@ -3911,14 +3911,17 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, curre
     );
 }
 
-fn sync_amazon_visa(v: &Arc<Vault>, login: i64) {
+fn amazon_visa_capture_body() -> &'static str {
     // The portal has the imported subscription plus one more purchase, but no IBAN.
-    let body = r#"{"elements":[
+    r#"{"elements":[
         {"id":"T1","date":"2024-02-29","description":"Streaming AG","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
         {"id":"T2","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}]}
-    ],"cards":[{"currentBalance":-25.49}]}"#;
+    ],"cards":[{"currentBalance":-25.49}]}"#
+}
+
+fn sync_amazon_visa(v: &Arc<Vault>, login: i64) {
     v.clone()
-        .import_portal_capture(login, vec![body.into()], "[]".into())
+        .import_portal_capture(login, vec![amazon_visa_capture_body().into()], "[]".into())
         .unwrap();
 }
 
@@ -4053,9 +4056,46 @@ fn amazon_visa_portal_does_not_guess_between_two_imported_cards() {
         [card],
         |r| r.get::<_, i64>(0),
     ).unwrap();
-    sync_amazon_visa(&v, login);
-    assert_eq!(bookings(&v, card).len(), 1);
-    assert!(bookings(&v, other).is_empty());
+    // Without a card key, the import must fail closed instead of guessing an
+    // existing account or creating a third account for an unidentified card.
+    let account_snapshot = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .map(|a| {
+                (
+                    a.id,
+                    a.connection_id,
+                    a.balance_cents,
+                    a.balance_date,
+                    a.credit_limit_cents,
+                    a.available_credit_cents,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = account_snapshot();
+    assert_eq!(before.len(), 2);
+    for body in [
+        amazon_visa_capture_body(),
+        r#"{"currentBalance":0,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}"#,
+        r#"{"elements":[{"id":"H1","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}],"transactionStatusCode":"AUTHORIZED"}]}"#,
+    ] {
+        let result = crate::i18n::with_language(crate::i18n::Lang::De, || {
+            v.clone()
+                .import_portal_capture(login, vec![body.into()], "[]".into())
+        });
+        let Err(CoreError::InvalidInput { message }) = result else {
+            panic!("ambiguous card import must be rejected");
+        };
+        assert_eq!(
+            message,
+            "Kartenzuordnung nicht eindeutig. Keine Daten übernommen."
+        );
+        assert_eq!(account_snapshot(), before);
+        assert_eq!(bookings(&v, card).len(), 1);
+        assert!(bookings(&v, other).is_empty());
+    }
 }
 
 #[test]

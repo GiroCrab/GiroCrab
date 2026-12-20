@@ -995,7 +995,7 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub respect_in_total: bool,
-    /// Exclude bookings owned by archived accounts, including cross-account loan matches.
+    /// Exclude archived owners unless explicitly listed in account_ids, even for loan matches.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
@@ -1187,6 +1187,25 @@ pub struct PeriodSummary {
 pub struct DailyBalance {
     pub date: String,
     pub balance_cents: i64,
+}
+
+/// A same-day issuer observation and its actual contribution to the booked history point.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaHistoryContribution {
+    pub account_id: i64,
+    pub booked_cents: i64,
+    pub contribution_cents: i64,
+    pub used_cents: i64,
+}
+
+/// Booked history and eligible card observations from the very same Core read.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BalanceHistoryWithVisa {
+    pub points: Vec<DailyBalance>,
+    pub active_account_ids: Vec<i64>,
+    pub contributions: Vec<VisaHistoryContribution>,
 }
 
 /// One day of the value history of securities depots (`Vault::depot_value_history`): the sum of

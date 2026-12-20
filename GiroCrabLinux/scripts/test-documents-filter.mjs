@@ -26,7 +26,7 @@ function documentsModel() {
     const accounts = [{ id: 1, connection_id: 7, archived_unix: null }, { id: 2, connection_id: 8, archived_unix: null },
                       { id: 3, connection_id: null, archived_unix: 1 }, { id: 4, connection_id: null, archived_unix: 1 }];
     const s = vm.createContext({
-        isUnlocked: true, documentsVersion: 0,
+        isUnlocked: true, documentsVersion: 0, qsTr: t => t,
         documentsWithoutAccount: -1, documentsConnectionFilter: null, documentsAccountFilter: null,
         accountsByID: Object.fromEntries(accounts.map(a => [a.id, a])),
         accountMenuSections: [{ id: "g", title: "G", accounts }],
@@ -34,6 +34,7 @@ function documentsModel() {
             : (assert.equal(method, "document_connection_account_ids"), counted[args.connection_id] || []),
     });
     vm.runInContext(`function sections() {${bodyAfter("readonly property var documentsAccountSections:")}}
+        function accountMenuOptions(label, withoutAccount, sections) {${bodyAfter("function accountMenuOptions(label, withoutAccount, sections)")}}
         function selectDocumentsConnection(id) {${bodyAfter("function selectDocumentsConnection(id)")}}
         function documentsConnectionAccountIDs(id) {${bodyAfter("function documentsConnectionAccountIDs(id)")}}`, s);
     return s;
@@ -42,7 +43,6 @@ const ids = s => Array.from(vm.runInContext("sections()", s).flatMap(x => Array.
 
 test("the account menu of a bank login lists its imported accounts too (#2816)", () => {
     const s = documentsModel();
-    assert.deepEqual(ids(s), [1, 2, 3, 4]);
     s.documentsConnectionFilter = 7;
     // an archived one only with documents or when selected, like the macOS app
     assert.deepEqual(ids(s), [1, 3]);
@@ -64,4 +64,16 @@ test("switching the bank login keeps an imported account of its bank (#2816)", (
     s.documentsAccountFilter = 1;
     vm.runInContext("selectDocumentsConnection(-1)", s);
     assert.equal(s.documentsAccountFilter, null);
+});
+
+test("without a bank login the menu keeps archived accounts that hold documents (#2714)", () => {
+    const s = documentsModel();
+    const menu = () => Array.from(vm.runInContext("accountMenuOptions(a => `Konto ${a.id}`, true, sections())", s), o => o.title);
+    assert.deepEqual(menu(), ["Alle Konten", "Ohne Konto", "G", "Konto 1", "Konto 2", "Konto 3"]);
+    // the one without documents only while it is selected
+    s.documentsAccountFilter = 4;
+    assert.deepEqual(menu(), ["Alle Konten", "Ohne Konto", "G", "Konto 1", "Konto 2", "Konto 3", "Konto 4"]);
+    s.documentsAccountFilter = null;
+    s.documentsConnectionFilter = -1;
+    assert.deepEqual(ids(s), [1, 2, 3]);
 });

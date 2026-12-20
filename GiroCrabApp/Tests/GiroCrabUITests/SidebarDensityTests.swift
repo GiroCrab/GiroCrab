@@ -70,6 +70,16 @@ final class SidebarValueColumnsTests: XCTestCase {
         }
     }
 
+    /// Compact is one line per account: the name truncates, the amount never moves below it (#3502).
+    func testCompactSidebarKeepsOneLineAtAnyWidth() {
+        for scale: CGFloat in [1, 1.15, 1.3] {
+            XCTAssertFalse(SidebarValueColumns(sidebarWidth: 240 * scale, valueWidth: 140 * scale,
+                                               textScale: scale, density: .compact).stacked)
+        }
+        XCTAssertEqual(SidebarDensity.compact.nameLineLimit, 1)
+        XCTAssertEqual(SidebarDensity.spacious.nameLineLimit, 2)
+    }
+
     func testOnlyTheBadgeBesideAnAmountCountsTowardsItsWidth() {
         let scale = AppTextSize.larger.scale
         let wide = SidebarValueColumns.accountValueWidth(110, newCount: 0, textScale: scale)

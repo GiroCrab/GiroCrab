@@ -194,6 +194,8 @@ QtObject {
     /// The selection `history` was loaded for (publishHistory): until its load has published, a
     /// newly selected account still sees the points of the selection before it.
     property string historySelection: ""
+    // Issuer metadata of the request that produced the published history.
+    property var historyCreditSnapshot: null
     /// AppModel.swift › categoryHistory: monthly sums of the selected category incl.
     /// subcategories (chart above its bookings, #502).
     property var categoryHistory: []
@@ -683,7 +685,7 @@ QtObject {
         demoActive = false
         netRefundsInStats = false
         groups = []; userGroups = []; accountsByID = ({}); accountMarkers = ({}); bookings = []; categories = []; categoryTree = []; uncategorizedFilteredCount = null
-        connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []
+        connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []; historyCreditSnapshot = null
         rules = []; settings = []; dashboard = null; budgets = []; recurring = []; recurringMonth = null; recurringHidden = []
         selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); goneBookingIDs = ({}); salaryCycle = null
         splitBookingID = null; customRecurringBookingID = null
@@ -1127,16 +1129,17 @@ QtObject {
         reloadCategoryHistory()
         loadOffMain("history", () => {
             const req = historyRequest()
-            return { calls: [[req.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: req.ids, days: req.days }]],
+            return { calls: [["balance_history_with_visa", { account_ids: req.ids, days: req.days, aggregate: req.aggregate }]],
                      ctx: { range: periodRange(), request: req } }
         }, (r, ctx) => publishHistory(r[0], ctx.range, ctx.request), () => {})
     }
     /// AppModel+Loading.swift › publishHistory: the chart's points change together with their
     /// currency and the selection they belong to, both taken from the request that loaded them.
-    function publishHistory(points, range, request) {
-        history = trimHistory(points, range)
+    function publishHistory(response, range, request) {
+        history = trimHistory(response.points, range)
         historyCurrency = request.currency
         historySelection = request.selection
+        historyCreditSnapshot = Fmt.sameUsedCreditHistorySnapshot(request.credit, historyRequest().credit) ? { context: request.credit, core: response } : null
     }
     /// AppModel+Loading.swift › categoryHistoryRequest: null unless a category is selected.
     function categoryHistoryCall() {
@@ -1209,7 +1212,9 @@ QtObject {
         const days = Math.max(2, Math.round((today - start) / 86400000) + 1)
         // sumCurrency(forAccounts:): the core returns one account's series in its own currency, a sum in EUR
         const one = ids.length === 1 ? accountsByID[ids[0]] : null
-        return { ids: ids, days: days, aggregate: aggregate, currency: one ? (one.currency || "EUR") : "EUR", selection: sel }
+        const currency = one ? (one.currency || "EUR") : "EUR"
+        return { ids: ids, days: days, aggregate: aggregate, currency: currency, selection: sel,
+                 credit: Fmt.usedCreditHistorySnapshot(ids, currency, Fmt.iso(today), allAccounts) }
     }
     /// Accounts counted in a bank or kind group's header total and expense pie: active accounts
     /// included in totals, plus active Order accounts (whose `in_total` defaults to false).
@@ -1378,7 +1383,7 @@ QtObject {
             if (parts.categories) calls.push(categoriesCall(r))
             const uncategorized = parts.categories ? uncategorizedCountCall() : null
             if (uncategorized) calls.push(uncategorized)
-            calls.push([h.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: h.ids, days: h.days }])
+            calls.push(["balance_history_with_visa", { account_ids: h.ids, days: h.days, aggregate: h.aggregate }])
             const categoryChart = categoryHistoryCall()
             if (categoryChart) calls.push(categoryChart)
             const held = heldBookingIDs()
@@ -1428,6 +1433,7 @@ QtObject {
         ListBalances.clear()
         history = []
         historySelection = ""
+        historyCreditSnapshot = null
         categoryHistory = []
     }
     function endSelectionLoad() {
@@ -1669,6 +1675,27 @@ QtObject {
         })
         return { active: active, eligible: eligible }
     }
+    // Match the Core's own-sum rule, skipping independently excluded subgroups.
+    function userGroupBalanceAccounts(uuid) {
+        let skipBelow = null, accounts = []
+        const tree = userGroupSubtree(uuid)
+        const ownSum = tree.length > 0 && !tree[0].in_total
+        tree.forEach((g, n) => {
+            if (skipBelow !== null) { if (g.depth > skipBelow) return; skipBelow = null }
+            if (n > 0 && !g.include_in_total) { skipBelow = g.depth; return }
+            accounts = accounts.concat(g.accounts.filter(a => ownSum ? a.include_in_total && a.archived_unix === null : a.in_total))
+        })
+        return accounts
+    }
+    function displayUserGroupBalances(g) {
+        const totals = g.balances && g.balances.length ? g.balances : [{ currency: "EUR", cents: g.balance_cents }]
+        if (!uiDefaults.amazonVisaUsedCredit) return totals
+        const accounts = userGroupBalanceAccounts(g.uuid)
+        return totals.map(b => ({ currency: b.currency, cents: Fmt.adjustUsedCredit(b.cents, b.currency, accounts, true) }))
+    }
+    function displaySectionBalance(g) {
+        return Fmt.adjustUsedCredit(g.balance_cents, "EUR", g.accounts.filter(a => a.in_total), uiDefaults.amazonVisaUsedCredit)
+    }
     function isUserGroupVisible(g) {
         let parent = g.parent_uuid
         while (parent) {
@@ -1837,18 +1864,15 @@ QtObject {
         return d === "" ? a.name : a.name + " · " + d
     }
     /// Combo box entries: "Alle Konten", then each section title and its accounts (`label(a)`).
-    /// `withoutAccount` ("Belege & Postbox", documentsAccountSections): archived accounts are left
-    /// out (#2015), except the one currently selected (`documentsAccountFilter`).
-    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes the ones of a bank login, #1042).
+    /// `withoutAccount`: „Ohne Konto“ as the second entry.
+    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes documentsAccountSections).
     function accountMenuOptions(label, withoutAccount, sections) {
         const out = [{ id: null, title: qsTr("Alle Konten") }]
         if (withoutAccount) out.push({ id: documentsWithoutAccount, title: qsTr("Ohne Konto") })
         for (const s of (sections || accountMenuSections)) {
-            const accounts = withoutAccount ? s.accounts.filter(a => a.id === documentsAccountFilter || a.archived_unix === null) : s.accounts
-            if (!accounts.length) continue
-
+            if (!s.accounts.length) continue
             out.push({ id: undefined, title: s.title, header: true })
-            for (const a of accounts) out.push({ id: a.id, title: label(a) })
+            for (const a of s.accounts) out.push({ id: a.id, title: label(a) })
         }
         return out
     }
@@ -1858,12 +1882,17 @@ QtObject {
         collapsedBankGroups = c
     }
     /// AllAccountsTotal.totals: accounts in the total, per currency; other currencies first, euro last.
-    readonly property var allAccountsTotals: {
+    readonly property var allAccountsTotals: accountTotals(false)
+    readonly property var displayAllAccountsTotals: accountTotals(uiDefaults.amazonVisaUsedCredit)
+    function accountTotals(showUsedCredit) {
         const sums = {}
         for (const a of allAccounts) if (a.in_total) {
             const code = a.currency ? a.currency.toUpperCase() : "EUR"
             sums[code] = (sums[code] || 0) + a.balance_cents
         }
+        const counted = allAccounts.filter(a => a.in_total)
+        for (const c of Object.keys(sums))
+            sums[c] = Fmt.adjustUsedCredit(sums[c], c, counted, showUsedCredit)
         // Linux: other currencies that sum to 0 are left out (several of them pushed the euro
         // total out of the narrow row); the euro total always stays.
         return Object.keys(sums).filter(c => c === "EUR" || sums[c] !== 0)
@@ -2002,6 +2031,26 @@ QtObject {
     readonly property var headerBalance: {
         const hb = headerBalanceUnsplit, split = headerTotalSplit
         return hb && split ? { label: hb.label, cents: split.cents } : hb
+    }
+    // These display properties are separate from the booked headerBalance and Core history.
+    readonly property var displayHeaderAccounts: sidebarSelection.startsWith("userGroup:")
+        ? userGroupBalanceAccounts(sidebarSelection.slice(10)) : (headerTotalAccounts || [])
+    readonly property var displayHeaderTotalSplit: {
+        const split = headerTotalSplit
+        if (!split || !uiDefaults.amazonVisaUsedCredit) return split
+        const accounts = displayHeaderAccounts
+        return { currency: split.currency, cents: Fmt.adjustUsedCredit(split.cents, split.currency, accounts, true),
+                 others: split.others.map(b => ({ currency: b.currency, cents: Fmt.adjustUsedCredit(b.cents, b.currency, accounts, true) })) }
+    }
+    readonly property var displayHeaderBalance: {
+        const hb = headerBalance
+        if (!hb || !uiDefaults.amazonVisaUsedCredit) return hb
+        const split = displayHeaderTotalSplit
+        return { label: hb.label, cents: split ? split.cents : Fmt.adjustUsedCredit(hb.cents, "EUR", displayHeaderAccounts, true) }
+    }
+    readonly property var displayHistory: {
+        if (!uiDefaults.amazonVisaUsedCredit || historySelection !== sidebarSelection || !historyCreditSnapshot) return history
+        return Fmt.displayUsedCreditHistory(history, historyCreditSnapshot.context, historyRequest().credit, true, historyCreditSnapshot.core)
     }
     readonly property var headerBalanceUnsplit: {
         const sel = sidebarSelection
@@ -3887,16 +3936,15 @@ QtObject {
     }
     /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042): its own
     /// accounts and imported ones of the same bank, as the list counts them (#2714, #2816).
+    /// Archived accounts only with documents or when selected (#2015, #2714).
     readonly property var documentsAccountSections: {
         const cid = documentsConnectionFilter
-        if (cid === null || cid === documentsWithoutAccount) return accountMenuSections
         void documentsVersion
         if (!isUnlocked) return []
-        const ofConnection = documentsConnectionAccountIDs(cid)
-        // an archived one only with documents or when selected (AppModel+Documents.swift, #2015)
+        const ofConnection = cid === null || cid === documentsWithoutAccount ? null : documentsConnectionAccountIDs(cid)
         const withDocuments = {}
         for (const id of coreOrNull("document_account_ids", {}) || []) withDocuments[id] = true
-        const shown = a => ofConnection[a.id] && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
+        const shown = a => (ofConnection === null || ofConnection[a.id]) && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
         return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(shown) }))
                                   .filter(s => s.accounts.length > 0)
     }
@@ -4253,6 +4301,7 @@ QtObject {
         property string chartColorPalette: "girocrab"
         property bool showBudgets: true
         property bool compactHeader: false
+        property bool amazonVisaUsedCredit: false
     }
     readonly property bool hasUserGroups: userGroups.some(g => !g.is_ungrouped)
     readonly property bool hasArchivedAccounts: allAccounts.some(a => a.archived_unix !== null)

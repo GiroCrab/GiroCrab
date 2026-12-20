@@ -316,6 +316,8 @@ struct TagsCard: View {
             claimFocus()
         }
         .onChange(of: model.pendingTagFocus) { _, _ in claimFocus() }
+        // a row of the simple inspector mounts this card only when it opens for the request
+        .onAppear { claimFocus() }
     }
 
     private var removeFromPalette: ((Int64) -> Void)? {

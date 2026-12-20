@@ -202,8 +202,8 @@ struct BookingStreamView: View {
                 model.dropAnywhere(urls)
             }
             #if os(macOS)
-            .backgroundPreferenceValue(OversizedCompactBooking.self) { oversized in
-                SelectionScroller(proxy: proxy, oversized: oversized)
+            .backgroundPreferenceValue(ExpandedBookingReport.self) { report in
+                SelectionScroller(proxy: proxy, oversized: report.oversized, visible: report.visible)
             }
             #else
             .background(SelectionScroller(proxy: proxy))
@@ -306,7 +306,7 @@ struct BookingStreamView: View {
         .modifier(ToolbarSearchFallback(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
                                         searchLiterally: model.searchLiterally))
         #else
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Händler, Zweck, IBAN …")
+        .mobileToolbarSearch(text: $model.searchText, prompt: "Händler, Zweck, IBAN …")
         #endif
         #if os(iOS)
         .modifier(MainToolbar())
@@ -323,10 +323,8 @@ struct BookingStreamView: View {
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
         VStack(spacing: ViewLayout.sectionSpacing) {
             #if os(iOS)
-            MobileScopePicker(title: "Ansicht", values: BookingScope.ordered,
-                              selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) })) {
-                Text(scopeSizeClass == .compact ? $0.shortTitle : $0.title)
-            }
+            BookingScopeSegments(selection: Binding(get: { scope.wrappedValue }, set: { model.selectScope($0) }),
+                                 short: scopeSizeClass == .compact)
             #endif
             if !emptyVault { StreamHeaderCard(part: .band) }
             if model.demoActive && !LaunchOptions.current.hidesDemoBanner {
@@ -970,6 +968,10 @@ struct BookingRow: View {
     /// Amazon orders: drill-down of all items (and the refunded order's items)
     /// below the row; collapsed rows keep the uniform list height.
     @State private var amazonExpanded = false
+    #if os(macOS)
+    /// Whether the expanded row is really in the viewport (the keyboard scroll re-aims until it is, #3490).
+    @State private var expandedInView = false
+    #endif
     @Environment(\.hiddenCategoryChipAccounts) private var hiddenCategoryChipAccounts
     @Environment(\.showsCategoryChips) private var showsCategoryChips
 
@@ -1687,14 +1689,23 @@ struct BookingRow: View {
             if density == .compact && showsDetails {
                 GeometryReader { row in
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity
-                    Color.clear.preference(key: OversizedCompactBooking.self,
-                                           value: row.size.height > height ? booking.id : nil)
+                    Color.clear.preference(
+                        key: ExpandedBookingReport.self,
+                        value: ExpandedBookingReport(oversized: row.size.height > height ? booking.id : nil,
+                                                     visible: expandedInView ? booking.id : nil))
                 }
             }
         }
+        // Remembered for every row: a row becomes visible before it is selected and expanded.
+        .onScrollVisibilityChange(threshold: 0.1) { expandedInView = $0 }
         #endif
         // the row is reused for another booking (positional identity, `StreamItem`)
-        .onChange(of: booking.id) { amazonExpanded = false }
+        .onChange(of: booking.id) {
+            amazonExpanded = false
+            #if os(macOS)
+            expandedInView = false
+            #endif
+        }
     }
 
     private var splitParts: some View {
@@ -1978,11 +1989,17 @@ private struct RowSelectionTraits: ViewModifier {
 }
 
 #if os(macOS)
-/// Only the expanded row measures its height. Scrolling alone never changes this preference.
-private struct OversizedCompactBooking: PreferenceKey {
-    static let defaultValue: Booking.ID? = nil
-    static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) {
-        value = value ?? nextValue()
+/// What the expanded row of the compact stream reports (only it does; scrolling alone never changes this):
+/// whether it is taller than the viewport, and whether at least a tenth of it is in view. A row that is
+/// not built reports nothing.
+private struct ExpandedBookingReport: PreferenceKey, Equatable {
+    var oversized: Booking.ID?
+    var visible: Booking.ID?
+    static let defaultValue = ExpandedBookingReport()
+    static func reduce(value: inout ExpandedBookingReport, nextValue: () -> ExpandedBookingReport) {
+        let next = nextValue()
+        value = ExpandedBookingReport(oversized: value.oversized ?? next.oversized,
+                                      visible: value.visible ?? next.visible)
     }
 }
 #endif
@@ -1995,14 +2012,20 @@ private struct SelectionScroller: View {
     let proxy: ScrollViewProxy
     #if os(macOS)
     let oversized: Booking.ID?
+    let visible: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
+    /// The latest `oversized`, readable from the delayed re-aims (the property is a copy at call time).
+    @State private var liveOversized: Booking.ID?
+    @State private var liveVisible: Booking.ID?
     #endif
 
     var body: some View {
         Color.clear
             #if os(macOS)
             // A distant lazy row may not have been measured at the time of the move.
-            .onChange(of: oversized) { _, id in
+            .onChange(of: visible, initial: true) { _, id in liveVisible = id }
+            .onChange(of: oversized, initial: true) { _, id in
+                liveOversized = id
                 guard let id, id == keyboardTarget, id == model.selectedBookingID else { return }
                 reveal(id, byKeyboard: true)
             }
@@ -2048,11 +2071,22 @@ private struct SelectionScroller: View {
         }
         guard byKeyboard else { return }
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
-        // short of its target: aim again once they are measured, unless the selection moved on.
+        // short of its target. After a window resize the stack also keeps the old heights of the rows
+        // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
+        // expanded row reports that it is in view, unless the selection moved on.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(50))
-            guard model.selectedBookingID == id else { return }
-            proxy.scrollTo(slot, anchor: anchor)
+            for delay in [150, 100, 100, 100, 100] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard model.selectedBookingID == id else { return }
+                #if os(macOS)
+                if density == .compact, liveVisible == id { return }
+                let retryAnchor = density == .compact ? UnitPoint.top
+                    : anchor
+                #else
+                let retryAnchor = anchor
+                #endif
+                proxy.scrollTo(slot, anchor: retryAnchor)
+            }
         }
     }
 }
@@ -2595,23 +2629,34 @@ struct WindowTitle: ViewModifier {
 #if os(iOS)
 struct MainToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var syncInMenu: Bool { sizeClass == .compact && dynamicTypeSize.isAccessibilitySize }
+
+    private var syncButton: some View {
+        Button("Abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAll() }
+            .disabled(model.bankingBlocksAll)
+    }
 
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.requestSyncAll() } label: { Label("Abrufen", systemImage: "arrow.triangle.2.circlepath") }
-                    .disabled(model.bankingBlocksAll)
+                if !syncInMenu { syncButton }
                 Menu {
-                    Button { model.openTransfer() } label: { Label("Überweisen", systemImage: "paperplane") }
+                    Button("Überweisen", systemImage: "paperplane") { model.openTransfer() }
                         .disabled(!model.canTransfer)
-                    Button { model.openManualBooking() } label: { Label("Neue Buchung …", systemImage: "plus") }
+                    Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking() }
                         .disabled(!model.canAddManualBooking)
-                    Button { model.openBookingExport() } label: { Label("Umsätze exportieren …", systemImage: "square.and.arrow.up") }
-                    Button { model.showPrintSheet = true } label: { Label("Drucken …", systemImage: "printer") }
-                    Button { model.openRuleEditor() } label: { Label("Regeln", systemImage: "wand.and.stars") }
+                } label: { Label("Neu", systemImage: "plus") }
+                Menu {
+                    if syncInMenu { syncButton }
+                    Button("Umsätze exportieren …", systemImage: "square.and.arrow.up") { model.openBookingExport() }
+                    Button("Drucken …", systemImage: "printer") { model.showPrintSheet = true }
+                    Button("Regeln", systemImage: "wand.and.stars") { model.openRuleEditor() }
                     Divider()
                     AppMenuItems()
-                } label: { Label("Mehr", systemImage: "ellipsis.circle") }
+                } label: { Label("Mehr", systemImage: "ellipsis") }
             }
         }
     }
@@ -3105,3 +3150,29 @@ struct SplitPartList: View {
         }
     }
 }
+
+#if os(iOS)
+/// iPhone and iPad: the system segmented control for Alle / Alltag / Sparpläne. With accessibility text sizes
+/// the segments would cut the names, so the system menu picker takes over.
+private struct BookingScopeSegments: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: BookingScope
+    let short: Bool
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Picker("Ansicht", selection: $selection) {
+                ForEach(BookingScope.ordered, id: \.self) { Text(short ? $0.shortTitle : $0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("bookings.scope")
+        } else {
+            Picker("Ansicht", selection: $selection) {
+                ForEach(BookingScope.ordered, id: \.self) { Text(short ? $0.shortTitle : $0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("bookings.scope")
+        }
+    }
+}
+#endif
