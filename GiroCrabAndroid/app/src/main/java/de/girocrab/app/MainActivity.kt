@@ -16,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -351,6 +352,9 @@ fun GiroCrabRoot(
         vm.clearError()
     }
 
+    // Bei aktiver Mehrfachauswahl führt Zurück zum Verlassen der Auswahl statt aus der App.
+    BackHandler(enabled = state.selectedBookingIds.isNotEmpty()) { vm.clearSelection() }
+
     // While locked the lock overlay must not end up below a window-based dialog: the whole
     // scaffold leaves the composition and the saved state restores it on unlock.
     if (!locked) {
@@ -413,6 +417,9 @@ fun GiroCrabRoot(
                             onNewTransfer = { tab = MainTab.Payments },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
+                            selectedIds = state.selectedBookingIds,
+                            onToggleSelection = vm::toggleBookingSelection,
+                            onClearSelection = vm::clearSelection,
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht

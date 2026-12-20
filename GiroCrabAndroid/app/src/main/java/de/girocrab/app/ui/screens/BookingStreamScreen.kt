@@ -1,8 +1,10 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -75,6 +78,7 @@ import de.girocrab.app.model.Direction
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.Tag
 import de.girocrab.app.model.VaultState
+import de.girocrab.app.model.selectionTotals
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -149,9 +153,13 @@ fun BookingStreamScreen(
     onNewTransfer: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onClearSelection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
+    val selectionActive = selectedIds.isNotEmpty()
     var range by rememberSaveable { mutableStateOf(TimeRange.All) }
     var flow by rememberSaveable { mutableStateOf(FlowFilter.All) }
     var docsOnly by rememberSaveable { mutableStateOf(false) }
@@ -172,7 +180,11 @@ fun BookingStreamScreen(
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
 
-    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Box(modifier.fillMaxSize()) {
+    LazyColumn(
+        Modifier.fillMaxWidth().then(if (selectionActive) Modifier.padding(bottom = 118.dp) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         item {
             BalanceHeaderCard(
                 state = state,
@@ -203,17 +215,19 @@ fun BookingStreamScreen(
         item {
             FilterBar(
                 compact = compact,
-                onCompact = { compact = it },
+                onCompact = { compact = it; onClearSelection() },
                 search = state.search,
                 onSearch = onSearch,
                 range = range,
                 onRange = {
                     range = it
+                    onClearSelection()
                     onFilter(state.filter.copy(from = it.from(LocalDate.now()), to = null))
                 },
                 flow = flow,
                 onFlow = {
                     flow = it
+                    onClearSelection()
                     onFilter(
                         state.filter.copy(
                             direction = when (it) {
@@ -231,9 +245,9 @@ fun BookingStreamScreen(
                 tagId = state.filter.tagId,
                 onTag = { onFilter(state.filter.copy(tagId = it)) },
                 docsOnly = docsOnly,
-                onDocs = { docsOnly = it },
+                onDocs = { docsOnly = it; onClearSelection() },
                 analytics = analytics,
-                onAnalytics = { analytics = it },
+                onAnalytics = { analytics = it; onClearSelection() },
                 count = shown.size,
             )
         }
@@ -266,13 +280,29 @@ fun BookingStreamScreen(
                     hasDocument = b.documentCount > 0,
                     masked = masked,
                     compact = compact,
-                    expanded = expandedId == b.id,
+                    expanded = !selectionActive && expandedId == b.id,
+                    selected = b.id in selectedIds,
+                    selectionActive = selectionActive,
                     onToggleChecked = { onToggleChecked(b.id) },
-                    onClick = { expandedId = if (expandedId == b.id) null else b.id },
+                    onClick = {
+                        if (selectionActive) onToggleSelection(b.id)
+                        else expandedId = if (expandedId == b.id) null else b.id
+                    },
+                    onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
                 )
             }
         }
+    }
+    if (selectionActive) {
+        SelectionSummaryBar(
+            state = state,
+            selectedIds = selectedIds,
+            masked = masked,
+            onClearSelection = onClearSelection,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
     }
 }
 
@@ -581,6 +611,7 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookingRow(
     booking: Booking,
@@ -591,12 +622,20 @@ private fun BookingRow(
     masked: Boolean,
     compact: Boolean,
     expanded: Boolean,
+    selected: Boolean,
+    selectionActive: Boolean,
     onToggleChecked: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onOpen: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick)
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else Color.Transparent,
+            )
             .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -604,14 +643,14 @@ private fun BookingRow(
             Surface(
                 modifier = Modifier.size(32.dp),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        if (masked) "••" else merchantInitials(booking.counterparty),
+                        if (selected) "✓" else if (masked) "••" else merchantInitials(booking.counterparty),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
@@ -715,6 +754,71 @@ private fun BookingRow(
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+@Composable
+private fun SelectionSummaryBar(
+    state: AppUiState,
+    selectedIds: Set<String>,
+    masked: Boolean,
+    onClearSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val selected = state.data.bookings.filter { it.id in selectedIds }
+    val kpi = state.selectionKpi
+    val totals = selectionTotals(selected, kpi, kpi?.complete == true)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${selectedIds.size} Buchungen ausgewählt",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onClearSelection) { Text("Fertig") }
+            }
+            totals.forEach { t ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(t.currency, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            formatMoney(t.amountCents, t.currency, masked),
+                            fontFamily = tabular,
+                            style = tnum,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (t.incomeCents != null && t.expenseCents != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Einnahmen", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                formatMoney(t.incomeCents, t.currency, masked),
+                                fontFamily = tabular,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Ausgaben", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                formatMoney(t.expenseCents, t.currency, masked),
+                                fontFamily = tabular,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
