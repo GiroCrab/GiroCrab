@@ -218,7 +218,7 @@ dieses Stands („YES" heißt: in Android vorhanden):
 | 4.7 Depot in die Tiefe | offen |
 | 4.8 Sonstiges | offen — Händler-Historie, Sync-Log, Ankündigungen, Import/Export, Merge, Sprachwahl |
 | 3.3 Cursor-Paging | offen — Kern hat keinen Cursor |
-| 3.4 Analyse-Summen | teilweise — `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`, `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` und `bookingKpiShares` angebunden (das `shown_cents`-Feld auf `main`; die kategoriegefilterte Kern-Query für das Badge fehlt noch); Tag-Summen #3469 offen; KPI-Auswahl-UI offen |
+| 3.4 Analyse-Summen | teilweise — `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`, `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` und `bookingKpiShares` angebunden (das `shown_cents`-Feld auf `main`; die kategoriegefilterte Kernabfrage für den Teilbetrag fehlt noch); Tag-Summen #3469 offen; KPI-Auswahl-UI offen |
 
 Jeder Block ist ein eigener PR mit CI-Beleg; die Reihenfolge ist Nutzen je Aufwand.
 
@@ -273,7 +273,7 @@ Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_
 (`AnalyticsScreen.kt:124`), Kategoriesummen (`:137`) und das Speichern von Budgets
 (`AppViewModel.kt`) kommen aus dem Kern; `Booking.shown_cents` zeigt den
 Kernbetrag des Splitteils, sofern die Kern-Query ihn setzt (#3463, gemergt; die kategoriegefilterte
-Abfrage für das Badge fehlt noch), und die Kategorie-Wahl auf Splitbuchungen geht über
+Abfrage für den Teilbetrag fehlt noch), und die Kategorie-Wahl auf Splitbuchungen geht über
 `replace_split_with_category` mit Nachfrage (#3471, gemergt). Einnahmen/Ausgaben einer Ansicht
 kommen über `selection_flow`; der Budgetfortschritt läuft über
 `list_category_budget_progress` (`CoreCategoryBudgetProgress` in `Models.kt`, Brücke in
@@ -418,7 +418,7 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    `booking_kpi_shares` (Lesebrücke plus ID-Loader) sind auf `main` angebunden; die
    Auswahl-UI liegt in #3563 (ci-grün, noch offen), die Tag-Summen in #3469 (ebenfalls
    ci-grün, noch offen, wie iOS Netto aus `tag_totals`). Es fehlt noch die kategoriegefilterte
-   Kern-Query für das Split-Badge. Der Demo-Modus behält seine eigene Rechnung
+   Kernabfrage für den Teilbetrag der Splitbuchung. Der Demo-Modus behält seine eigene Rechnung
    (kein `Vault`-Handle). Details unter „Funktionelle Lücken gegen iOS" › 3.4.
 7. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
