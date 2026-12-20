@@ -577,6 +577,12 @@ extension AppModel {
         skipPrompt(for: c)
     }
 
+    /// The inline web login of `connection` is done and imported: it is no longer the
+    /// connection the batch waits for (no outer sheet will fire `afterWebLoginDismiss`).
+    func endPortalBatch(for connection: BankConnection) {
+        if portalBatchConnectionID == connection.id { portalBatchConnectionID = nil }
+    }
+
     /// "Abbrechen" / "Überspringen" in the Trade Republic browser login.
     func cancelWebLogin() {
         let c = webLoginConnection

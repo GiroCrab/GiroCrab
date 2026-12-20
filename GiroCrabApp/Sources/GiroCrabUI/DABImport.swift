@@ -1404,7 +1404,7 @@ struct DABImportSheet: View {
             guard model.webLoginConnection?.id == c.id else { return }
             if synced {
                 // No outer browser sheet will fire afterWebLoginDismiss.
-                if inline && model.portalBatchConnectionID == c.id { model.portalBatchConnectionID = nil }
+                if inline { model.endPortalBatch(for: c) }
                 model.webLoginImportedInSyncRun(c.id, imported: imported)
                 model.webLoginConnection = nil
             } else {
