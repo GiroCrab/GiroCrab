@@ -702,6 +702,8 @@ ApplicationWindow {
     // Offline accounts (OfflineAccountsUI.swift › offlineAccountSheets)
     Loader { active: OfflineAccounts.bookingRequest !== null; sourceComponent: Component { ManualBookingSheet {} } }
     OfflineAccountSheets {}
+    // Tagesgeldzinsen (SavingsInterestUI.swift › savingsInterestSheets)
+    SavingsInterestSheet {}
     // BookingDeletion.swift › BookingDeletionAlert (#2502)
     ConfirmDialog {
         visible: BookingDeletion.pending.length > 0

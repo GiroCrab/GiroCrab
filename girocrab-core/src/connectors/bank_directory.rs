@@ -331,6 +331,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "bitcoin btc krypto crypto kryptowährung wallet xpub ypub zpub hardware wallet mempool",
         ),
         (
+            ConnectorKind::Ethereum,
+            "Ethereum-Adressen",
+            "",
+            "ethereum eth ether krypto crypto kryptowährung wallet adresse hardware wallet",
+        ),
+        (
             ConnectorKind::Finpension,
             "Finpension",
             "finpension",
@@ -991,6 +997,8 @@ mod tests {
             ("scalable", ConnectorKind::ScalableCapital),
             ("Interactive Brokers", ConnectorKind::Ibkr),
             ("ibkr", ConnectorKind::Ibkr),
+            ("eth", ConnectorKind::Ethereum),
+            ("Ethereum", ConnectorKind::Ethereum),
         ] {
             let r = search(q, vec![], 10);
             assert!(

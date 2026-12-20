@@ -80,7 +80,7 @@ struct CardAvailability: Equatable {
 
     /// Optional display value, never the booked balance. Both issuer values must be known.
     static func usedForDisplay(enabled: Bool, connector: ConnectorKind?, available: Int64?, limit: Int64?) -> Int64? {
-        guard enabled, connector == .amazonVisa, let available else { return nil }
+        guard enabled, connector == .amazonVisa || connector == .advanzia, let available else { return nil }
         return CardAvailability(available: available, limit: limit, balance: 0)?.used
     }
 
@@ -128,7 +128,9 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
     #if os(macOS)
     @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
     @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing

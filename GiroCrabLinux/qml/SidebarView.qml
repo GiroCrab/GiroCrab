@@ -815,6 +815,12 @@ Rectangle {
                    visible: shown; height: shown ? implicitHeight : 0
                    text: qsTr("Saldo korrigieren …"); icon.name: SF.icon("equal.circle")
                    onTriggered: OfflineAccounts.openBalanceCorrection(accountMenu.a.id) }
+        // SavingsAccountMenuItems (SavingsInterestUI.swift, #1785)
+        AppMenuItem { readonly property bool shown: SavingsInterest.canConfigure(accountMenu.a)
+                   visible: shown; height: shown ? implicitHeight : 0
+                   text: shown && SavingsInterest.info(accountMenu.a.id) !== null ? qsTr("Zinsen bearbeiten …") : qsTr("Zinsen automatisch berechnen …")
+                   icon.name: SF.icon("percent")
+                   onTriggered: SavingsInterest.openEditor(accountMenu.a.id) }
         AppMenuItem {
             readonly property var conn: sidebar.menuConnectionOfAccount
             visible: conn !== null; height: visible ? implicitHeight : 0

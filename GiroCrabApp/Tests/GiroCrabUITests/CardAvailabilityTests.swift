@@ -23,12 +23,14 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(CardAvailability(available: nil, limit: 100, balance: -200)?.available, 0)
         XCTAssertNil(CardAvailability(available: nil, limit: nil, balance: 0))
     }
-    func testUsedCreditDisplayIsOptInAndOnlyForAmazonVisa() {
+    func testUsedCreditDisplayIsOptInForAmazonVisaAndAdvanzia() {
         XCTAssertFalse(ViewLayout.amazonVisaUsedCreditDefault)
         XCTAssertNil(CardAvailability.usedForDisplay(enabled: false, connector: .amazonVisa,
                                                       available: 480_000, limit: 500_000))
         XCTAssertEqual(CardAvailability.usedForDisplay(enabled: true, connector: .amazonVisa,
                                                         available: 480_000, limit: 500_000), 20_000)
+        XCTAssertEqual(CardAvailability.usedForDisplay(enabled: true, connector: .advanzia,
+                                                        available: 181_500, limit: 200_000), 18_500)
         XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: .americanExpress,
                                                       available: 480_000, limit: 500_000))
         XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: nil,
@@ -39,6 +41,27 @@ final class CardAvailabilityTests: XCTestCase {
                                                       available: nil, limit: 500_000))
         XCTAssertNil(CardAvailability.usedForDisplay(enabled: true, connector: .amazonVisa,
                                                       available: 480_000, limit: nil))
+    }
+
+    @MainActor
+    func testAdvanziaDisplayPreferenceAppliesToOneFreshCard() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var card = try XCTUnwrap(model.allAccounts.first { $0.kind == .creditCard && $0.currency == "EUR" })
+        let key = ViewLayout.advanziaUsedCreditKey
+        let previous = AppDefaults.store.object(forKey: key)
+        defer { AppDefaults.store.set(previous, forKey: key) }
+        card.connector = .advanzia
+        card.balanceCents = -15_000
+        card.creditLimitCents = 200_000
+        card.availableCreditCents = 181_500
+        card.balanceDate = DateText.iso(Date())
+        AppDefaults.store.set(String(card.id + 1), forKey: key)
+        XCTAssertNil(card.usedCreditForDisplay(enabled: true))
+        AppDefaults.store.set(String(card.id), forKey: key)
+        XCTAssertEqual(card.usedCreditForDisplay(enabled: false), 18_500)
+        XCTAssertEqual(UsedCreditDisplay.adjust(130_000, accounts: [card], enabled: false), 126_500)
+        card.balanceDate = "2000-01-01"
+        XCTAssertNil(card.usedCreditForDisplay(enabled: false))
     }
 
     func testUsedCreditAdjustmentKeepsDebtSignedInTotals() {
