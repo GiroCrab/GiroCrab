@@ -144,6 +144,8 @@
 //!   (rate, interval, start date; newest edit wins on merge).
 //! - 72: search expression of a bank or offline loan account (#3376): `loan_match_rules`,
 //!   stamped by `updated_ms`; newest edit wins on merge.
+//! - 73: `planned_transfers` keeps the bank's order id and what the bank allows for a scheduled
+//!   transfer it reported (HKCSB): `bank_order_id`, `can_change`, `can_delete`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -232,6 +234,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::documents::sync::schema), // 70 (#2124)
     Step::Sql(crate::savings::SCHEMA), // 71: automatic interest for offline savings accounts (#1785)
     Step::Sql(crate::loans::match_rule::SCHEMA), // 72 (#3376)
+    Step::Hook(crate::planned::planned_bank_order), // 73
 ];
 
 const CATEGORY_SIBLING_LOOKUP: &str = "
@@ -1658,7 +1661,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 72);
+        assert_eq!(SCHEMA_VERSION, 73);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
