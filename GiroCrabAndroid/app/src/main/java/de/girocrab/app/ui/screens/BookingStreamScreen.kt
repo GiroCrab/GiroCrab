@@ -149,6 +149,7 @@ fun BookingStreamScreen(
     onNewTransfer: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
+    onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -258,9 +259,14 @@ fun BookingStreamScreen(
         groups.forEach { g ->
             item(key = "h_${g.month}") { MonthHeader(g, masked) }
             items(g.items, key = { it.id }) { b ->
+                val suggestion = state.categorySuggestions[b.id]
+                val suggestedCategory = suggestion?.let { s ->
+                    data.categories.firstOrNull { it.id == s.categoryId }
+                }
                 BookingRow(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
+                    suggestedCategory = suggestedCategory,
                     tags = data.tags.filter { it.id in b.tagIds },
                     unchecked = !b.checked,
                     hasDocument = b.documentCount > 0,
@@ -268,6 +274,7 @@ fun BookingStreamScreen(
                     compact = compact,
                     expanded = expandedId == b.id,
                     onToggleChecked = { onToggleChecked(b.id) },
+                    onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
                     onClick = { expandedId = if (expandedId == b.id) null else b.id },
                     onOpen = { onOpenBooking(b) },
                 )
@@ -585,6 +592,7 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
 private fun BookingRow(
     booking: Booking,
     category: Category?,
+    suggestedCategory: Category?,
     tags: List<Tag>,
     unchecked: Boolean,
     hasDocument: Boolean,
@@ -592,6 +600,7 @@ private fun BookingRow(
     compact: Boolean,
     expanded: Boolean,
     onToggleChecked: () -> Unit,
+    onApplySuggestion: (String) -> Unit,
     onClick: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -641,16 +650,19 @@ private fun BookingRow(
                     )
                 } else {
                     Text("Ohne Kategorie", fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "⟲ Vorschlag",
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable(onClick = onOpen)
-                            .padding(vertical = 1.dp, horizontal = 6.dp),
-                    )
+                    if (suggestedCategory != null) {
+                        Text(
+                            "⟲ ${suggestedCategory.name}",
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .clickable { onApplySuggestion(suggestedCategory.id) }
+                                .padding(vertical = 1.dp, horizontal = 6.dp),
+                        )
+                    }
                 }
                 if (booking.splits.isNotEmpty()) {
                     Text(

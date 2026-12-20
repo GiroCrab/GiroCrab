@@ -578,6 +578,31 @@ data class BookingFilter(
     val isActive get() = this != BookingFilter()
 }
 
+/** What a category suggestion from the core (`SuggestionBasis`, #664) is based on. */
+enum class CategorySuggestionBasis { Iban, Merchant, Similar }
+
+/** Category suggested by the core for an uncategorized booking (`CategorySuggestion`, #664). */
+data class BookingCategorySuggestion(
+    val bookingId: String,
+    val categoryId: String,
+    val basis: CategorySuggestionBasis,
+    val support: Int,
+    val considered: Int,
+) {
+    /** Short German explanation matching iOS (`BookingDetailView`). */
+    fun reasonText(): String = when (basis) {
+        CategorySuggestionBasis.Iban ->
+            if (support == 1) "Wie 1 frühere Buchung an diese IBAN"
+            else "Wie $support frühere Buchungen an diese IBAN"
+        CategorySuggestionBasis.Merchant ->
+            if (support == 1) "Wie 1 frühere Buchung dieses Händlers"
+            else "Wie $support frühere Buchungen dieses Händlers"
+        CategorySuggestionBasis.Similar ->
+            if (support == 1) "Wie 1 ähnliche Buchung"
+            else "Wie $support ähnliche Buchungen"
+    }
+}
+
 /** Everything a vault (demo or own) provides. */
 data class VaultSnapshot(
     val groups: List<AccountGroup> = emptyList(),

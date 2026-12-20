@@ -413,6 +413,7 @@ fun GiroCrabRoot(
                             onNewTransfer = { tab = MainTab.Payments },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
+                            onApplySuggestion = vm::setCategory,
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
