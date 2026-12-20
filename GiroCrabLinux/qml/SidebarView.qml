@@ -282,7 +282,7 @@ Rectangle {
                                elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 30 }
                         // amounts never truncate; the name gives way (#343)
                         Repeater {
-                            model: AppModel.allAccountsTotals
+                            model: AppModel.displayAllAccountsTotals
                             Text { required property var modelData
                                    text: Fmt.money(modelData.cents, modelData.currency)
                                    font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
@@ -342,8 +342,7 @@ Rectangle {
                             id: groupBalances
                             spacing: 1
                             Repeater {
-                                model: g.balances && g.balances.length > 0
-                                       ? g.balances : [{ currency: "EUR", cents: g.balance_cents }]
+                                model: AppModel.displayUserGroupBalances(g)
                                 // same size as in SectionHeader (#602)
                                 delegate: Text {
                                     required property var modelData
@@ -381,8 +380,8 @@ Rectangle {
                         Text { id: kindGroupName; text: g.name; font.pixelSize: Theme.body; font.weight: Font.DemiBold; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true
                                wrapMode: Text.Wrap; maximumLineCount: 2
                                Sensitive { labels: true; when: !modelData.bank } }   // bank names stay visible
-                        Text { text: Fmt.money(g.balance_cents); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
-                               color: selected ? Theme.text : (g.balance_cents < 0 && isLoanGroup ? Theme.loan : (g.balance_cents < 0 ? Theme.negative : Theme.secondary))
+                        Text { text: Fmt.money(AppModel.displaySectionBalance(g)); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
+                               color: selected ? Theme.text : (AppModel.displaySectionBalance(g) < 0 && isLoanGroup ? Theme.loan : (AppModel.displaySectionBalance(g) < 0 ? Theme.negative : Theme.secondary))
                                Sensitive { amounts: true } }
                     }
                 } }
