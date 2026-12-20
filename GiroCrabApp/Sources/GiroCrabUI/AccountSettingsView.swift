@@ -23,6 +23,7 @@ struct AccountSettingsView: View {
     @State private var bankLabel = ""
     @State private var openingText = ""
     @State private var archived = false
+    @State private var showUsedCreditDraft = false
     @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
     @State private var showIcons = false
     @State private var confirmDelete = false
@@ -137,14 +138,7 @@ struct AccountSettingsView: View {
                             .sensitive()
                     }
                     if account.connector == .advanzia && account.kind == .creditCard {
-                        Toggle("Beanspruchten Kreditrahmen anzeigen", isOn: Binding(
-                            get: { advanziaUsedCredit.split(separator: ",").contains { Int64($0) == accountID } },
-                            set: { enabled in
-                                var ids = Set(advanziaUsedCredit.split(separator: ",").compactMap { Int64($0) })
-                                if enabled { ids.insert(accountID) } else { ids.remove(accountID) }
-                                advanziaUsedCredit = ids.sorted().map { String($0) }.joined(separator: ",")
-                            }
-                        ))
+                        Toggle("Beanspruchten Kreditrahmen anzeigen", isOn: $showUsedCreditDraft)
                     }
                     LabeledContent("Konto-Notiz") {
                         VStack(alignment: .leading, spacing: 4) {
@@ -202,6 +196,7 @@ struct AccountSettingsView: View {
     private func load() {
         guard original == nil, let a = account else { return }
         original = a
+        showUsedCreditDraft = advanziaUsedCredit.split(separator: ",").contains { Int64($0) == a.id }
         name = a.name
         owner = a.owner
         iban = formatIBAN(a.iban)
@@ -259,6 +254,11 @@ struct AccountSettingsView: View {
                 model.errorMessage = describe(error)
                 return
             }
+        }
+        if a.connector == .advanzia && a.kind == .creditCard {
+            var ids = Set(advanziaUsedCredit.split(separator: ",").compactMap { Int64($0) })
+            if showUsedCreditDraft { ids.insert(a.id) } else { ids.remove(a.id) }
+            advanziaUsedCredit = ids.sorted().map { String($0) }.joined(separator: ",")
         }
         // last: archiving reloads everything
         if archived != o.isArchived { model.setAccountArchived(a, archived) }

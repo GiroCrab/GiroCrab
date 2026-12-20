@@ -1864,6 +1864,24 @@ pub(crate) fn store_fetch_with_portal_context(
                     "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
                     params![available_credit, id],
                 )?;
+                if kind == ConnectorKind::Advanzia && acc.kind == AccountKind::CreditCard {
+                    // The saved limit can outlive a partial response. Certify the pair only
+                    // when this fetch supplied both entries, and bind it to the account and date.
+                    let observed = match (credit_limit, available_credit) {
+                        (Some(limit), Some(available)) if limit > 0 && !data.simulated => {
+                            format!(
+                                "{}/{}/{limit}/{available}",
+                                acc.external_ref, acc.balance_date
+                            )
+                        }
+                        _ => String::new(),
+                    };
+                    Vault::set_setting_inner(
+                        &tx,
+                        &format!("advanzia.credit_observation.{id}"),
+                        &observed,
+                    )?;
+                }
                 if visa {
                     // Only this card's own complete issuer observation is evidence of freshness.
                     // Keep the date device-local alongside the credit values, not the login sync.

@@ -49,7 +49,10 @@ gespeicherte Web-Sitzung löschen. Das gilt für Kreditkarte und Tagesgeld.
 In den Kontoeinstellungen einer einzelnen Advanzia-Kreditkarte lässt sich
 **Beanspruchten Kreditrahmen anzeigen** aktivieren. Der Betrag kann offene
 Autorisierungen enthalten. Fehlende oder ältere Bankwerte lassen den offiziellen
-Saldo in der Anzeige stehen. Die lokale API liefert die zugrunde liegenden
+Saldo in der Anzeige stehen. Limit und Verfügbarkeit müssen aus demselben
+vollständigen Abruf stammen. Fehlt das Limit im Abruf, kann das zuletzt bekannte
+Limit gespeichert bleiben. Die Verfügbarkeit für den Abgleich fehlt bis zum
+nächsten vollständigen Abruf. Die lokale API liefert die zugrunde liegenden
 Bankwerte unabhängig von der Anzeigeoption (siehe [lokale API](local-api.md)).
 
 ## Architektur und Sicherheitsgrenzen

@@ -630,7 +630,15 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents,
+                    CASE WHEN c.connector = 'advanzia' AND a.kind = 'credit_card' THEN
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM settings s
+                            WHERE s.key = 'advanzia.credit_observation.' || a.id
+                              AND s.value = a.external_ref || '/' || a.balance_date || '/' ||
+                                            a.credit_limit_cents || '/' || a.available_credit_cents
+                        ) THEN a.available_credit_cents END
+                    ELSE a.available_credit_cents END,
                     IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}, a.symbol_ms > 0,
                     {REPORTED_CARD_ZERO}
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
