@@ -2048,6 +2048,7 @@ dependencies = [
  "des",
  "futures-util",
  "getrandom 0.4.4",
+ "girocrab-pipe",
  "hex",
  "hmac",
  "icu_normalizer",
@@ -2081,6 +2082,14 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "girocrab-pipe"
+version = "0.9.4"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

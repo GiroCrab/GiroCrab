@@ -70,6 +70,9 @@ rust_decimal = { version = "1.43.0", default-features = false, features = ["std"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+girocrab-pipe = { path = "../girocrab-pipe" }
+
 # Android keeps its zone data in an APEX path jiff does not search, so without
 # the bundled copy "today" would silently be the UTC date there.
 [target.'cfg(target_os = "android")'.dependencies]

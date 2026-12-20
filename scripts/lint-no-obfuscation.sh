@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Keeps hidden behaviour out of the Rust core and the MCP adapter (#948): no
-# `unsafe` outside girocrab-core/src/sys.rs, no spawned processes, no embedded
+# `unsafe` outside the core and Windows pipe sys.rs files, no spawned processes, no embedded
 # files beyond the data tables, no dynamically loaded code and no encoded blobs
 # in the payment path. Every exception is listed in this script (or in
 # girocrab-core/clippy.toml), so widening one is a visible change to it.
@@ -117,7 +117,7 @@ find_code() { # <re> <skip> <allow> <files…>
 }
 
 # The level of `unsafe_code` for every workspace member, from its Cargo.toml
-# `[lints]` (all targets, build scripts included): forbidden, and in girocrab-core
+# `[lints]` (all targets, build scripts included): forbidden, and in core and pipe
 # denied so that sys.rs can lift it.
 unsafe_levels() {
     python3 -I - <<'PY'
@@ -173,7 +173,7 @@ for package in meta["packages"]:
     level = (workspace if lints.get("workspace") else lints.get("rust", {})).get("unsafe_code")
     if isinstance(level, dict):
         level = level.get("level")
-    want = "deny" if package["name"] == "girocrab-core" else "forbid"
+    want = "deny" if package["name"] in ("girocrab-core", "girocrab-pipe") else "forbid"
     if level != want:
         print(f"{os.path.relpath(package['manifest_path'], root)}: unsafe_code = \"{want}\" (is {level})")
 PY
@@ -181,7 +181,7 @@ PY
 
 # Tracked and new (not ignored) files that exist; paths contain no spaces, so
 # the lists below are split on whitespace.
-src=$(git ls-files --cached --others --exclude-standard 'girocrab-core/src/*.rs' girocrab-core/build.rs 'girocrab-mcp/src/*.rs' |
+src=$(git ls-files --cached --others --exclude-standard 'girocrab-core/src/*.rs' girocrab-core/build.rs 'girocrab-mcp/src/*.rs' 'girocrab-pipe/*.rs' |
     sort -u | while read -r f; do if [ -f "$f" ]; then echo "$f"; fi; done)
 prod=$(grep -Ev "$test_re" <<<"$src")
 word='(^|[^A-Za-z0-9_])'
@@ -190,8 +190,9 @@ cargo_config=$(git ls-files '*.cargo/config*' '*Cargo.toml')
 
 report "unsafe_code in Cargo.toml [lints]:" unsafe_levels
 report "Lint caps in the Cargo configuration:" matches -nE 'cap-lints|force-warn' $cargo_config
-report "unsafe_code lint changed outside girocrab-core/src/sys.rs:" \
-    find_code 'unsafe_code' 'forbid[(]unsafe_code[)]' 'girocrab-core/src/sys.rs|#![allow(unsafe_code)]' $src
+report "unsafe_code lint changed outside the core and Windows pipe sys.rs files:" \
+    find_code 'unsafe_code' 'forbid[(]unsafe_code[)]' 'girocrab-core/src/sys.rs|#![allow(unsafe_code)]
+girocrab-pipe/src/sys.rs|#![allow(unsafe_code)]' $src
 # Clippy keeps all of its process and loader bans, and nothing lifts them.
 missing=""
 for p in std::process::Command tokio::process::Command libc::fork libc::execv libc::execve libc::execvp \
