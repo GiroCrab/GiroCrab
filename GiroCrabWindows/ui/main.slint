@@ -517,8 +517,8 @@ component MerchantAvatar inherits Rectangle {
 
 component BookingLine inherits Rectangle {
     in property <BookingRow> b;
+    in-out property <bool> marked;
     in property <bool> active;
-    in property <bool> multi-select-active;
     in property <bool> compact: false;
     in property <bool> show-balance: true;
     callback clicked();
@@ -541,17 +541,12 @@ component BookingLine inherits Rectangle {
         padding-left: 8px;
         padding-right: 12px;
         spacing: 10px;
-        // multi-select box
-        if root.multi-select-active || b.marked: Rectangle {
+        // The first mark must be reachable before the batch action bar appears.
+        CheckBox {
             width: 18px;
-            Rectangle {
-                width: 14px; height: 14px; y: (parent.height - self.height) / 2;
-                border-radius: 3px; border-width: 1.5px;
-                border-color: b.marked ? Theme.accent : Theme.muted.with-alpha(0.6);
-                background: b.marked ? Theme.accent : transparent;
-                Text { text: b.marked ? "✓" : ""; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            TouchArea { clicked => { root.toggle-mark(); } }
+            accessible-label: b.counterparty == "" ? "Buchung auswählen" : "Buchung auswählen, " + b.counterparty;
+            checked <=> root.marked;
+            toggled => { root.toggle-mark(); }
         }
         // unchecked dot: click toggles checked
         Rectangle {
@@ -639,7 +634,6 @@ component BookingLine inherits Rectangle {
 component DayCard inherits Rectangle {
     in property <DayGroup> day;
     in property <int> selected-booking;
-    in property <bool> multi-select-active;
     in property <bool> compact: false;
     in property <bool> show-balance: true;
     callback select(int);
@@ -664,9 +658,9 @@ component DayCard inherits Rectangle {
         }
         for b in day.rows: BookingLine {
             b: b;
+            marked <=> b.marked;
             show-balance: root.show-balance;
             active: root.selected-booking == b.id;
-            multi-select-active: root.multi-select-active;
             compact: root.compact;
             clicked => { root.select(b.id); }
             toggle-checked => { root.toggle-checked(b.id); }
@@ -1999,7 +1993,6 @@ export component MainWindow inherits Window {
                             DayCard {
                                 day: d;
                                 selected-booking: root.selected-booking;
-                                multi-select-active: root.marked-count > 0;
                                 compact: root.compact-rows;
                                 show-balance: root.show-balance;
                                 select(id) => { root.select-booking(id); }
