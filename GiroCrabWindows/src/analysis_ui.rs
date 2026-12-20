@@ -24,6 +24,13 @@ pub fn clear(win: &MainWindow) {
     ui.set_ready(false);
     ui.set_running(false);
     ui.set_active(false);
+    ui.set_counterparty(false);
+    ui.set_purpose(false);
+    ui.set_numbers(false);
+    ui.set_notes(false);
+    ui.set_edits(false);
+    ui.set_splits(false);
+    ui.set_rules(false);
     ui.set_has_key(false);
     ui.set_fresh(false);
     ui.set_accounts(Default::default());
@@ -443,6 +450,13 @@ mod tests {
             Snapshot {
                 scope: ShareScope {
                     enabled: true,
+                    share_counterparty: true,
+                    share_purpose: true,
+                    share_account_numbers: true,
+                    share_notes: true,
+                    allow_edits: true,
+                    allow_split_edits: true,
+                    allow_rule_edits: true,
                     token_sha256: "synthetic".into(),
                     ..Default::default()
                 },
@@ -453,12 +467,20 @@ mod tests {
         );
         let ui = win.global::<AnalysisState>();
         assert!(visible(&win, page) && ui.get_fresh());
+        assert!(ui.get_counterparty() && ui.get_purpose() && ui.get_numbers() && ui.get_notes());
+        assert!(ui.get_edits() && ui.get_splits() && ui.get_rules());
         assert_eq!(ui.get_accounts().row_count(), 1);
         win.set_privacy(true);
         assert!(!visible(&win, page));
+        PENDING.set(true);
         ui.invoke_forget();
+        assert!(PENDING.replace(false));
         win.set_privacy(false);
         assert!(!visible(&win, page) && KEY.with_borrow(Option::is_none));
+        assert!(
+            !ui.get_counterparty() && !ui.get_purpose() && !ui.get_numbers() && !ui.get_notes()
+        );
+        assert!(!ui.get_edits() && !ui.get_splits() && !ui.get_rules());
         assert_eq!(ui.get_accounts().row_count(), 0);
         win.set_demo_active(true);
         assert!(!visible(&win, PAGE.get()));

@@ -2808,15 +2808,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     *vault.lock().unwrap() = Some(v.clone());
                     if demo {
                         refunds_ui::demo(&win, v);
-                    } else {
-                        analysis_server::resume(&win, v);
                     }
                     win.set_message(SharedString::new());
                     if let Some(p) = pending_transfer.lock().unwrap().take() {
                         apply_transfer_prefill(&win, &p);
                     }
                 }
-                Err(e) => win.set_message(e.into()),
+                Err(e) => {
+                    // The next unlock must still target the vault we kept.
+                    vault_key::set_demo(*demo_active.lock().unwrap());
+                    win.set_message(e.into());
+                }
+            }
+            // A failed switch leaves the old session active. Recheck its grants
+            // just as on a successful unlock, never those of the attempted target.
+            if win.get_unlocked()
+                && !win.get_demo_active()
+                && let Some(v) = vault.lock().unwrap().clone().filter(is_current)
+            {
+                analysis_server::resume(&win, v);
             }
         }
     };
