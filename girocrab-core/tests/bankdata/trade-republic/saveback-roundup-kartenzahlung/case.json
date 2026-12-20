@@ -1,0 +1,53 @@
+{
+  "connector": "traderepublic",
+  "description": "#3247, #2561, #2336: Eine Kartenzahlung mit dem früheren Saveback-Hinweis im Untertitel, eine monatliche Saveback-Ausführung und eine Round-up-Ausführung auf dem Verrechnungskonto. Der Abruf legt dazu die Saveback-Gutschrift an. Zeigt Kategorie und Buchungsart jeder Buchung mit den Startregeln. Erfundene Beträge, Texte wie in #2561 und den Tests des Konnektors.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "tr:cash",
+          "name": "Verrechnungskonto",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 100000,
+          "balance_date": "2026-12-02"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "tr:cash",
+          "external_id": "card-1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -2500,
+          "currency": "EUR",
+          "counterparty": "Bäckerei",
+          "purpose": "Saveback · 1%: 0,25 €",
+          "booking_text": "Saveback · 1%: 0,25 €"
+        },
+        {
+          "account_ref": "tr:cash",
+          "external_id": "sb-buy-1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -547,
+          "currency": "EUR",
+          "counterparty": "Global Equity ETF",
+          "purpose": "Saveback",
+          "booking_text": "Saveback"
+        },
+        {
+          "account_ref": "tr:cash",
+          "external_id": "ru-buy-1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -45,
+          "currency": "EUR",
+          "counterparty": "Global Equity ETF",
+          "purpose": "Round up",
+          "booking_text": "Round up"
+        }
+      ]
+    }
+  ]
+}

@@ -3226,6 +3226,90 @@ mod tests {
     }
 
     #[test]
+    fn openbank_derived_history_requires_local_fresh_credit_observation() {
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-credit-freshness");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let booking = Parsed {
+            date: "2025-04-03".into(),
+            text: "MUSTER SHOP".into(),
+            cents: -2000,
+            id: Some("T1".into()),
+            ..Default::default()
+        };
+        // The portal only accepts credit metadata alongside a reported balance.
+        // Exercise the derived-balance persistence contract using a fetch result
+        // with issuer credit metadata, rather than an incomplete portal overview.
+        let fetch = |limit: Option<i64>| {
+            let mut data = to_fetch(
+                conn,
+                "Amazon Visa",
+                kind,
+                vec![booking.clone()],
+                vec![],
+                None,
+            );
+            CardCredit {
+                available: Some(75_000),
+                limit,
+            }
+            .add_to(&mut data, &account_ref(kind, conn));
+            store_fetch(&v, kind, conn, data).unwrap();
+        };
+        fetch(Some(100_000));
+        let a = v.list_accounts().unwrap().remove(0);
+        assert!(a.balance_derived);
+        assert_eq!(a.balance_cents, -2000);
+        assert_eq!(a.available_credit_cents, Some(75_000));
+        assert_eq!(a.credit_limit_cents, Some(100_000));
+        let history = || v.balance_history_with_visa(vec![a.id], 2, false).unwrap();
+        assert_eq!(history().contributions.len(), 1);
+        assert_eq!(history().contributions[0].used_cents, 25_000);
+
+        // A later booking date or a newer synced fetch time is not evidence that
+        // the locally cached issuer amounts were read again.
+        let today = crate::dates::today();
+        let yesterday = crate::dates::iso(today - crate::dates::days(1));
+        let key = format!("amazon_visa.credit_observation_date.{}", a.id);
+        {
+            let db = v.db().unwrap();
+            Vault::set_setting_inner(&db, &key, &yesterday).unwrap();
+            db.execute(
+                "UPDATE accounts SET balance_date = ?2, last_fetch_unix = strftime('%s','now')
+                   WHERE id = ?1",
+                rusqlite::params![a.id, crate::dates::iso(today)],
+            )
+            .unwrap();
+        }
+        let stale = history();
+        assert!(stale.contributions.is_empty());
+        assert_eq!(stale.points.last().unwrap().balance_cents, -2000);
+
+        // Old vaults without an observation date also fall back to booked history.
+        Vault::set_setting_inner(&v.db().unwrap(), &key, "").unwrap();
+        assert!(history().contributions.is_empty());
+        fetch(Some(100_000));
+        assert_eq!(history().contributions.len(), 1);
+
+        // A partial report must not renew the date using a retained credit limit.
+        fetch(None);
+        let partial = v.list_accounts().unwrap().remove(0);
+        assert!(partial.balance_derived);
+        assert_eq!(partial.available_credit_cents, Some(75_000));
+        assert_eq!(partial.credit_limit_cents, Some(100_000));
+        assert!(history().contributions.is_empty());
+        fetch(Some(100_000));
+        assert_eq!(history().contributions.len(), 1);
+    }
+
+    #[test]
     fn openbank_reclassifies_an_old_authorization_without_duplicating_it() {
         let dir = crate::test_support::TempDir::new("girocrab-openbank-authorization");
         let v = Vault::open(

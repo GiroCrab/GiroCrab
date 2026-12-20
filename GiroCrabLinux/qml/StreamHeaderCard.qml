@@ -26,16 +26,24 @@ Card {
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
     }
+    // Presentation only; booked balances and past chart points remain unchanged.
+    readonly property var visaUsed: Fmt.visaUsedCredit(account, AppModel.uiDefaults.amazonVisaUsedCredit)
+    readonly property bool usesVisaHeader: !selectedItem && !!AppModel.headerBalance && visaUsed !== null
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
         : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
         ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
-        : AppModel.headerBalance
+        : usesVisaHeader
+        ? { label: qsTr("Verbraucht"), cents: visaUsed }
+        : AppModel.displayHeaderBalance
+    // Keep existing copy behavior for unadjusted amounts; protect the new card and total figures.
+    readonly property bool usesVisaBalance: usesVisaHeader || (!selectedItem && !isOfflineLoan && !!balance && !!AppModel.headerBalance && balance.cents !== AppModel.headerBalance.cents)
+    readonly property bool balanceCopyAllowed: !!balance && (!usesVisaBalance || (AppModel.isUnlocked && AppModel.allowsBookingCopy))
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
     /// The item's history follows the selected period like the account chart.
     readonly property var chartPoints: {
-        if (!selectedItem) return AppModel.history
+        if (!selectedItem) return AppModel.displayHistory
         const r = AppModel.periodRange()
         return AppModel.selectedAssetHistory.filter(p => (!r[0] || p.date >= r[0]) && (!r[1] || p.date <= r[1]))
     }
@@ -158,16 +166,19 @@ Card {
                 // "<Label> kopieren" on the balance
                 TapHandler {
                     acceptedButtons: Qt.RightButton
+                    enabled: card.balanceCopyAllowed
                     onTapped: balanceCopyMenu.popup()
                 }
                 AppMenu {
                     id: balanceCopyMenu
                     AppMenuItem { text: card.balance ? qsTr("%1 kopieren").arg(card.balance.label) : ""; icon.name: SF.icon("doc.on.doc")
-                               onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) }
+                               enabled: card.balanceCopyAllowed
+                               onTriggered: { if (card.balanceCopyAllowed) AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) } }
                 }
                 Text {
                     Layout.alignment: Qt.AlignRight
                     text: card.balance ? Fmt.money(card.balance.cents) : ""
+                    Accessible.name: AppModel.masking(card.usesVisaHeader && card.compact ? card.balance.label + ": " + text : text, AppModel.redactAmounts)
                     font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                     color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
                     Sensitive { amounts: true }
@@ -175,11 +186,18 @@ Card {
                 Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                 // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
                 Text {
-                    readonly property string line: card.compact || card.selectedItem ? "" : card.creditLine(card.account)
+                    readonly property string line: (card.compact && !card.usesVisaHeader) || card.selectedItem ? "" : card.creditLine(card.account)
                     visible: line !== ""
                     Layout.alignment: Qt.AlignRight
                     text: line
-                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
+                    Accessible.name: AppModel.masking(text, AppModel.redactAmounts)
+                    readonly property bool visa: card.usesVisaHeader
+                    Layout.maximumWidth: visa ? Math.max(100, card.width * 0.55) : implicitWidth
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: visa ? Text.WordWrap : Text.NoWrap
+                    font.pixelSize: visa ? Theme.title2 : Theme.caption
+                    font.weight: Font.Normal
+                    font.features: { "tnum": 1 }; color: visa ? HeaderBand.text : HeaderBand.secondary
                     Sensitive { amounts: true }
                 }
                 // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)
@@ -196,7 +214,7 @@ Card {
                 }
                 // #569: the total adds up the base currency only, further currencies stand apart
                 Text {
-                    readonly property var split: card.account === null && !card.selectedItem ? AppModel.headerTotalSplit : null
+                    readonly property var split: card.account === null && !card.selectedItem ? AppModel.displayHeaderTotalSplit : null
                     visible: split !== null
                     Layout.alignment: Qt.AlignRight
                     text: split ? qsTr("Zusätzlich: %1").arg(split.others.map(o => Fmt.money(o.cents, o.currency)).join(" · ")) : ""
