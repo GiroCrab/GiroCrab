@@ -78,7 +78,9 @@ Schlüsselprüfung beantwortet.
 
 Geteilte Konten können zusätzlich `credit_limit_cents` (Kreditlimit) und
 `available_credit_cents` (von der Bank gemeldeter verfügbarer Kreditrahmen) enthalten.
-Fehlende Werte werden weggelassen. Der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
+Fehlende Werte werden weggelassen. `last_sync_unix` und `balance_date` helfen beim Einordnen des Datenstands.
+Die Kreditrahmenwerte werden unabhängig von der Anzeigeoption geliefert. `balance_cents` ist weiterhin der Kontosaldo;
+der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
 für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,

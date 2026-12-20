@@ -143,7 +143,7 @@ fn shared_accounts_return_bank_credit_values_without_a_derived_fallback() {
         let db = v.db().unwrap();
         db.execute(
             "UPDATE accounts SET kind='credit_card', credit_limit_cents=750000,
-                    available_credit_cents=536987 WHERE id IN (?1,?2)",
+                    available_credit_cents=536987, last_fetch_unix=1797782400 WHERE id IN (?1,?2)",
             [shared, hidden],
         )
         .unwrap();
@@ -154,6 +154,7 @@ fn shared_accounts_return_bank_credit_values_without_a_derived_fallback() {
     assert_eq!(accounts[0]["id"], shared);
     assert_eq!(accounts[0]["credit_limit_cents"], 750000);
     assert_eq!(accounts[0]["available_credit_cents"], 536987);
+    assert_eq!(accounts[0]["last_sync_unix"], 1797782400);
     v.db()
         .unwrap()
         .execute(

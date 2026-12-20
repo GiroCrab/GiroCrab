@@ -40,6 +40,18 @@ derzeit in der macOS-/iOS-App verfügbar, die Linux-Oberfläche führt weiterhin
 nur das Kreditkartenportal. Der Konnektor bleibt in der Bankmatrix als
 `TestingWanted` gekennzeichnet.
 
+## Einstellungen und Kreditrahmen
+
+Benutzername, Passwortspeicherung, Portal und Freigabeverfahren werden unter
+**Einstellungen › Banken** am Advanzia-Zugang gepflegt. Dort lässt sich auch die
+gespeicherte Web-Sitzung löschen. Das gilt für Kreditkarte und Tagesgeld.
+
+In den Kontoeinstellungen einer einzelnen Advanzia-Kreditkarte lässt sich
+**Beanspruchten Kreditrahmen anzeigen** aktivieren. Der Betrag kann offene
+Autorisierungen enthalten. Fehlende oder ältere Bankwerte lassen den offiziellen
+Saldo in der Anzeige stehen. Die lokale API liefert die zugrunde liegenden
+Bankwerte unabhängig von der Anzeigeoption (siehe [lokale API](local-api.md)).
+
 ## Architektur und Sicherheitsgrenzen
 
 `connectors/advanzia.rs` stellt einen Browseradapter für `BankConnector` bereit.
