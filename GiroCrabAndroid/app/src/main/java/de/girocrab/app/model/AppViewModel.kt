@@ -163,6 +163,12 @@ data class AppUiState(
     val flowTotals: FlowTotals? = null,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
+    /**
+     * `shown_cents` der kategorie-/tag-gefilterten Kernabfrage je Buchungs-Id (#3148), solange
+     * ein solcher Filter aktiv ist; `null` = keine gefilterte Abfrage (dann gilt der Snapshot-Wert).
+     * Die Liste ersetzt damit den Betrag des tatsächlich gefilterten Splitteils, statt lokal zu raten.
+     */
+    val splitShownCents: Map<String, Long>? = null,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
     /**
      * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
@@ -322,6 +328,11 @@ class AppViewModel(
     @Volatile private var flowTotalsGen = 0
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
+    /** Zählt die kategorie-/tag-gefilterten Kernabfragen für die Teilbetragsanzeige der Splitbuchung (#3148). */
+    @Volatile private var splitShownGen = 0
+    /** Die letzte Abfrage für die Split-Teile; Tests warten darauf statt zu schlafen (#3148). */
+    var splitShownLoad: Job? = null
+        private set
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -419,11 +430,13 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
+                    splitShownCents = null,
                 )
             }
         }
         autoSyncStart()
         reloadFlowTotals()
+        reloadSplitShownCents()
         loadKnownRecipients(vault)
     }
 
@@ -696,7 +709,10 @@ class AppViewModel(
             // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
             // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
-            if (!discard) ++flowTotalsGen
+            if (!discard) {
+                ++flowTotalsGen
+                ++splitShownGen
+            }
             _state.update {
                 if (discard) it.copy(loading = false)
                 else it.copy(
@@ -721,6 +737,7 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
+                    splitShownCents = null,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -804,6 +821,7 @@ class AppViewModel(
         // Unter demselben Halter wie der Lesevorgang (#2536 review), damit ein spätes Ergebnis die
         // gesperrte Liste nicht wieder füllt.
         synchronized(recipientLock) {
+            ++splitShownGen
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -1057,26 +1075,31 @@ class AppViewModel(
     fun setFilter(filter: BookingFilter) {
         _state.update { it.copy(filter = filter) }
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun resetFilter() {
         _state.update { it.copy(filter = BookingFilter(), search = "") }
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun selectAll() {
         _state.update { it.copy(scope = Scope.All) }
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun selectGroup(groupId: String) {
         _state.update { it.copy(scope = Scope.Group(groupId)) }
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun selectAccount(accountId: String) {
         _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     /**
@@ -1124,6 +1147,52 @@ class AppViewModel(
                 val current = gen == flowTotalsGen &&
                     _state.value.vaultState == VaultState.Own && ownVault === vault
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
+            }
+        }
+    }
+
+    /**
+     * Liest `shown_cents` für die kategorie-/tag-gefilterte Kernliste (#3148). Nur diese Abfrage
+     * lässt den Kern Teile einer Splitbuchung eingrenzen (`narrows_parts`); der ungefilterte
+     * Snapshot trägt den Wert nicht. Ohne Kategorie/Tag bleibt der Zustand `null` (die Liste zeigt
+     * die ehrliche Teilezahl). Späte Antworten werden an Generation, Tresor und Modus verworfen.
+     */
+    fun reloadSplitShownCents() {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        val filter = state.filter
+        val active = own && (filter.categoryId != null || filter.tagId != null)
+        // Generation und Null-Reset in einem Schritt: eine alte Antwort darf zwischen
+        // Filterwechsel und neuem Lauf keine Beträge des alten Filters veröffentlichen.
+        val gen = synchronized(recipientLock) {
+            ++splitShownGen
+            _state.update { it.copy(splitShownCents = null) }
+            splitShownGen
+        }
+        if (!active || vault == null) return
+        val accounts = state.scopedAccountIds.mapNotNull(String::toLongOrNull)
+        // Eine leere Auswahl heißt im Kern „alle Konten" — für eine leere Gruppe also nicht fragen.
+        if (accounts.isEmpty()) return
+        val categoryId = filter.categoryId?.toLongOrNull()
+        val tagId = filter.tagId?.toLongOrNull()
+        splitShownLoad = viewModelScope.launch(ioDispatcher) {
+            val cents = try {
+                vault.splitShownCents(accounts, categoryId, tagId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Kein Fehlerbanner: die Anzeige fällt auf die Zählung der Teile zurück.
+                null
+            }
+            synchronized(recipientLock) {
+                val current = !cleared && gen == splitShownGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) {
+                    _state.update {
+                        it.copy(splitShownCents = cents?.mapKeys { (id, _) -> id.toString() })
+                    }
+                }
             }
         }
     }
@@ -1277,6 +1346,7 @@ class AppViewModel(
                             reloadAnalytics(_state.value.analyticsMonths)
                         }
                         reloadFlowTotals()
+                        reloadSplitShownCents()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -2546,6 +2616,7 @@ class AppViewModel(
                         }
                     }
                     reloadFlowTotals()
+                    reloadSplitShownCents()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
@@ -3664,7 +3735,12 @@ class AppViewModel(
                 }
                 .filter { f.minCents == null || kotlin.math.abs(it.amountCents) >= f.minCents }
                 .filter { f.maxCents == null || kotlin.math.abs(it.amountCents) <= f.maxCents }
-                .filter { f.categoryId == null || it.categoryId == f.categoryId }
+                .filter {
+                    f.categoryId == null || it.categoryId == f.categoryId ||
+                        // Der Kern nullt die Kategorie der Buchung, sobald sie Splitteile hat
+                        // (#3148); der Filter muss wie der Kern einen passenden Teil zählen lassen.
+                        it.splits.any { part -> part.categoryId == f.categoryId }
+                }
                 .filter { f.tagId == null || f.tagId in it.tagIds }
                 .filter { !f.uncategorizedOnly || it.categoryId == null }
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
@@ -3672,6 +3748,12 @@ class AppViewModel(
                 .filter { b ->
                     q.isEmpty() || listOf(b.counterparty, b.purpose, b.note, b.reference.orEmpty())
                         .any { it.contains(q, ignoreCase = true) }
+                }
+                .map { b ->
+                    // Der Kernwert der gefilterten Abfrage ersetzt den Snapshot-Wert, solange ein
+                    // Kategorie-/Tag-Filter aktiv ist; fehlt die Zeile, bleibt `shownCents` null (#3148).
+                    val shown = s.splitShownCents
+                    if (shown != null) b.copy(shownCents = shown[b.id]) else b
                 }
                 .sortedByDescending { it.bookingDate }
                 .toList()

@@ -75,6 +75,33 @@ object VaultSnapshotMapper {
     )
 
     /**
+     * Filter für die Kernabfrage hinter der Teilbetragsanzeige der Splitbuchung (#3148): nur die Konten der Ansicht
+     * und die gewählte Kategorie bzw. den gewählten Tag, alle Zeilen (`limit = 0`). `shown_cents`
+     * setzt der Kern nur, wenn der Filter Teile einer Splitbuchung eingrenzt (`narrows_parts`);
+     * Datum, Richtung, Suche und Betragsgrenzen ändern daran nichts und bleiben deshalb offen.
+     */
+    fun splitBadgeFilter(accountIds: List<Long>, categoryId: Long?, tagId: Long?): CoreFilter = CoreFilter(
+        accountIds = accountIds,
+        categoryId = categoryId,
+        // Die lokale Liste filtert genau die gewählte Kategorie (nicht ihre Unterkategorien);
+        // die Kernabfrage muss dieselben Teile zählen, sonst nennt die Teilbetragsanzeige einen anderen Betrag.
+        includeSubcategories = false,
+        uncategorizedOnly = false,
+        search = null,
+        dateFrom = null,
+        dateTo = null,
+        limit = 0u,
+        offset = 0u,
+        scope = BookingScope.ALL,
+        merchantKey = null,
+        direction = BookingDirection.ALL,
+        checked = null,
+        wholeDays = false,
+        tagIds = listOfNotNull(tagId),
+        untaggedOnly = false,
+    )
+
+    /**
      * Single-page call. Kept so callers that hold one `BookingPage` (tests, spot reads) do not
      * have to unwrap it; the app itself goes through the list variant below.
      */

@@ -28,6 +28,7 @@ import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FinTsTanFunction as CoreTanFunction
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
+import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.CategoryBudgetStatus as CoreCategoryBudgetStatus
@@ -403,6 +404,15 @@ interface OwnVault : AutoCloseable {
     fun selectionFlow(accountIds: List<Long>, dateFrom: String?, dateTo: String?): FlowTotals? = null
 
     /**
+     * `Booking.shown_cents` der Buchungen, deren Teile [categoryId] oder [tagId] eingrenzt (#3148):
+     * der Kern setzt den Wert nur in der kategorie-/tag-gefilterten Liste (`list_transactions`,
+     * `narrows_parts`), nicht im ungefilterten Snapshot. Liefert je Buchungs-Id den Betrag des
+     * tatsächlich passenden Teils. Default `emptyMap()`: ein Lesepfad, den Test-Fakes ohne Kern
+     * harmlos beantworten statt zu werfen.
+     */
+    fun splitShownCents(accountIds: List<Long>, categoryId: Long?, tagId: Long?): Map<Long, Long> = emptyMap()
+
+    /**
      * Income vs. expenses for the last `count` periods over the core (`cashflow_by_period`),
      * oldest first, empty periods included; `accountIds = null` means all accounts.
      */
@@ -664,6 +674,21 @@ class NativeVaultOpener {
                 planned = planned,
                 loans = loans,
             )
+        }
+
+        override fun splitShownCents(
+            accountIds: List<Long>,
+            categoryId: Long?,
+            tagId: Long?,
+        ): Map<Long, Long> {
+            val page = callWith(
+                "listTransactions",
+                VaultSnapshotMapper.splitBadgeFilter(accountIds, categoryId, tagId),
+            ) as? CorePage
+                ?: throw IllegalStateException("listTransactions did not return a page")
+            return page.transactions.mapNotNull { row ->
+                row.shownCents?.let { row.id to it }
+            }.toMap()
         }
 
         /**
