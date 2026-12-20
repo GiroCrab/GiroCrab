@@ -1476,6 +1476,7 @@ class AppViewModel(
                                 ?.let { 0xFF000000L or it }
                                 ?: if (changes.resetColor) 0xFF607D8B else a.colorHex,
                             archived = changes.archived ?: a.archived,
+                            effectiveInTotal = !(changes.archived ?: a.archived) && a.includeInTotal,
                             kind = changes.kind ?: a.kind,
                         )
                     },
@@ -1499,6 +1500,11 @@ class AppViewModel(
         val more = accountMoreChanges(
             account, draft.note, draft.colorHex, draft.archived, draft.kind,
         )
+        val ibanChange = basic.iban
+        if (ibanChange != null && ibanChange.isNotBlank() && !isValidIban(ibanChange)) {
+            _state.update { it.copy(error = "Die IBAN ist ungültig.") }
+            return
+        }
         writeThrough(
             "Kontodaten speichern",
             local = { d ->
@@ -1509,6 +1515,8 @@ class AppViewModel(
                             holder = basic.owner ?: a.holder,
                             iban = (basic.iban ?: (a.iban ?: "")).ifBlank { null },
                             includeInTotal = basic.includeInTotal ?: a.includeInTotal,
+                            effectiveInTotal = !(more.archived ?: a.archived) &&
+                                (basic.includeInTotal ?: a.includeInTotal),
                             note = more.note ?: a.note,
                             colorHex = more.colorHex?.removePrefix("#")?.toLongOrNull(16)
                                 ?.let { 0xFF000000L or it }

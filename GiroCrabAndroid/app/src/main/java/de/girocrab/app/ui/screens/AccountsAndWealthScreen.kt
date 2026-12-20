@@ -317,7 +317,8 @@ private fun AccountRow(
     onSync: () -> Unit,
     onEdit: () -> Unit,
 ) {
-    val tint = Color(group?.colorHex ?: 0xFF607D8B)
+    // Die Konto-Marke trägt die gespeicherte Kontofarbe; die Gruppe behält ihre eigene Farbe.
+    val tint = Color(account.colorHex)
     val unread = badges.unreadByAccount[account.id] ?: 0
     val docs = badges.documentsByAccount[account.id] ?: 0
     // Subtitle `Kind · Bank · Holder` (#587); holder falls back to the group name.
