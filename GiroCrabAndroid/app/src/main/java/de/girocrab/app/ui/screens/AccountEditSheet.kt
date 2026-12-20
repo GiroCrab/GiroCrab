@@ -15,6 +15,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,10 +39,10 @@ fun AccountEditSheet(
     onDismiss: () -> Unit,
     onSave: (name: String, owner: String, iban: String, includeInTotal: Boolean) -> Unit,
 ) {
-    var name by remember(account.id) { mutableStateOf(account.name) }
-    var owner by remember(account.id) { mutableStateOf(account.holder) }
-    var iban by remember(account.id) { mutableStateOf(account.iban ?: "") }
-    var includeInTotal by remember(account.id) { mutableStateOf(account.includeInTotal) }
+    var name by rememberSaveable(account.id) { mutableStateOf(account.name) }
+    var owner by rememberSaveable(account.id) { mutableStateOf(account.holder) }
+    var iban by rememberSaveable(account.id) { mutableStateOf(account.iban ?: "") }
+    var includeInTotal by rememberSaveable(account.id) { mutableStateOf(account.includeInTotal) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -55,19 +56,26 @@ fun AccountEditSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // Im Datenschutzmodus stehen nur Punkte da: kein Lesen, kein Kopieren, kein Editieren.
+            // Der echte Entwurf bleibt im State, damit ein unveränderter Speichern nichts schreibt.
+            val hiddenHint: @Composable () -> Unit = { Text("Zum Bearbeiten den Datenschutzmodus ausschalten.") }
             OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
+                value = if (privacyMode) "••••••" else name,
+                onValueChange = { if (!privacyMode) name = it },
                 label = { Text("Name") },
                 singleLine = true,
+                readOnly = privacyMode,
+                supportingText = if (privacyMode) hiddenHint else null,
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = owner,
-                onValueChange = { owner = it },
+                value = if (privacyMode) "••••••" else owner,
+                onValueChange = { if (!privacyMode) owner = it },
                 label = { Text("Kontoinhaber") },
                 singleLine = true,
+                readOnly = privacyMode,
+                supportingText = if (privacyMode) hiddenHint else null,
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )

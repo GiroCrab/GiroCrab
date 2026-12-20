@@ -132,7 +132,8 @@ fun accountDetailChanges(
     return AccountDetailChanges(
         name = newName.takeIf { it.isNotEmpty() && it != account.name.trim() },
         owner = newOwner.takeIf { it != account.holder.trim() },
-        iban = newIban.takeIf { it != (account.iban ?: "").trim() },
+        // Eine von der Bank gelieferte IBAN lässt der Kern nicht überschreiben (#3584 review).
+        iban = newIban.takeIf { account.ibanEditable && it != (account.iban ?: "").trim() },
         includeInTotal = includeInTotal.takeIf { it != account.includeInTotal },
     )
 }

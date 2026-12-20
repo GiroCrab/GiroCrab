@@ -239,6 +239,7 @@ fun GiroCrabRoot(
     var dialog by rememberSaveable { mutableStateOf<ManagementDialog?>(null) }
     val dialogStateHolder = rememberSaveableStateHolder()
     val scaffoldStateHolder = rememberSaveableStateHolder()
+    val accountEditStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
@@ -574,13 +575,15 @@ fun GiroCrabRoot(
         detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
         editingAccount?.let { acc ->
-            key(acc.id) {
-                AccountEditSheet(
-                    account = acc,
-                    privacyMode = state.privacyMode,
-                    onDismiss = { editingAccount = null },
-                    onSave = { n, owner, iban, include -> vm.saveAccountDetails(acc, n, owner, iban, include) },
-                )
+            accountEditStateHolder.SaveableStateProvider("account-edit") {
+                key(acc.id) {
+                    AccountEditSheet(
+                        account = acc,
+                        privacyMode = state.privacyMode,
+                        onDismiss = { editingAccount = null },
+                        onSave = { n, owner, iban, include -> vm.saveAccountDetails(acc, n, owner, iban, include) },
+                    )
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import de.girocrab.app.ui.screens.isValidIban
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -1296,7 +1297,22 @@ class AppViewModel(
                             _state.update { it.copy(error = staleText(what, e)) }
                             WriteOutcome.WrittenStaleSnapshot
                         } else {
-                            _state.update { it.copy(error = errorText(what, e)) }
+                            // Ein späterer Setter kann scheitern, nachdem ein früherer schon
+                            // geschrieben hat (#3584 review): den Kern trotzdem neu lesen, aber
+                            // die ursprüngliche Fehlermeldung behalten.
+                            val refreshed = withContext(Dispatchers.IO) {
+                                runCatching { vault.snapshot() }.getOrNull()
+                            }
+                            if (refreshed != null && !cleared && ownVault === vault) {
+                                ownSnapshot = refreshed
+                                _state.update { st ->
+                                    if (st.vaultState == VaultState.Own) {
+                                        st.copy(data = refreshed, error = errorText(what, e))
+                                    } else st.copy(error = errorText(what, e))
+                                }
+                            } else {
+                                _state.update { it.copy(error = errorText(what, e)) }
+                            }
                             WriteOutcome.Failed
                         }
                     },
@@ -1390,6 +1406,13 @@ class AppViewModel(
         includeInTotal: Boolean,
     ) {
         val changes = accountDetailChanges(account, name, owner, iban, includeInTotal)
+        val ibanChange = changes.iban
+        // Vor allen Settern prüfen: ein ungültiger IBAN darf kein teilweise geschriebenes Konto
+        // hinterlassen (#3584 review). Der Kern bleibt die Instanz, die ablehnt.
+        if (ibanChange != null && ibanChange.isNotBlank() && !isValidIban(ibanChange)) {
+            _state.update { it.copy(error = "Die IBAN ist ungültig.") }
+            return
+        }
         writeThrough(
             "Kontodaten speichern",
             local = { d ->
@@ -1400,6 +1423,7 @@ class AppViewModel(
                             holder = changes.owner ?: a.holder,
                             iban = (changes.iban ?: (a.iban ?: "")).ifBlank { null },
                             includeInTotal = changes.includeInTotal ?: a.includeInTotal,
+                            effectiveInTotal = changes.includeInTotal ?: a.includeInTotal,
                         )
                     },
                 )
