@@ -10,6 +10,13 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().with_name("lint-bankdata-fixtures.sh")
 REAL = "DE02120300000000202051"  # valid check digit, real bank code
 TEST = "DE84999999990200000001"  # placeholder bank code 99999999
+REPORT = "IBAN of a real bank (DE)"
+
+
+def iban(country, bban):
+    """IBAN with valid check digits."""
+    digits = "".join(str(int(c, 36)) for c in bban + country + "00")
+    return f"{country}{98 - int(digits) % 97:02d}{bban}"
 
 
 def case(purpose="", iban=TEST, **extra):
@@ -32,29 +39,40 @@ class LintBankdataFixturesTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 text = content if isinstance(content, str) else json.dumps(content)
                 path.write_text(text, encoding="utf-8")
+            (root / ".gitignore").write_text(".DS_Store\n*.swp\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", root], check=True)
             return subprocess.run(["bash", script], capture_output=True, text=True)
 
     def assertFails(self, files, message):
         result = self.lint(files)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(message, result.stderr)
+        return result
 
     def test_real_iban_fails_in_any_field_and_form(self):
         spaced = " ".join(REAL[i:i + 4] for i in range(0, len(REAL), 4))
-        for content in (
-            case(iban=REAL),
-            case(purpose=f"SVWZ+Miete IBAN: {REAL}"),
-            case(purpose=f"IBAN {spaced} BIC BYLADEM1001"),
-            case(purpose=f"{REAL}EREF+1"),
-            case(purpose=f"{TEST} {REAL}"),
+        for content, field in (
+            (case(iban=REAL), "counterparty_iban"),
+            (case(purpose=f"SVWZ+Miete IBAN: {REAL}"), "purpose"),
+            (case(purpose=f"IBAN {spaced} BIC BYLADEM1001"), "purpose"),
+            (case(purpose=f"{REAL}EREF+1"), "purpose"),
+            (case(purpose=f"{TEST} {REAL}"), "purpose"),
+            (case(purpose=f"iban {REAL.lower()}"), "purpose"),
+            (case(purpose=spaced.replace(" ", "\n", 2).replace(" ", "\t", 1)), "purpose"),
         ):
             with self.subTest(content=content):
-                self.assertFails({"bank/c/case.json": content}, f"IBAN {REAL} is not a test IBAN")
+                result = self.assertFails({"bank/c/case.json": content}, f"transactions[0].{field}: {REPORT}")
+                self.assertNotIn(REAL[4:], result.stderr.replace(" ", ""))
+
+    def test_real_iban_of_other_countries_fails(self):
+        for value in (iban("LU", "0019400644750000"), iban("TR", "0006100519786457841326")):
+            with self.subTest(iban=value):
+                self.assertFails({"bank/c/case.json": case(iban=value)}, f"IBAN of a real bank ({value[:2]})")
 
     def test_expected_json_is_checked_too(self):
         self.assertFails(
             {"bank/c/case.json": case(), "bank/c/expected.json": {"accounts": [{"iban": REAL}]}},
-            "bank/c/expected.json: IBAN",
+            f"bank/c/expected.json.accounts[0].iban: {REPORT}",
         )
 
     def test_test_ibans_and_other_ids_pass(self):
@@ -80,9 +98,12 @@ class LintBankdataFixturesTest(unittest.TestCase):
         self.assertFails({"bank/c/case.json": case(), "bank/c/response.txt": "HNHBK"}, "only case.json and expected.json")
         self.assertFails({"bank/c/case.json": "{"}, "not valid JSON")
 
-    def test_hidden_local_files_pass(self):
+    def test_files_ignored_by_git_pass(self):
         result = self.lint({"bank/c/case.json": case(), "bank/c/.DS_Store": "x", "bank/c/.case.json.swp": "x"})
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hidden_files_not_ignored_fail(self):
+        self.assertFails({"bank/c/case.json": case(), "bank/c/.raw": "HNHBK"}, "bank/c/.raw: only case.json")
 
 
 if __name__ == "__main__":
