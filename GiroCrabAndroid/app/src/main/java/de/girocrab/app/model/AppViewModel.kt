@@ -1675,6 +1675,40 @@ class AppViewModel(
         ) { v -> v.createTag(name.trim(), VaultSnapshotMapper.hex(colorHex)) }
     }
 
+    /** #3443/#1431 4.6: umbenennen geht über den Kern, nicht nur über den Speicherabzug. */
+    fun renameTag(tagId: String, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        writeThrough(
+            "Tag umbenennen",
+            local = { d -> d.copy(tags = d.tags.map { if (it.id == tagId) it.copy(name = clean) else it }) },
+        ) { v -> v.renameTag(coreId(tagId), clean) }
+    }
+
+    /** Der Quelltag verschwindet; Buchungen und Regeln tragen danach nur noch den Zieltag. */
+    fun mergeTagInto(sourceId: String, targetId: String) {
+        if (sourceId == targetId) return
+        writeThrough(
+            "Tags zusammenführen",
+            local = { d ->
+                d.copy(
+                    tags = d.tags.filterNot { it.id == sourceId },
+                    bookings = d.bookings.map { b ->
+                        if (sourceId in b.tagIds) b.copy(tagIds = (b.tagIds - sourceId + targetId).toSet()) else b
+                    },
+                    rules = d.rules.map { r ->
+                        if (sourceId in r.tagIds) r.copy(tagIds = (r.tagIds - sourceId + targetId).toSet()) else r
+                    },
+                )
+            },
+        ) { v -> v.mergeTagInto(coreId(sourceId), coreId(targetId)) }
+    }
+
+    fun setTagColor(tagId: String, colorHex: Long) = writeThrough(
+        "Tag-Farbe speichern",
+        local = { d -> d.copy(tags = d.tags.map { if (it.id == tagId) it.copy(colorHex = colorHex) else it }) },
+    ) { v -> v.setTagColor(coreId(tagId), VaultSnapshotMapper.hex(colorHex)) }
+
     fun deleteTag(tagId: String) = writeThrough(
         "Tag löschen",
         local = { d ->

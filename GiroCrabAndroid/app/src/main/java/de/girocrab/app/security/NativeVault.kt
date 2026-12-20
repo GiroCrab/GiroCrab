@@ -309,6 +309,18 @@ interface OwnVault : AutoCloseable {
     /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
     fun deleteTag(tagId: Long)
 
+    /** Benennt einen Tag um (`rename_tag`), ohne Buchungen oder Regeln zu verändern. */
+    fun renameTag(tagId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameTag läuft hier nicht über den Kern")
+
+    /** Führt einen Tag in einen anderen zusammen (`merge_tag_into`); der Quelltag verschwindet. */
+    fun mergeTagInto(sourceId: Long, targetId: Long): Unit =
+        throw UnsupportedOperationException("mergeTagInto läuft hier nicht über den Kern")
+
+    /** Setzt die Farbe eines Tags (`set_tag_color`), übergeben als `#RRGGBB`. */
+    fun setTagColor(tagId: Long, colorHex: String): Unit =
+        throw UnsupportedOperationException("setTagColor läuft hier nicht über den Kern")
+
     /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
     fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
 
@@ -935,6 +947,18 @@ class NativeVaultOpener {
 
         override fun deleteTag(tagId: Long) {
             callWith("deleteTag", tagId)
+        }
+
+        override fun renameTag(tagId: Long, name: String) {
+            callWith("renameTag", tagId, name)
+        }
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) {
+            callWith("mergeTagInto", sourceId, targetId)
+        }
+
+        override fun setTagColor(tagId: Long, colorHex: String) {
+            callWith("setTagColor", tagId, colorHex)
         }
 
         override fun createCategory(

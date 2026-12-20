@@ -587,7 +587,16 @@ fun GiroCrabRoot(
             onTryDemo = { vm.showDemo(); dialog = null },
         )
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
-        ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
+        ManagementDialog.Tags -> TagManagerDialog(
+            state,
+            onAdd = { vm.addTag(it) },
+            onDelete = vm::deleteTag,
+            onRename = vm::renameTag,
+            onMerge = vm::mergeTagInto,
+            onColor = vm::setTagColor,
+            onClearError = vm::clearError,
+            onDismiss = { dialog = null },
+        )
         ManagementDialog.Categories -> CategoryManagerDialog(
             state,
             onAdd = { n, p -> vm.addCategory(n, parentId = p) },

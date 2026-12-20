@@ -152,6 +152,12 @@ class AppViewModelWriteTest {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
+
+        override fun renameTag(tagId: Long, name: String) = write("renameTag($tagId, $name)")
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) = write("mergeTagInto($sourceId, $targetId)")
+
+        override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
         override fun deleteCategory(categoryId: Long) = write("deleteCategory($categoryId)")
@@ -1325,6 +1331,67 @@ class AppViewModelWriteTest {
         } finally {
             source.delete()
         }
+    }
+
+    /** 4.6: Tag-Pflege geht über den Kern und nimmt die abhängigen Buchungen/Regeln mit. */
+    @Test
+    fun aTagCanBeRenamedMergedAndRecolouredThroughTheCore() {
+        val vm = AppViewModel()
+        val source = Tag("5", "Alt")
+        val target = Tag("9", "Ziel")
+        var stored = VaultSnapshot(
+            tags = listOf(source, target),
+            bookings = listOf(booking().copy(tagIds = setOf("5"))),
+            rules = listOf(
+                Rule(
+                    id = "3", name = "Regel", field = RuleField.Counterparty,
+                    matchKind = MatchKind.Keyword, pattern = "Kiosk", categoryId = null,
+                    tagIds = setOf("5"),
+                ),
+            ),
+        )
+        val vault = RecordingVault(answer = { call ->
+            stored = when {
+                call.startsWith("renameTag") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "5") it.copy(name = "Neu") else it },
+                )
+                call.startsWith("mergeTagInto") -> stored.copy(
+                    tags = stored.tags.filterNot { it.id == "5" },
+                    bookings = stored.bookings.map { b ->
+                        if ("5" in b.tagIds) b.copy(tagIds = (b.tagIds - "5" + "9").toSet()) else b
+                    },
+                    rules = stored.rules.map { r ->
+                        if ("5" in r.tagIds) r.copy(tagIds = (r.tagIds - "5" + "9").toSet()) else r
+                    },
+                )
+                call.startsWith("setTagColor") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "9") it.copy(colorHex = 0xFFD32F2F) else it },
+                )
+                else -> stored
+            }
+            stored
+        })
+        vm.adoptOwnVault(stored, vault)
+
+        vm.renameTag("5", " Neu ")
+        await(vm)
+        assertEquals("Neu", vm.state.value.data.tags.first { it.id == "5" }.name)
+
+        vm.mergeTagInto("5", "9")
+        await(vm)
+        assertEquals(setOf("9"), vm.state.value.data.bookings.first().tagIds)
+        assertEquals(setOf("9"), vm.state.value.data.rules.first().tagIds)
+        assertFalse(vm.state.value.data.tags.any { it.id == "5" })
+
+        vm.setTagColor("9", 0xFFD32F2F)
+        await(vm)
+        assertEquals(0xFFD32F2F, vm.state.value.data.tags.first { it.id == "9" }.colorHex)
+        assertEquals(
+            listOf("renameTag(5, Neu)", "mergeTagInto(5, 9)", "setTagColor(9, #D32F2F)"),
+            vault.calls.filter {
+                it.startsWith("renameTag") || it.startsWith("mergeTagInto") || it.startsWith("setTagColor")
+            },
+        )
     }
 
     /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */
