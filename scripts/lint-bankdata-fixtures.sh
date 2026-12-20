@@ -75,7 +75,8 @@ def walk(value, path, problems):
 problems = []
 for path in sorted(p for p in base.rglob("*") if p.is_file()):
     rel = path.relative_to(base).as_posix()
-    if rel == "README.md":
+    # Hidden files are local leftovers (.DS_Store, editor swap files), ignored by git.
+    if rel == "README.md" or path.name.startswith("."):
         continue
     if path.name not in {"case.json", "expected.json"}:
         problems.append(f"{path}: only case.json and expected.json belong in a case folder")

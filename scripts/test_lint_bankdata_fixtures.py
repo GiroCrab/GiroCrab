@@ -80,6 +80,10 @@ class LintBankdataFixturesTest(unittest.TestCase):
         self.assertFails({"bank/c/case.json": case(), "bank/c/response.txt": "HNHBK"}, "only case.json and expected.json")
         self.assertFails({"bank/c/case.json": "{"}, "not valid JSON")
 
+    def test_hidden_local_files_pass(self):
+        result = self.lint({"bank/c/case.json": case(), "bank/c/.DS_Store": "x", "bank/c/.case.json.swp": "x"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
