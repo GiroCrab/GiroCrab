@@ -4,9 +4,8 @@ Stand der Android-App (`GiroCrabAndroid/`, `de.girocrab.app`) gegenüber dem Rus
 (`girocrab-core/`) — was heute läuft, was fehlt und in welcher Reihenfolge es dazukommt.
 
 Die einzelnen Arbeitsblöcke stehen als übernehmbare Issues im Tracking-Issue **#1431**.
-Die [Messwerte](#belege-nachprüfen) beziehen sich auf den Stand des #3148-Zweigs auf
-Basis `ec9e9124` (20.12.2026, Android-`versionName` 0.1.0). Ältere Messungen stehen unter
-[Herkunft](#herkunft).
+Die [Messwerte](#belege-nachprüfen) beziehen sich auf den Stand von `main` bei `27ccffda`
+(20.12.2026). Ältere Messungen stehen unter [Herkunft](#herkunft).
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
 
@@ -14,12 +13,13 @@ Am 19.12.2026 sind zusätzlich der Screen-Abgleich #3444 (18 Issues, PRs #3447/#
 #3458/#3459), Quiet-Sync und Abruf je Konto, Lastschrift-Anzeige ohne Schein-XML (#3458),
 Zahlungsnavigation und Verträge aus dem Kern (#3459), `shown_cents` in der Liste (#3463),
 der Pflicht-Dialog für den Tresor-Schlüssel samt Wiederherstellung (#3465) und die
-Kategorie-Wahl auf Splitbuchungen (#3471) auf `main`. Auf diesem #3148-Stand ruft Android
-**67** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
+Kategorie-Wahl auf Splitbuchungen (#3471) auf `main`. Auf diesem Stand ruft Android
+**72** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
 Transfer-/Sync-Sessions); die Apple-App nutzt **204** verschiedene `vault.*`-Methoden. Der
-Kern hat **144** `#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **305**
-Fälle. Der PR **#3469** (Tag-Summen aus dem Kern) ist noch offen; `main` hat die
-Tag-Spalten weiterhin aus Kotlin.
+Kern hat **145** `#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **310**
+Fälle. Die PRs **#3469** (Tag-Summen aus dem Kern) und **#3563** (Mehrfachauswahl mit
+KPI-Leiste) sind ci-grün, aber noch nicht gemergt; `main` hat die Tag-Spalten weiterhin
+aus Kotlin.
 
 ## Kurzfassung
 
@@ -31,9 +31,12 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   `cargo-ndk` für `arm64-v8a`, `armeabi-v7a` und `x86_64` und erzeugt die Kotlin-Bindings (UniFFI
   über JNA). `jniLibs` und `generated` werden gebaut, nicht eingecheckt. Die CI ruft dasselbe
   Skript auf und prüft, dass die gebaute APK `.so`-Dateien für alle drei ABIs enthält.
-- **Tresor.** Die App legt keinen eigenen Tresor an: Sie spielt eine passwortgeschützte
-  **Desktop-Sicherung** ein (SAF-Auswahl), erzeugt dabei einen eigenen 32-Byte-Schlüssel, umhüllt
-  ihn AES-GCM im `AndroidKeyStore` und entsperrt über `BiometricPrompt` mit `CryptoObject`.
+- **Tresor.** Die App legt seit #3465 einen eigenen Tresor an: beim ersten Entsperren erzeugt
+  der Kern den 32-Byte-Schlüssel, der im `AndroidKeyStore` umhüllt und über `BiometricPrompt`
+  mit `CryptoObject` entsperrt wird. Die Schlüsselkopie bei der Einrichtung ist Pflicht, nach
+  Keystore-Invalidierung gibt es den Einfuhrweg (#3465). Daneben bleibt der Import einer
+  passwortgeschützten **Desktop-Sicherung** (SAF-Auswahl); der Export läuft über den Kern
+  (`write_backup`, #2690) und ist damit auf dem Desktop öffnbar.
 - **Datenabbildung.** `VaultSnapshotMapper` übersetzt Gruppen, Konten, Buchungen, Kategorien, Tags,
   Holdings und Sachwerte in die App-Modelle. Buchungen liest `BookingsPaging.readAll` in Seiten à 1.000
   ab Offset 0, bis die `totalCount` des Kerns gedeckt ist — mit Deckel bei 100 Seiten (100.000
@@ -55,8 +58,8 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   abgelehnte Echtzeitüberweisung (nichts gesendet, Entwurf bleibt) und „Status unklar" (nicht erneut
   senden, Ende-zu-Ende-Kennung zeigen). Der Demo-Tresor hat keinen Kern und bucht weiter lokal — die
   Zeile danach sagt das auch.
-- **Offen.** Von Stufe 3 noch Zugang ändern (PIN-/Session-Hinterlegung) und die
-  konnektorspezifischen Abläufe der Sonder-Konnektoren; Quiet-Sync und Abruf je Konto laufen
+- **Offen.** Zugang ändern (PIN-/Session-Hinterlegung) ist mit #3505 auf `main`; offen bleiben
+  die konnektorspezifischen Abläufe der Sonder-Konnektoren. Quiet-Sync und Abruf je Konto laufen
   bereits über den Kern, der automatische Stillabgleich folgt dem iOS-Zeitplan in-process (60 s
   nach dem Entsperren, danach alle 15 min, ein fälliger Zugang pro Tick, 24 h SCA-Rückstellung);
   WorkManager bleibt eine offene Entscheidung, weil der Keystore-Schlüssel eine 0-Sekunden-
@@ -64,10 +67,10 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   Sicherheitsentscheidung (#3032) entsperren könnte. Dazu die
   Lückenblöcke 4.1–4.8 gegen iOS (Dokumente, Kontenpflege, Gruppen, Zahlungsarten, tiefere
   Buchungs-/Tag-/Depotpflege), manuelle Buchungen/Ankündigungen, 3.3 Cursor-Paging und der
-  Rest von 3.4 (Tag-Summen in #3469, KPI-Auswahl-UI für `booking_kpi_shares`) sowie das Lesen des
-  Snapshots außerhalb des Main-Threads. Budgetfortschritt (`list_category_budget_progress`,
-  bewusst tresorweit wie in iOS) und die `booking_kpi_shares`-Lesebrücke sind auf dem #3148-Zweig
-  angebunden. Der Gesamtvergleich steht unten unter „Funktionelle Lücken gegen iOS".
+  Rest von 3.4 (Tag-Summen in #3469, KPI-Auswahl-UI für `booking_kpi_shares` — beides
+  ci-grün, aber noch offen) sowie das Lesen des Snapshots außerhalb des Main-Threads.
+  Budgetfortschritt (`list_category_budget_progress`, bewusst tresorweit wie in iOS) und die
+  `booking_kpi_shares`-Lesebrücke sind auf `main` angebunden. Der Gesamtvergleich steht unten unter „Funktionelle Lücken gegen iOS".
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
   R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
 
@@ -386,11 +389,13 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    neue Berechtigung). WorkManager bleibt eine offene Entscheidung: der Keystore-Schlüssel
    verlangt eine 0-Sekunden-Authentifizierung, ein OS-Hintergrundjob könnte ihn nicht entsperren,
    ohne die Sicherheitsentscheidung aus #3032 aufzugeben.
-3. **Zugang ändern (Stufe 3).** `update_bank_connection`, PIN-/Session-Hinterlegung — erst
-   damit ist „Zugänge verwalten" nicht mehr nur „anlegen und löschen".
-4. **Tresor auf Android anlegen (#1472, pre-1.0).** Tresor-Verwaltung über die FFI
-   (`list_vaults`, `create_vault`, `delete_vault`), Anlegen in der App und der Exportweg
-   zurück zum Desktop. Der Pflicht-Dialog mit Schlüsselkopie ist mit #3465 bereits drin.
+3. [x] ~~**Zugang ändern (Stufe 3)**~~ — mit #3505 gemergt: `update_bank_connection` samt
+   PIN-/Session-Hinterlegung, „Zugänge verwalten" kann mehr als anlegen und löschen.
+4. ⚠️ **Tresor auf Android anlegen (#1472, pre-1.0).** #3465 (Anlegen, Pflicht-Schlüsselkopie,
+   Import nach Keystore-Invalidierung) und #2690 (Sicherung über den Kern, auf dem Desktop
+   lesbar) sind gemergt. Offen bleibt nur die Tresor-Verwaltung über die FFI
+   (`list_vaults`/`create_vault`/`delete_vault`) für mehrere Tresore je Gerät — die
+   iOS-Referenz kennt sie nicht.
 5. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
    (`girocrab-core/src/vault/bookings.rs:1456`), und die App liest dort schon seitenweise über
    `offset` und `limit` **als Felder des Filters** in Blöcken à 1.000 ab Offset 0, bis die
@@ -410,10 +415,10 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
 6. **Rest der Analysesummen (3.4, #3148).** `cashflow_by_period`,
    `list_categories_filtered_amount`, `set_category_budget`, `replace_split_with_category`,
    `selection_flow`, `list_category_budget_progress` (tresorweit wie iOS, kein Kern-Change) und
-   `booking_kpi_shares` (Lesebrücke plus ID-Loader) sind auf dem #3148-Stand angebunden;
-   Tag-Summen liegen in #3469 (offen, wie iOS Netto aus `tag_totals`). Es fehlen noch die
-   kategoriegefilterte Kern-Query für das Split-Badge und die Auswahl-UI für `booking_kpi_shares`
-   — Android hat heute keine Mehrfachauswahl. Der Demo-Modus behält seine eigene Rechnung
+   `booking_kpi_shares` (Lesebrücke plus ID-Loader) sind auf `main` angebunden; die
+   Auswahl-UI liegt in #3563 (ci-grün, noch offen), die Tag-Summen in #3469 (ebenfalls
+   ci-grün, noch offen, wie iOS Netto aus `tag_totals`). Es fehlt noch die kategoriegefilterte
+   Kern-Query für das Split-Badge. Der Demo-Modus behält seine eigene Rechnung
    (kein `Vault`-Handle). Details unter „Funktionelle Lücken gegen iOS" › 3.4.
 7. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
@@ -440,7 +445,7 @@ git grep -hE '^[[:space:]]*#\[uniffi::export\]' "$rev" -- girocrab-core/src | wc
 # 204 verschiedene Swift-Aufrufe
 git grep -hoE '\bvault\.[a-zA-Z]+\(' "$rev" -- GiroCrabApp/Sources | LC_ALL=C sort -u | wc -l
 
-# 67 Android-Methoden, auch wenn der Name erst in der nächsten Zeile steht
+# 72 Android-Methoden, auch wenn der Name erst in der nächsten Zeile steht
 python3 - "$rev" <<'EOF'
 import re, subprocess, sys
 path = "GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/NativeVault.kt"
@@ -449,7 +454,7 @@ names = re.findall(r'\bcall(?:With|NoArgs)?\(\s*"([A-Za-z0-9_]+)"', s)
 print(len(set(names)))
 EOF
 
-# 305 instrumentierte Tests
+# 310 instrumentierte Tests
 git grep -hE '^[[:space:]]*@Test\b' "$rev" -- GiroCrabAndroid/app/src/androidTest | wc -l
 ```
 
@@ -489,3 +494,11 @@ aufgeschlüsselt, der Stufenplan trägt die Lücken des Rests als „Funktionell
 (Blöcke 4.1 bis 4.8). Herausgearbeitet durch den Funktionsvergleich iOS↔Android gegen den
 gesamten `GiroCrabApp/Sources`-Baum; die Zahlen stammen aus Werkzeugausgaben gegen den
 gemergten Code.
+
+Nachtrag 20.12.2026: Stand `27ccffda`, Zahlen mit den Kommandos oben neu erhoben
+(145 Exportattribute, 204 `vault.*`-Methoden in Swift, 72 Android-Methoden, 310 instrumentierte
+`@Test`-Marker). „Zugang ändern" (#3505) und der Tresor-Anlagepfad mit Schlüsselkopie (#3465)
+sind auf `main`; die Desktop-Sicherung läuft über `write_backup` (#2690). Die Prüfung der
+Messwerte bezieht sich auf `main`, nicht auf den #3148-Zweig. #3469 (Tag-Summen) und #3563
+(KPI-Mehrfachauswahl) waren zum Stichtag grün, aber noch offen — die Zahlen oben zählen daher
+nicht deren Änderungen. Von Hermes Agent (go-hy4-flash) gegen `upstream/main` geprüft.
