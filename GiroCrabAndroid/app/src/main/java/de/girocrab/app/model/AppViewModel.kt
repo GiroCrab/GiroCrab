@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreRecurringSeries
+import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.TransferCancel
@@ -164,6 +165,8 @@ data class AppUiState(
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
+    /** Tag-Summen aus dem Kern (`tag_totals`), inklusive Splitteilen und Erstattungsrollen. */
+    val analyticsTagTotals: List<CoreTagTotal> = emptyList(),
     /**
      * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
      * positiv und über den gewählten Zeitraum; die Zeile mit `id == ""` sind die unkategorisierten
@@ -414,7 +417,7 @@ class AppViewModel(
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
                     analyticsLoading = false,
-                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
@@ -495,7 +498,7 @@ class AppViewModel(
                 _state.update {
                     it.copy(
                         analyticsMonths = months, analyticsLoading = false,
-                        analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                        analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                         // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
                         // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
                         analyticsBudgetUsage = demoUsage,
@@ -517,7 +520,7 @@ class AppViewModel(
                     if (staleScope) {
                         it.copy(
                             analyticsMonths = months, analyticsLoading = true,
-                            analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                            analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                             analyticsBudgetUsage = emptyMap(),
                             analyticsBudgetProgress = emptyList(),
                         )
@@ -588,6 +591,11 @@ class AppViewModel(
                         cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
                         categoryAmounts,
                         budgetProgress,
+                        vault.tagTotals(
+                            from = periodStart.toString(),
+                            to = today.withDayOfMonth(today.lengthOfMonth()).toString(),
+                            accountIds = accountIds,
+                        ),
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -607,6 +615,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 analyticsCashflow = r.cashflow,
+                                analyticsTagTotals = r.tagTotals,
                                 analyticsCategoryAmounts = r.categories,
                                 analyticsBudgetUsage = emptyMap(),
                                 analyticsBudgetProgress = r.budgetProgress,
@@ -620,6 +629,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 analyticsCashflow = emptyList(),
+                                analyticsTagTotals = emptyList(),
                                 analyticsCategoryAmounts = emptyList(),
                                 analyticsBudgetUsage = emptyMap(),
                                 analyticsBudgetProgress = emptyList(),
@@ -658,6 +668,7 @@ class AppViewModel(
         val cashflow: List<PeriodCashflow>,
         val categories: List<CategoryAmount>,
         val budgetProgress: List<CoreCategoryBudgetProgress>,
+        val tagTotals: List<CoreTagTotal>,
     )
 
     private fun categoryAmount(row: CoreCategory): CategoryAmount =
@@ -716,7 +727,7 @@ class AppViewModel(
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
                     analyticsLoading = false,
-                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
