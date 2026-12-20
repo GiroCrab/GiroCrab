@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use super::paypal_nvp::{NvpClient, NvpCredentials};
 use super::{
-    BankConnector, ChallengeResponse, ConnectContext, FetchResult, Phase, RemoteAccount,
-    RemoteTransaction, http_client_same_host,
+    BankConnector, CancelFlag, ChallengeResponse, ConnectContext, FetchResult, Phase,
+    RemoteAccount, RemoteTransaction, http_client_same_host,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::models::AccountKind;
@@ -81,6 +81,36 @@ impl PayPalConnector {
         }
         Ok(v)
     }
+}
+
+/// Terminates a token that lacks the search scope and asks once for a new one.
+/// Returns the new reply and whether the termination went through. A cancelled
+/// sync sends neither request; a request already sent is allowed to finish.
+async fn renew_token(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    secret: &str,
+    old: &Value,
+    cancelled: &CancelFlag,
+) -> CoreResult<(Value, bool)> {
+    if cancelled.is_set() {
+        return Err(CoreError::SessionClosed);
+    }
+    let old = old["access_token"].as_str().unwrap_or_default();
+    // The reply only says whether the request went through; whether PayPal
+    // really took the token back shows in the next token.
+    let terminated = client
+        .post(format!("{base}/v1/oauth2/token/terminate"))
+        .basic_auth(id, Some(secret))
+        .form(&[("token", old), ("token_type_hint", "ACCESS_TOKEN")])
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    if cancelled.is_set() {
+        return Err(CoreError::SessionClosed);
+    }
+    Ok((request_token(client, base, id, secret).await?, terminated))
 }
 
 /// Client-credentials token; the reply lists the scopes it carries.
@@ -174,17 +204,9 @@ impl BankConnector for PayPalConnector {
         // before "Transaction Search" was enabled lacks the scope: terminate it and ask
         // once for a new one. A token without a scope list is used as it is.
         if lacks_search_scope(&v) {
-            let old = v["access_token"].as_str().unwrap_or_default().to_string();
-            // The reply only says whether the request went through; whether PayPal
-            // really took the token back shows in the next token.
-            let terminated = client
-                .post(format!("{}/v1/oauth2/token/terminate", self.base))
-                .basic_auth(id, Some(&secret))
-                .form(&[("token", old.as_str()), ("token_type_hint", "ACCESS_TOKEN")])
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success());
-            v = request_token(&client, &self.base, id, secret).await?;
+            let terminated;
+            (v, terminated) =
+                renew_token(&client, &self.base, id, secret, &v, &ctx.cancelled).await?;
             if lacks_search_scope(&v) {
                 let mode = if sandbox { "Sandbox" } else { "Live" };
                 let mut message = crate::i18n::trf(
@@ -419,6 +441,24 @@ fn retain_known(out: &mut FetchResult) {
 #[cfg(test)]
 mod currency_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cancelled_sync_neither_terminates_nor_renews_the_token() {
+        let cancelled = CancelFlag::default();
+        cancelled.set();
+        let old = serde_json::json!({"access_token": "old", "scope": "openid"});
+        // answers without a request: a request to this address would fail as a network error
+        let got = renew_token(
+            &reqwest::Client::new(),
+            "http://127.0.0.1:9",
+            "id",
+            "secret",
+            &old,
+            &cancelled,
+        )
+        .await;
+        assert!(matches!(got, Err(CoreError::SessionClosed)), "got {got:?}");
+    }
 
     #[test]
     fn token_without_search_scope_is_recognised() {
