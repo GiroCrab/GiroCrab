@@ -4,6 +4,7 @@ import GiroCrabCore
 import AppKit
 import Security
 import JavaScriptCore
+import PDFKit
 @testable import GiroCrabUI
 
 // Synthetic fixtures only. No account, network access or WebKit session required.
@@ -127,6 +128,40 @@ final class DABImportTests: XCTestCase {
         }
     }
 
+    func testPDFRoutes() throws {
+        let postURL = "https://b2b.dab-bank.de/Tradingcenter/Postmanager/index.xhtml"
+        let demoURL = postURL + "/Beispiel%20A.pdf?showDocument&conversationContext=demo"
+        XCTAssertTrue(DABTable.postPage(URL(string: postURL)))
+        XCTAssertTrue(DABTable.isDocumentResponse(URL(string: demoURL), status: 200, mime: "application/pdf"))
+        XCTAssertTrue(!DABTable.isDocumentResponse(URL(string: demoURL), status: 403, mime: "application/pdf"))
+        XCTAssertTrue(!DABTable.isDocumentResponse(URL(string: demoURL), status: 200, mime: "text/html"))
+        for candidate in [
+            demoURL.replacingOccurrences(of: "https:", with: "http:"),
+            demoURL.replacingOccurrences(of: "bank.de", with: "bank.de.invalid"),
+            demoURL.replacingOccurrences(of: "bank.de", with: "bank.de:444"),
+            demoURL.replacingOccurrences(of: "Postmanager", with: "Konto"),
+            postURL + "/Test.pdf", postURL + "/Test.html?showDocument",
+            postURL + "/folder%2FTest.pdf?showDocument", postURL + "/Test.pdf?other=showDocument"
+        ] {
+            XCTAssertTrue(!DABTable.postPDF(URL(string: candidate)))
+        }
+        XCTAssertTrue(DABPost.fields(["  Beispiel   Test ","0000 0000 1234","01.03.2026"]) == ["Beispiel Test","000000001234","01.03.2026"])
+        XCTAssertTrue(DABPost.fields(["Test","123xxx","01.03.2026"]) == nil)
+        XCTAssertTrue(DABPost.fields(["Test","1234567890",""]) == nil)
+        let testPDF = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: testPDF) }
+        var box = CGRect(x: 0,y: 0,width: 240,height: 100)
+        let writer = CGContext(testPDF as CFURL, mediaBox: &box, nil)!
+        writer.beginPDFPage(nil)
+        writer.fill(CGRect(x:10,y:12,width:40,height:30))
+        writer.endPDFPage()
+        writer.closePDF()
+        let original = try Data(contentsOf: testPDF)
+        XCTAssertTrue(DABOriginal.read(testPDF) == original)
+        try Data("<html>login</html>".utf8).write(to: testPDF)
+        XCTAssertTrue(DABOriginal.read(testPDF) == nil)
+    }
+
     func testAccountSwitch() throws {
 
         let batchContext = JSContext()!
@@ -174,6 +209,56 @@ final class DABImportTests: XCTestCase {
         stage("mode='inspect'","ready")
         stage("auth=false", "wait")
         XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 4)
+    }
+
+    func testPostSearch() throws {
+
+        let pm = JSContext()!
+        pm.evaluateScript("""
+        const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/Depot/Depotuebersicht/"};
+        let mode="open",expected=[],opened=[],auth=true;
+        const nav={origin:location.origin,pathname:"/Tradingcenter/Postmanager/index.xhtml",hasAttribute:()=>false,click(){location.pathname="/Tradingcenter/Postmanager/"}};
+        const cell=textContent=>({textContent});
+        const row=(id,status,number)=>({id,cells:["","","Dokument",number,status,"01.03.2026","",""].map((t,i)=>i!==2?cell(t):{
+         textContent:t,querySelector:()=>({getAttribute:key=>key==="href"?"#":"setDocumentRead("+id+");submitForm(documentId)",click(){opened.push(id)}})
+        })});
+        const rows=[{cells:["","","Titel","Konto/Depot","Status","Eingang","Gelesen","Funktionen"].map(cell)},row("101","Ungelesen","000000001234"),row("102","Gelesen","000000001234")];
+        let searches=0,display={isConnected:true,innerHTML:"initial",textContent:"keine Dokumente gefunden"};
+        const searchButton={getAttribute:key=>"myfaces.oam.submitForm()",click:()=>searches++};
+        const searchLabel={textContent:"Dokumente suchen",getClientRects:()=>[1],closest:()=>searchButton};
+        let labels=[searchLabel],results=[];
+        const document={getElementById:()=>display,querySelector:s=>auth&&s.includes("securityLogoff"),querySelectorAll:s=>s==="a[href]"?[nav]:s.includes("dokumente_suchen")?labels:results};
+        """)
+        func post16(_ command:String) -> [AnyHashable:Any] {
+            pm.evaluateScript(command)
+            return pm.evaluateScript(DABPost.batch)!.toDictionary()!
+        }
+        XCTAssertTrue(post16("")["state"] as? String == "moving")
+        XCTAssertTrue(post16("mode='search';labels=[]")["state"] as? String == "noSearch")
+        XCTAssertTrue(post16("labels=[searchLabel,searchLabel]")["state"] as? String == "noSearch")
+        XCTAssertTrue(post16("labels=[searchLabel]")["state"] as? String == "searching")
+        XCTAssertTrue(post16("mode='list'")["state"] as? String == "wait")
+        XCTAssertTrue(post16("")["state"] as? String == "wait")
+        XCTAssertTrue(pm.evaluateScript("searches")!.toInt32() == 1)
+        XCTAssertTrue(post16("display.isConnected=false;display={isConnected:true,innerHTML:'empty',textContent:'keine Dokumente gefunden'}")["state"] as? String == "none")
+        XCTAssertTrue(post16("mode='search'")["state"] as? String == "searching")
+        let candidates = post16("mode='list';display.innerHTML='updated';display.textContent='Titel';results=[{rows}]")["items"] as! [[String]]
+        XCTAssertTrue(candidates == [["101","Dokument","000000001234","01.03.2026"]])
+        pm.setObject(candidates[0], forKeyedSubscript:"candidate" as NSString)
+        XCTAssertTrue(post16("mode='download';expected=candidate;rows[1].cells[3].textContent='000000005678'")["state"] as? String == "listed")
+        XCTAssertTrue(post16("rows[1].cells[3].textContent=candidate[2]")["state"] as? String == "clicked")
+        XCTAssertTrue(post16("rows[1].cells[4].textContent='Gelesen'")["state"] as? String == "listed")
+        XCTAssertTrue(post16("auth=false")["state"] as? String == "blocked")
+        XCTAssertTrue(pm.evaluateScript("opened.join(',')")!.toString() == "101")
+    }
+
+    func testCostFilter() throws {
+        for title in ["Kostenausweis - ex ante DE0000000000 vom 01.01.2026", "Kostenausweis – Ex‑ante", "KOSTENAUSWEIS EX ANTE", "Kostenausweis: ex ante"] {
+            XCTAssertTrue(DABPost.isExAnteCost(title))
+        }
+        for title in ["Kostenausweis - ex post", "Kostenausweis", "Jahreskostenbericht", "Abrechnung mit Kostenausweis - ex ante", "Kostenausweis - ex anteilig"] {
+            XCTAssertTrue(!DABPost.isExAnteCost(title))
+        }
     }
 
     @MainActor
@@ -315,7 +400,7 @@ final class DABImportTests: XCTestCase {
             return errSecSuccess
         })
         let testID = UUID()
-        try DABSecrets.save(DABAccess(access:"demo",identifier:"synthetic"),testID,using:fake)
+        try DABSecrets.save(DABAccess(access:"demo",identifier:"synthetic",documents:false,filter:true),testID,using:fake)
         let local = try DABSecrets.read(testID,using:fake)
         let other = try DABSecrets.read(UUID(),using:fake)
         XCTAssertTrue(local?.access=="demo" && local?.identifier=="synthetic" && other==nil)

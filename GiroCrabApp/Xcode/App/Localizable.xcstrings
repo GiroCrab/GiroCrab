@@ -12,6 +12,17 @@
         }
       }
     },
+    " Ex-ante-Kostenausweise ausgefiltert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " ex-ante cost disclosures filtered out"
+          }
+        }
+      }
+    },
     " erfolgreich" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30,6 +41,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : " successful · "
+          }
+        }
+      }
+    },
+    " neu · " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " new · "
           }
         }
       }
@@ -63,6 +85,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : " of "
+          }
+        }
+      }
+    },
+    " vorhanden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " existing"
           }
         }
       }
@@ -123,6 +156,17 @@
         }
       }
     },
+    " · Bitte auch gelesene Dokumente prüfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Also check read documents"
+          }
+        }
+      }
+    },
     " · Bitte die Anmeldung direkt auf der DAB-Seite abschließen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -167,6 +211,17 @@
         }
       }
     },
+    " · Nur aktuelle Seite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Current page only"
+          }
+        }
+      }
+    },
     " · Zeile %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -174,6 +229,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : " · Row %lld"
+          }
+        }
+      }
+    },
+    " übersprungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " skipped"
           }
         }
       }
@@ -12604,6 +12670,17 @@
         }
       }
     },
+    "DAB · Postmanager" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Postmanager"
+          }
+        }
+      }
+    },
     "DAB · Schnellabruf einrichten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16021,6 +16098,17 @@
         }
       }
     },
+    "Diese Dokumente bleiben bei der DAB ungeöffnet. Andere Kostenberichte werden berücksichtigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These documents stay unopened at DAB. Other cost reports are included."
+          }
+        }
+      }
+    },
     "Diese Einstellung entspricht der Sprache für GiroCrab in den Systemeinstellungen unter „Allgemein › Sprache & Region › Programme“." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19183,6 +19271,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Euro"
+          }
+        }
+      }
+    },
+    "Ex-ante-Kostenausweise überspringen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip ex-ante cost disclosures"
           }
         }
       }
@@ -29217,6 +29316,17 @@
         }
       }
     },
+    "Manuell geöffnete PDFs im zugehörigen Konto speichern" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save manually opened PDFs to the associated account"
+          }
+        }
+      }
+    },
     "Manuell kategorisiert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33026,6 +33136,17 @@
         }
       }
     },
+    "Nur Vorschau. Die automatische PDF-Speicherung ist aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview only. Automatic PDF saving is off."
+          }
+        }
+      }
+    },
     "Nur automatisch bepreiste Objekte (Edelmetalle) haben einen Tagespreis; manuelle Bewertungen ändern sich nicht täglich." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33831,13 +33952,13 @@
         }
       }
     },
-    "Optional. Nach erfolgreicher Anmeldung speichert GiroCrab die Zugangsdaten im lokalen macOS-Schlüsselbund. SecurePlus bleibt bei der DAB." : {
+    "Optional. Nach erfolgreicher Anmeldung speichert GiroCrab die Zugangsdaten und deine Dokumentenauswahl im lokalen macOS-Schlüsselbund. SecurePlus bleibt bei der DAB." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Optional. After sign-in, GiroCrab stores your credentials in the local macOS Keychain. DAB handles SecurePlus."
+            "value" : "Optional. After sign-in, GiroCrab stores your credentials and document preferences in the local macOS Keychain. DAB handles SecurePlus."
           }
         }
       }
@@ -33996,6 +34117,17 @@
         }
       }
     },
+    "Original-PDF wird geladen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading original PDF …"
+          }
+        }
+      }
+    },
     "Originalgröße" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34003,6 +34135,314 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Actual Size"
+          }
+        }
+      }
+    },
+    "P01 · Dokument angefordert …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P01 · Document requested …"
+          }
+        }
+      }
+    },
+    "P02 · Kein neues Fenster. Bitte den Dokumenttitel in der DAB-Seite anklicken." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P02 · No new window. Click the document title on the DAB page."
+          }
+        }
+      }
+    },
+    "P03 · Das neue Fenster hat kein erlaubtes Postmanager-Ziel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P03 · The new window has no allowed Postmanager destination."
+          }
+        }
+      }
+    },
+    "P04 · Postmanager-Fenster geöffnet …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P04 · Postmanager window opened …"
+          }
+        }
+      }
+    },
+    "P05 · Noch keine PDF-Antwort erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P05 · Still waiting for the PDF response."
+          }
+        }
+      }
+    },
+    "P06 · Die Bankseite hat das Fenster geschlossen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P06 · The bank closed the window."
+          }
+        }
+      }
+    },
+    "P07 · Unerwartete Antwort des Dokumentenfensters." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P07 · Unexpected response from the document window."
+          }
+        }
+      }
+    },
+    "P08 · Die Antwort ist kein anzeigbares PDF oder keine Postmanager-Seite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P08 · Expected a viewable PDF or a Postmanager page."
+          }
+        }
+      }
+    },
+    "P09 · Dokument konnte nicht geladen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P09 · Could not load the document."
+          }
+        }
+      }
+    },
+    "P10 · Anzeige abgebrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P10 · Preview cancelled."
+          }
+        }
+      }
+    },
+    "P11 · Weiterleitung außerhalb des erlaubten Dokumentenpfads." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P11 · Redirect outside the allowed document path."
+          }
+        }
+      }
+    },
+    "P12 · Fensterziel oder Ausgangsseite nicht erkannt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P12 · Unknown window destination or source page."
+          }
+        }
+      }
+    },
+    "P13 · Speichern fehlgeschlagen. Bitte zuerst das zugehörige Konto oder Depot synchronisieren." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P13 · Save failed. Sync the associated account or portfolio first."
+          }
+        }
+      }
+    },
+    "P15 · Keine eindeutige Dokumentzeile. Bitte den Titel im Postmanager anklicken." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P15 · Could not identify the document. Click its title in Postmanager."
+          }
+        }
+      }
+    },
+    "P16 · Unerwartete PDF-Antwort oder Datei größer als 32 MB." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P16 · Unexpected PDF response or file larger than 32 MB."
+          }
+        }
+      }
+    },
+    "P17 · Temporäre Datei konnte nicht angelegt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P17 · Could not create temporary file."
+          }
+        }
+      }
+    },
+    "P18 · Keine lesbare Original-PDF erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P18 · No readable original PDF received."
+          }
+        }
+      }
+    },
+    "P19 · PDF-Download fehlgeschlagen. Bitte erneut öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P19 · PDF download failed. Open it again."
+          }
+        }
+      }
+    },
+    "P20 · PDF-Download abgebrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P20 · PDF download cancelled."
+          }
+        }
+      }
+    },
+    "P21 · Zeitlimit beim PDF-Download erreicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P21 · PDF download timed out."
+          }
+        }
+      }
+    },
+    "P22 · Dokumentabruf aus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P22 · Document sync off"
+          }
+        }
+      }
+    },
+    "P22 · Tresor oder Dokumentenabruf nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P22 · Vault or document sync unavailable."
+          }
+        }
+      }
+    },
+    "P23 · Postmanager nicht erkannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P23 · Postmanager not recognized"
+          }
+        }
+      }
+    },
+    "P24 · Keine bestätigte Dokumentliste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P24 · Document list not confirmed"
+          }
+        }
+      }
+    },
+    "P25 · PDF nicht empfangen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P25 · PDF not received"
+          }
+        }
+      }
+    },
+    "P26 · PDF nicht gespeichert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P26 · PDF not saved"
+          }
+        }
+      }
+    },
+    "P27 · Postmanager unterbrochen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P27 · Postmanager interrupted"
+          }
+        }
+      }
+    },
+    "P28 · Schaltfläche „Dokumente suchen“ nicht eindeutig erkannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P28 · Could not identify the “Dokumente suchen” button"
           }
         }
       }
@@ -34029,6 +34469,39 @@
         }
       }
     },
+    "PDF angefordert …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF requested …"
+          }
+        }
+      }
+    },
+    "PDF bereits vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF already saved."
+          }
+        }
+      }
+    },
+    "PDF im Tresor gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF saved in vault."
+          }
+        }
+      }
+    },
     "PDF konnte nicht erzeugt werden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34047,6 +34520,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save PDF%@"
+          }
+        }
+      }
+    },
+    "PDF wird im Tresor gespeichert …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving PDF to vault …"
           }
         }
       }
@@ -34146,6 +34630,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select PDFs or photos and link them to a matching booking"
+          }
+        }
+      }
+    },
+    "PDFs · " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDFs · "
           }
         }
       }
@@ -35050,6 +35545,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Listing mailbox and archive…"
+          }
+        }
+      }
+    },
+    "Postmanager lesen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read Postmanager"
+          }
+        }
+      }
+    },
+    "Postmanager · %lld Einträge auf dieser Seite · nur Vorschau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · %lld entries on this page · preview only"
+          }
+        }
+      }
+    },
+    "Postmanager · Dokument " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Document "
+          }
+        }
+      }
+    },
+    "Postmanager · Dokumente suchen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Searching for documents …"
+          }
+        }
+      }
+    },
+    "Postmanager · Keine Dokumente für die gewählten Suchfilter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · No documents match the filters"
+          }
+        }
+      }
+    },
+    "Postmanager · Ungelesene Dokumente werden geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Checking unread documents …"
+          }
+        }
+      }
+    },
+    "Postmanager · Warte auf Suchergebnisse …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Waiting for results …"
           }
         }
       }
@@ -41228,6 +41800,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unread"
+          }
+        }
+      }
+    },
+    "Ungelesene PDFs beim Sammelabruf speichern (DAB markiert sie als gelesen)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save unread PDFs during batch sync (DAB marks them as read)"
           }
         }
       }

@@ -3,7 +3,28 @@ import SwiftUI
 import WebKit
 import Security
 import Combine
+import PDFKit
 import GiroCrabCore
+
+struct DABPDF: Identifiable, Sendable {
+    let id = UUID()
+    let title: String
+    let number: String
+    let date: String
+    let data: Data
+}
+
+
+
+enum DABOriginal {
+    static func read(_ url: URL) -> Data? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              (5...32_000_000).contains(size), let bytes = try? Data(contentsOf: url),
+              bytes.count == size, bytes.starts(with: Data("%PDF-".utf8)),
+              let pdf = PDFDocument(data: bytes), pdf.pageCount > 0 else { return nil }
+        return bytes
+    }
+}
 
 enum DABLogin {
     // Style the bank's own controls in place. No image, input data or markup crosses the bridge.
@@ -199,7 +220,200 @@ enum DABLogin {
     """#
 }
 
+enum DABPost {
+    static func isExAnteCost(_ title: String) -> Bool {
+        title.range(of: #"^\s*Kostenausweis(?:\s*[-‐‑‒–—−:]\s*|\s+)ex(?:\s*[-‐‑‒–—−]\s*|\s+)ante\b"#,
+                    options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    static let batch = #"""
+    (() => {
+      if (location.origin !== "https://b2b.dab-bank.de" || !location.pathname.startsWith("/Tradingcenter/") ||
+          !document.querySelector('a[href*="securityLogoff"]') ||
+          document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return {state:"blocked"};
+      const post = /^\/Tradingcenter\/Postmanager(?:\/(?:index\.xhtml)?)?$/;
+      if (!post.test(location.pathname)) {
+        if (mode !== "open") return {state:"wait"};
+        const link = Array.from(document.querySelectorAll("a[href]")).find(a =>
+          a.origin === location.origin && post.test(a.pathname) && (!a.target || a.target === "_self") &&
+          !a.hasAttribute("onclick") && !a.hasAttribute("download"));
+        if (!link) return {state:"blocked"};
+        link.click();
+        return {state:"moving"};
+      }
+      if (mode === "open") return {state:"moving"};
+      const flat = el => (el.textContent || "").replace(/\s+/g," ").trim();
+      const tables = document.querySelectorAll("table#tableInhalt");
+      const display = document.getElementById("displayTable");
+      if (mode === "search") {
+        const buttons = Array.from(document.querySelectorAll("a[href='#'] .dokumente_suchen"))
+          .filter(label=>flat(label)==="Dokumente suchen" && label.getClientRects().length)
+          .map(label=>label.closest("a"));
+        if (buttons.length !== 1 || !buttons[0] || buttons[0].target ||
+            !buttons[0].getAttribute("onclick")?.includes("submitForm")) return {state:"noSearch"};
+        // Full form navigation resets the isolated world. For partial updates,
+        // never interpret the initial empty placeholder as a search result.
+        const old = display || tables[0];
+        globalThis.dabPendingSearch = old ? {node:old,html:old.innerHTML} : {node:document};
+        buttons[0].click();
+        return {state:"searching"};
+      }
+      const pending = globalThis.dabPendingSearch;
+      if (pending?.node.isConnected && pending.node.innerHTML === pending.html) return {state:"wait"};
+      delete globalThis.dabPendingSearch;
+      if (tables.length > 1) return {state:"blocked"};
+      const area = display || tables[0];
+      if (mode !== "download" && area && /\bkeine Dokumente gefunden\b/i.test(flat(area)) &&
+          !Array.from(tables[0]?.rows || []).some(r=>r.cells.length===8 && /^\d+$/.test(r.id)))
+        return {state:"none"};
+      if (tables.length !== 1 || tables[0].rows.length > 2002) return {state:"wait"};
+      const rows = Array.from(tables[0].rows);
+      if (rows[0]?.cells.length !== 8 || Array.from(rows[0].cells).slice(2).map(flat).join("|") !==
+          "Titel|Konto/Depot|Status|Eingang|Gelesen|Funktionen") return {state:"blocked"};
+      const paged = !!document.querySelector(".pag a");
+      if (mode === "list" && paged) {
+        const size = document.getElementById("paging_chunk_size");
+        const all = size && Array.from(size.options).find(o=>flat(o)==="Alle" && !o.disabled);
+        if (all && !all.selected && !size.disabled) {
+          size.selectedIndex = all.index;
+          size.dispatchEvent(new Event("change",{bubbles:true}));
+          return {state:"paging"};
+        }
+      }
+      const items = [], ids = new Set();
+      let skipped = 0;
+      for (const row of rows.slice(1)) {
+        const c = row.cells;
+        if (c.length === 2 && flat(c[1]) === "Alle ausgewählten Dokumente:") continue;
+        if (c.length !== 8 || !["Gelesen","Ungelesen"].includes(flat(c[4]))) return {state:"blocked"};
+        if (flat(c[4]) !== "Ungelesen") continue;
+        const id = row.id, anchor = c[2].querySelector('a.link_pfeil[target="_blank"]');
+        if (!/^\d{1,32}$/.test(id) || ids.has(id)) return {state:"blocked"};
+        ids.add(id);
+        const handler = anchor?.getAttribute("onclick") || "";
+        if (!anchor || anchor.getAttribute("href") !== "#" || !handler.includes("submitForm") ||
+            !handler.includes("documentId") || !handler.includes("setDocumentRead("+id+")")) { skipped++; continue; }
+        const item = [id,flat(c[2]),flat(c[3]).replace(/\s/g,""),flat(c[5])];
+        if (mode === "download" && item.every((v,i)=>v===expected[i])) {
+          anchor.click();
+          return {state:"clicked"};
+        }
+        items.push(item);
+      }
+      return {state:"listed",items,skipped,paged};
+    })()
+    """#
+
+
+    static func fields(_ raw: [String]) -> [String]? {
+        guard raw.count == 3 else { return nil }
+        let title = raw[0].split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let number = raw[1].filter { !$0.isWhitespace }
+        let date = raw[2].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.utf8.count <= 4096,
+              number.range(of: #"^[0-9]{6,16}$"#, options: .regularExpression) != nil,
+              date.range(of: #"^[0-9]{2}\.[0-9]{2}\.[0-9]{4}$"#, options: .regularExpression) != nil else { return nil }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "dd.MM.yyyy"
+        guard let day = format.date(from: date), format.string(from: day) == date else { return nil }
+        return [title, number, date]
+    }
+
+    static let script = #"""
+    (() => {
+        if (location.origin !== "https://b2b.dab-bank.de" ||
+            !/^\/Tradingcenter\/Postmanager\//i.test(location.pathname)) return null;
+        const tables = document.querySelectorAll("table#tableInhalt");
+        if (tables.length !== 1 || tables[0].rows.length > 2002) return null;
+        return Array.from(tables[0].rows, row =>
+            Array.from(row.cells, c => c.textContent.trim()));
+    })()
+    """#
+
+    static func parse(_ raw: [[String]]) -> [[String]]? {
+        func flat(_ s: String) -> String {
+            s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.timeZone = TimeZone(secondsFromGMT: 0)
+        date.dateFormat = "dd.MM.yyyy"
+        func valid(_ text: String) -> Bool {
+            guard let d = date.date(from: text) else { return false }
+            return date.string(from: d) == text
+        }
+        guard (2...2002).contains(raw.count), raw[0].count == 8,
+              raw[0].dropFirst(2).map(flat) == ["Titel","Konto/Depot","Status","Eingang","Gelesen","Funktionen"] else { return nil }
+        var entries: [[String]] = []
+        for (i, row) in raw.enumerated().dropFirst() {
+            if i == raw.count - 1, row.count == 2, flat(row[1]) == "Alle ausgewählten Dokumente:" { continue }
+            guard row.count == 8 else { return nil }
+            let cells = row.map(flat)
+            guard !cells[2].isEmpty, cells[2].count <= 2048,
+                  ["Ungelesen","Gelesen"].contains(cells[4]), valid(cells[5]),
+                  cells[6].isEmpty || valid(cells[6]) else { return nil }
+            let digits = cells[3].filter(\.isNumber)
+            let account = digits.count > 4 ? "•••• " + String(digits.suffix(4)) : "—"
+            entries.append([cells[5], cells[4], cells[2], account, cells[6]])
+        }
+        return entries.isEmpty ? nil : entries
+    }
+
+    static func read(_ bytes: Data) -> [[String]]? {
+        guard bytes.count <= 32_000_000 else { return nil }
+        var html = bytes
+        if let archive = try? PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any],
+           let main = archive["WebMainResource"] as? [String: Any],
+           let data = main["WebResourceData"] as? Data { html = data }
+        guard let source = String(data: html, encoding: .utf8),
+              let first = source.range(of: #"<table\b[^>]*\bid\s*=\s*["']tableInhalt["'][^>]*>"#, options: [.regularExpression,.caseInsensitive]),
+              let end = source[first.upperBound...].range(of: "</table>", options: .caseInsensitive),
+              !source[end.upperBound...].contains("id=\"tableInhalt\"") else { return nil }
+        let slice = String(source[first.lowerBound..<end.upperBound])
+        guard !slice.localizedCaseInsensitiveContains("<!ENTITY"),
+              let doc = try? XMLDocument(xmlString: "<html><body>" + slice + "</body></html>",
+                                         options: [.documentTidyHTML,.nodeLoadExternalEntitiesNever]),
+              let rows = try? doc.nodes(forXPath: "//table[@id='tableInhalt']/tr | //table[@id='tableInhalt']/*/tr")
+        else { return nil }
+        return parse(rows.map { row in
+            ((try? row.nodes(forXPath: "./td | ./th")) ?? []).map { $0.stringValue ?? "" }
+        })
+    }
+}
+
 enum DABTable {
+    // Accept only the observed Postmanager route. WebKit supplies all session state.
+    static func blank(_ url: URL?) -> Bool {
+        url?.absoluteString == "about:blank"
+    }
+
+    static func postTarget(_ url: URL?) -> Bool {
+        blank(url) || postPage(url) || postPDF(url)
+    }
+
+    static func postPage(_ url: URL?) -> Bool {
+        guard allowed(url), let url else { return false }
+        let path = url.path.split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
+        return ["/Tradingcenter/Postmanager", "/Tradingcenter/Postmanager/", "/Tradingcenter/Postmanager/index.xhtml"].contains(path)
+    }
+
+    static func postPDF(_ url: URL?) -> Bool {
+        guard allowed(url), let url,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.queryItems?.contains(where: { $0.name == "showDocument" }) == true else { return false }
+        let prefix = "/Tradingcenter/Postmanager/index.xhtml/"
+        guard parts.path.hasPrefix(prefix) else { return false }
+        let file = parts.path.dropFirst(prefix.count)
+        return file.count > 4 && file.lowercased().hasSuffix(".pdf")
+            && !file.contains("/") && !file.contains("\\")
+    }
+
+    static func isDocumentResponse(_ url: URL?, status: Int, mime: String?) -> Bool {
+        postPDF(url) && status == 200 && mime?.lowercased() == "application/pdf"
+    }
+
     static func depotMessage(_ code: String, _ data: [String:Any]) -> String {
         let hints = [
             "D01": String(localized: "Bitte das DAB-Tradingcenter öffnen."),
@@ -546,6 +760,8 @@ struct DABAccess: Codable, Sendable, Equatable {
     let access: String
     let identifier: String
     var requiresConfirmation: Bool? = nil
+    let documents: Bool?
+    let filter: Bool?
 }
 
 enum DABSecrets {
@@ -616,22 +832,266 @@ enum DABSecrets {
 }
 
 @MainActor
-final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
+private final class DABClickObserver: NSObject, WKScriptMessageHandler {
+    weak var session: DABSession?
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.webView === session?.web else { return }
+        session?.selectedDocument(message.body as? [String] ?? [])
+        session?.documentClicked()
+    }
+}
+
+@MainActor
+final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, ObservableObject {
     let web: WKWebView
     weak var browserHost: NSView?
     var compactActive = false
     var submittedFromCompact = false
+    @Published var documents: [[String]] = []
     @Published var holdings: [[String]] = []
     @Published var total = ""
     @Published var failed = false
     @Published var depotHint: String?
     @Published var reading = false
+    @Published var popup: WKWebView?
+    @Published var pdfError = false
+    @Published var pdfHint: String?
+    private var clickWatch: Task<Void, Never>?
+    private var loadWatch: Task<Void, Never>?
+
+    @Published var previewData: Data?
+    @Published var saveStatus = ""
+    @Published var transferring = false
+    @Published var batchPDF = false
+    @Published var collectPDF = false
+    let receivedPDF = PassthroughSubject<DABPDF, Never>()
+    private var metadata: [String]?
+    private var selectedAt = Date.distantPast
+    private var currentDownload: WKDownload?
+    private var folder: URL?
+    private var timeout: Task<Void, Never>?
+
+    func selectedDocument(_ fields: [String]) {
+        guard popup == nil || metadata == nil else { return }
+        metadata = DABPost.fields(fields)
+        selectedAt = Date()
+        saveStatus = collectPDF ? String(localized: "PDF angefordert …") : ""
+    }
+
+    private func cleanDownload() {
+        timeout?.cancel()
+        currentDownload?.delegate = nil
+        currentDownload?.cancel(nil)
+        currentDownload = nil
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        folder = nil
+        transferring = false
+    }
+
+    private func stopTransfer(_ hint: String) {
+        cleanDownload()
+        saveStatus = hint
+        pdfError = true
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        guard webView === popup, transferring, currentDownload == nil else {
+            download.cancel(nil)
+            return
+        }
+        currentDownload = download
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest,
+                  decisionHandler: @escaping @MainActor @Sendable (WKDownload.RedirectPolicy) -> Void) {
+        decisionHandler(download === currentDownload && DABTable.postPDF(request.url) ? .allow : .cancel)
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
+        guard download === currentDownload else { completionHandler(nil); return }
+        guard let http = response as? HTTPURLResponse,
+              DABTable.isDocumentResponse(http.url, status: http.statusCode, mime: http.mimeType),
+              response.expectedContentLength <= 32_000_000 else {
+            completionHandler(nil)
+            stopTransfer(String(localized: "P16 · Unerwartete PDF-Antwort oder Datei größer als 32 MB."))
+            return
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dab-" + UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            folder = directory
+            completionHandler(directory.appendingPathComponent("Original.pdf"))
+        } catch {
+            completionHandler(nil)
+            stopTransfer(String(localized: "P17 · Temporäre Datei konnte nicht angelegt werden."))
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard download === currentDownload else { return }
+        currentDownload = nil
+        guard let folder, let fields = metadata,
+              let data = DABOriginal.read(folder.appendingPathComponent("Original.pdf")) else {
+            stopTransfer(String(localized: "P18 · Keine lesbare Original-PDF erhalten."))
+            return
+        }
+        cleanDownload()
+        metadata = nil
+        previewData = data
+        saveStatus = String(localized: "PDF wird im Tresor gespeichert …")
+        if batchPDF { return }
+        receivedPDF.send(DABPDF(title: fields[0], number: fields[1], date: fields[2], data: data))
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        guard download === currentDownload else { return }
+        stopTransfer(String(localized: "P19 · PDF-Download fehlgeschlagen. Bitte erneut öffnen."))
+    }
+    func documentClicked() {
+        guard popup == nil, DABTable.postPage(web.url) else { return }
+        clickWatch?.cancel()
+        pdfHint = String(localized: "P01 · Dokument angefordert …")
+        clickWatch = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            guard let self, self.popup == nil else { return }
+            self.pdfHint = String(localized: "P02 · Kein neues Fenster. Bitte den Dokumenttitel in der DAB-Seite anklicken.")
+        }
+    }
+
+    private func rejectPDF(_ message: String) {
+        loadWatch?.cancel()
+        clickWatch?.cancel()
+        pdfHint = message
+        pdfError = true
+    }
+
+
+    func closePDF() {
+        clickWatch?.cancel()
+        loadWatch?.cancel()
+        pdfHint = nil
+        metadata = nil
+        if transferring { saveStatus = String(localized: "P20 · PDF-Download abgebrochen.") }
+        cleanDownload()
+        previewData = nil
+        popup?.navigationDelegate = nil
+        popup?.uiDelegate = nil
+        popup?.stopLoading()
+        popup = nil
+        pdfError = false
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard webView === web, popup == nil, action.targetFrame == nil,
+              action.sourceFrame.isMainFrame, DABTable.postPage(web.url),
+              DABTable.postTarget(action.request.url) else {
+            if webView === web && popup == nil { rejectPDF(String(localized: "P03 · Das neue Fenster hat kein erlaubtes Postmanager-Ziel.")) }
+            return nil
+        }
+        clickWatch?.cancel()
+        pdfHint = String(localized: "P04 · Postmanager-Fenster geöffnet …")
+        loadWatch = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            guard let self, self.popup != nil else { return }
+            self.pdfHint = String(localized: "P05 · Noch keine PDF-Antwort erhalten.")
+        }
+        // Return the child to WebKit. Replaying the URL would lose the JSF form submission.
+        let child = WKWebView(frame: .zero, configuration: configuration)
+        child.navigationDelegate = self
+        child.uiDelegate = self
+        pdfError = false
+        popup = child
+        return child
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === popup {
+            closePDF()
+            pdfHint = String(localized: "P06 · Die Bankseite hat das Fenster geschlossen.")
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        guard webView === popup else { decisionHandler(.allow); return }
+        if DABTable.blank(response.response.url) { decisionHandler(.allow); return }
+        guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+              DABTable.allowed(http.url), http.statusCode == 200 else {
+            rejectPDF(String(localized: "P07 · Unerwartete Antwort des Dokumentenfensters."))
+            decisionHandler(.cancel)
+            return
+        }
+        // The form may return a same-origin HTML page before redirecting to the PDF.
+        let intermediate = DABTable.postPage(http.url) && http.mimeType == "text/html"
+        let pdf = DABTable.isDocumentResponse(http.url, status: http.statusCode, mime: http.mimeType)
+        if pdf, collectPDF || batchPDF {
+            if metadata != nil && Date().timeIntervalSince(selectedAt) < 60 {
+                loadWatch?.cancel()
+                pdfHint = nil
+                pdfError = false
+                transferring = true
+                saveStatus = String(localized: "Original-PDF wird geladen …")
+                timeout = Task { [weak self] in
+                    do { try await Task.sleep(nanoseconds: 45_000_000_000) } catch { return }
+                    if self?.transferring == true { self?.stopTransfer(String(localized: "P21 · Zeitlimit beim PDF-Download erreicht.")) }
+                }
+                decisionHandler(.download)
+                return
+            }
+            saveStatus = String(localized: "P15 · Keine eindeutige Dokumentzeile. Bitte den Titel im Postmanager anklicken.")
+        } else if pdf {
+            saveStatus = String(localized: "Nur Vorschau. Die automatische PDF-Speicherung ist aus.")
+        }
+        let accept = response.canShowMIMEType && (intermediate || pdf)
+        if !accept {
+            rejectPDF(String(localized: "P08 · Die Antwort ist kein anzeigbares PDF oder keine Postmanager-Seite."))
+        } else if pdf {
+            loadWatch?.cancel()
+            pdfHint = nil
+            pdfError = false
+        }
+        decisionHandler(accept ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        if webView === popup && !transferring && previewData == nil && (error as NSError).code != NSURLErrorCancelled { rejectPDF(String(localized: "P09 · Dokument konnte nicht geladen werden.")) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === popup && !transferring && previewData == nil && (error as NSError).code != NSURLErrorCancelled { rejectPDF(String(localized: "P10 · Anzeige abgebrochen.")) }
+    }
+
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        // JSF may submit after the initial user gesture. The UI delegate only
+        // creates one main-frame child from the DAB Postmanager.
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        let observer = DABClickObserver()
+        config.userContentController.add(observer, contentWorld: .defaultClient, name: "dabPDF")
+        config.userContentController.addUserScript(WKUserScript(source: #"""
+        document.addEventListener("click", event => {
+            if (event.isTrusted && event.target.closest?.("table#tableInhalt a")) {
+                const row = event.target.closest("tr");
+                if (!row || row.cells.length !== 8 || ![2,7].includes(event.target.closest("td")?.cellIndex)) return;
+                if (event.target.closest("td").cellIndex === 7 &&
+                    !event.target.closest('a[target="_blank"]')) return;
+                const fields = [2,3,5].map(i => row?.cells[i]?.textContent.trim() || "");
+                window.webkit.messageHandlers.dabPDF.postMessage(fields);
+            }
+        }, true);
+        """#, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
+        observer.session = self
         web.navigationDelegate = self
+        web.uiDelegate = self
         if let url = URL(string: "https://b2b.dab-bank.de/Tradingcenter/") {
             web.load(URLRequest(url: url))
         }
@@ -641,14 +1101,35 @@ final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
         guard webView === web else { return }
         // Never paint a bank overview into the approval sheet during a redirect.
         if compactActive { webView.alphaValue = 0 }
+        closePDF()
         depotHint = nil
+        documents = []
         holdings = []
         total = ""
         failed = false
     }
 
+    func readPost() {
+        depotHint = nil
+        documents = []
+        holdings = []
+        guard DABTable.allowed(web.url), !web.isLoading else { failed = true; return }
+        let source = web.url
+        reading = true
+        web.evaluateJavaScript(DABPost.script, in: nil, in: .defaultClient) { [weak self] result in
+            guard let self else { return }
+            self.reading = false
+            guard self.web.url == source, !self.web.isLoading,
+                  case .success(let value) = result, let raw = value as? [[String]],
+                  let entries = DABPost.parse(raw) else { self.failed = true; return }
+            self.failed = false
+            self.documents = entries
+        }
+    }
+
     func readDepot() {
         depotHint = nil
+        documents = []
         holdings = []
         total = ""
         failed = false
@@ -692,8 +1173,14 @@ final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
             decisionHandler(.cancel)
             return
         }
-        if action.targetFrame == nil {
-            decisionHandler(.cancel)
+        if webView === popup {
+            let allowed = action.targetFrame?.isMainFrame == true && DABTable.postTarget(url)
+            if !allowed { rejectPDF(String(localized: "P11 · Weiterleitung außerhalb des erlaubten Dokumentenpfads.")) }
+            decisionHandler(allowed ? .allow : .cancel)
+        } else if action.targetFrame == nil {
+            let allowed = action.sourceFrame.isMainFrame && DABTable.postPage(web.url) && DABTable.postTarget(url)
+            if !allowed { rejectPDF(String(localized: "P12 · Fensterziel oder Ausgangsseite nicht erkannt.")) }
+            decisionHandler(allowed ? .allow : .cancel)
         } else {
             if webView === web, compactActive, action.navigationType == .formSubmitted,
                action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true,
@@ -741,6 +1228,12 @@ private struct DABBrowser: NSViewRepresentable {
     }
 }
 
+private struct DABDocumentWindow: NSViewRepresentable {
+    let child: WKWebView
+    func makeNSView(context: Context) -> WKWebView { child }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+}
+
 struct DABImportSheet: View {
     @StateObject private var session = DABSession()
     @Environment(\.dismiss) private var dismiss
@@ -755,6 +1248,7 @@ struct DABImportSheet: View {
     @State private var synced = false
     @State private var saving = false
     @State private var notice = ""
+    @State private var savingPDF = false
 
     private enum Phase { case checking, setup, signingIn, challenge, browser, running, result }
     @State private var phase: Phase = .checking
@@ -790,6 +1284,8 @@ struct DABImportSheet: View {
             try Task.checkCancellation()
             guard let stored else { phase = .setup; return }
             remembered = true
+            includePost = stored.documents == true && !model.documentsOffConnectionIDs.contains(c.id)
+            excludeExAnte = stored.filter ?? true
             guard stored.requiresConfirmation != true else {
                 keyHint = String(localized: "Bitte Zugangsdaten erneut eingeben. Die letzte Anmeldung wurde nicht bestätigt.")
                 phase = .setup
@@ -811,6 +1307,8 @@ struct DABImportSheet: View {
             do {
                 try await Task.detached { try DABSecrets.delete(uuid) }.value
                 remembered = false
+                includePost = false
+                excludeExAnte = true
                 keyHint = String(localized: "Gespeicherte DAB-Anmeldung entfernt.")
             } catch {
                 keyHint = String(localized: "Schlüsselbund-Eintrag konnte nicht entfernt werden.")
@@ -912,13 +1410,13 @@ struct DABImportSheet: View {
             if phase == .setup {
                 Image(systemName: "lock.shield").appFont(.largeTitle)
                 Text("DAB-Schnellabruf einrichten").appFont(.headline)
-                Text("Optional. Nach erfolgreicher Anmeldung speichert GiroCrab die Zugangsdaten im lokalen macOS-Schlüsselbund. SecurePlus bleibt bei der DAB.")
+                Text("Optional. Nach erfolgreicher Anmeldung speichert GiroCrab die Zugangsdaten und deine Dokumentenauswahl im lokalen macOS-Schlüsselbund. SecurePlus bleibt bei der DAB.")
                     .multilineTextAlignment(.center)
                 SecureField("Zugangsnummer", text: $access)
                 SecureField("Identifier", text: $identifier)
                 Button("Anmelden und Schnellabruf aktivieren") {
                     beginQuick(DABAccess(access:access.trimmingCharacters(in:.whitespacesAndNewlines),
-                        identifier:identifier), persist:true)
+                        identifier:identifier,documents:includePost,filter:excludeExAnte), persist:true)
                 }.disabled(access.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || identifier.isEmpty)
                     .buttonStyle(.borderedProminent)
                 Button("Ohne Speichern im Browser anmelden") { access = ""; identifier = ""; phase = .browser }
@@ -976,7 +1474,7 @@ struct DABImportSheet: View {
     private func watchManualLogin() async {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard phase == .browser, !saving, !synced,
+            guard phase == .browser, !saving, !synced, session.popup == nil,
                   !session.web.isLoading, !fullPage || compact else { continue }
             let active = await showSecurePlus(!fullPage)
             guard !Task.isCancelled, phase == .browser, !saving else { continue }
@@ -1060,12 +1558,115 @@ struct DABImportSheet: View {
         return ["state":"timeout","reason":reason]
     }
 
+    @State private var includePost = false
+    @State private var excludeExAnte = true
+
+    private func postStep(_ mode: String, _ expected: [String] = []) async throws -> [String:Any] {
+        try Task.checkCancellation()
+        let web = session.web
+        guard !web.isLoading, DABTable.allowed(web.url) else { return [:] }
+        let value = try await web.callAsyncJavaScript("return " + DABPost.batch,
+            arguments: ["mode":mode, "expected":expected], in: nil, contentWorld: .defaultClient)
+        return value as? [String:Any] ?? [:]
+    }
+
+    private func fetchPost(_ id: Int64, _ pin: VaultPin) async throws -> (message: String, complete: Bool) {
+        guard !model.documentsOffConnectionIDs.contains(id), session.popup == nil else { return (String(localized: "P22 · Dokumentabruf aus"), false) }
+        notice = String(localized: "Postmanager · Ungelesene Dokumente werden geprüft …")
+        var mode = "open"
+        var listing: [String:Any] = [:]
+        for _ in 0..<45 {
+            try await Task.sleep(for: .milliseconds(400))
+            let page: [String:Any]
+            do {
+                page = try await postStep(mode)
+            } catch {
+                guard session.web.isLoading, mode == "open" || mode == "search" else { throw error }
+                mode = mode == "open" ? "search" : "list"
+                continue
+            }
+            switch page["state"] as? String {
+            case "blocked": return (String(localized: "P23 · Postmanager nicht erkannt"), false)
+            case "moving":
+                mode = "search"
+                notice = String(localized: "Postmanager · Dokumente suchen …")
+            case "searching":
+                mode = "list"
+                notice = String(localized: "Postmanager · Warte auf Suchergebnisse …")
+            case "noSearch": return (String(localized: "P28 · Schaltfläche „Dokumente suchen“ nicht eindeutig erkannt"), false)
+            case "none": return (String(localized: "Postmanager · Keine Dokumente für die gewählten Suchfilter"), true)
+
+            case "paging":
+                mode = "inspect"
+                try await Task.sleep(for: .seconds(2))
+            case "listed":
+                listing = page
+            default: continue
+            }
+            if !listing.isEmpty { break }
+        }
+        guard let items = listing["items"] as? [[String]] else { return (String(localized: "P24 · Keine bestätigte Dokumentliste"), false) }
+        var filtered = 0
+        var added = 0, known = 0, skipped = listing["skipped"] as? Int ?? 0
+        var issue = ""
+        session.batchPDF = true
+        defer {
+            session.closePDF()
+            session.batchPDF = false
+            session.saveStatus = ""
+            if added > 0 { model.documentsVersion += 1; model.reloadAll() }
+        }
+        for (index,item) in items.enumerated() {
+            try Task.checkCancellation()
+            if excludeExAnte && item.count == 4 && DABPost.isExAnteCost(item[1]) {
+                filtered += 1
+                continue
+            }
+            guard item.count == 4, let fields = DABPost.fields(Array(item.dropFirst())) else {
+                skipped += 1
+                continue
+            }
+            let key = item[0], number = fields[1], title = fields[0], day = fields[2]
+            notice = String(localized: "Postmanager · Dokument ") + String(index + 1) + String(localized: " von ") + String(items.count)
+            guard model.pinVault() != nil, !model.documentsOffConnectionIDs.contains(id) else { throw CancellationError() }
+            do {
+                let needed = try await pin.run { try $0.dabPostNeeded(connectionId:id,number:number,documentId:key) }
+                if !needed { known += 1; continue }
+            } catch { skipped += 1; continue }
+            session.closePDF()
+            session.selectedDocument(fields)
+            let response = try await postStep("download",item)
+            guard response["state"] as? String == "clicked" else { skipped += 1; continue }
+            for _ in 0..<240 {
+                try await Task.sleep(for: .milliseconds(250))
+                if session.previewData != nil || session.pdfError { break }
+            }
+            guard let bytes = session.previewData else {
+                issue = String(localized: "P25 · PDF nicht empfangen")
+                break
+            }
+            try Task.checkCancellation()
+            do {
+                let saved = try await pin.run { try $0.importDabPost(connectionId:id,number:number,title:title,received:day,bytes:bytes,documentId:key) }
+                if saved { added += 1; synced = true } else { known += 1 }
+            } catch { issue = String(localized: "P26 · PDF nicht gespeichert"); break }
+            session.closePDF()
+        }
+        var result = String(localized: "PDFs · ") + String(added) + String(localized: " neu · ") + String(known) + String(localized: " vorhanden")
+        if filtered > 0 { result += " · " + String(filtered) + String(localized: " Ex-ante-Kostenausweise ausgefiltert") }
+        if skipped > 0 { result += " · " + String(skipped) + String(localized: " übersprungen") }
+        if listing["paged"] as? Bool == true { result += String(localized: " · Nur aktuelle Seite") }
+        if !issue.isEmpty { result += " · " + issue + String(localized: " · Bitte auch gelesene Dokumente prüfen") }
+        return (result, issue.isEmpty && skipped == 0 && listing["paged"] as? Bool != true)
+    }
+
     private func syncAll(manualLogin: Bool = false) {
         guard !saving, let connection, let pin = model.pinVault() else { return }
         saving = true
         session.depotHint = nil
         session.failed = false
         session.holdings = []
+        session.documents = []
         emptyPeriods = 0
         awaitingBank = false
         checkApproval = false
@@ -1186,9 +1787,16 @@ struct DABImportSheet: View {
                     }
                 }
                 try Task.checkCancellation()
-                completed = failures.isEmpty && done > 0
+                var postReport = (message: "", complete: true)
+                if includePost && !model.documentsOffConnectionIDs.contains(connection.id) {
+                    do { postReport = try await fetchPost(connection.id, pin) }
+                    catch { postReport = (String(localized: "P27 · Postmanager unterbrochen"), false) }
+                    try Task.checkCancellation()
+                }
+                completed = failures.isEmpty && done > 0 && postReport.complete
                 notice = String(done) + String(localized: " erfolgreich · ") + String(imported - before) + String(localized: " neue Buchungen")
                 if emptyPeriods > 0 { notice += " · " + String(emptyPeriods) + String(localized: " ohne Umsätze im Zeitraum") }
+                if !postReport.message.isEmpty { notice += "\n" + postReport.message }
                 if !failures.isEmpty { notice += String(localized: " · Bitte prüfen: ") + failures.joined(separator: ", ") }
             } catch {
                 notice = (Task.isCancelled ? String(localized: "Gestoppt") : String(localized: "A07 · Abruf unterbrochen")) + " · " + String(done) + String(localized: " erfolgreich")
@@ -1283,6 +1891,30 @@ struct DABImportSheet: View {
         }
     }
 
+    private func storePDF(_ capture: DABPDF) {
+        guard session.collectPDF, let c = connection, !model.documentsOffConnectionIDs.contains(c.id),
+              let pin = model.pinVault() else {
+            session.saveStatus = String(localized: "P22 · Tresor oder Dokumentenabruf nicht verfügbar.")
+            return
+        }
+        savingPDF = true
+        let id = c.id
+        Task { @MainActor in
+            do {
+                let inserted = try await pin.run { try $0.importDabPdf(connectionId: id, number: capture.number,
+                    title: capture.title, received: capture.date, bytes: capture.data) }
+                session.saveStatus = inserted ? String(localized: "PDF im Tresor gespeichert.") : String(localized: "PDF bereits vorhanden.")
+                synced = true
+                model.documentsVersion += 1
+                model.reloadAll()
+            } catch {
+                session.saveStatus = String(localized: "P13 · Speichern fehlgeschlagen. Bitte zuerst das zugehörige Konto oder Depot synchronisieren.")
+            }
+            savingPDF = false
+        }
+    }
+
+
     private var inlineText: String {
         if !layoutHint.isEmpty { return layoutHint }
         switch phase {
@@ -1350,6 +1982,7 @@ struct DABImportSheet: View {
                 }
             }.padding(20).frame(width: 470).interactiveDismissDisabled()
         }
+        .onReceive(session.receivedPDF) { capture in storePDF(capture) }
         .task { await prepareQuick() }
         .task { await watchManualLogin() }
         .onDisappear {
@@ -1358,6 +1991,7 @@ struct DABImportSheet: View {
             pendingAccess = nil
             access = ""
             identifier = ""
+            session.closePDF()
         }
     }
 
@@ -1374,6 +2008,43 @@ struct DABImportSheet: View {
                 .allowsHitTesting(browserVisible && !navigating)
                 .accessibilityHidden(!browserVisible)
                 .overlay { if !browserVisible { quickPanel } }
+                .capturableSheet(isPresented: Binding(get: { session.popup != nil && !session.batchPDF }, set: { shown in
+                    if !shown { session.closePDF() }
+                })) {
+                    VStack {
+                        HStack {
+                            Text("DAB · Postmanager")
+                            Spacer()
+                            Button("Schließen") { session.closePDF() }.disabled(savingPDF)
+                        }
+                        if let hint = session.pdfHint { Text(verbatim: hint) }
+                        if !session.saveStatus.isEmpty { Text(verbatim: session.saveStatus) }
+                        if let bytes = session.previewData {
+                            PDFPreview(data: bytes).sensitive()
+                        } else if session.transferring {
+                            ProgressView()
+                        } else if !session.pdfError, let child = session.popup {
+                            DABDocumentWindow(child: child).sensitive()
+                        }
+                    }.sensitive([.personal, .amounts]).padding().frame(minWidth: 720, minHeight: 540).interactiveDismissDisabled(savingPDF || session.transferring)
+                }
+            if session.popup == nil, !session.saveStatus.isEmpty { Text(verbatim: session.saveStatus) }
+            if session.popup == nil, let hint = session.pdfHint { Text(verbatim: hint) }
+            if !session.documents.isEmpty {
+                VStack(alignment: .leading) {
+                    Text("Postmanager · \(session.documents.count) Einträge auf dieser Seite · nur Vorschau")
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(session.documents.indices, id: \.self) { i in
+                                let row = session.documents[i]
+                                Text(verbatim: [row[0], row[1], row[3], row[4]].filter { !$0.isEmpty }.joined(separator: " · ")).bold()
+                                Text(verbatim: row[2])
+                                Divider()
+                            }
+                        }
+                    }.frame(height: 155)
+                }.sensitive()
+            }
             if !session.holdings.isEmpty {
                 VStack(alignment: .leading) {
                     Text("Depotvorschau · \(session.holdings.count) Positionen · \(session.total) · nicht gespeichert")
@@ -1395,9 +2066,24 @@ struct DABImportSheet: View {
                     }.frame(height: 155)
                 }.sensitive()
             }
-            if connection != nil {
+            if let c = connection {
                 if !keyHint.isEmpty { Text(verbatim:keyHint) }
                 if browserVisible && !saving { Text("„Alle synchronisieren“ startet den Sammelabruf. Mit „Auswahl synchronisieren“ übernimmst du nur die geöffnete Übersicht.") }
+                if !saving && (phase == .setup || browserVisible) {
+                if !model.documentsOffConnectionIDs.contains(c.id) {
+                    Toggle("Ungelesene PDFs beim Sammelabruf speichern (DAB markiert sie als gelesen)", isOn: $includePost)
+                        .disabled(saving)
+                    if includePost {
+                        Toggle("Ex-ante-Kostenausweise überspringen", isOn: $excludeExAnte)
+                            .disabled(saving)
+                            .help("Diese Dokumente bleiben bei der DAB ungeöffnet. Andere Kostenberichte werden berücksichtigt.")
+                    }
+                    if phase != .setup {
+                        Toggle("Manuell geöffnete PDFs im zugehörigen Konto speichern", isOn: $session.collectPDF)
+                            .onChange(of: session.collectPDF) { _, _ in session.saveStatus = "" }
+                    }
+                }
+                }
                 if browserVisible && !layoutHint.isEmpty { Text(verbatim: layoutHint) }
                 if browserVisible && !compact && !notice.isEmpty { Text(verbatim: notice).sensitive() }
             }
@@ -1429,11 +2115,13 @@ struct DABImportSheet: View {
                 } else if phase == .result {
                     Button("DAB-Seite anzeigen") { phase = .browser }
                 } else if browserVisible {
+                Button("Postmanager lesen") { session.readPost() }
+                    .disabled(session.reading)
                 Button("Depotvorschau prüfen") { session.readDepot() }
                     .disabled(session.reading)
                 if connection != nil {
                     Button("Alle synchronisieren") { syncAll() }
-                        .disabled(saving || session.reading)
+                        .disabled(saving || session.reading || savingPDF)
                         .buttonStyle(.borderedProminent)
                     Button("Auswahl synchronisieren") { syncVisible() }
                         .disabled(saving || session.reading)
@@ -1456,7 +2144,7 @@ struct DABImportSheet: View {
             }
             }
         }.padding().frame(minWidth: 900, minHeight: 620)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || savingPDF)
     }
 }
 #endif
