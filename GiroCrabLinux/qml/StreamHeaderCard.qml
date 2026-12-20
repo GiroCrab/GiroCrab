@@ -234,6 +234,13 @@ Card {
             compact: true
             onBand: true
         }
+        SavingsInterestCard {
+            visible: !card.compact && info !== null
+            Layout.fillWidth: true
+            account: card.account
+            compact: true
+            onBand: true
+        }
         HoldingsCard {
             visible: card.isDepot && !card.isTangible
             Layout.fillWidth: true
