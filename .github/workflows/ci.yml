@@ -474,8 +474,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            GiroCrabApp/GiroCrabCore.xcframework
-            GiroCrabApp/Sources/GiroCrabCore
+            generated/GiroCrabCorePackage
+            generated/.stamp
           # rust-toolchain.toml: a new compiler builds the framework anew
           key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
