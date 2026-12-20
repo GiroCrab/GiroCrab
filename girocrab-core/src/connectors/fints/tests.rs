@@ -1234,34 +1234,21 @@ fn automatic_after_a_chosen_process_variant_one_method_picks_another() {
     assert_eq!(next.st.sec_func, "907");
 }
 
-/// Deutsche Bank Miles & More (#1023): the init replies carry no 3920, only 3075 and HITANS with
-/// 902/903 photoTAN and 920/921 BestSign; only BestSign takes the name of a TAN medium.
+/// Deutsche Bank Miles & More at the bank's general address (#1023): the init replies carry no
+/// 3920, only 3075 and HITANS with 902/903 photoTAN and 920/921 BestSign; only BestSign takes the
+/// name of a TAN medium.
 const MM_INIT: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0020::Auftrag ausgeführt.+3075::Starke Authentifizierung erforderlich.'HITANS:3:6:4+1+1+1+N:N:0:902:2:MS1.0.0:::photoTAN-Verfahren:7:1:Freigabe durch photoTAN:999:N:1:N:0:2:N:J:00:0:N:8:920:2:BestSign:BestSign::BestSign:6:2:BestSign:999:N:1:N:0:2:N:J:00:2:N:9'HITANS:4:7:4+1+1+1+N:N:0:903:2:photoTAN-Push:Decoupled::photoTAN-Push:::photoTAN-Push:999:N:1:N:0:2:N:J:00:0:N:8:60:5:5:N:J:921:2:BestSign-Push:Decoupled::BestSign-Push:::BestSign-Push:999:N:1:N:0:2:N:J:00:2:N:9:60:5:5:N:J'";
 
+/// HITANS lists the bank's TAN methods, not the ones it allows this user (3920): without 3920 the
+/// login takes none of them, even when the bank asks for strong authentication (3075). The missing
+/// 3920 of #1023 came from the wrong address.
 #[test]
-fn without_3920_strong_authentication_logs_in_with_a_hitans_function() {
+fn without_3920_hitans_offers_no_tan_method() {
     let mut c = FinTsConnector::new("50070439");
     c.st.tan_medium = "Telefon".into();
     c.learn_bpd(&reply(MM_INIT.as_bytes()));
-    // not one-step: the bank refuses that with 9960 "Kein aktives TAN Verfahren ermittelt"
-    assert_eq!(c.sec(), "921");
-    assert_eq!(c.st.tan_method_name, "BestSign-Push");
-    // the user can choose among them (#2047)
-    let offered: Vec<&str> = c.st.tan_functions.iter().map(|(c, _)| c.as_str()).collect();
-    assert_eq!(offered, ["902", "920", "903", "921"]);
-}
-
-#[test]
-fn hitans_functions_without_3920_only_when_strong_authentication_is_asked_for() {
-    // without a TAN medium every function is a candidate: an app approval first
-    let mut c = FinTsConnector::new("50070439");
-    c.learn_bpd(&reply(MM_INIT.as_bytes()));
-    assert_eq!(c.sec(), "903");
-    // without 3075 the login stays as it was
-    let mut quiet = FinTsConnector::new("50070439");
-    quiet.learn_bpd(&reply(MM_INIT.replace("+3075::", "+3060::").as_bytes()));
-    assert_eq!(quiet.sec(), "999");
-    assert!(quiet.st.tan_functions.is_empty());
+    assert_eq!(c.sec(), "999");
+    assert!(c.st.tan_functions.is_empty());
 }
 
 #[test]
@@ -1279,29 +1266,22 @@ fn a_function_from_3920_is_kept_by_a_later_reply_without_it() {
     );
 }
 
-#[test]
-fn the_users_choice_among_hitans_functions_is_taken() {
-    let mut c = FinTsConnector::new("50070439");
-    c.st.tan_medium = "Telefon".into();
-    c.tan_function_override = "903".into();
-    c.learn_bpd(&reply(MM_INIT.as_bytes()));
-    assert_eq!(c.sec(), "903");
-    assert!(c.st.tan_function_chosen);
-}
-
-/// #1023: the login learned the bank's TAN methods, then the fetch failed (9960). The methods
-/// stay, so the user can choose another one in the connection settings (#2047).
+/// #1023: the login learned the bank's TAN methods, then the fetch failed. The methods stay, so
+/// the user can choose another one in the connection settings (#2047).
 #[test]
 fn a_failed_fetch_keeps_the_tan_methods_the_login_learned() {
     let mut c = FinTsConnector::new("50070439");
     c.st.tan_medium = "Telefon".into();
-    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    c.learn_bpd(&reply(
+        format!("{MM_INIT}HIRMS:5:2:4+3920::Zugelassene Zwei-Schritt-Verfahren:920:921'")
+            .as_bytes(),
+    ));
     let state = c.state_after_failed_fetch().expect("TAN methods learned");
     let offered: Vec<String> = offered_tan_functions(&state)
         .into_iter()
         .map(|(code, _)| code)
         .collect();
-    assert_eq!(offered, ["902", "920", "903", "921"]);
+    assert_eq!(offered, ["920", "921"]);
     // the next fetch starts from that state, with BestSign (920) chosen in the settings
     let kept: FinTsState = state.decode().unwrap();
     let mut next = FinTsConnector::new("50070439");
