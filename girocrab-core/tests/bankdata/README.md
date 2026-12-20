@@ -108,6 +108,10 @@ first case that needs it, and described here.
 | GVC, purpose code, booking text, end-to-end id layout | keep |
 | Credentials, sessions, TANs | never |
 
+`scripts/lint-bankdata-fixtures.sh` (CI) checks the part a machine can see: no IBAN
+with a valid check digit outside the test bank code `99999999`, no key that names
+credentials, no file in a case folder other than `case.json` and `expected.json`.
+
 Further rules:
 
 - **Anonymise all fetches of a case the same way.** Otherwise the same booking
