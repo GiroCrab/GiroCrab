@@ -181,7 +181,10 @@ struct SidebarView: View {
                 Text("Neue Umsätze").fontWeight(.medium).appDefaultFont()
                 Spacer()
                 #if os(macOS)
-                if model.newCount > 0 { AccentCountBadge(count: model.newCount) }
+                if model.newCount > 0 {
+                    SidebarCountBadge(count: model.newCount, tint: Theme.accent)
+                        .accessibilityLabel(Text("\(model.newCount) neu"))
+                }
                 #endif
             }
             #if !os(macOS)
@@ -356,13 +359,13 @@ struct SidebarView: View {
                                 Spacer()
                             }
                         }
+                        .modifier(SidebarBadge(count: model.uncategorizedCount))
                         .contextMenu {
                             Button("Umbenennen …", systemImage: "pencil") { model.groupDialog = .renameUncategorized }
                             if !model.uncategorizedName.isEmpty {
                                 Button("Standardbezeichnung", systemImage: "arrow.uturn.backward") { model.setUncategorizedName("") }
                             }
                         }
-                        .modifier(SidebarBadge(count: model.uncategorizedCount))
                         .sidebarItem(.uncategorized)
                         .listRowInsets(Self.rowInsets)
                     }
@@ -916,17 +919,17 @@ struct SidebarInk: ShapeStyle {
     }
 }
 
-/// Keep navigation counts in the native badge slot. The badge can render
-/// outside the row content, so give its Text the resolved colour directly.
+/// Native Mac badges may draw a separate background. Keep digits and capsule
+/// inside the row, just like the count of new bookings, also when focus moves.
 private struct SidebarBadge: ViewModifier {
-    @Environment(\.selectedSidebarPalette) private var selection
     let count: Int
 
     func body(content: Content) -> some View {
         #if os(macOS)
-        let label = Text(count, format: .number)
-        let styled = selection.map { label.foregroundStyle($0.primary) } ?? label
-        content.badge(count == 0 ? nil : styled)
+        HStack(spacing: DisclosureChevron.gap) {
+            content
+            if count > 0 { SidebarCountBadge(count: count) }
+        }
         #else
         content.badge(count)
         #endif
@@ -2238,19 +2241,20 @@ extension View {
 }
 
 #if os(macOS)
-/// The count of new bookings: accent digits on a light accent capsule.
-struct AccentCountBadge: View {
+/// Only new bookings use the accent outside selection. Other navigation counts stay neutral.
+private struct SidebarCountBadge: View {
     @Environment(\.selectedSidebarPalette) private var selection
     let count: Int
+    var tint = Theme.secondary
 
     var body: some View {
         Text(count, format: .number)
             .appFont(.caption2, weight: .semibold, monospacedDigit: true)
-            .foregroundStyle(selection?.primary ?? Theme.accent)
+            .foregroundStyle(selection?.primary ?? tint)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
-            .background(Capsule().fill(selection?.tagFill ?? Theme.accent.opacity(0.18)))
-            .accessibilityLabel(Text("\(count) neu"))
+            .fixedSize()
+            .background(Capsule().fill(selection?.tagFill ?? tint.opacity(0.18)))
     }
 }
 #endif
