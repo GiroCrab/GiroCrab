@@ -55,6 +55,7 @@ pub mod mt940;
 pub mod pain008;
 pub mod product_id;
 pub(crate) mod rah10;
+mod scheduled;
 pub mod sepa;
 mod standing;
 mod standing_order;
@@ -1267,6 +1268,37 @@ impl BankConnector for FinTsConnector {
                         ));
                     }
                     Err(e) => errors.push(trf("{0}: Daueraufträge – {1}", &[&label, &e])),
+                }
+            }
+
+            // --- Scheduled transfers (HKCSB), read-only, in the same dialog like the standing
+            // orders: orders placed elsewhere show up, and the bank's order id is kept for later.
+            if kind == AccountKind::Checking && self.bank_supports("HKCSB") && allowed("HKCSB") {
+                match self.scheduled_transfers(ctx, acc, label).await {
+                    Ok((orders, unreadable)) => {
+                        ok_any = true;
+                        if unreadable > 0 {
+                            let of = unreadable + orders.len();
+                            let what = trf(
+                                "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden.",
+                                &[&unreadable, &of],
+                            );
+                            errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &what]));
+                        }
+                        result.scheduled_transfers.extend(orders);
+                        result.scheduled_transfers_fetched.push(label.clone());
+                    }
+                    Err(e) if scheduled::refused_for_this_dialog(&e) => {
+                        let said = match &e {
+                            CoreError::Bank { message, .. } => message.clone(),
+                            other => other.to_string(),
+                        };
+                        not_offered.push(trf(
+                            "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert.",
+                            &[&label, &said],
+                        ));
+                    }
+                    Err(e) => errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &e])),
                 }
             }
 

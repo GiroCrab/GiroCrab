@@ -50,7 +50,7 @@ fn parse_hicdb(seg: &Segment, account_ref: &str) -> Option<RemoteStandingOrder> 
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct PainPayment {
+pub(super) struct PainPayment {
     pub name: String,
     pub iban: String,
     pub cents: i64,
@@ -59,7 +59,7 @@ struct PainPayment {
 
 /// First payment of a pain.001: creditor name, IBAN, amount, purpose. A
 /// small tag scanner (namespace prefixes ignored): the file is only read.
-fn pain_payment(xml: &str) -> Option<PainPayment> {
+pub(super) fn pain_payment(xml: &str) -> Option<PainPayment> {
     let tx = tag_start(xml, "CdtTrfTxInf", 0)?;
     let amount = tag_text(xml, "InstdAmt", tx)?;
     let cents = crate::money::decimal(&amount, '.').and_then(crate::money::cents)?;
@@ -113,13 +113,19 @@ fn unescape(s: &str) -> String {
 /// Only when that is all the reply says (with the message-level 9050 "teilweise fehlerhaft"):
 /// any other error in it stays a warning. `BankReply::check` joins the codes with " / ".
 pub(super) fn refused_for_this_dialog(e: &CoreError) -> bool {
+    refused_job(e, "HKCDB")
+}
+
+/// [`refused_for_this_dialog`] for any job (HKCSB reads scheduled transfers the same way).
+pub(super) fn refused_job(e: &CoreError, job: &str) -> bool {
     let CoreError::Bank { message, .. } = e else {
         return false;
     };
-    message.contains("9040 [HKCDB #")
+    let refusal = format!("9040 [{job} #");
+    message.contains(&refusal)
         && message
             .split(" / ")
-            .all(|part| part.starts_with("9040 [HKCDB #") || part.starts_with("9050 [Nachricht]"))
+            .all(|part| part.starts_with(&refusal) || part.starts_with("9050 [Nachricht]"))
 }
 
 impl FinTsConnector {
