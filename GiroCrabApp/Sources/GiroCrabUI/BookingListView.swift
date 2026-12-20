@@ -1398,6 +1398,10 @@ struct BookingRow: View {
                     if booking.isPending {
                         RoundedRectangle(cornerRadius: rowSignetSize * (isLedger ? textScale * 0.22 : 0.28), style: .continuous)
                             .strokeBorder(RowText.symbol, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                            #if os(macOS)
+                            // Keep the dashes on the selection, outside even a white bitmap tile.
+                            .padding(isSelected ? -2 : 0)
+                            #endif
                     }
                 }
                 .bookingNoteOccupied()

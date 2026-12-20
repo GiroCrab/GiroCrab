@@ -687,7 +687,7 @@ struct SidebarView: View {
             .dropSlot(drop)
             .background {
                 if dialogAccountID == account.id {
-                    RoundedRectangle(cornerRadius: 6).fill(Theme.accent.opacity(0.22)).allowsHitTesting(false)
+                    SidebarTargetHighlight(isDrop: false).allowsHitTesting(false)
                 }
             }
             .listRowInsets(Self.rowInsets)
@@ -1854,6 +1854,24 @@ private extension View {
     }
 }
 
+/// A drop or a confirmation dialog can target an already selected row. Outline
+/// that target without tinting the surface its text colours were computed for.
+private struct SidebarTargetHighlight: View {
+    @Environment(\.selectedSidebarPalette) private var selection
+    let isDrop: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: isDrop ? 5 : 6)
+        if let selection {
+            shape.strokeBorder(selection.primary, lineWidth: 1.5)
+        } else if isDrop {
+            shape.fill(Theme.accent.opacity(0.18)).strokeBorder(Theme.accent, lineWidth: 1.5)
+        } else {
+            shape.fill(Theme.accent.opacity(0.22))
+        }
+    }
+}
+
 /// The insertion line a drag shows: above or below one sidebar row.
 private struct DropLine: Equatable {
     /// `into`: onto the row itself (a group becoming a subgroup).
@@ -1930,9 +1948,7 @@ private struct DropSlot: ViewModifier {
             .background {
                 // dropping into the row: a highlight, like Finder on a folder
                 if line?.key == key, line?.edge == .into {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Theme.accent.opacity(0.18))
-                        .strokeBorder(Theme.accent, lineWidth: 1.5)
+                    SidebarTargetHighlight(isDrop: true)
                         .padding(.leading, inset - 4)
                         .padding(.vertical, -2)
                         .allowsHitTesting(false)
