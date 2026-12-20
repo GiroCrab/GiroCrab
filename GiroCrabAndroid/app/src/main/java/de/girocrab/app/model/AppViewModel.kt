@@ -421,6 +421,9 @@ class AppViewModel(
                     flowTotals = null,
                 )
             }
+            // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
+            // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
+            ++selectionKpiGen
         }
         autoSyncStart()
         reloadFlowTotals()
@@ -479,14 +482,18 @@ class AppViewModel(
      * Ohne eigenen Tresor bleiben beide Listen leer und die Screens behalten ihren lokalen Fallback.
      */
     fun reloadAnalytics(months: Int) {
-        val vault = ownVault
-        // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
-            // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
-            // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
-            // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
-            // publizieren oder wird an der Prüfung abgewiesen — nie danach.
-            synchronized(recipientLock) {
+        // Generation, Scope-Schlüssel, Zustands-Reset und Konto-Ids werden VOR dem Start der
+        // Coroutine unter `recipientLock` beansprucht. Zwei schnelle Aufrufe bekommen ihre
+        // Generation damit in Aufrufreihenfolge, auch wenn die IO-Arbeit in umgekehrter
+        // Reihenfolge läuft — sonst könnte der ältere zuletzt gewinnen.
+        val request = synchronized(recipientLock) {
+            val vault = ownVault
+            // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
+            if (vault == null || _state.value.vaultState != VaultState.Own) {
+                // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
+                // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
+                // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
+                // publizieren oder wird an der Prüfung abgewiesen — nie danach.
                 ++analyticsGen
                 val demoUsage =
                     if (_state.value.vaultState == VaultState.Demo) demoBudgetUsage(_state.value)
@@ -502,17 +509,18 @@ class AppViewModel(
                         analyticsBudgetProgress = emptyList(),
                     )
                 }
-            }
-            return
-        }
-        analyticsLoad = viewModelScope.launch(ioDispatcher) {
-            // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
-            // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
-            val generation = synchronized(recipientLock) {
-                val g = ++analyticsGen
-                val scopeKey = "$months|${_state.value.scopedAccountIds.joinToString(",")}"
+                null
+            } else {
+                // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
+                // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
+                val generation = ++analyticsGen
+                val state = _state.value
+                val scopeKey = "$months|${state.scopedAccountIds.joinToString(",")}"
                 val staleScope = scopeKey != analyticsScopeKey
                 analyticsScopeKey = scopeKey
+                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
+                // (# CodeRabbit #3189 review). Konto-Ids und Zustand kommen aus demselben Schnappschuss.
+                val accountIds = state.scopedAccountIds.mapNotNull(String::toLongOrNull)
                 _state.update {
                     if (staleScope) {
                         it.copy(
@@ -525,12 +533,15 @@ class AppViewModel(
                         it.copy(analyticsMonths = months, analyticsLoading = true)
                     }
                 }
-                g
+                AnalyticsLoad(vault, generation, accountIds)
             }
+        }
+        if (request == null) return
+        val vault = request.vault
+        val generation = request.generation
+        val accountIds = request.accountIds
+        analyticsLoad = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
-                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
-                // (# CodeRabbit #3189 review).
-                val accountIds = _state.value.scopedAccountIds.mapNotNull(String::toLongOrNull)
                 val today = java.time.LocalDate.now()
                 val periodStart = today.minusMonths((months - 1).toLong()).withDayOfMonth(1)
                 // `count` ist ein `Int` auf purpose: ein `u32`-Parameter erzeugt ein `int`, und
@@ -660,6 +671,13 @@ class AppViewModel(
         val budgetProgress: List<CoreCategoryBudgetProgress>,
     )
 
+    /** Was ein Analytics-Aufruf beim Beanspruchen der Generation festgehalten hat. */
+    private class AnalyticsLoad(
+        val vault: OwnVault,
+        val generation: Int,
+        val accountIds: List<Long>,
+    )
+
     private fun categoryAmount(row: CoreCategory): CategoryAmount =
         CategoryAmount(
             id = row.id.toString(),
@@ -696,7 +714,12 @@ class AppViewModel(
             // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
             // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
-            if (!discard) ++flowTotalsGen
+            if (!discard) {
+                ++flowTotalsGen
+                // Ein echter Moduswechsel leert `selectionKpi`; eine späte KPI-Antwort darf nach
+                // Demo → Own nicht wieder auftauchen.
+                ++selectionKpiGen
+            }
             _state.update {
                 if (discard) it.copy(loading = false)
                 else it.copy(
@@ -808,6 +831,9 @@ class AppViewModel(
             ownSnapshot = null
             pendingBackgroundLock = false
             backgroundedAtMs = null
+            // Der Zustandsreset leert `selectionKpi`; die Generation muss mitziehen, damit eine
+            // Antwort des geschlossenen Handles nicht in den nächsten Zustand routing.
+            ++selectionKpiGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }

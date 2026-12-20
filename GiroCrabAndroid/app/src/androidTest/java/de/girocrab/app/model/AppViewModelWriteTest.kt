@@ -24,10 +24,12 @@ import de.girocrab.app.security.SyncSummary
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
@@ -75,6 +77,22 @@ private fun syncChallenge(kind: ChallengeKind, pollSeconds: Int = 1) = SyncChall
     expiresInSeconds = 300,
     pollIntervalSeconds = pollSeconds,
 )
+
+/** Test-Dispatcher: Aufgaben bleiben liegen, bis der Test sie in gewählter Reihenfolge fährt. */
+private class ManualDispatcher : CoroutineDispatcher() {
+    private val queue = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        queue.add(block)
+    }
+
+    /** Nimmt alle wartenden Aufgaben heraus — der Aufrufer bestimmt ihre Ausführungsreihenfolge. */
+    fun takeAll(): List<Runnable> {
+        val result = mutableListOf<Runnable>()
+        while (true) result += queue.poll() ?: break
+        return result
+    }
+}
 
 @RunWith(AndroidJUnit4::class)
 class AppViewModelWriteTest {
@@ -2461,6 +2479,75 @@ class AppViewModelWriteTest {
             "das alte Ergebnis darf nach dem Sperren nicht ankommen",
             vm.state.value.analyticsBudgetProgress.isEmpty(),
         )
+    }
+
+    /**
+     * Zwei schnelle Analytics-Aufrufe beanspruchen Generation, Scope und Konto-Ids in
+     * Aufrufreihenfolge — auch wenn die IO-Arbeit des zweiten vor der des ersten läuft. Sonst
+     * könnte der ältere Aufruf zuletzt gewinnen und dazu noch mit dem neuen Konto-Scope schreiben.
+     */
+    @Test
+    fun theNewerAnalyticsRequestWinsEvenWhenItsIoRunsLast() {
+        val dispatcher = ManualDispatcher()
+        val vm = AppViewModel(ioDispatcher = dispatcher)
+        val vault = RecordingVault()
+        val accounts = listOf(
+            Account(id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null, kind = AccountKind.Giro, balanceCents = 0),
+            Account(id = "2", groupId = "g", bankName = "Bank", name = "Spar", iban = null, kind = AccountKind.Giro, balanceCents = 0),
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
+        dispatcher.takeAll().forEach { it.run() }
+
+        vm.selectAccount("1")
+        dispatcher.takeAll().forEach { it.run() }
+
+        vm.reloadAnalytics(6)
+        vm.selectAccount("2")
+        vm.reloadAnalytics(3)
+        val pending = dispatcher.takeAll()
+        assertEquals("Analytics(6), Flow-Auswahl(2), Analytics(3)", 3, pending.size)
+        pending.asReversed().forEach { it.run() }
+
+        assertEquals(
+            "der zuletzt gestartete Aufruf bestimmt Monate und Zustand",
+            3,
+            vm.state.value.analyticsMonths,
+        )
+        assertTrue(
+            "die alte Abfrage behält die Konto-Ids ihres Aufrufs",
+            vault.calls.any { it == "cashflowByPeriod(MONTH, 6, [1], false)" },
+        )
+        assertTrue(
+            "die neue Abfrage nutzt den neuen Konto-Scope",
+            vault.calls.any { it == "cashflowByPeriod(MONTH, 3, [2], false)" },
+        )
+    }
+
+    /**
+     * Ein später KPI-Ruf aus dem alten Own-Zustand darf nach Demo → eigener Tresor nicht wieder
+     * auftauchen, auch wenn derselbe Handle erneut adoptiert wird.
+     */
+    @Test
+    fun theLateKpiResultDoesNotReappearAfterDemoAndOwn() {
+        val vm = AppViewModel(core = DemoCore(VaultSnapshot()))
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(CoreKpiShare(7L, "EUR", incomeCents = 1_000L, expenseCents = 0L))
+            kpiGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vm.loadSelectionKpi(listOf(7L))
+        assertTrue("die KPI-Abfrage läuft", vault.kpiEntered.await(5, TimeUnit.SECONDS))
+
+        vm.showDemo()
+        runBlocking { vm.demoLoad?.join() }
+        assertEquals(VaultState.Demo, vm.state.value.vaultState)
+        vm.showOwnVault()
+        assertEquals(VaultState.Own, vm.state.value.vaultState)
+        assertNull("der Moduswechsel leert die Auswahl", vm.state.value.selectionKpi)
+
+        vault.kpiGate!!.countDown()
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertNull("die späte Antwort darf nicht wieder auftauchen", vm.state.value.selectionKpi)
     }
 
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
