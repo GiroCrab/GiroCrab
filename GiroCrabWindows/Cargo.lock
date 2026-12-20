@@ -2085,6 +2085,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "girocrab-mcp"
+version = "0.9.4"
+dependencies = [
+ "girocrab-pipe",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "girocrab-pipe"
 version = "0.9.4"
 dependencies = [
@@ -2099,6 +2108,8 @@ dependencies = [
  "base64",
  "clipboard-win",
  "girocrab-core",
+ "girocrab-mcp",
+ "girocrab-pipe",
  "image",
  "jiff",
  "keyring",
