@@ -113,6 +113,11 @@ class AppViewModelWriteTest {
             restorePassword = password
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+        override fun renameAccount(accountId: Long, name: String) = write("renameAccount($accountId, $name)")
+        override fun setAccountOwner(accountId: Long, owner: String) = write("setAccountOwner($accountId, $owner)")
+        override fun setAccountIban(accountId: Long, iban: String) = write("setAccountIban($accountId, $iban)")
+        override fun setAccountIncludeInTotal(accountId: Long, include: Boolean) =
+            write("setAccountIncludeInTotal($accountId, $include)")
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
@@ -2319,6 +2324,44 @@ class AppViewModelWriteTest {
             vault.calls.filter { it.startsWith("setCategoryBudget") },
         )
     }
+    /** 4.2: nur geänderte Kontostammdaten gehen zum Kern, getrimmt wie in iOS. */
+    @Test
+    fun accountDetailsWriteOnlyChangedFieldsToTheCore() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "Hans", includeInTotal = true,
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountDetails(account, "  Giro neu  ", " Hans ", "DE00", false)
+        await(vm)
+
+        assertEquals(
+            listOf("renameAccount(42, Giro neu)", "setAccountIncludeInTotal(42, false)"),
+            vault.calls.filter {
+                it.startsWith("renameAccount") || it.startsWith("setAccountOwner") ||
+                    it.startsWith("setAccountIban") || it.startsWith("setAccountIncludeInTotal")
+            },
+        )
+    }
+
+    /** 4.2: die Demo schreibt nicht in den Kern, sondern ändert nur ihren Snapshot. */
+    @Test
+    fun accountDetailsInDemoStayLocal() {
+        val vm = AppViewModel()
+        vm.showDemo()
+        runBlocking { vm.demoLoad?.join() }
+        val account = vm.state.value.data.accounts.first()
+        val id = account.id
+
+        vm.saveAccountDetails(account, " neu ", account.holder, account.iban ?: "", !account.includeInTotal)
+
+        assertEquals("neu", vm.state.value.data.accounts.first { it.id == id }.name)
+    }
+
     /** #3148: eine Kategorie auf einer Splitbuchung geht über den Kern-Stummel, nicht über den einfachen Pfad. */
     @Test
     fun theCategoryOnASplitBookingReplacesTheSplitInTheCore() {

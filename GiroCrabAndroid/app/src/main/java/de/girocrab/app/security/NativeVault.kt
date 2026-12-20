@@ -223,6 +223,19 @@ interface OwnVault : AutoCloseable {
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
 
+    /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
+    fun renameAccount(accountId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameAccount läuft hier nicht über den Kern")
+
+    fun setAccountOwner(accountId: Long, owner: String): Unit =
+        throw UnsupportedOperationException("setAccountOwner läuft hier nicht über den Kern")
+
+    fun setAccountIban(accountId: Long, iban: String): Unit =
+        throw UnsupportedOperationException("setAccountIban läuft hier nicht über den Kern")
+
+    fun setAccountIncludeInTotal(accountId: Long, include: Boolean): Unit =
+        throw UnsupportedOperationException("setAccountIncludeInTotal läuft hier nicht über den Kern")
+
     /**
      * Reads the whole vault into the app's snapshot format (#1429, 3.1).
      *
@@ -614,6 +627,22 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineAccount", name, value, currency, openingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
+        }
+
+        override fun renameAccount(accountId: Long, name: String) {
+            callWith("renameAccount", accountId, name)
+        }
+
+        override fun setAccountOwner(accountId: Long, owner: String) {
+            callWith("setAccountOwner", accountId, owner)
+        }
+
+        override fun setAccountIban(accountId: Long, iban: String) {
+            callWith("setAccountIban", accountId, iban)
+        }
+
+        override fun setAccountIncludeInTotal(accountId: Long, include: Boolean) {
+            callWith("setAccountIncludeInTotal", accountId, include)
         }
 
         @Suppress("UNCHECKED_CAST")

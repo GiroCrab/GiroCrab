@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import de.girocrab.app.ui.screens.BankAccess
 import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
+import de.girocrab.app.ui.screens.AccountEditSheet
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
 import de.girocrab.app.ui.screens.SyncInteractionHost
@@ -84,6 +85,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +97,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.girocrab.app.model.Account
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
@@ -229,6 +232,7 @@ fun GiroCrabRoot(
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     var showSyncLog by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<Account?>(null) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -452,6 +456,7 @@ fun GiroCrabRoot(
                             onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
                             onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
                             onSync = { vm.startAccountSync(it.id) },
+                            onEditAccount = { editingAccount = it },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -568,6 +573,16 @@ fun GiroCrabRoot(
     if (!locked) {
         detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        editingAccount?.let { acc ->
+            key(acc.id) {
+                AccountEditSheet(
+                    account = acc,
+                    privacyMode = state.privacyMode,
+                    onDismiss = { editingAccount = null },
+                    onSave = { n, owner, iban, include -> vm.saveAccountDetails(acc, n, owner, iban, include) },
+                )
+            }
+        }
     }
 
         if (!locked) {

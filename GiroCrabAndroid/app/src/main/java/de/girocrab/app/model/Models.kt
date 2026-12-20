@@ -107,6 +107,32 @@ data class Account(
     val connectionId: Long? = null,
 )
 
+/** Nur geänderte, getrimmte Felder; `null` heißt „nicht schreiben“ (wie iOS `saveAccount`). */
+data class AccountDetailChanges(
+    val name: String? = null,
+    val owner: String? = null,
+    val iban: String? = null,
+    val includeInTotal: Boolean? = null,
+)
+
+fun accountDetailChanges(
+    account: Account,
+    name: String,
+    owner: String,
+    iban: String,
+    includeInTotal: Boolean,
+): AccountDetailChanges {
+    val newName = name.trim()
+    val newOwner = owner.trim()
+    val newIban = iban.trim()
+    return AccountDetailChanges(
+        name = newName.takeIf { it.isNotEmpty() && it != account.name.trim() },
+        owner = newOwner.takeIf { it != account.holder.trim() },
+        iban = newIban.takeIf { it != (account.iban ?: "").trim() },
+        includeInTotal = includeInTotal.takeIf { it != account.includeInTotal },
+    )
+}
+
 /** Eine Einstellung, wie der Kern sie führt (`SettingEntry`, `Vault::list_settings`). */
 data class VaultSetting(
     val key: String,

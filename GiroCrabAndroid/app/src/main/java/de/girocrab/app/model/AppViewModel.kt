@@ -1381,6 +1381,38 @@ class AppViewModel(
         }
     }
 
+    /** 4.2 Konten pflegen: nur geänderte Stammdaten zum Kern schreiben, danach Snapshot neu lesen. */
+    fun saveAccountDetails(
+        account: Account,
+        name: String,
+        owner: String,
+        iban: String,
+        includeInTotal: Boolean,
+    ) {
+        val changes = accountDetailChanges(account, name, owner, iban, includeInTotal)
+        writeThrough(
+            "Kontodaten speichern",
+            local = { d ->
+                d.copy(
+                    accounts = d.accounts.map { a ->
+                        if (a.id != account.id) a else a.copy(
+                            name = changes.name ?: a.name,
+                            holder = changes.owner ?: a.holder,
+                            iban = (changes.iban ?: (a.iban ?: "")).ifBlank { null },
+                            includeInTotal = changes.includeInTotal ?: a.includeInTotal,
+                        )
+                    },
+                )
+            },
+        ) { v ->
+            val id = coreId(account.id)
+            changes.name?.let { v.renameAccount(id, it) }
+            changes.owner?.let { v.setAccountOwner(id, it) }
+            changes.iban?.let { v.setAccountIban(id, it) }
+            changes.includeInTotal?.let { v.setAccountIncludeInTotal(id, it) }
+        }
+    }
+
     /**
      * The tag set is replaced as a whole in the core, so it is computed inside the write — under
      * the lock, after the previous write's reload. Two quick taps therefore both count; reading the
