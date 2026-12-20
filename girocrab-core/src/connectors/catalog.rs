@@ -7,7 +7,11 @@ use super::*;
 
 /// The supported institutions with their public protocol facts.
 pub fn bank_catalog() -> Vec<BankDescriptor> {
-    ConnectorKind::all().into_iter().map(descriptor).collect()
+    ConnectorKind::all()
+        .into_iter()
+        .filter(|kind| *kind != ConnectorKind::Dab || cfg!(target_os = "macos"))
+        .map(descriptor)
+        .collect()
 }
 
 pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
@@ -134,7 +138,7 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             login_label: tr("Bezeichnung (nur Anzeige)").into(),
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
-            note: tr("DAB Tradingcenter (macOS). Depots, Kontoumsätze und optionale Dokumente nach Browser-Anmeldung. Keine PIN hinterlegen.").into(),
+            note: tr("DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert.").into(),
         },
         ConnectorKind::Quirion => BankDescriptor {
             kind,
@@ -1134,7 +1138,6 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         capabilities: &[
             Capability::Transactions,
             Capability::Balances,
-            Capability::Documents,
             Capability::Securities,
         ],
         status: Status::TestingWanted,
@@ -1355,8 +1358,9 @@ mod matrix_tests {
                 "{}",
                 e.name
             );
-            assert!(
+            assert_eq!(
                 bank_catalog().iter().any(|d| d.kind == kind),
+                kind != ConnectorKind::Dab || cfg!(target_os = "macos"),
                 "{}: no catalog entry",
                 e.name
             );

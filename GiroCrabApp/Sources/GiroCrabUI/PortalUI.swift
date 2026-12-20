@@ -26,7 +26,7 @@ extension AppModel {
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         return nil
     }
@@ -189,7 +189,6 @@ extension ConnectorKind {
         // Open Bank's general site without the card login.
         case .amazonVisa: return URL(string: "https://kunden.openbankpay.com/amazon/login")
         case .equatePlus: return URL(string: "https://www.equateplus.com/EquatePlusParticipant2/?login")
-        case .dab: return URL(string: "https://b2b.dab-bank.de/Tradingcenter/")
         case .quirion: return URL(string: "https://banking.quirion.de/login/")
         case .sharinbox: return URL(string: "https://sharinbox.sgmarkets.com/home")
         case .axaShareplan: return URL(string: "https://espace-salarie.axa-mon-epargne-entreprises.com/")
@@ -224,7 +223,6 @@ extension ConnectorKind {
         // the sign-in runs on Edenred's SSO host
         case .edenred: return ["edenred.de", "edenred.io"]
         case .equatePlus: return ["www.equateplus.com", "www.emea.equateplus.com", "www.na.equateplus.com"]
-        case .dab: return ["b2b.dab-bank.de"]
         case .quirion: return ["banking.quirion.de"]
         // sign-in runs on sso.sgmarkets.com (SG Connect); the data pages are served by sharinbox.*
         case .sharinbox: return ["sharinbox.sgmarkets.com", "sso.sgmarkets.com"]
@@ -335,12 +333,6 @@ extension AppModel {
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
             if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
-            #if os(macOS)
-            if let uuid = UUID(uuidString: id) {
-                do { try await Task.detached { try DABSecrets.delete(uuid) }.value }
-                catch { continue }
-            }
-            #endif
             done.append(id)
         }
         guard !done.isEmpty else { return }

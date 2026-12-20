@@ -1175,16 +1175,7 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        #if os(macOS)
-        .overlay(alignment: .bottomTrailing) {
-            if model.syncRun == nil, let c = model.webLoginConnection, c.connector == .dab {
-                DABImportSheet(connection: c, inline: true).id(c.id)
-                    .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    .shadow(radius: 4).padding(16)
-            }
-        }
-        #endif
-        .capturableSheet(item: browserSheetLogin(model, inRun: false), onDismiss: {
+        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
             // "Alle Konten abrufen": the next login once this window is really gone
             let next = model.afterWebLoginDismiss
             model.afterWebLoginDismiss = nil
