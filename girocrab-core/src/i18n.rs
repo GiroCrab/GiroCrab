@@ -477,7 +477,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitte bei DAB im Browserfenster abrufen." => {
             "Please fetch data in the DAB browser window."
         }
-
+        "DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren." => {
+            "DAB: Sync the relevant account or portfolio first."
+        }
         "quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "quirion: Incomplete or invalid portal response. No data was imported."
         }
