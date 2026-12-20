@@ -786,6 +786,8 @@ public final class AppModel {
     /// "Belege & Postbox" filtered to one bank connection (#1042); nil = all, `documentsWithoutAccount` =
     /// documents without an account (they have no bank connection). Set it with `selectDocumentsConnection`.
     var documentsConnectionFilter: Int64?
+    /// iPad: search, filters and selection of the documents view survive a rotation (the view is rebuilt under a new parent).
+    let documentsUI = DocumentsUIState()
     static let documentsWithoutAccount: Int64 = -1
     /// „Geplant“ (#240): payments with a bank order, the filters and a reload
     /// marker (set by everything that can change them: transfers, syncs).

@@ -670,6 +670,7 @@ extension ConnectorKind {
         case .airPlus: return "AirPlus"
         case .bwBankCard: return "BW-Bank Kreditkarte"
         case .bitpanda: return "Bitpanda"
+        case .ethereum: return "Ethereum-Adressen"
         }
     }
 
@@ -720,6 +721,7 @@ extension ConnectorKind {
         case .airPlus: return "#003A70"
         case .bwBankCard: return "#E30613"
         case .bitpanda: return "#26B074"
+        case .ethereum: return "#627EEA"
         }
     }
 
@@ -777,6 +779,7 @@ extension ConnectorKind {
         case .airPlus: return "AP"
         case .bwBankCard: return "BW"
         case .bitpanda: return "BP"
+        case .ethereum: return "ETH"
         }
     }
 }

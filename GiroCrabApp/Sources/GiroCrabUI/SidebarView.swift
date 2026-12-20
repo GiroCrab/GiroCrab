@@ -134,7 +134,9 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
@@ -898,12 +900,17 @@ private struct SidebarSelectionList<Content: View>: View {
     #if os(macOS)
     @FocusState private var focused: Bool
     @State private var sidebarWidth: CGFloat = 0
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
 
     private var valueColumns: SidebarValueColumns {
-        let amountStyle: Font.TextStyle = density == .compact ? .subheadline : .callout
+        if density == .compact {
+            let largest = SidebarValueColumns.largestCount(in: model.allAccounts, includeArchived: model.showArchivedAccounts)
+            return SidebarValueColumns(compactMaxCount: largest, textScale: textScale)
+        }
         let amountFont = NSFont.monospacedDigitSystemFont(
-            ofSize: amountStyle.macSize(scale: textScale), weight: .semibold)
+            ofSize: Font.TextStyle.callout.macSize(scale: textScale), weight: .semibold)
         func amountWidth(_ value: Int64, currency: String = "EUR") -> CGFloat {
             (Money.format(value, currency: currency) as NSString).size(withAttributes: [.font: amountFont]).width
         }
@@ -929,11 +936,13 @@ private struct SidebarSelectionList<Content: View>: View {
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
                          sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
-        return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale,
-                                   density: density)
+        return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
     @Environment(\.textScale) private var textScale
+    #if os(iOS)
+    @Environment(\.sidebarPicked) private var sidebarPicked
+    #endif
     let density: SidebarDensity
     let content: Content
 
@@ -986,8 +995,9 @@ private struct SidebarSelectionList<Content: View>: View {
             styled
         }
         #else
-        @Bindable var model = model
-        List(selection: $model.interactiveSidebarSelection) { content }
+        // A tap on the entry that is already selected also sets the binding: the sidebar sheet closes on every pick.
+        List(selection: Binding(get: { model.interactiveSidebarSelection },
+                                set: { model.interactiveSidebarSelection = $0; sidebarPicked?() })) { content }
             .listStyle(.sidebar)
         #endif
     }
@@ -1043,23 +1053,40 @@ struct SidebarValueColumns: Equatable {
     static let spacing: CGFloat = 6
     static let countSpacing: CGFloat = 4
     let stacked: Bool
+    let countWidth: CGFloat?
 
-    @MainActor static func accountValueWidth(_ amountWidth: CGFloat, newCount: Int, textScale: CGFloat) -> CGFloat {
-        guard let label = NewCountBadge.label(for: newCount) else { return amountWidth }
+    @MainActor private static func badgeWidth(_ count: Int, textScale: CGFloat) -> CGFloat {
+        guard let label = NewCountBadge.label(for: count) else { return 0 }
         let badgeFont = NSFont.monospacedDigitSystemFont(
             ofSize: Font.TextStyle.caption2.macSize(scale: textScale), weight: .semibold)
         let labelWidth = ceil((label as NSString).size(withAttributes: [.font: badgeFont]).width)
-        return amountWidth + countSpacing + labelWidth + 2 * NewCountBadge.horizontalPadding
+        return labelWidth + 2 * NewCountBadge.horizontalPadding
     }
 
-    /// Compact never stacks: one line per row, the name truncates (#3502).
-    init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat, density: SidebarDensity = .spacious) {
+    @MainActor static func accountValueWidth(_ amountWidth: CGFloat, newCount: Int, textScale: CGFloat) -> CGFloat {
+        let width = badgeWidth(newCount, textScale: textScale)
+        return width == 0 ? amountWidth : amountWidth + countSpacing + width
+    }
+
+    /// Include collapsed groups and search misses, but respect the archive preference.
+    static func largestCount(in accounts: [Account], includeArchived: Bool) -> Int {
+        accounts.lazy.filter { includeArchived || !$0.isArchived }.map { Int($0.newCount) }.max() ?? 0
+    }
+
+    /// Compact never stacks (#3502). Keep a two-digit slot even as the last badge disappears.
+    @MainActor init(compactMaxCount: Int, textScale: CGFloat) {
+        stacked = false
+        countWidth = Self.badgeWidth(max(99, compactMaxCount), textScale: textScale)
+    }
+
+    /// In spacious mode only an actual badge contributes to wrapping (#3163).
+    init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat) {
+        countWidth = nil
         // Leave room for list insets, disclosure, symbol and one level of
         // indentation, plus a readable name column at the current text size.
         let leadingSpace = 72 * textScale + SidebarIconColumn.titleInset(textScale: textScale)
         let minimumNameWidth = 128 * textScale
-        stacked = !density.usesTighterAccountSpacing
-            && sidebarWidth < leadingSpace + minimumNameWidth + valueWidth + Self.spacing
+        stacked = sidebarWidth < leadingSpace + minimumNameWidth + valueWidth + Self.spacing
     }
 }
 
@@ -1071,6 +1098,7 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
     @Environment(\.sidebarValueColumns) private var columns
     let hasAmount: Bool
     let hasCount: Bool
+    var reservesCount = true
     @ViewBuilder let title: Title
     @ViewBuilder let amount: Amount
     @ViewBuilder let count: Count
@@ -1088,7 +1116,10 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
             HStack(alignment: .center, spacing: SidebarValueColumns.countSpacing) {
                 amount
                 if hasCount {
-                    count
+                    count.frame(width: columns.countWidth)
+                } else if reservesCount, hasAmount, let width = columns.countWidth {
+                    Color.clear.frame(width: width, height: 0)
+                        .accessibilityHidden(true).allowsHitTesting(false)
                 }
             }
         }
@@ -1097,8 +1128,10 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
 }
 
 extension SidebarValueRow where Count == EmptyView {
-    init(hasAmount: Bool = true, @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
-        self.init(hasAmount: hasAmount, hasCount: false, title: title, amount: amount, count: { EmptyView() })
+    init(hasAmount: Bool = true, reservesCount: Bool = true,
+         @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
+        self.init(hasAmount: hasAmount, hasCount: false, reservesCount: reservesCount,
+                  title: title, amount: amount, count: { EmptyView() })
     }
 }
 #endif
@@ -1287,7 +1320,9 @@ struct AccountRow: View {
     @Environment(\.textScale) private var textScale
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
     let account: Account
     var syncing: Bool = false
 
@@ -1305,17 +1340,22 @@ struct AccountRow: View {
 
     var body: some View {
         let line2 = secondLine
+        let dimming = account.isArchived ? 0.55 : (account.showsTotalExclusionIndicator ? 0.6 : 1)
+        // Keep the compact count legible even when the rest of the account is dimmed.
+        let dimContent = density.usesTighterAccountSpacing
+        let contentOpacity = dimContent ? dimming : 1
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: accountRowAlignment, spacing: signetGap) {
-                accountIcon
+                accountIcon.opacity(contentOpacity)
                 #if os(macOS)
                 SidebarValueRow(hasAmount: !account.isArchived, hasCount: account.newCount > 0) {
                     HStack(alignment: .center, spacing: 4) {
                         accountName
                         indicators(line2)
                     }
+                    .opacity(contentOpacity)
                 } amount: {
-                    accountBalance
+                    accountBalance.opacity(contentOpacity)
                 } count: {
                     NewCountBadge(count: Int(account.newCount), onSelection: onSelection)
                 }
@@ -1348,11 +1388,11 @@ struct AccountRow: View {
                 }
                 #endif
             }
-            detailLine(line2)
+            detailLine(line2).opacity(contentOpacity)
         }
         // spacious: more air between two-line rows than between name and bank line, so the bank stays with its name
         .padding(.vertical, density == .spacious ? 1 : 0)
-        .opacity(account.isArchived ? 0.55 : (account.showsTotalExclusionIndicator ? 0.6 : 1))
+        .opacity(dimContent ? 1 : dimming)
         // reachable explanation (#337): why the account stays out of the totals
         // although its own switch is on — the group that wins, or archiving
         .helpIfPresent(model.totalExclusionReason(account, redaction: redaction))
@@ -1626,7 +1666,7 @@ struct CategoryRow: View {
             #if os(macOS)
             VStack(alignment: .trailing, spacing: 2) {
                 if category.totalCents != 0 {
-                    SidebarValueRow {
+                    SidebarValueRow(reservesCount: false) {
                         categoryTitle
                     } amount: {
                         categoryAmount
@@ -1952,9 +1992,41 @@ private struct CategoriesHeader: View {
     }
 }
 
+#if os(macOS)
+/// An opaque tint keeps the same contrast on the sidebar and on the native selection.
+struct CompactCountStyle: ViewModifier {
+    @Environment(\.self) private var environment
+
+    static func colors(accent: Color, contrast: ColorSchemeContrast,
+                       in environment: EnvironmentValues) -> (ink: Color, fill: Color) {
+        let surface = Theme.surfaces(environment.surfaceStyle).sidebar.color
+        let fill = surface.mix(with: accent, by: 0.18)
+        let background = TileInk.luminance(of: fill, in: environment)
+        let target = contrast == .increased ? 7.0 : 4.6
+        // Respect custom system accents. Move towards the theme text only as far as needed.
+        for fraction in [0.0, 0.2, 0.35, 0.5, 0.75] {
+            let ink = accent.mix(with: Theme.text, by: fraction)
+            let foreground = TileInk.luminance(of: ink, in: environment)
+            if (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05) >= target {
+                return (ink, fill)
+            }
+        }
+        return (Theme.text, fill)
+    }
+
+    func body(content: Content) -> some View {
+        let pair = Self.colors(accent: Theme.accent, contrast: environment.colorSchemeContrast, in: environment)
+        content.foregroundStyle(pair.ink).background(pair.fill, in: Capsule())
+    }
+}
+#endif
+
 /// Small bubble with the number of new bookings for an account.
 struct NewCountBadge: View {
     static let horizontalPadding: CGFloat = 5
+    #if os(macOS)
+    @Environment(\.sidebarValueColumns) private var columns
+    #endif
     let count: Int
     var onSelection = false
 
@@ -1966,16 +2038,29 @@ struct NewCountBadge: View {
 
     var body: some View {
         if let text = Self.label(for: count) {
-            Text(verbatim: text)
+            let digits = Text(verbatim: text)
                 .appFont(.caption2, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent))
                 .padding(.horizontal, Self.horizontalPadding)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(Theme.accent.opacity(onSelection ? 0.35 : 0.18)))
-                .overlay(Capsule().strokeBorder(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent), lineWidth: 1))
                 .fixedSize() // the name truncates, never the count
                 .accessibilityLabel(Text("\(count) neue Buchungen"))
+            #if os(macOS)
+            if columns.countWidth != nil {
+                digits.modifier(CompactCountStyle())
+            } else {
+                outlined(digits)
+            }
+            #else
+            outlined(digits)
+            #endif
         }
+    }
+
+    private func outlined(_ digits: some View) -> some View {
+        digits
+            .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent))
+            .background(Capsule().fill(Theme.accent.opacity(onSelection ? 0.35 : 0.18)))
+            .overlay(Capsule().strokeBorder(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent), lineWidth: 1))
     }
 }
 
@@ -2030,6 +2115,18 @@ struct AccentCountBadge: View {
             .padding(.vertical, 1)
             .background(Capsule().fill(Theme.accent.opacity(0.18)))
             .accessibilityLabel(Text("\(count) neu"))
+    }
+}
+#endif
+
+#if os(iOS)
+private struct SidebarPickedKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+
+extension EnvironmentValues {
+    /// iPhone and iPad sheet: called when the user picks a sidebar entry, also the one that is already selected.
+    var sidebarPicked: (() -> Void)? {
+        get { self[SidebarPickedKey.self] }
+        set { self[SidebarPickedKey.self] = newValue }
     }
 }
 #endif

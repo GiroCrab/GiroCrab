@@ -135,6 +135,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::Raisin
         | ConnectorKind::Edenred
         | ConnectorKind::Bitcoin
+        | ConnectorKind::Ethereum
         | ConnectorKind::GoAndGrow
         | ConnectorKind::AirPlus => LONGEST_DAYS,
     }

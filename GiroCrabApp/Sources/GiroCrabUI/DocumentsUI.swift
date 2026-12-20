@@ -344,26 +344,80 @@ private struct DocumentImportButtons<ImportButton: View>: View {
 }
 #endif
 
+/// The view state of `DocumentsView` on iPhone/iPad, kept in `AppModel` so it outlives the view.
+@Observable
+final class DocumentsUIState {
+    var search = ""
+    var unlinkedOnly = false
+    var unseenOnly = false
+    var typeFilter: String?
+    var yearFilter: Int?
+    var selected: Set<Int64> = []
+    var previewDoc: DocumentInfo?
+
+    func reset() {
+        search = ""; unlinkedOnly = false; unseenOnly = false
+        typeFilter = nil; yearFilter = nil; selected = []; previewDoc = nil
+    }
+}
+
+#if os(iOS)
+/// Like `@State`, but stored in `AppModel.documentsUI` (the default value lives in `DocumentsUIState`).
+@propertyWrapper
+struct DocumentsField<Value>: DynamicProperty {
+    @Environment(AppModel.self) private var model
+    private let keyPath: ReferenceWritableKeyPath<DocumentsUIState, Value>
+
+    init(wrappedValue: Value, _ keyPath: ReferenceWritableKeyPath<DocumentsUIState, Value>) {
+        self.keyPath = keyPath
+    }
+
+    var wrappedValue: Value {
+        get { model.documentsUI[keyPath: keyPath] }
+        nonmutating set { model.documentsUI[keyPath: keyPath] = newValue }
+    }
+
+    var projectedValue: Binding<Value> {
+        Binding(get: { wrappedValue }, set: { wrappedValue = $0 })
+    }
+}
+#else
+/// macOS: plain `@State`, the view state is lost when the section closes.
+@propertyWrapper
+struct DocumentsField<Value>: DynamicProperty {
+    @State private var value: Value
+
+    init(wrappedValue: Value, _ keyPath: ReferenceWritableKeyPath<DocumentsUIState, Value>) { _value = State(initialValue: wrappedValue) }
+
+    var wrappedValue: Value {
+        get { value }
+        nonmutating set { value = newValue }
+    }
+
+    var projectedValue: Binding<Value> { $value }
+}
+#endif
+
 /// „Belege & Postbox“: documents, not bookings. Layout, filters, read status, export and the rules for
 /// changing this view (no booking inspector here, nothing assigned in the view): `docs/BELEGE_UND_POSTBOX_UI.md`.
 struct DocumentsView: View {
     @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
-    @State private var search = ""
-    @State private var unlinkedOnly = false
-    @State private var unseenOnly = false
+    @DocumentsField(\.search) private var search = ""
+    @DocumentsField(\.unlinkedOnly) private var unlinkedOnly = false
+    @DocumentsField(\.unseenOnly) private var unseenOnly = false
     /// Document type (`DocumentFilters.types`) and calendar year of the document date; nil = all.
-    @State private var typeFilter: String?
-    @State private var yearFilter: Int?
+    @DocumentsField(\.typeFilter) private var typeFilter: String? = nil
+    @DocumentsField(\.yearFilter) private var yearFilter: Int? = nil
     /// The documents the export was started for (nil: all); the iOS folder dialog answers later.
     @State private var exportIDs: [Int64]?
     /// Several documents: no preview, only delete, unlink and move to an account (#1968).
-    @State private var selected: Set<Int64> = []
+    @DocumentsField(\.selected) private var selected: Set<Int64> = []
     @State private var importing = false
     @State private var exporting = false
     @State private var targeted = false
     @State private var docsToDelete: [DocumentInfo] = []
-    @State private var previewDoc: DocumentInfo?
+    @DocumentsField(\.previewDoc) private var previewDoc: DocumentInfo? = nil
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
     /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
@@ -567,6 +621,11 @@ struct DocumentsView: View {
         // The account filter is only set on purpose ("Belege anzeigen" on an account);
         // opening the section later starts at "Alle Konten" again (#670).
         .onDisappear {
+            #if os(iOS)
+            // A rotation rebuilds the view under a new parent: only leaving the section starts over.
+            guard model.mainColumn != .documents else { return }
+            model.documentsUI.reset()
+            #endif
             model.documentsAccountFilter = nil
             model.documentsConnectionFilter = nil
         }
