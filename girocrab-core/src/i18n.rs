@@ -462,8 +462,11 @@ fn english(de: &str) -> Option<&'static str> {
             "Employee share plans with available and restricted holdings. Sign in in the browser window with EquateAccess or SMS. Unofficial portal interface; subject to change and restrictions under the terms of use. PDF documents can optionally be loaded; they are kept under “Documents & Postbox” and are not assigned to bookings or activities automatically."
         }
         "Bezeichnung (nur Anzeige)" => "Label (display only)",
-        "DAB Tradingcenter (macOS). Depots, Kontoumsätze und optionale Dokumente nach Browser-Anmeldung. Keine PIN hinterlegen." => {
-            "DAB Tradingcenter (macOS). Holdings, transactions and optional documents after browser sign-in. Do not store a PIN."
+        "Der DAB-Abruf ist derzeit auf dem Mac verfügbar." => {
+            "DAB sync is currently available on Mac."
+        }
+        "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
+            "DAB Tradingcenter (macOS). Optional quick sync stores the access number and identifier in the local macOS Keychain."
         }
         "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." => {
             "DAB: Ambiguous account, date or amounts. Open the complete current overview."
@@ -474,9 +477,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitte bei DAB im Browserfenster abrufen." => {
             "Please fetch data in the DAB browser window."
         }
-        "DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren." => {
-            "DAB: Sync the relevant account or portfolio first."
-        }
+
         "quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "quirion: Incomplete or invalid portal response. No data was imported."
         }

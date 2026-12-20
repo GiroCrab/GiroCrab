@@ -289,143 +289,30 @@ impl super::BankConnector for WebOnlyConnector {
     }
 }
 
-fn dab_document_account(
-    db: &rusqlite::Connection,
-    connection_id: i64,
-    number: &str,
-) -> CoreResult<Option<i64>> {
-    if !(6..=16).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(invalid());
-    }
-    use rusqlite::params;
-    let (count,account):(i64,Option<i64>)=db.query_row("SELECT COUNT(*),MIN(id) FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND (external_ref IN (?2,?3) OR external_ref GLOB ?4)",params![connection_id,format!("cash:{number}"),format!("depot:{number}"),format!("cash:[A-Z][A-Z][A-Z]:{number}")],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    if count != 1 {
-        return Err(CoreError::InvalidInput {
-            message: tr("DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren.")
-                .into(),
-        });
-    }
-    Ok(account)
-}
-
-fn dab_source(connection_id: i64, number: &str, document_id: &str) -> CoreResult<String> {
-    if !(1..=32).contains(&document_id.len()) || !document_id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(invalid());
-    }
-    Ok(format!("dab:{connection_id}:post:{number}:{document_id}"))
-}
-
-#[uniffi::export]
-impl Vault {
-    pub fn dab_post_needed(
-        &self,
-        connection_id: i64,
-        number: String,
-        document_id: String,
-    ) -> CoreResult<bool> {
-        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
-            return Err(invalid());
-        }
-        crate::banking_gate::check_connector("dab")?;
-        let db = self.db()?;
-        if !super::documents_fetch_on(&db, connection_id)? {
-            return Err(invalid());
-        }
-        dab_document_account(&db, connection_id, &number)?;
-        Ok(!crate::documents::source_known(
-            &db,
-            &dab_source(connection_id, &number, &document_id)?,
-        )?)
-    }
-
-    pub fn import_dab_post(
-        self: Arc<Self>,
-        connection_id: i64,
-        number: String,
-        title: String,
-        received: String,
-        bytes: Vec<u8>,
-        document_id: String,
-    ) -> CoreResult<bool> {
-        let source = dab_source(connection_id, &number, &document_id)?;
-        self.save_dab_pdf(connection_id, number, title, received, bytes, Some(source))
-    }
-
-    /// Only accept a document with an exact, unique account match inside this connection.
-    pub fn import_dab_pdf(
-        self: Arc<Self>,
-        connection_id: i64,
-        number: String,
-        title: String,
-        received: String,
-        bytes: Vec<u8>,
-    ) -> CoreResult<bool> {
-        self.save_dab_pdf(connection_id, number, title, received, bytes, None)
-    }
-}
-impl Vault {
-    fn save_dab_pdf(
-        &self,
-        connection_id: i64,
-        number: String,
-        title: String,
-        received: String,
-        bytes: Vec<u8>,
-        source: Option<String>,
-    ) -> CoreResult<bool> {
-        use sha2::{Digest, Sha256};
-        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab
-            || !bytes.starts_with(b"%PDF-")
-            || bytes.len() > 32_000_000
-            || title.trim().is_empty()
-            || title.len() > 4096
-            || !(6..=16).contains(&number.len())
-            || !number.bytes().all(|b| b.is_ascii_digit())
-        {
-            return Err(invalid());
-        }
-        crate::banking_gate::check_connector("dab")?;
-        let date = iso(&received)?;
-        let db = self.db()?;
-        if !super::documents_fetch_on(&db, connection_id)? {
-            return Err(invalid());
-        }
-        let account = dab_document_account(&db, connection_id, &number)?;
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        let source = source.unwrap_or_else(|| {
-            format!(
-                "dab:{connection_id}:{}",
-                URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes))
-            )
-        });
-        if crate::documents::source_known(&db, &source)?
-            || crate::documents::same_file(&db, &bytes)?.is_some()
-        {
-            return Ok(false);
-        }
-        let inserted = crate::documents::insert_doc(
-            &db,
-            None,
-            account,
-            &title,
-            crate::documents::account_document_type(&title),
-            "application/pdf",
-            "DAB.pdf",
-            &bytes,
-            &source,
-            &date,
-        )?
-        .is_some();
-        drop(db);
-        let _ = self.checkpoint();
-        Ok(inserted)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn dab_unavailable_for_new_connections() {
+        let dir = crate::test_support::TempDir::new("dab_platform");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        assert!(
+            v.add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Test".into())
+                .is_err()
+        );
+        assert!(
+            v.add_bank_connection_with_bank_code(
+                ConnectorKind::Dab,
+                "70120400".into(),
+                "DAB".into(),
+                "Test".into()
+            )
+            .is_err()
+        );
+        assert!(v.list_bank_connections().unwrap().is_empty());
+    }
     #[test]
     fn dab_mixed_nominal_bonds_and_shares() {
         let mut d = json!({"product":"depot","number":"000000001234","opening":"","balance":"540,00 EUR","date":"","rows":[
@@ -452,6 +339,7 @@ mod tests {
         d["rows"][0][3] = json!("Aktie");
         assert!(snapshot(&d.to_string()).is_err());
     }
+    #[cfg(target_os = "macos")]
     #[test]
     fn dab_empty_period_reconciles_and_keeps_history() {
         let dir = crate::test_support::TempDir::new("dab_empty");
@@ -474,6 +362,7 @@ mod tests {
         c["balance"] = json!("0,00");
         assert!(snapshot(&c.to_string()).is_err());
     }
+    #[cfg(target_os = "macos")]
     #[test]
     fn dab_currency_subaccounts_keep_balances_and_bookings_separate() {
         let dir = crate::test_support::TempDir::new("dab_fx");
@@ -498,22 +387,12 @@ mod tests {
             assert_eq!(count, 1);
         }
         assert_eq!(v.list_accounts().unwrap().len(), 3);
-        assert!(
-            v.clone()
-                .import_dab_pdf(
-                    id,
-                    "000000001234".into(),
-                    "Test".into(),
-                    "03.02.2026".into(),
-                    b"%PDF-1.4\n%%EOF".to_vec()
-                )
-                .is_err()
-        );
         c["currency"] = json!("chf");
         assert!(snapshot(&c.to_string()).is_err());
     }
+    #[cfg(target_os = "macos")]
     #[test]
-    fn dab_repeat_sync_preserves_cash_depot_and_pdf() {
+    fn dab_repeat_sync_preserves_cash_depot() {
         let dir = crate::test_support::TempDir::new("dab");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = v
@@ -548,34 +427,6 @@ mod tests {
         assert_eq!(h[0].wkn, "TEST01");
         assert_eq!(h[0].current_price_cents, 1000);
         assert_eq!(h[0].native_price_cents, Some(1400));
-        let pdf = |n: &str| {
-            v.clone().import_dab_pdf(
-                id,
-                n.into(),
-                "Test".into(),
-                "01.02.2026".into(),
-                b"%PDF-1.4\n%%EOF".to_vec(),
-            )
-        };
-        assert!(pdf("000000009999").is_err());
-        assert!(pdf("000000001234").unwrap());
-        assert!(!pdf("000000001234").unwrap());
-        let needed = |n: &str| v.dab_post_needed(id, n.into(), "12345".into());
-        assert!(needed("000000009999").is_err());
-        assert!(needed("000000001234").unwrap());
-        let post = || {
-            v.clone().import_dab_post(
-                id,
-                "000000001234".into(),
-                "Example".into(),
-                "01.02.2026".into(),
-                b"%PDF-1.4\nTest\n%%EOF".to_vec(),
-                "12345".into(),
-            )
-        };
-        assert!(post().unwrap());
-        assert!(!needed("000000001234").unwrap());
-        assert!(!post().unwrap());
         let mut bad = d.clone();
         bad["balance"] = json!("99,99 EUR");
         assert!(v.clone().import_dab_snapshot(id, bad.to_string()).is_err());
@@ -615,32 +466,5 @@ mod tests {
             .unwrap();
         assert_eq!(v.list_holdings(other.id).unwrap()[0].quantity, 20.0);
         assert_eq!(v.list_holdings(depot.id).unwrap()[0].quantity, 10.0);
-        assert!(
-            v.clone()
-                .import_dab_pdf(
-                    id,
-                    "000000011234".into(),
-                    "Test B".into(),
-                    "02.02.2026".into(),
-                    b"%PDF-1.4\nB\n%%EOF".to_vec()
-                )
-                .unwrap()
-        );
-        let target: i64 = v
-            .db()
-            .unwrap()
-            .query_row(
-                "SELECT account_id FROM booking_documents WHERE title='Test B'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(target, other.id);
-        let mut ambiguous = c.clone();
-        ambiguous["number"] = d["number"].clone();
-        v.clone()
-            .import_dab_snapshot(id, ambiguous.to_string())
-            .unwrap();
-        assert!(pdf("000000001234").is_err());
     }
 }

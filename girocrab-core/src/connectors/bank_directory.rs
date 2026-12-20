@@ -397,6 +397,7 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "equateplus, equate plus, equatex",
             "mitarbeiteraktien aktienprogramme rsu sap",
         ),
+        #[cfg(target_os = "macos")]
         (
             ConnectorKind::Dab,
             "DAB BNP Paribas",
@@ -566,6 +567,7 @@ const EASYBANK_DE_BLZ: &str = "20130600";
 /// FinTS: the bank search offers that login, the MoneyMoney import sets it up.
 pub(crate) fn own_login_for_blz(blz: &str) -> Option<ConnectorKind> {
     Some(match blz {
+        #[cfg(target_os = "macos")]
         "70120400" => ConnectorKind::Dab,
         "10110600" => ConnectorKind::Quirion,
         "70013000" => ConnectorKind::Fnz,
@@ -659,6 +661,7 @@ pub fn search(
         return out;
     }
 
+    #[cfg(target_os = "macos")]
     if matches!(q.as_str(), "dabbdemm" | "dabbdemmxxx") {
         return vec![own_result(ConnectorKind::Dab, "DAB BNP Paribas")];
     }
@@ -1350,10 +1353,11 @@ mod tests {
             "DABBDEMMXXX",
             "smartbroker",
         ] {
-            assert!(
+            assert_eq!(
                 search(q, vec![], 12)
                     .iter()
                     .any(|r| r.connector == Some(ConnectorKind::Dab)),
+                cfg!(target_os = "macos"),
                 "{q}"
             );
         }
