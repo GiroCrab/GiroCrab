@@ -84,7 +84,6 @@ enum UsedCreditDisplay {
     }
 
     static func adjust(_ cents: Int64, currency: String = "EUR", accounts: [Account], enabled: Bool) -> Int64 {
-        guard enabled else { return cents }
         func code(_ value: String) -> String { value.isEmpty ? "EUR" : value.uppercased() }
         var result = cents
         for account in accounts where code(account.currency) == code(currency) {
@@ -124,7 +123,15 @@ extension Account {
     /// The optional Amazon Visa display amount is shared by the sidebar and the account header.
     func usedCreditForDisplay(enabled: Bool) -> Int64? {
         guard kind == .creditCard else { return nil }
-        return CardAvailability.usedForDisplay(enabled: enabled, connector: connector,
+        let optedIn: Bool
+        if connector == .advanzia {
+            guard balanceDate == DateText.iso(Date()) else { return nil }
+            let ids = AppDefaults.store.string(forKey: ViewLayout.advanziaUsedCreditKey) ?? ""
+            optedIn = ids.split(separator: ",").contains { Int64($0) == id }
+        } else {
+            optedIn = enabled
+        }
+        return CardAvailability.usedForDisplay(enabled: optedIn, connector: connector,
                                                available: availableCreditCents, limit: creditLimitCents)
     }
 
@@ -557,7 +564,6 @@ extension AppModel {
     func displayUserGroupBalances(_ group: UserGroup, enabled: Bool) -> [CurrencyAmount] {
         let totals = group.balances.isEmpty
             ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
-        guard enabled else { return totals }
         // The group total and its member amounts come from the same Core read.
         let accounts = userGroupBalanceAccounts(group.uuid)
         return totals.map { CurrencyAmount(currency: $0.currency,

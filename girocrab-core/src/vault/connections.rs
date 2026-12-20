@@ -255,6 +255,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
+    conn.execute(
+        "UPDATE OR IGNORE loan_match_rules SET account_id = ?1 WHERE account_id = ?2",
+        params![keep, dup],
+    )?;
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -1374,8 +1378,8 @@ mod tests {
         );
     }
 
-    /// The kept account already has loan conditions: they stay as they are,
-    /// the duplicate's row is gone.
+    /// The kept account already has loan conditions and a search expression: they stay as
+    /// they are, the duplicate's rows are gone.
     #[test]
     fn dedup_keeps_existing_loan_conditions_of_the_kept_account() {
         let dir = crate::test_support::TempDir::new("girocrab-dedup-loan");
@@ -1411,6 +1415,11 @@ mod tests {
                     params![acc, cents, ms],
                 )
                 .unwrap();
+                db.execute(
+                    "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, format!("Bank {cents}"), ms],
+                )
+                .unwrap();
             }
             (ids[0], ids[1])
         };
@@ -1425,6 +1434,14 @@ mod tests {
             .unwrap();
         assert_eq!(rows, vec![(keep_acc, 70000, 9)]);
         assert!(!rows.iter().any(|r| r.0 == dup_acc));
+        let rules: Vec<(i64, String)> = db
+            .prepare("SELECT account_id, match_expr FROM loan_match_rules")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rules, vec![(keep_acc, "Bank 70000".to_string())]);
     }
 
     #[test]

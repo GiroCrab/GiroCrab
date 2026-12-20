@@ -248,6 +248,39 @@ data class CategoryAmount(
 )
 
 /**
+ * Monatsbudget eines Kategorie über den Kern (`list_category_budget_progress`): [spentCents] ist
+ * der Verbrauch des Monats (Splits und Erstattungen berücksichtigt), [percent] = spent / budget *
+ * 100. Der Kern liefert die tresorweiten Werte ohne Kontoauswahl — wie die Budgetkarte in iOS.
+ */
+data class CoreCategoryBudgetProgress(
+    val categoryId: Long,
+    val name: String,
+    val budgetCents: Long,
+    val spentCents: Long,
+    val percent: Double,
+)
+
+/**
+ * Der Anteil einer Buchung an Einnahmen/Ausgaben über den Kern (`booking_kpi_shares`), je Währung
+ * getrennt. Die Vorzeichen- und Rollenregeln kommen vom Kern; die App addiert nichts.
+ */
+data class CoreKpiShare(
+    val bookingId: Long,
+    val currency: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
+ * Auswertung einer Auswahl von Buchungen: [shares] ist die Antwort des Kerns je Buchungs-Id,
+ * [complete] ist false, wenn eine angefragte Id keinen Share hat (gelöschte Buchung).
+ */
+data class SelectionKpi(
+    val shares: Map<Long, CoreKpiShare>,
+    val complete: Boolean,
+)
+
+/**
  * Die finanzielle Rolle einer Kategorie (ADR 0003, #931) — dieselben sechs Rollen wie im Kern
  * (`CategoryRole` in `models.rs`). Sie entscheidet, wie die Buchungen der Kategorie in
  * Auswertungen zählen; die Beschriftungen liefert der Kern, damit alle Oberflächen dieselben zeigen.

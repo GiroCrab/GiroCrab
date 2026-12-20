@@ -380,7 +380,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 .lineLimit(1)
                 #if os(macOS)
                 // a narrow window keeps the pencil at hand; on iPhone it is in the details
-                rowButtons(p)
+                rowButtons(p).frame(width: editW, alignment: .trailing)
                 #endif
                 disclosureButton(open: open) { toggle(p.id) }
             }

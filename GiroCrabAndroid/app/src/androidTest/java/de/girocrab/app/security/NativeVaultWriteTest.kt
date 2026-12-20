@@ -194,6 +194,41 @@ class NativeVaultWriteTest {
         }
     }
 
+    /** Budgetfortschritt über die Reflection-Brücke: `month` als Int, typisierte Zeilen. */
+    @Test
+    fun budgetProgressComesFromTheCoreWithMonthAsInt() {
+        open { vault ->
+            vault.seedDemoData()
+            val categoryId = vault.createCategory("Budgettest", null, "", "#123456")
+            vault.setCategoryBudget(categoryId, 12_345L)
+            val month = java.time.YearMonth.now()
+            val rows = vault.listCategoryBudgetProgress(month.year, month.monthValue)
+            val row = rows.firstOrNull { it.categoryId == categoryId }
+            assertTrue("die Kategorie mit Budget erscheint im Fortschritt: $rows", row != null)
+            assertEquals("Budgettest", row!!.name)
+            assertEquals(12_345L, row.budgetCents)
+            assertTrue("Verbrauch ist nicht negativ: ${row.spentCents}", row.spentCents >= 0L)
+            assertTrue("Prozent ist ein Double: ${row.percent}", row.percent >= 0.0)
+        }
+    }
+
+    /** KPI-Shares über die Reflection-Brücke: typisierte Zeilen, fehlende Ids fallen weg. */
+    @Test
+    fun kpiSharesReadThroughTheHandle() {
+        open { vault ->
+            vault.seedDemoData()
+            val bookingId = vault.snapshot().bookings.first().id.toLong()
+            val shares = vault.bookingKpiShares(listOf(bookingId))
+            assertEquals("eine Zeile für die angefragte Buchung", 1, shares.size)
+            assertEquals(bookingId, shares.single().bookingId)
+            assertTrue("die Währung ist gesetzt", shares.single().currency.isNotBlank())
+            assertTrue(
+                "eine unbekannte Id liefert keine Zeile statt eines Fehlers",
+                vault.bookingKpiShares(listOf(999_999_999L)).isEmpty(),
+            )
+        }
+    }
+
     private data class Written(val bookingId: Long, val categoryId: Long, val tagId: Long)
 
     private fun <T> open(block: (OwnVault) -> T): T {
