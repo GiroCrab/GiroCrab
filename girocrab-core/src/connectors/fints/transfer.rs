@@ -220,15 +220,186 @@ pub(super) fn reports_no_deviation(reply: &BankReply) -> bool {
     reply.has("3091") && !reply.has("3945") && !reply.has("3090")
 }
 
+/// VOP result codes, worst first.
+const VOP_CODES: [&str; 5] = ["RVNM", "RVMC", "RVNA", "PDNG", "RCVC"];
+
 /// VOP result code from HIVPP: the single-transaction result (EVPE) and the
-/// codes in the payment status report; the worst one wins.
+/// results stated in the payment status report; the worst one wins. Whatever
+/// cannot be read with certainty counts at least as "could not be checked",
+/// never as a match. A match is only taken from an exact EVPE value or from a
+/// status element of a well-formed report.
 pub(super) fn vop_result_code(h: &Segment) -> String {
-    let evpe = h.get(6, 4).trim().to_string();
+    let evpe = h.get(6, 4).trim().to_ascii_uppercase();
+    let mut candidates: Vec<String> = Vec::new();
+    if VOP_CODES.contains(&evpe.as_str()) {
+        candidates.push(evpe);
+    } else if !evpe.is_empty() {
+        candidates.push("RVNA".into());
+    }
     let report = h
         .binary(5)
         .map(crate::text::decode_bank_bytes)
         .unwrap_or_default();
-    worst_vop_code(&[&evpe, &report])
+    if !report.trim().is_empty() {
+        match report_statuses(&report) {
+            Some(read) => {
+                if !read.certain {
+                    candidates.push("RVNA".into());
+                }
+                candidates.extend(read.codes);
+            }
+            // No status at all: a negative code anywhere still counts, a
+            // match never; without one the report counts as "not checked".
+            None => {
+                let negative: Vec<String> = VOP_CODES[..4]
+                    .iter()
+                    .filter(|c| report.contains(*c))
+                    .map(|c| c.to_string())
+                    .collect();
+                if negative.is_empty() && candidates.is_empty() {
+                    candidates.push("RVNA".into());
+                }
+                candidates.extend(negative);
+            }
+        }
+    }
+    let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    worst_vop_code(&refs)
+}
+
+/// What a status report states about its transactions.
+pub(super) struct ReportStatuses {
+    /// Known result codes from `TxSts`, `GrpSts`/`PmtInfSts` and from the
+    /// per-status statistics with a count above zero.
+    pub(super) codes: Vec<String>,
+    /// False if the report could not be parsed, a status element was empty,
+    /// unknown or not plain text, or fewer transactions carry a status than
+    /// the report announces: then the report must not count as a match.
+    pub(super) certain: bool,
+}
+
+fn report_child<'a, 'i>(n: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == name)
+}
+
+/// Status vocabulary of pain.002 that is not a name-check result (group and
+/// payment information status).
+const PAIN002_STATUSES: [&str; 13] = [
+    "ACCP", "ACSC", "ACSP", "ACTC", "ACWC", "ACWP", "ACFC", "PATC", "PART", "RCVD", "RJCT", "CANC",
+    "PDNG",
+];
+
+/// The results a pain.002 status report states, read with an XML parser:
+/// every `TxSts`, the group and payment information status, and the
+/// per-status statistics (`NbOfTxsPerSts`) where their count is above zero.
+/// The statistics list every status, also with count zero, and `AddtlInf`
+/// explains the codes in words; those are not results (Postbank, December
+/// 2026: a match was read as "no match" because of them). Comments do not
+/// count, CDATA and character references are resolved by the parser.
+/// `None`: the report has neither a status nor statistics.
+pub(super) fn report_statuses(report: &str) -> Option<ReportStatuses> {
+    let body = report.trim_start_matches('\u{feff}').trim_start();
+    let body = if body.starts_with("<?xml") {
+        body.find("?>").map_or("", |p| &body[p + 2..])
+    } else {
+        body
+    };
+    // A wrapper element lets several top-level elements parse; a document
+    // that was complete stays complete inside it.
+    let wrapped = format!("<r>{body}</r>");
+    let Ok(doc) = roxmltree::Document::parse(&wrapped) else {
+        // Truncated or not well-formed: never a match; a negative code still counts.
+        let codes = VOP_CODES[..4]
+            .iter()
+            .filter(|c| report.contains(*c))
+            .map(|c| c.to_string())
+            .collect();
+        return Some(ReportStatuses {
+            codes,
+            certain: false,
+        });
+    };
+    let text_of = |n: roxmltree::Node| -> Option<String> {
+        if n.children().any(|c| c.is_element()) {
+            return None;
+        }
+        let t: String = n
+            .children()
+            .filter(|c| c.is_text())
+            .filter_map(|c| c.text())
+            .collect();
+        Some(t.trim().to_ascii_uppercase())
+    };
+    let mut codes: Vec<String> = Vec::new();
+    let mut certain = true;
+    let mut any = false;
+    let mut tx = 0usize;
+    let mut announced: Option<usize> = None;
+    let add = |codes: &mut Vec<String>, c: &str| {
+        if !codes.iter().any(|x| x == c) {
+            codes.push(c.to_string());
+        }
+    };
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        match n.tag_name().name() {
+            "TxSts" => {
+                any = true;
+                tx += 1;
+                match text_of(n) {
+                    Some(v) if VOP_CODES.contains(&v.as_str()) => add(&mut codes, &v),
+                    _ => certain = false,
+                }
+            }
+            "GrpSts" | "PmtInfSts" => {
+                any = true;
+                match text_of(n) {
+                    Some(v) if VOP_CODES.contains(&v.as_str()) => add(&mut codes, &v),
+                    Some(v) if PAIN002_STATUSES.contains(&v.as_str()) => {}
+                    _ => certain = false,
+                }
+            }
+            "NbOfTxsPerSts" => {
+                any = true;
+                let count = report_child(n, "DtldNbOfTxs")
+                    .and_then(text_of)
+                    .and_then(|v| v.parse::<u64>().ok());
+                let status = report_child(n, "DtldSts")
+                    .and_then(text_of)
+                    .unwrap_or_default();
+                if !VOP_CODES.contains(&status.as_str()) {
+                    continue;
+                }
+                match count {
+                    Some(0) => {}
+                    Some(_) => add(&mut codes, &status),
+                    None => certain = false,
+                }
+            }
+            "OrgnlNbOfTxs" => match text_of(n).and_then(|v| v.parse::<usize>().ok()) {
+                Some(c) => announced = Some(announced.map_or(c, |a| a.max(c))),
+                None => certain = false,
+            },
+            _ => {}
+        }
+    }
+    if !any {
+        return None;
+    }
+    // Fewer transaction statuses than transactions announced: a result is missing.
+    if tx > 0 && announced.is_some_and(|a| tx < a) {
+        certain = false;
+    }
+    // Statistics alone or no result code at all: not certain.
+    if codes.is_empty()
+        || tx == 0
+            && !doc
+                .descendants()
+                .any(|n| matches!(n.tag_name().name(), "GrpSts" | "PmtInfSts") && n.is_element())
+    {
+        certain = false;
+    }
+    Some(ReportStatuses { codes, certain })
 }
 
 impl BankReply {

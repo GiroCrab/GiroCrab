@@ -2352,6 +2352,146 @@ fn bank_notice_loses_html_tags_but_keeps_plain_angle_brackets() {
     );
 }
 
+/// Result code of a HIVPP whose only content is this status report.
+fn code_of(report: &str) -> String {
+    let seg = format!(
+        "HIVPP:5:1:3+@4@ABCD+++urn+@{}@{}++Hinweis'",
+        report.len(),
+        report
+    );
+    vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap())
+}
+
+#[test]
+fn vop_report_statistics_and_legend_are_not_results() {
+    // Shape of Postbank's report (December 2026): the transaction matched, but
+    // the statistics list every status with its count and AddtlInf explains them.
+    let report = "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.002.001.10\"><CstmrPmtStsRpt>\
+<OrgnlGrpInfAndSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts>\
+<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVMC</DtldSts></NbOfTxsPerSts>\
+<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVNM</DtldSts></NbOfTxsPerSts>\
+<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVNA</DtldSts></NbOfTxsPerSts>\
+<StsRsnInf><AddtlInf>RVNM</AddtlInf><AddtlInf>Bei RVMC oder RVNA bitte pruefen</AddtlInf></StsRsnInf></OrgnlGrpInfAndSts>\
+<OrgnlPmtInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>";
+    let read = report_statuses(report).unwrap();
+    assert_eq!(read.codes, vec!["RCVC".to_string()]);
+    assert!(read.certain);
+    let seg = format!(
+        "HIVPP:5:1:3+@4@ABCD+++urn+@{}@{}++Hinweis'",
+        report.len(),
+        report
+    );
+    let r = reply(seg.as_bytes());
+    assert_eq!(vop_result_code(r.first("HIVPP").unwrap()), "RCVC");
+    // A mismatch among several transactions still wins, also with a namespace prefix.
+    let read = report_statuses(
+        "<p:TxSts xmlns:p=\"urn:x\">RCVC</p:TxSts><p:TxSts xmlns:p=\"urn:x\"> RVNM </p:TxSts>",
+    )
+    .unwrap();
+    assert_eq!(read.codes, vec!["RCVC".to_string(), "RVNM".to_string()]);
+    assert!(read.certain);
+    // No transaction status: the group status counts.
+    let read = report_statuses("<GrpSts>RVMC</GrpSts><DtldSts>RVNM</DtldSts>").unwrap();
+    assert_eq!(read.codes, vec!["RVMC".to_string()]);
+    // A group status that contradicts a transaction status counts as well.
+    assert_eq!(code_of("<GrpSts>RVNM</GrpSts><TxSts>RCVC</TxSts>"), "RVNM");
+    // Forms a plain search would miss must not turn into a match.
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><TxSts><![CDATA[RVNM]]></TxSts>"),
+        "RVNM"
+    );
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><TxSts xmlns=\"urn:x\">RVNM</TxSts>"),
+        "RVNM"
+    );
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><p_1:TxSts>RVNM</p_1:TxSts>"),
+        "RVNM"
+    );
+    assert_eq!(code_of("<TxSts>RCVC</TxSts><TxSts >rvnm</TxSts >"), "RVNM");
+    // A character reference is read as what it stands for.
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><TxSts>RV&#78;M</TxSts>"),
+        "RVNM"
+    );
+    // Empty or unknown: not checked, never a match.
+    assert_eq!(code_of("<TxSts>RCVC</TxSts><TxSts></TxSts>"), "RVNA");
+    assert_eq!(code_of("<TxSts>RCVC</TxSts><TxSts/>"), "RVNA");
+    assert_eq!(code_of("<TxSts>NOT_RCVC</TxSts>"), "RVNA");
+    // A commented-out status is no status.
+    assert_eq!(
+        code_of("<GrpSts>RVNM</GrpSts><!-- <TxSts>RCVC</TxSts> -->"),
+        "RVNM"
+    );
+    assert_eq!(code_of("<TxSts>RCVC</TxSts>"), "RCVC");
+    // Nothing recognisable: a negative code anywhere counts, a match never.
+    let seg = "HIVPP:5:1:3+@4@ABCD++++@13@xx RVNM RCVC '";
+    assert_eq!(
+        vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap()),
+        "RVNM"
+    );
+    let seg = "HIVPP:5:1:3+@4@ABCD++++@11@RCVC passt '";
+    assert_eq!(
+        vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap()),
+        "RVNA"
+    );
+}
+
+#[test]
+fn vop_report_is_parsed_not_searched() {
+    // CDATA with "<!--" inside must not hide what follows.
+    assert_eq!(
+        code_of(
+            "<GrpSts>RCVC</GrpSts><AddtlInf><![CDATA[Hinweis <!--]]></AddtlInf><TxSts>RVNM</TxSts>"
+        ),
+        "RVNM"
+    );
+    // Truncated report: never a match.
+    assert_eq!(
+        code_of(
+            "<Document><CstmrPmtStsRpt><OrgnlPmtInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts><TxInfAndSts><TxSt"
+        ),
+        "RVNA"
+    );
+    // Character references are resolved: the group status really is RVNM.
+    assert_eq!(
+        code_of("<GrpSts>RV&#78;M</GrpSts><TxSts>RCVC</TxSts>"),
+        "RVNM"
+    );
+    // An empty or unknown group status is not a match.
+    assert_eq!(code_of("<GrpSts></GrpSts><TxSts>RCVC</TxSts>"), "RVNA");
+    assert_eq!(code_of("<GrpSts>XYZW</GrpSts><TxSts>RCVC</TxSts>"), "RVNA");
+    // Ordinary pain.002 vocabulary in the group status is no reason for doubt.
+    assert_eq!(code_of("<GrpSts>ACCP</GrpSts><TxSts>RCVC</TxSts>"), "RCVC");
+    // Free text, comments and zero-count statistics are not results.
+    assert_eq!(
+        code_of("<TxSts>RVNA</TxSts><AddtlInf>RCVC bedeutet Treffer</AddtlInf>"),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of("<!-- <TxSts>RCVC</TxSts> --><GrpSts>PART</GrpSts>"),
+        "RVNA"
+    );
+    // Statistics that count a mismatch: it wins over a single matched transaction.
+    assert_eq!(
+        code_of(
+            "<OrgnlNbOfTxs>2</OrgnlNbOfTxs><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>RVNM</DtldSts></NbOfTxsPerSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts>"
+        ),
+        "RVNM"
+    );
+    // Fewer statuses than announced transactions: not certain.
+    assert_eq!(
+        code_of("<OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxSts>RCVC</TxSts>"),
+        "RVNA"
+    );
+    // EVPE counts only as an exact code.
+    let seg = "HIVPP:5:1:3+@4@ABCD+++++DE89370400440532013000::::NOT_RCVC'";
+    assert_eq!(
+        vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap()),
+        "RVNA"
+    );
+}
+
 #[test]
 fn evaluates_vop_results() {
     // Close match: bank reports the holder's name and a notice.
