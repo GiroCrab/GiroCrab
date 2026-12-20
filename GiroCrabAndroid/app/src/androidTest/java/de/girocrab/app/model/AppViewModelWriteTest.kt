@@ -123,6 +123,12 @@ class AppViewModelWriteTest {
         override fun setAccountArchived(accountId: Long, archived: Boolean) = write("setAccountArchived($accountId, $archived)")
         override fun setAccountKind(accountId: Long, kind: uniffi.girocrab_core.AccountKind) =
             write("setAccountKind($accountId, $kind)")
+        override fun setAccountOpeningBalance(accountId: Long, cents: Long?, date: String) =
+            write("setAccountOpeningBalance($accountId, $cents, $date)")
+        override fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? {
+            write("correctOfflineBalance($accountId, $targetCents)")
+            return 7L
+        }
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
@@ -2401,6 +2407,54 @@ class AppViewModelWriteTest {
                     it.startsWith("setAccountKind") || it.startsWith("setAccountArchived")
             },
         )
+    }
+
+    /** 4.2 Salden: das Startsaldo behält sein Datum und wird nur bei Änderung geschrieben. */
+    @Test
+    fun openingBalanceKeepsItsDateAndIsWrittenOnlyWhenChanged() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Cash, balanceCents = 42_00,
+            holder = "", includeInTotal = true, note = "",
+            connectionId = null, balanceDerived = true,
+            openingBalanceCents = 10_00, openingBalanceDate = "2026-01-01",
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountAll(
+            account,
+            AccountEditDraft(
+                name = "Giro", owner = "", iban = "DE00", includeInTotal = true,
+                note = "", colorHex = account.colorHex, archived = false,
+                kind = AccountKind.Cash, openingCents = 25_00,
+            ),
+        )
+        await(vm)
+
+        assertEquals(
+            listOf("setAccountOpeningBalance(42, 2500, 2026-01-01)"),
+            vault.calls.filter { it.startsWith("setAccountOpeningBalance") },
+        )
+    }
+
+    /** 4.2 Salden: die Korrektur erzeugt eine Buchung und meldet das sichtbar. */
+    @Test
+    fun offlineCorrectionReportsTheCoreResult() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Bargeld",
+            kind = AccountKind.Cash, balanceCents = 42_00, connectionId = null, iban = null,
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.correctOfflineBalance(account, 50_00)
+        await(vm)
+
+        assertTrue("Korrektur ging zum Kern", "correctOfflineBalance(42, 5000)" in vault.calls)
+        assertEquals("Korrekturbuchung angelegt.", vm.state.value.notice)
     }
 
     /** #3148: eine Kategorie auf einer Splitbuchung geht über den Kern-Stummel, nicht über den einfachen Pfad. */

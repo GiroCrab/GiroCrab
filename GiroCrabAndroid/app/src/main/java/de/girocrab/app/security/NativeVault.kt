@@ -249,6 +249,12 @@ interface OwnVault : AutoCloseable {
     fun setAccountKind(accountId: Long, kind: CoreAccountKind): Unit =
         throw UnsupportedOperationException("setAccountKind läuft hier nicht über den Kern")
 
+    fun setAccountOpeningBalance(accountId: Long, cents: Long?, date: String): Unit =
+        throw UnsupportedOperationException("setAccountOpeningBalance läuft hier nicht über den Kern")
+
+    fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? =
+        throw UnsupportedOperationException("correctOfflineBalance läuft hier nicht über den Kern")
+
     /**
      * Reads the whole vault into the app's snapshot format (#1429, 3.1).
      *
@@ -673,6 +679,13 @@ class NativeVaultOpener {
         override fun setAccountKind(accountId: Long, kind: CoreAccountKind) {
             callWith("setAccountKind", accountId, kind)
         }
+
+        override fun setAccountOpeningBalance(accountId: Long, cents: Long?, date: String) {
+            callWith("setAccountOpeningBalance", accountId, cents, date)
+        }
+
+        override fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? =
+            callWith("correctOfflineBalance", accountId, targetCents) as? Long
 
         @Suppress("UNCHECKED_CAST")
         override fun snapshot(): VaultSnapshot {

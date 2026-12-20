@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountEditDraft
 import de.girocrab.app.model.AccountKind
+import java.util.Locale
 
 /** Die zwölf Farben aus `ACCOUNT_COLOR_PALETTE` im Kern (`user_groups.rs`), in derselben Reihenfolge. */
 private val ACCOUNT_COLORS = listOf(
@@ -51,6 +52,8 @@ private val ACCOUNT_COLORS = listOf(
 )
 
 private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
+
+private fun centsInput(cents: Long): String = String.format(Locale.GERMANY, "%.2f", cents / 100.0)
 
 /**
  * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountSettingsView`.
@@ -64,6 +67,7 @@ fun AccountEditSheet(
     privacyMode: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (AccountEditDraft) -> Unit,
+    onCorrect: (Long) -> Unit,
 ) {
     var name by rememberSaveable(account.id) { mutableStateOf(account.name) }
     var owner by rememberSaveable(account.id) { mutableStateOf(account.holder) }
@@ -76,6 +80,17 @@ fun AccountEditSheet(
     var kind by rememberSaveable(account.id) { mutableStateOf(account.kind) }
     var kindMenuOpen by remember(account.id) { mutableStateOf(false) }
     var confirmArchive by remember(account.id) { mutableStateOf(false) }
+    var opening by remember(account.id) {
+        mutableStateOf(account.openingBalanceCents?.let(::centsInput) ?: "")
+    }
+    var correctionTarget by remember(account.id) { mutableStateOf("") }
+    var confirmCorrection by remember(account.id) { mutableStateOf(false) }
+    val showOpening = account.balanceDerived && !account.archived
+    // Der Kern prüft selbst; wir blenden den Knopf nur dort ein, wo er nicht sicher scheitert.
+    val canCorrect = account.connectionId == null && !account.archived &&
+        account.kind != AccountKind.Depot && account.kind != AccountKind.Loan
+    val openingCents = parseCents(opening)
+    val correctionCents = parseCents(correctionTarget)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -134,6 +149,33 @@ fun AccountEditSheet(
                 maxLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (showOpening) {
+                OutlinedTextField(
+                    value = opening,
+                    onValueChange = { opening = it },
+                    label = { Text("Startsaldo") },
+                    supportingText = { Text("Leer löscht das Startsaldo.") },
+                    isError = opening.isNotBlank() && openingCents == null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (canCorrect) {
+                Text("Saldo korrigieren", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = correctionTarget,
+                    onValueChange = { correctionTarget = it },
+                    label = { Text("Neuer Saldo") },
+                    supportingText = { Text("Die Differenz wird als eigene Buchung angelegt.") },
+                    isError = correctionTarget.isNotBlank() && correctionCents == null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    enabled = correctionCents != null,
+                    onClick = { confirmCorrection = true },
+                ) { Text("Korrekturbuchung anlegen") }
+            }
 
             Text("Farbe", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -190,7 +232,7 @@ fun AccountEditSheet(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
                 TextButton(
-                    enabled = name.isNotBlank(),
+                    enabled = name.isNotBlank() && !(showOpening && opening.isNotBlank() && openingCents == null),
                     onClick = {
                         onSave(
                             AccountEditDraft(
@@ -202,6 +244,7 @@ fun AccountEditSheet(
                                 colorHex = color,
                                 archived = archived,
                                 kind = kind,
+                                openingCents = if (showOpening) openingCents else null,
                             ),
                         )
                         onDismiss()
@@ -220,6 +263,20 @@ fun AccountEditSheet(
                 TextButton(onClick = { archived = true; confirmArchive = false }) { Text("Archivieren") }
             },
             dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("Abbrechen") } },
+        )
+    }
+    if (confirmCorrection) {
+        AlertDialog(
+            onDismissRequest = { confirmCorrection = false },
+            title = { Text("Saldo korrigieren?") },
+            text = { Text("Die Differenz zum aktuellen Saldo wird heute als eigene Buchung „Saldokorrektur“ angelegt. Das Startsaldo bleibt unverändert.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    correctionCents?.let(onCorrect)
+                    confirmCorrection = false
+                }) { Text("Buchung anlegen") }
+            },
+            dismissButton = { TextButton(onClick = { confirmCorrection = false }) { Text("Abbrechen") } },
         )
     }
 }

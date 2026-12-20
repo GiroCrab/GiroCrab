@@ -87,6 +87,8 @@ data class AppUiState(
     val search: String = "",
     val filter: BookingFilter = BookingFilter(),
     val error: String? = null,
+    /** Erfolgsmeldung (z. B. Korrekturbuchung), die nicht als Fehler gerendert wird. */
+    val notice: String? = null,
     val language: String = "de",
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
@@ -1059,6 +1061,8 @@ class AppViewModel(
     }
 
     fun clearError() = _state.update { it.copy(error = null) }
+    fun setNotice(text: String) = _state.update { it.copy(notice = text) }
+    fun clearNotice() = _state.update { it.copy(notice = null) }
 
     // ---- Selection / search / filters ----
 
@@ -1505,6 +1509,8 @@ class AppViewModel(
             _state.update { it.copy(error = "Die IBAN ist ungültig.") }
             return
         }
+        val openingChanged = account.balanceDerived && !account.archived &&
+            draft.openingCents != account.openingBalanceCents
         writeThrough(
             "Kontodaten speichern",
             local = { d ->
@@ -1523,6 +1529,7 @@ class AppViewModel(
                                 ?: if (more.resetColor) 0xFF607D8B else a.colorHex,
                             archived = more.archived ?: a.archived,
                             kind = more.kind ?: a.kind,
+                            openingBalanceCents = if (openingChanged) draft.openingCents else a.openingBalanceCents,
                         )
                     },
                 )
@@ -1537,8 +1544,29 @@ class AppViewModel(
             more.colorHex?.let { v.setAccountColor(id, it) }
             if (more.resetColor) v.setAccountColor(id, null)
             more.kind?.let { v.setAccountKind(id, VaultSnapshotMapper.coreAccountKind(it)) }
+            if (openingChanged) {
+                v.setAccountOpeningBalance(
+                    id,
+                    draft.openingCents,
+                    if (draft.openingCents == null) "" else account.openingBalanceDate,
+                )
+            }
             // Archivieren fällt in iOS zuletzt: es lädt danach alles neu.
             more.archived?.let { v.setAccountArchived(id, it) }
+        }
+    }
+
+    /** 4.2: Saldokorrektur ist eine echte Buchung — nur für Offline-Konten, mit sichtbarem Ergebnis. */
+    fun correctOfflineBalance(account: Account, targetCents: Long) {
+        writeThrough(
+            "Saldo korrigieren",
+            local = { d -> d.also { setNotice("Im Demo-Modus gibt es keine Korrekturbuchung.") } },
+        ) { v ->
+            val id = coreId(account.id)
+            val bookingId = v.correctOfflineBalance(id, targetCents)
+            setNotice(
+                if (bookingId == null) "Der Saldo stimmt bereits." else "Korrekturbuchung angelegt.",
+            )
         }
     }
 

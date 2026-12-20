@@ -345,6 +345,22 @@ class VaultSnapshotMapperTest {
         assertFalse("die wirksame Zugehoerigkeit folgt dem Archiv", account.effectiveInTotal)
     }
 
+    /** 4.2 Salden: das Startsaldo kommt mit Datum und abgeleitetem Flag aus dem Kern. */
+    @Test
+    fun snapshotCarriesOpeningBalanceFields() {
+        val key = newKey()
+        withVault(key) { vault ->
+            val id = vault.createOfflineAccount("Startsaldo", "CASH", "EUR", 0)
+            vault.setAccountOpeningBalance(id, 123_45, "")
+        }
+
+        val account = read(key).accounts.single()
+
+        assertEquals(123_45L, account.openingBalanceCents)
+        assertTrue("Offline-Konten haben einen abgeleiteten Saldo", account.balanceDerived)
+        assertEquals("", account.openingBalanceDate)
+    }
+
     /** 3.2b: a mandate carries the core's fields — debtor, scheme, sequence, last collection. */
     @Test
     fun mandateCarriesWhatTheCoreStores() {

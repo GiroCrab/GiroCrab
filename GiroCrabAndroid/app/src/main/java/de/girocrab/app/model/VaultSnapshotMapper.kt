@@ -182,6 +182,9 @@ object VaultSnapshotMapper {
         note = row.note,
         colorHex = color(row.colorHex, 0xFF607D8B),
         archived = row.archivedUnix != null,
+        openingBalanceCents = row.openingBalanceCents,
+        openingBalanceDate = row.openingBalanceDate,
+        balanceDerived = row.balanceDerived,
         connector = row.connector?.let(::connector),
     )
 

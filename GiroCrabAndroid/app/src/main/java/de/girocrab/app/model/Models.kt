@@ -117,6 +117,10 @@ data class Account(
     val colorHex: Long = 0xFF607D8B,
     /** Das Konto wurde aufgelöst (`archived_unix` im Kern). */
     val archived: Boolean = false,
+    /** Startsaldo nur für abgeleitete Salden (`balance_derived`). */
+    val openingBalanceCents: Long? = null,
+    val openingBalanceDate: String = "",
+    val balanceDerived: Boolean = false,
 )
 
 /** Nur geänderte, getrimmte Felder; `null` heißt „nicht schreiben“ (wie iOS `saveAccount`). */
@@ -157,6 +161,8 @@ data class AccountEditDraft(
     val colorHex: Long?,
     val archived: Boolean,
     val kind: AccountKind,
+    /** Nur gültig bei abgeleiteten, nicht archivierten Salden. */
+    val openingCents: Long? = null,
 )
 
 private fun hex(color: Long): String = "#%06X".format(color and 0xFFFFFF)
