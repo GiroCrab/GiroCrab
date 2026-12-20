@@ -3237,16 +3237,36 @@ mod tests {
         let conn = v
             .add_bank_connection(kind, String::new(), "Amazon Visa".into())
             .unwrap();
-        let position = r#"{"currentBalance":null,"availableAmount":750,"currentAmountAuthorized":250,"limit":1000}"#;
-        let booking = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-20}],"transactionStatusCode":"LIQUIDATED"}]}"#;
-        let fetch = |overview: &str| {
-            v.clone()
-                .import_portal_capture(conn, vec![overview.into(), booking.into()], "[]".into())
-                .unwrap();
+        let booking = Parsed {
+            date: "2025-04-03".into(),
+            text: "MUSTER SHOP".into(),
+            cents: -2000,
+            id: Some("T1".into()),
+            ..Default::default()
         };
-        fetch(position);
+        // The portal only accepts credit metadata alongside a reported balance.
+        // Exercise the derived-balance persistence contract using a fetch result
+        // with issuer credit metadata, rather than an incomplete portal overview.
+        let fetch = |limit: Option<i64>| {
+            let mut data = to_fetch(
+                conn,
+                "Amazon Visa",
+                kind,
+                vec![booking.clone()],
+                vec![],
+                None,
+            );
+            CardCredit {
+                available: Some(75_000),
+                limit,
+            }
+            .add_to(&mut data, &account_ref(kind, conn));
+            store_fetch(&v, kind, conn, data).unwrap();
+        };
+        fetch(Some(100_000));
         let a = v.list_accounts().unwrap().remove(0);
         assert!(a.balance_derived);
+        assert_eq!(a.balance_cents, -2000);
         assert_eq!(a.available_credit_cents, Some(75_000));
         assert_eq!(a.credit_limit_cents, Some(100_000));
         let history = || v.balance_history_with_visa(vec![a.id], 2, false).unwrap();
@@ -3275,13 +3295,17 @@ mod tests {
         // Old vaults without an observation date also fall back to booked history.
         Vault::set_setting_inner(&v.db().unwrap(), &key, "").unwrap();
         assert!(history().contributions.is_empty());
-        fetch(position);
+        fetch(Some(100_000));
         assert_eq!(history().contributions.len(), 1);
 
         // A partial report must not renew the date using a retained credit limit.
-        fetch(&position.replace(r#""limit":1000"#, r#""limit":null"#));
+        fetch(None);
+        let partial = v.list_accounts().unwrap().remove(0);
+        assert!(partial.balance_derived);
+        assert_eq!(partial.available_credit_cents, Some(75_000));
+        assert_eq!(partial.credit_limit_cents, Some(100_000));
         assert!(history().contributions.is_empty());
-        fetch(position);
+        fetch(Some(100_000));
         assert_eq!(history().contributions.len(), 1);
     }
 
