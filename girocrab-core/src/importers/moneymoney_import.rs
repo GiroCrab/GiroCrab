@@ -2443,6 +2443,7 @@ fn find_twin(
     iban: &str,
     name: &str,
     purpose: &str,
+    e2e: &str,
 ) -> CoreResult<TwinSearch> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
@@ -2457,6 +2458,7 @@ fn find_twin(
                 category: r.get(5)?,
                 note: r.get(6)?,
                 days: r.get::<_, f64>(7)?.round() as i64,
+                e2e: r.get(8)?,
             })
         },
     )?;
@@ -2489,7 +2491,7 @@ fn find_twin(
             hits.push(t);
         }
     }
-    let found = pick_twin(&hits, &n_purpose);
+    let found = pick_twin(&hits, &n_purpose, e2e);
     // A twin on another day is a guess. When the bank has another booking of this amount
     // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
     // row on the 14th), the row is that booking's twin: taking it here would move a
@@ -2548,7 +2550,7 @@ fn bank_booking_closer(
 const TWIN_CANDIDATES_SQL: &str =
     "SELECT id, counterparty, counterparty_iban, purpose, booking_date,
         IFNULL(category_id, 0), trim(IFNULL(note, '')),
-        abs(julianday(booking_date) - julianday(?4))
+        abs(julianday(booking_date) - julianday(?4)), end_to_end_id
    FROM transactions
   WHERE account_id = ?1 AND external_id LIKE 'mm-%' AND amount_cents = ?2
     AND external_id NOT LIKE 'mm-switch-pending-hold-%'
@@ -2569,20 +2571,31 @@ struct Twin {
     note: String,
     /// distance of the booking dates in days
     days: i64,
+    /// end-to-end reference ("" = none)
+    e2e: String,
 }
 
 /// The candidate to adopt: the only one, else the unique closest in date, else the
 /// first of equally close candidates that are interchangeable ([`same_twin`]).
 /// Candidates that differ, e.g. two payments of the same amount to one party on
 /// one day, are told apart by the bank booking's own text (`purpose`, folded, #3155),
-/// also without the references the MoneyMoney import appends to theirs.
+/// also without the references the MoneyMoney import appends to theirs. Before
+/// all that, the bank booking's end-to-end reference `e2e` decides when candidates
+/// name it (#3571), also between interchangeable ones: the adopted row keeps its
+/// reference, and the next fetch compares it. Only the first word counts, as older
+/// imports kept no more.
 /// Candidates come ordered by id.
-fn pick_twin(hits: &[Twin], purpose: &str) -> TwinSearch {
+fn pick_twin(hits: &[Twin], purpose: &str, e2e: &str) -> TwinSearch {
     let Some(closest) = hits.iter().map(|t| t.days).min() else {
         return TwinSearch::NoCandidate;
     };
     let mut best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
     let interchangeable = |set: &[&Twin]| set.iter().all(|t| same_twin(set[0], t));
+    if let Some(e2e) = e2e_ref(e2e)
+        && best.iter().any(|t| e2e_ref(&t.e2e) == Some(e2e))
+    {
+        best.retain(|t| e2e_ref(&t.e2e) == Some(e2e));
+    }
     if !interchangeable(&best) && !purpose.is_empty() {
         best.retain(|t| {
             fold(&t.purpose) == purpose || fold(purpose_before_refs(&t.purpose)) == purpose
@@ -2715,6 +2728,7 @@ pub(crate) fn adopt_import(
         name,
         purpose,
         booking_text,
+        "",
     )? == TwinOutcome::Done)
 }
 
@@ -2730,6 +2744,7 @@ fn adopt_import_outcome(
     name: &str,
     purpose: &str,
     booking_text: &str,
+    e2e: &str,
 ) -> CoreResult<TwinOutcome> {
     // store_fetch has checked this already; other callers rely on it here:
     // taking over another row would break the unique key.
@@ -2750,7 +2765,7 @@ fn adopt_import_outcome(
     let id = match by_fp {
         Some(id) => id,
         None => match find_twin(
-            conn, account_id, None, date, cents, currency, iban, name, purpose,
+            conn, account_id, None, date, cents, currency, iban, name, purpose, e2e,
         )? {
             TwinSearch::Found(id) => id,
             TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
@@ -2785,6 +2800,7 @@ pub(crate) fn adopt_import_or_original(
     original: &str,
     purpose: &str,
     booking_text: &str,
+    e2e: &str,
 ) -> CoreResult<TwinOutcome> {
     let mut result = TwinOutcome::NoCandidate;
     for n in names_to_match(name, original) {
@@ -2799,6 +2815,7 @@ pub(crate) fn adopt_import_or_original(
             n,
             purpose,
             booking_text,
+            e2e,
         )? {
             TwinOutcome::Done => return Ok(TwinOutcome::Done),
             TwinOutcome::Ambiguous => result = TwinOutcome::Ambiguous,
@@ -2915,6 +2932,7 @@ fn merge_synced_twin_outcome(
         iban,
         name,
         purpose,
+        "",
     )? {
         TwinSearch::Found(id) => id,
         TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
@@ -4463,27 +4481,28 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             category: 0,
             note: String::new(),
             days: 0,
+            e2e: String::new(),
         };
         let bakery = [twin(1, "Brötchen"), twin(2, "Kuchen")];
-        assert!(matches!(pick_twin(&[], ""), TwinSearch::NoCandidate));
-        assert!(matches!(pick_twin(&bakery, ""), TwinSearch::Ambiguous));
+        assert!(matches!(pick_twin(&[], "", ""), TwinSearch::NoCandidate));
+        assert!(matches!(pick_twin(&bakery, "", ""), TwinSearch::Ambiguous));
         assert!(matches!(
-            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")], ""),
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")], "", ""),
             TwinSearch::Found(1)
         ));
         // the bank's own text tells different candidates apart (#3155)
         assert!(matches!(
-            pick_twin(&bakery, &fold("Kuchen")),
+            pick_twin(&bakery, &fold("Kuchen"), ""),
             TwinSearch::Found(2)
         ));
         assert!(matches!(
-            pick_twin(&bakery, &fold("Torte")),
+            pick_twin(&bakery, &fold("Torte"), ""),
             TwinSearch::Ambiguous
         ));
         // the references the import appends do not count (#3252)
         let imported = [twin(1, "Brötchen EREF: R-1"), twin(2, "Kuchen EREF: R-2")];
         assert!(matches!(
-            pick_twin(&imported, &fold("Kuchen")),
+            pick_twin(&imported, &fold("Kuchen"), ""),
             TwinSearch::Found(2)
         ));
         // a mandate of several words: the row whose own text is the bank's
@@ -4492,7 +4511,32 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             twin(2, "Miete Wohnung A MREF: Mandat B"),
         ];
         assert!(matches!(
-            pick_twin(&mandates, &fold("Miete Wohnung A")),
+            pick_twin(&mandates, &fold("Miete Wohnung A"), ""),
+            TwinSearch::Found(2)
+        ));
+        // the bank's end-to-end reference names one of them, also among rows that
+        // are otherwise interchangeable; an older import kept only its first word (#3571)
+        let named = |id: i64, text: &str, e2e: &str| Twin {
+            e2e: e2e.into(),
+            ..twin(id, &format!("{text} EREF: {e2e}"))
+        };
+        let months = [named(1, "Januar", "E-1"), named(2, "Februar", "E-2")];
+        assert!(matches!(
+            pick_twin(&months, &fold("EREF+E-2 SVWZ+Februar"), "E-2"),
+            TwinSearch::Found(2)
+        ));
+        assert!(matches!(
+            pick_twin(&months, "", "E-3"),
+            TwinSearch::Ambiguous
+        ));
+        let same = [named(1, "Beitrag", "E-1"), named(2, "Beitrag", "E-2")];
+        assert!(matches!(pick_twin(&same, "", "E-2"), TwinSearch::Found(2)));
+        let cut = [
+            named(1, "Beitrag", "123/1"),
+            named(2, "Erstattung", "123/2"),
+        ];
+        assert!(matches!(
+            pick_twin(&cut, "", "123/2 EINKG2025"),
             TwinSearch::Found(2)
         ));
     }

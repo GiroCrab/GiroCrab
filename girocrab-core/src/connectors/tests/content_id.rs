@@ -2623,3 +2623,54 @@ fn camt_booking_reusing_a_deleted_row_id_has_no_replaced_names() {
     }
     assert_eq!(names_of(&v, -1_299), ["Landesbank Hessen-Thueringen"]);
 }
+
+/// Two MoneyMoney rows of one payee, amount and day that differ in text, and the two
+/// camt bookings of them: the end-to-end references pair them (#3571).
+#[test]
+fn equal_payments_of_one_day_adopt_their_moneymoney_rows_by_end_to_end_reference() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    for (n, month, e2e) in [(1, "Januar", "E-1"), (2, "Februar", "E-2")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                          amount_cents, counterparty, purpose, note,
+                                          import_fp, end_to_end_id)
+                 SELECT id, ?1, '2026-12-01', '2026-12-01', -2500, 'Sportverein',
+                        ?2, ?3, ?1, ?4 FROM accounts",
+                rusqlite::params![
+                    format!("mm-fp-{n}"),
+                    format!("Beitrag {month} EREF: {e2e}"),
+                    month,
+                    e2e
+                ],
+            )
+            .unwrap();
+    }
+    let bank = |r: &str, month: &str, e2e: &str| RemoteTransaction {
+        external_id: format!("camt:{r}"),
+        purpose: format!("EREF+{e2e} SVWZ+Beitrag {month} Mitgliedsnummer 42"),
+        end_to_end_id: e2e.into(),
+        ..tx("2026-12-01", -2500, "Sportverein")
+    };
+    // the bank lists the February payment first
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![
+            bank("R2", "Februar", "E-2"),
+            bank("R1", "Januar", "E-1"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(
+        live(&v),
+        [
+            ("camt:R1".into(), "Januar".into()),
+            ("camt:R2".into(), "Februar".into()),
+        ]
+    );
+}

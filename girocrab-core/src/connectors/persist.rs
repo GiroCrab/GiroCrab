@@ -2239,6 +2239,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                     &t.original_counterparty,
                                     &t.purpose,
                                     &t.booking_text,
+                                    &t.end_to_end_id,
                                 )? {
                                     TwinOutcome::Done => adopted = true,
                                     TwinOutcome::NoCandidate => continue,
