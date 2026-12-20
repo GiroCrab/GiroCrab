@@ -2,6 +2,8 @@
 //! the app runs it. Also pins the adapter to the core's wire format (API
 //! version, error codes, parameter names), since it does not link the core.
 
+#![cfg(unix)]
+
 mod common;
 
 use common::{ShortDir, adapter_at, call, text};

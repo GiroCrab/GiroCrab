@@ -97,13 +97,13 @@ jobs:
           workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml)$'
           {
             # Rust core, MCP adapter, helper crates, workspace manifests, CI itself
-            flag rust "core_touched || touched '^(girocrab-mcp/|uniffi-bindgen/|tools/)|$workspace|$ci'"
+            flag rust "core_touched || touched '^(girocrab-mcp/|girocrab-pipe/|uniffi-bindgen/|tools/)|$workspace|$ci'"
             # Swift app, the core behind it (bindings), CI itself
             flag swift "core_touched || touched '^GiroCrabApp/|$workspace|$ci'"
             # macOS-only branches of the core (peer credentials of the local socket in sys.rs, MCP socket path)
             flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$toolchain|$ci'"
-            # Core tests on Windows: only the core itself can break them
-            flag windows_core "core_touched || touched '^Cargo\.(toml|lock)$|$toolchain|$ci'"
+            # Windows core and the MCP adapter share the named pipe transport
+            flag windows_core "core_touched || touched '^(girocrab-mcp/|girocrab-pipe/|Cargo\.(toml|lock)$)|$toolchain|$ci'"
             # Windows front end (also builds the core)
             flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$toolchain|$ci'"
             # Windows release build + installer (2-10 min): on main/manual runs or when packaging scripts change
@@ -387,9 +387,8 @@ jobs:
             exit 1
           fi
 
-  # Windows MVP: the core must build and pass its tests on MSVC (Unix-only code such as the
-  # local API socket is gated with cfg(unix)). SQLCipher links a vendored OpenSSL, so a cold
-  # build is slow; the cache of main keeps PR runs short.
+  # Test the core and the MCP adapter over a real Windows named pipe on MSVC.
+  # SQLCipher links a vendored OpenSSL, so the cache of main keeps PR runs short.
   windows-core:
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.windows-core == 'true'
@@ -403,7 +402,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --manifest-path girocrab-core/Cargo.toml
+      - run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp
 
   # GiroCrabWindows: Slint front end on the core (own workspace). Also checked on Linux to keep
   # the cross-platform fallback (no Credential Manager) building.

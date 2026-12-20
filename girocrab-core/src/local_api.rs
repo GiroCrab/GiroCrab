@@ -2,7 +2,7 @@
 //!
 //! A versioned JSON request/response layer over the open vault: accounts,
 //! categories, bookings (keyset-paged) and period summaries. The app serves it
-//! on a local socket while the vault is unlocked ([`server`]); every socket
+//! over a local socket or Windows pipe while the vault is unlocked ([`server`]); every external
 //! request carries the access token the user created in the app.
 //!
 //! - Opt-in: off until the user stores an enabled [`ShareScope`]; the scope is
@@ -578,10 +578,9 @@ impl Vault {
         response(self.local_api_dispatch(request, false).map(|(v, _)| v))
     }
 
-    /// The same for a request from the socket: it must carry the current token.
-    /// Only the Unix-socket server calls it (`server` is `cfg(unix)`). The flag
+    /// External requests over a socket or pipe must carry the current token. The flag
     /// tells whether the request changed bookings (the app then reloads).
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn local_api_socket_request(&self, request: &str) -> (String, bool) {
         match self.local_api_dispatch(request, true) {
             Ok((value, changed)) => (response(Ok(value)), changed),
@@ -1173,7 +1172,7 @@ fn api_transaction(
 
 mod edit;
 mod rules;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod server;
 
 #[cfg(test)]

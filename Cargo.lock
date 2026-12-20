@@ -889,6 +889,7 @@ dependencies = [
  "des",
  "futures-util",
  "getrandom 0.4.4",
+ "girocrab-pipe",
  "hex",
  "hmac",
  "icu_normalizer",
@@ -930,7 +931,17 @@ name = "girocrab-mcp"
 version = "0.9.4"
 dependencies = [
  "girocrab-core",
+ "girocrab-pipe",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "girocrab-pipe"
+version = "0.9.4"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

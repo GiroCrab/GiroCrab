@@ -1,5 +1,5 @@
 [workspace]
-members = ["girocrab-core", "girocrab-mcp", "uniffi-bindgen", "tools/gen-bic-directory", "tools/gen-fints-directory"]
+members = ["girocrab-core", "girocrab-mcp", "girocrab-pipe", "uniffi-bindgen", "tools/gen-bic-directory", "tools/gen-fints-directory"]
 exclude = ["girocrab-core/fuzz"]
 resolver = "3"
 
@@ -9,8 +9,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/GiroCrab/GiroCrab"
 
-# No `unsafe` in any target of any member (#948). girocrab-core denies it instead,
-# so that its src/sys.rs can lift it; scripts/lint-no-obfuscation.sh checks both.
+# Only the audited sys.rs modules in core and pipe may lift the deny (#948).
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
