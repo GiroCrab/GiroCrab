@@ -584,6 +584,21 @@ data class BookingFilter(
     val isActive get() = this != BookingFilter()
 }
 
+/** Eine Zeile des Abrufprotokolls (#238). [message] ist die vom Kern beim Schreiben bereinigte Meldung. */
+data class SyncLogEntry(
+    val id: Long,
+    val timestampMs: Long,
+    val connectionName: String,
+    val source: SyncLogSource,
+    val outcome: SyncLogOutcome,
+    val message: String,
+    val imported: Int,
+)
+
+enum class SyncLogSource { MANUAL, AUTOMATIC, STATEMENTS }
+
+enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED }
+
 /** Everything a vault (demo or own) provides. */
 data class VaultSnapshot(
     val groups: List<AccountGroup> = emptyList(),

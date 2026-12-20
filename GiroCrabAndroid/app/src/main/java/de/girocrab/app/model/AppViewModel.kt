@@ -35,6 +35,7 @@ import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
+import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -105,6 +106,9 @@ data class AppUiState(
     val merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
     val merchantCustomNames: List<String> = emptyList(),
     val merchantError: String? = null,
+    /** Abrufprotokoll aus dem eigenen Tresor (#238); leer in der Demo. Meldungen sind kernbereinigt. */
+    val syncLog: List<SyncLogEntry> = emptyList(),
+    val syncLogError: String? = null,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -284,6 +288,10 @@ class AppViewModel(
 
     /** Das Lesen der Händlererkennung; Tests warten darauf wie auf [settingsLoad]. */
     var merchantLoad: Job? = null
+        private set
+
+    /** Das Lesen des Abrufprotokolls; Tests warten darauf wie auf [settingsLoad]. */
+    var syncLogLoad: Job? = null
         private set
 
     /** Das Lesen der wiederkehrenden Zahlungen; Tests warten darauf wie auf [settingsLoad]. */
@@ -711,6 +719,8 @@ class AppViewModel(
                     // Die Händlererkennung gehört zum eigenen Tresor, nicht in die Demo (#3432 review).
                     merchantEnabled = false, merchantBuiltin = emptyList(),
                     merchantCustomNames = emptyList(), merchantError = null,
+                    // Das Protokoll liegt ebenfalls im eigenen Tresor, nicht in der Demo (#238).
+                    syncLog = emptyList(), syncLogError = null,
                     recurring = emptyList(), recurringError = null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
@@ -3420,6 +3430,57 @@ class AppViewModel(
                         }
                     }.onFailure { e ->
                         _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Liest das Abrufprotokoll aus dem eigenen Tresor (#238). Demo hat keins. */
+    fun loadSyncLog() {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update {
+                it.copy(
+                    syncLog = emptyList(),
+                    syncLogError = "Das Abrufprotokoll liegt im eigenen Tresor. Im Demo-Modus gibt es keins.",
+                )
+            }
+            return
+        }
+        syncLogLoad = viewModelScope.launch(Dispatchers.IO) {
+            writeLock.withLock {
+                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                val read = runCatching {
+                    vault.listSyncLog(
+                        CoreSyncLogFilter(connectionId = null, onlyErrors = false, search = null, limit = 0u),
+                    ).map(VaultSnapshotMapper::syncLogEntry)
+                }
+                synchronized(recipientLock) {
+                    if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    read.onSuccess { entries ->
+                        _state.update { it.copy(syncLog = entries, syncLogError = null) }
+                    }.onFailure { e ->
+                        _state.update { it.copy(syncLogError = errorText("Abrufprotokoll lesen", e)) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Leert das Abrufprotokoll im eigenen Tresor; der Kern löscht alle Zeilen (#238). */
+    fun clearSyncLog() {
+        val vault = settingsVault() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            writeLock.withLock {
+                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                val written = runCatching { vault.clearSyncLog() }
+                synchronized(recipientLock) {
+                    if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    written.onSuccess {
+                        _state.update { it.copy(syncLog = emptyList(), syncLogError = null) }
+                    }.onFailure { e ->
+                        _state.update { it.copy(syncLogError = errorText("Abrufprotokoll leeren", e)) }
                     }
                 }
             }

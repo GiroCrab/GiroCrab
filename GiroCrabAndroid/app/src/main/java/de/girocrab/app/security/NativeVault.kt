@@ -39,6 +39,8 @@ import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
+import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
+import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
@@ -451,8 +453,17 @@ interface OwnVault : AutoCloseable {
     // Kern-Schreibzugriff sie, und ein Gerätewechsel verliert sie. Geheimnisse kommen aus der Liste
     // ohne Wert; nur [getSetting] gibt ihn her.
 
-    /** Alle bekannten Einstellungen mit Beschriftung, Gruppe und Kennzeichen „geheim" (`list_settings`). */
+    /** Alle bekannten Einstellungen mit Beschriftung, Gruppe und Kennzeichen „geheim“ (`list_settings`). */
     fun listSettings(): List<CoreSettingEntry>
+
+    /**
+     * Abrufprotokoll aus dem Tresor (`list_sync_log`; #238). Der Kern hat die Meldungen beim
+     * Schreiben bereinigt; eine zweite Maskierung in der App wäre abweichend vom Desktop.
+     */
+    fun listSyncLog(filter: CoreSyncLogFilter): List<CoreSyncLogEntry> = emptyList()
+
+    /** Das Abrufprotokoll leeren (`clear_sync_log`). */
+    fun clearSyncLog(): Unit = Unit
 
     /** Eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
     fun getSetting(key: String): String?
@@ -996,6 +1007,15 @@ class NativeVaultOpener {
         override fun listSettings(): List<CoreSettingEntry> =
             callWith("listSettings") as? List<CoreSettingEntry>
                 ?: throw IllegalStateException("listSettings did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listSyncLog(filter: CoreSyncLogFilter): List<CoreSyncLogEntry> =
+            callWith("listSyncLog", filter) as? List<CoreSyncLogEntry>
+                ?: throw IllegalStateException("listSyncLog did not return a list")
+
+        override fun clearSyncLog() {
+            callWith("clearSyncLog")
+        }
 
         override fun getSetting(key: String): String? = callWith("getSetting", key) as? String
 

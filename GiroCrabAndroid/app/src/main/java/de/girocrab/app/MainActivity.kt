@@ -41,6 +41,7 @@ import de.girocrab.app.ui.screens.CategoryManagerDialog
 import de.girocrab.app.ui.screens.PaymentsScreen
 import de.girocrab.app.ui.screens.RuleEditorDialog
 import de.girocrab.app.ui.screens.SettingsScreen
+import de.girocrab.app.ui.screens.SyncLogSheet
 import de.girocrab.app.ui.screens.TagManagerDialog
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -227,6 +228,7 @@ fun GiroCrabRoot(
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
+    var showSyncLog by remember { mutableStateOf(false) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -503,6 +505,7 @@ fun GiroCrabRoot(
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             onStartQuietSync = vm::startQuietSyncAll,
+                            onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
                             onRevealSetting = { key -> vm.revealSetting(key) },
                             merchantEnabled = state.merchantEnabled,
@@ -564,6 +567,7 @@ fun GiroCrabRoot(
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
         detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+        if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
     }
 
         if (!locked) {
