@@ -107,12 +107,26 @@ pub(super) fn classify_submit_reply(
     if order_confirmed {
         return OrderReply::Unknown(reason_text(reply));
     }
-    if !instant || errs.iter().any(|e| is_auth_error(&e.0)) {
+    if errs.iter().any(|e| is_auth_error(&e.0)) {
+        return OrderReply::Rejected;
+    }
+    // An approval already under way (3955/3956) next to a message-level error:
+    // the bank may have taken the order, so its state is unknown.
+    if reply.has("3955") || reply.has("3956") {
+        return OrderReply::Unknown(reason_text(reply));
+    }
+    if !instant {
         return OrderReply::Rejected;
     }
     // Dialog aborted: without SCA an instant order may already be executed.
     if reply.has("9800") {
         return OrderReply::Unknown(reason_text(reply));
+    }
+    // Only message-level codes (9010, 9050): the bank refused the message, not
+    // the instant order as such (Postbank: "TAN-Gerät nicht bekannt"). A regular
+    // transfer would fail the same way, so it is not offered.
+    if errs.iter().all(|e| is_generic_error(&e.0)) {
+        return OrderReply::Rejected;
     }
     OrderReply::InstantDeclined(reason_text(reply))
 }

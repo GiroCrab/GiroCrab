@@ -1951,6 +1951,11 @@ fn submit_reply_declines_instant_only_when_order_was_refused() {
     };
     assert!(why.starts_with("9210 "), "{why}");
     assert!(!why.contains("9050"), "{why}");
+    // Only message-level codes: refused as a message, a regular transfer is not offered.
+    let r = reply(
+        b"HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9010::TAN-Ger\xe4t nicht bekannt.'",
+    );
+    assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
     // Same reply for a regular order -> plain error.
     assert_eq!(classify_submit_reply(&r, false, 3), OrderReply::Rejected);
     // Accepted, TAN required.
@@ -2350,6 +2355,20 @@ fn bank_notice_loses_html_tags_but_keeps_plain_angle_brackets() {
         clean_bank_text("Betrag < 5 und > 3", VOP_NAME_MAX),
         "Betrag < 5 und > 3"
     );
+}
+
+#[test]
+fn submit_reply_with_pending_approval_is_unknown() {
+    // 9050 next to "please approve": the bank may have taken the order.
+    let r = reply(b"HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+3955::Auftrag empfangen - Bitte freigeben.'");
+    assert!(matches!(
+        classify_submit_reply(&r, true, 4),
+        OrderReply::Unknown(_)
+    ));
+    assert!(matches!(
+        classify_submit_reply(&r, false, 4),
+        OrderReply::Unknown(_)
+    ));
 }
 
 #[test]
