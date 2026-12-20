@@ -267,6 +267,9 @@ fun BookingDetailSheet(
                     DetailRow("Buchungsdatum", booking.bookingDate.format(LongDate))
                     DetailRow("Valuta", booking.valueDate.format(LongDate))
                     DetailRow("Buchungsart", if (booking.amountCents >= 0) "Gutschrift" else "Lastschrift / Zahlung")
+                    if (booking.counterparty.isNotBlank() && booking.counterparty != bookingDetailTitle(booking)) {
+                        DetailRow("Gegenpartei", booking.counterparty, masked)
+                    }
                     (sepa.endToEnd ?: booking.reference)?.let { DetailRow("End-to-End-Referenz", it, masked) }
                     sepa.mandate?.let { DetailRow("Mandatsreferenz", it, masked) }
                     sepa.creditorId?.let { DetailRow("Gläubiger-ID", it, masked) }

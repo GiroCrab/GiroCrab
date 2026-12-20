@@ -36,6 +36,8 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
+import uniffi.girocrab_core.SyncLogOutcome as CoreSyncLogOutcome
+import uniffi.girocrab_core.SyncLogSource as CoreSyncLogSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -2596,6 +2598,9 @@ class AppViewModel(
     /** Bankzugang des laufenden manuellen Abrufs (für das Aufheben der SCA-Sperre). */
     private var activeSyncConnectionId: Long? = null
 
+    /** Quelle des laufenden Abrufs für das Abrufprotokoll (#3581 review). */
+    private var activeSyncSource: CoreSyncLogSource = CoreSyncLogSource.MANUAL
+
     /**
      * Wahr, solange `begin_sync` läuft. Ohne diese Marke kommen zwei schnelle Startversuche beide
      * durch die [activeSync]-Prüfung — der Lauf ist ja noch nicht gesetzt (#2660 review).
@@ -2883,6 +2888,9 @@ class AppViewModel(
                                 break
                             }
                             activeSync = run
+                            activeSyncSource = if (markScaBlock) {
+                                CoreSyncLogSource.AUTOMATIC
+                            } else CoreSyncLogSource.MANUAL
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             run?.let { runCatching { it.close() } }
                             throw e
@@ -2924,6 +2932,12 @@ class AppViewModel(
                                 }
                             }
                         }
+                        recordSyncLog(
+                            vault, connection.id,
+                            if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
+                            if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
+                            summary.notice(), summary.transactionsImported,
+                        )
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
                         // stehen in warnings/hints des Zusammenfassungsberichts — sie dürfen im
@@ -2950,6 +2964,12 @@ class AppViewModel(
                         runBankWrite("Abruf laden", vault) { }
                         problems += "${connection.displayName}: " +
                             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                        recordSyncLog(
+                            vault, connection.id,
+                            if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
+                            CoreSyncLogOutcome.ERROR,
+                            e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, 0,
+                        )
                         if (markScaBlock) {
                             try {
                                 withContext(Dispatchers.IO) {
@@ -2971,6 +2991,12 @@ class AppViewModel(
                         _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
                         // Auch ein Fehler kann nach dem Speichern kommen (persist.rs store_fetch):
                         // die gespeicherten Zahlen trotzdem neu lesen (#2809 review).
+                        recordSyncLog(
+                            vault, connection.id,
+                            if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
+                            CoreSyncLogOutcome.ERROR,
+                            e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, 0,
+                        )
                         runBankWrite("Abruf laden", vault) { }
                         problems += "${connection.displayName}: " +
                             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
@@ -3062,6 +3088,7 @@ class AppViewModel(
         // an der Prüfung oben vorbeikommen (#2660 review).
         syncStarting = true
         activeSyncConnectionId = connectionId
+        activeSyncSource = CoreSyncLogSource.MANUAL
         // A new retrieval does not throw away an undismissed error: only a newer error or the close
         // button removes it — otherwise a quick retry erases the message before it is read.
         _state.update {
@@ -3285,7 +3312,13 @@ class AppViewModel(
 
     private suspend fun finishSync(summary: SyncSummary, vault: OwnVault?) {
         val connectionId = activeSyncConnectionId
+        val source = activeSyncSource
         closeSync()
+        recordSyncLog(
+            vault, connectionId, source,
+            if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
+            summary.notice(), summary.transactionsImported,
+        )
         _state.update {
             it.copy(
                 syncBusy = false,
@@ -3317,7 +3350,10 @@ class AppViewModel(
         if (vault != null) runBankWrite("Abruf laden", vault) { }
     }
 
-    private fun failSync(e: Throwable) {
+    private suspend fun failSync(e: Throwable) {
+        val connectionId = activeSyncConnectionId
+        val source = activeSyncSource
+        val vault = ownVault
         closeSync()
         val message = e.message.orEmpty()
         val reason =
@@ -3328,6 +3364,7 @@ class AppViewModel(
             } else {
                 errorText("Abruf", e)
             }
+        recordSyncLog(vault, connectionId, source, CoreSyncLogOutcome.ERROR, reason, 0)
         _state.update {
             it.copy(
                 syncBusy = false,
@@ -3469,6 +3506,17 @@ class AppViewModel(
     }
 
     /** Leert das Abrufprotokoll im eigenen Tresor; der Kern löscht alle Zeilen (#238). */
+    /** Ein abgeschlossener Abruf schreibt genau eine Zeile — auch wenn das Protokoll Lesen scheitert. */
+    private suspend fun recordSyncLog(
+        vault: OwnVault?, connectionId: Long?, source: CoreSyncLogSource,
+        outcome: CoreSyncLogOutcome, message: String, imported: Int,
+    ) {
+        if (vault == null || connectionId == null) return
+        withContext(Dispatchers.IO) {
+            runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+        }
+    }
+
     fun clearSyncLog() {
         val vault = settingsVault() ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -3731,7 +3779,10 @@ class AppViewModel(
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
                 .filter { f.to == null || !it.bookingDate.isAfter(f.to) }
                 .filter { b ->
-                    q.isEmpty() || listOf(b.counterparty, b.purpose, b.note, b.reference.orEmpty())
+                    q.isEmpty() || listOf(
+                        b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
+                        b.merchantName, b.bookingText,
+                    )
                         .any { it.contains(q, ignoreCase = true) }
                 }
                 .sortedByDescending { it.bookingDate }

@@ -16,8 +16,18 @@ import java.util.Locale
  */
 
 /** Der Titel, den iOS in der Buchungszeile zeigt. */
-fun bookingListTitle(booking: Booking): String =
-    if (booking.merchantName.isEmpty()) booking.bookingText else booking.merchantName
+private val REFERENCE_MARKERS = listOf("EREF+", "MREF+", "CRED+", "KREF+", "COAM+", "OAMT+")
+
+/** Der Kern kann aus einer reinen Referenz einen Händlernamen ableiten; das ist keiner (#3581 review). */
+private fun isReferenceDerived(name: String): Boolean {
+    val upper = name.trim().uppercase(Locale.ROOT)
+    return REFERENCE_MARKERS.any(upper::contains) || Regex("^EC\\s+\\d").matches(upper)
+}
+
+fun bookingListTitle(booking: Booking): String {
+    val merchant = booking.merchantName
+    return if (merchant.isBlank() || isReferenceDerived(merchant)) booking.bookingText else merchant
+}
 
 /** Der Titel des Detailblatts auf dem Telefon (iOS `bookingSheetTitle`). */
 fun bookingDetailTitle(booking: Booking): String =

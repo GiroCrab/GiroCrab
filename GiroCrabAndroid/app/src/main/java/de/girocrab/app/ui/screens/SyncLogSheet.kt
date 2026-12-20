@@ -71,6 +71,12 @@ private val logTime = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
 private fun formatLogTime(ms: Long): String =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(logTime)
 
+internal fun syncLogConnectionLabel(entry: SyncLogEntry, privacyMode: Boolean): String =
+    if (privacyMode && entry.connectionName.isNotBlank()) "••••••" else entry.connectionName
+
+internal fun syncLogMessageLabel(entry: SyncLogEntry, privacyMode: Boolean): String =
+    if (privacyMode && entry.message.isNotBlank()) "••••••••••••" else entry.message
+
 /**
  * „Mehr › Allgemein › Hilfe › Abrufprotokoll“ (#238). Die Meldungen werden unverändert aus dem
  * Kern angezeigt: `sync_log.rs` scrubt sie beim Schreiben (Logins, PINs, TANs, Tokens, IBANs,
@@ -124,7 +130,7 @@ fun SyncLogSheet(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(entries, key = { it.id }) { entry -> SyncLogRow(entry) }
+                    items(entries, key = { it.id }) { entry -> SyncLogRow(entry, state.privacyMode) }
                 }
             }
         }
@@ -147,7 +153,7 @@ fun SyncLogSheet(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SyncLogRow(entry: SyncLogEntry) {
+private fun SyncLogRow(entry: SyncLogEntry, privacyMode: Boolean) {
     ListItem(
         headlineContent = {
             Text(
@@ -157,9 +163,9 @@ private fun SyncLogRow(entry: SyncLogEntry) {
         },
         supportingContent = {
             Column {
-                if (entry.connectionName.isNotBlank()) Text(entry.connectionName)
+                if (entry.connectionName.isNotBlank()) Text(syncLogConnectionLabel(entry, privacyMode))
                 // Unverändert aus dem Kern: keine zweite Redaktion, kein Erfinden eines Namens.
-                if (entry.message.isNotBlank()) Text(entry.message)
+                if (entry.message.isNotBlank()) Text(syncLogMessageLabel(entry, privacyMode))
                 if (entry.imported > 0) Text("${entry.imported} neue Buchungen", style = MaterialTheme.typography.labelSmall)
             }
         },

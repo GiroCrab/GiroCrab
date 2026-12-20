@@ -61,6 +61,17 @@ class BookingDisplayTest {
     }
 
     @Test
+    fun aReferenceDerivedMerchantNameIsNotShownAsTitle() {
+        val b = booking(
+            purpose = "EREF+01A28 MREF+M1 CRED+DE98 EC 60161381 4711",
+            merchantName = "EREF+01A28 MREF+M1 CRED+DE98",
+            bookingText = "EC 60161381 4711",
+        )
+        assertEquals("EC 60161381 4711", bookingListTitle(b))
+        assertEquals("EC 60161381 4711", bookingDetailTitle(b))
+    }
+
+    @Test
     fun thePurposeLinePrefersTheCleanedText() {
         val b = booking(
             purpose = "EREF+123 MREF+M1 SVWZ+Beitrag November 2026",

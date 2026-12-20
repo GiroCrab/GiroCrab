@@ -50,6 +50,15 @@ class SyncLogUiTest {
     }
 
     @Test
+    fun privacyModeHidesNamesAndMessagesButKeepsTheStoredText() {
+        val e = entry(name = "Sparkasse", message = "3 neue Buchungen")
+        assertEquals("••••••", syncLogConnectionLabel(e, true))
+        assertEquals("••••••••••••", syncLogMessageLabel(e, true))
+        assertEquals("Sparkasse", syncLogConnectionLabel(e, false))
+        assertEquals("3 neue Buchungen", syncLogMessageLabel(e, false))
+    }
+
+    @Test
     fun theLabelsAreTheDesktopWords() {
         assertEquals("Manuell", syncLogSourceLabel(SyncLogSource.MANUAL))
         assertEquals("Automatisch", syncLogSourceLabel(SyncLogSource.AUTOMATIC))

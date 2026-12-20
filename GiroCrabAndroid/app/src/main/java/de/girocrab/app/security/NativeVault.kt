@@ -41,6 +41,8 @@ import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
 import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
+import uniffi.girocrab_core.SyncLogOutcome as CoreSyncLogOutcome
+import uniffi.girocrab_core.SyncLogSource as CoreSyncLogSource
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
@@ -464,6 +466,12 @@ interface OwnVault : AutoCloseable {
 
     /** Das Abrufprotokoll leeren (`clear_sync_log`). */
     fun clearSyncLog(): Unit = Unit
+
+    /** Ein abgeschlossenes Abrufereignis schreiben (`log_sync`). */
+    fun logSync(
+        connectionId: Long, source: CoreSyncLogSource, outcome: CoreSyncLogOutcome,
+        message: String, imported: Int,
+    ): Unit = Unit
 
     /** Eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
     fun getSetting(key: String): String?
@@ -1015,6 +1023,14 @@ class NativeVaultOpener {
 
         override fun clearSyncLog() {
             callWith("clearSyncLog")
+        }
+
+        override fun logSync(
+            connectionId: Long, source: CoreSyncLogSource, outcome: CoreSyncLogOutcome,
+            message: String, imported: Int,
+        ) {
+            // Boxed UInt lehnt die Reflection ab; der Kern nimmt ein plain int (#3581 review).
+            callWith("logSync", connectionId, source, outcome, message, imported)
         }
 
         override fun getSetting(key: String): String? = callWith("getSetting", key) as? String
