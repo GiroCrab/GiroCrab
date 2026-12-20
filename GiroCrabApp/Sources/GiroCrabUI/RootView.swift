@@ -895,6 +895,7 @@ struct MainSplitView: View {
                     }
                 }
         }
+        .environment(\.sidebarPicked) { showsAccounts = false }
         .preferredColorScheme(colorScheme)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

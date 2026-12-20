@@ -162,6 +162,14 @@ class AppViewModelRuleTest {
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired()
 
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
 

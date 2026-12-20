@@ -22,7 +22,7 @@ ALIAS="girocrab"
 # apksigner reads v2 signatures (minSdk 26 has no v1/JAR signature, keytool -jarfile would show nothing).
 apksigner() {
   local sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}" tool
-  tool="$(command -v apksigner || ls -d "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
+  tool="$(type -P apksigner || ls -d "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
   [ -n "$tool" ] || { echo "error: apksigner not found (install Android build-tools, set ANDROID_HOME)" >&2; return 1; }
   "$tool" "$@"
 }
