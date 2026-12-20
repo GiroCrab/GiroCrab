@@ -9,7 +9,7 @@ description = "MCP adapter (stdio) for GiroCrab's read-only local interface"
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-girocrab-pipe = { path = "../girocrab-pipe" }
+girocrab-pipe = { path = "../girocrab-pipe", version = ">=0.9.4" }
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 
 [dev-dependencies]
