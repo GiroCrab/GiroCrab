@@ -28,7 +28,7 @@ function adjustUsedCredit(cents, currency, accounts, enabled) {${bodyAfter("func
 function usedCreditHistorySnapshot(ids, currency, date, accounts) {${bodyAfter("function usedCreditHistorySnapshot(ids, currency, date, accounts)", fmtSource)}}
 function sameUsedCreditHistorySnapshot(snapshot, current) {${bodyAfter("function sameUsedCreditHistorySnapshot(snapshot, current)", fmtSource)}}
 function displayUsedCreditHistory(points, snapshot, current, enabled, core) {${bodyAfter("function displayUsedCreditHistory(points, snapshot, current, enabled, core)", fmtSource)}}`, ctx);
-const card = (o = {}) => ({ balance_cents: -12000, currency: "EUR", credit_limit_cents: null, available_credit_cents: null, ...o });
+const card = (o = {}) => ({ kind: "CreditCard", balance_cents: -12000, currency: "EUR", credit_limit_cents: null, available_credit_cents: null, ...o });
 
 test("display totals use signed debt and leave booked values and other currencies alone", () => {
     const visa = card({connector: "AmazonVisa", balance_cents: -70000, credit_limit_cents: 500000, available_credit_cents: 425000});
@@ -245,6 +245,30 @@ test("Amazon Visa shows used credit and a separate availability line", () => {
     assert.equal(ctx.creditLine(a), "Verfügbar 470000 EUR von 500000 EUR");
     assert.equal(ctx.creditLine(card({...visa, available_credit_cents: null})), "Verfügbar 488000 EUR von 500000 EUR");
     assert.equal(ctx.creditLine(card({...visa, credit_limit_cents: null})), "Verfügbar 470000 EUR");
+});
+
+test("a reclassified Visa account keeps the booked amount in every view", () => {
+    const visa = {...chartVisa(), kind: "Checking"};
+    assert.equal(ctx.visaUsedCredit(visa, true), null);
+    assert.equal(ctx.adjustUsedCredit(130000, "EUR", [visa], true), 130000);
+    assert.equal(snapshot([1], [visa]).entries.length, 0);
+    assert.equal(displayedVisaUsed(visa, true, source), null);
+    assert.equal(displayedVisaUsed(visa, true, rowSource), null);
+});
+
+test("only the Core-confirmed fresh cards are projected in an aggregate", () => {
+    const fresh = chartVisa(), stale = {...chartVisa(), id: 2, balance_derived: true};
+    const captured = snapshot([1, 2], [fresh, stale]);
+    const points = [{date: today, balance_cents: -140000}];
+    const core = coreRead(points, captured);
+    core.contributions = core.contributions.slice(0, 1);
+    assert.equal(project(points, captured, captured, true, core)[0].balance_cents, -145000);
+    const duplicate = {...core, contributions: [...core.contributions, ...core.contributions]};
+    assert.equal(project(points, captured, captured, true, duplicate), points);
+    const unknown = {...core, contributions: [{...core.contributions[0], account_id: 3}]};
+    assert.equal(project(points, captured, captured, true, unknown), points);
+    const mismatch = {...core, contributions: [{...core.contributions[0], used_cents: 80000}]};
+    assert.equal(project(points, captured, captured, true, mismatch), points);
 });
 
 test("used credit requires both reported values and belongs only to Amazon Visa", () => {

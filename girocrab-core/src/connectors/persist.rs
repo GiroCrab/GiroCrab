@@ -1514,6 +1514,7 @@ pub(crate) fn store_fetch_with_portal_context(
         let mut account_ids: HashMap<String, i64> = HashMap::new();
         let mut reported_card_zeros = HashSet::new();
         let visa = kind == ConnectorKind::AmazonVisa;
+        let visa_date = (visa && !data.simulated).then(crate::dates::today_iso);
         let mut visa_derived = HashSet::new();
         // Archived accounts the bank still delivers: nothing is stored for
         // them (no balance, bookings, positions or documents).
@@ -1840,12 +1841,12 @@ pub(crate) fn store_fetch_with_portal_context(
             {
                 crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
             }
-            if !preserve_visa
-                && let Some((_, cents)) = data
-                    .credit_limits
-                    .iter()
-                    .find(|(r, _)| *r == acc.external_ref)
-            {
+            let credit_limit = data
+                .credit_limits
+                .iter()
+                .find(|(r, _)| *r == acc.external_ref)
+                .map(|(_, cents)| *cents);
+            if !preserve_visa && let Some(cents) = credit_limit {
                 tx.execute(
                     "UPDATE accounts SET credit_limit_cents = ?1 WHERE id = ?2",
                     params![cents, id],
@@ -1854,16 +1855,28 @@ pub(crate) fn store_fetch_with_portal_context(
             // The bank's own figure goes with this fetch's balance: a fetch without it clears
             // the old one, which would no longer match the new balance (#2626).
             if !preserve_visa {
+                let available_credit = data
+                    .available_credits
+                    .iter()
+                    .find(|(r, _)| *r == acc.external_ref)
+                    .map(|(_, cents)| *cents);
                 tx.execute(
                     "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
-                    params![
-                        data.available_credits
-                            .iter()
-                            .find(|(r, _)| *r == acc.external_ref)
-                            .map(|(_, cents)| cents),
-                        id
-                    ],
+                    params![available_credit, id],
                 )?;
+                if visa {
+                    // Only this card's own complete issuer observation is evidence of freshness.
+                    // Keep the date device-local alongside the credit values, not the login sync.
+                    let observed = match (credit_limit, available_credit) {
+                        (Some(limit), Some(_)) if limit > 0 => visa_date.as_deref().unwrap_or(""),
+                        _ => "",
+                    };
+                    Vault::set_setting_inner(
+                        &tx,
+                        &Vault::visa_credit_observation_key(id),
+                        observed,
+                    )?;
+                }
             }
             if visa && adjust {
                 visa_derived.insert(id);

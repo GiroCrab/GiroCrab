@@ -902,6 +902,12 @@ impl Vault {
 // Outside the exported block: UniFFI exports every method of an exported impl, also a private
 // one, and these take the raw `aggregate` flag.
 impl Vault {
+    /// Credit availability is device-local, unlike last_fetch_unix. Record its own
+    /// day in the existing local settings table, without a schema step.
+    pub(crate) fn visa_credit_observation_key(account_id: i64) -> String {
+        format!("amazon_visa.credit_observation_date.{account_id}")
+    }
+
     fn balance_history_inner(
         &self,
         account_ids: Vec<i64>,
@@ -1066,23 +1072,34 @@ impl Vault {
             // balance is moved up to today only; a computed one holds all its bookings, so the
             // later ones are taken off.
             let today_iso = crate::dates::iso(today);
-            let mut add_visa_contribution = |a: &Account, contribution_cents| {
+            let mut add_visa_contribution = |a: &Account, contribution_cents| -> CoreResult<()> {
                 if collect_visa
                     && a.kind == AccountKind::CreditCard
                     && a.connector == Some(ConnectorKind::AmazonVisa)
                     && a.archived_unix.is_none()
-                    && (a.balance_derived || a.balance_date == today_iso)
                     && let (Some(limit), Some(available)) =
                         (a.credit_limit_cents, a.available_credit_cents)
                     && let Some(used_cents) = limit.checked_sub(available)
                 {
-                    contributions.push(VisaHistoryContribution {
-                        account_id: a.id,
-                        booked_cents: a.balance_cents,
-                        contribution_cents,
-                        used_cents,
-                    });
+                    // A derived balance can have the date of a local or future booking.
+                    // Neither that date nor a synced login timestamp proves a fresh issuer read.
+                    let fresh = if a.balance_derived {
+                        Self::setting_inner(db, &Self::visa_credit_observation_key(a.id))?
+                            .as_deref()
+                            == Some(today_iso.as_str())
+                    } else {
+                        a.balance_date == today_iso
+                    };
+                    if fresh {
+                        contributions.push(VisaHistoryContribution {
+                            account_id: a.id,
+                            booked_cents: a.balance_cents,
+                            contribution_cents,
+                            used_cents,
+                        });
+                    }
                 }
+                Ok(())
             };
             let mut derived = Vec::new();
             for a in &active_book {
@@ -1102,7 +1119,7 @@ impl Vault {
                 } else {
                     let contribution_cents = bank_balance_today(db, a, &today_iso)?;
                     balance += contribution_cents - a.balance_cents;
-                    add_visa_contribution(a, contribution_cents);
+                    add_visa_contribution(a, contribution_cents)?;
                 }
             }
             let future = super::balances::sum_counted_per_account(db, &derived, &today_iso, None)?;
@@ -1122,7 +1139,7 @@ impl Vault {
                         .checked_sub(future.get(&a.id).copied().unwrap_or(0))
                         .and_then(|cents| cents.checked_sub(future_opening))
                     {
-                        add_visa_contribution(a, contribution_cents);
+                        add_visa_contribution(a, contribution_cents)?;
                     }
                 }
             }
@@ -2113,6 +2130,12 @@ mod archived_history_tests {
                 [card],
             )
             .unwrap();
+        Vault::set_setting_inner(
+            &v.db().unwrap(),
+            &Vault::visa_credit_observation_key(card),
+            &date,
+        )
+        .unwrap();
         book(&v, card, "posted", &date, -70_000);
         book(&v, card, "future", &tomorrow, -10_000);
         crate::opening_balance::recompute(&v.db().unwrap(), card).unwrap();
@@ -2164,6 +2187,12 @@ mod archived_history_tests {
                 [card],
             )
             .unwrap();
+        Vault::set_setting_inner(
+            &v.db().unwrap(),
+            &Vault::visa_credit_observation_key(card),
+            &date,
+        )
+        .unwrap();
         let cash = v
             .create_offline_account("Offline".into(), AccountKind::Cash, "EUR".into(), 210_000)
             .unwrap();

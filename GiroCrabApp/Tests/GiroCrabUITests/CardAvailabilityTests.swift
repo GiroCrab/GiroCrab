@@ -70,6 +70,15 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(model.account(for: card.id)?.balanceCents, -70_000)
         XCTAssertEqual(UsedCreditDisplay.adjust(130_000, accounts: [card], enabled: true), 125_000)
         XCTAssertEqual(UsedCreditDisplay.adjust(130_000, accounts: [card], enabled: false), 130_000)
+
+        // Reclassifying the account must preserve the booked balance everywhere.
+        card.kind = .checking
+        model.groups[group].accounts[index] = card
+        model.accountsByID[card.id] = card
+        XCTAssertNil(card.usedCreditForDisplay(enabled: true))
+        XCTAssertEqual(card.sidebarBalanceCents(showUsedCredit: true), -70_000)
+        XCTAssertEqual(model.bookingBandFigure(showUsedCredit: true)?.value, Money.format(-70_000, currency: "EUR"))
+        XCTAssertEqual(UsedCreditDisplay.adjust(130_000, accounts: [card], enabled: true), 130_000)
     }
 
     @MainActor
@@ -241,6 +250,20 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(derived.display(futurePoints, current: derived, enabled: true, core: derivedCore).last?.balanceCents, 115_000)
         XCTAssertEqual(derived.display(futurePoints, current: derived, enabled: false, core: derivedCore).last?.balanceCents, 130_000)
         XCTAssertEqual(derived.display(groupPoints, current: derived, enabled: true, core: noIssuer).last?.balanceCents, 120_000)
+
+        // Core can confirm one card and omit another whose local observation is stale.
+        var staleCard = card
+        staleCard.id = -1000
+        let mixedIDs = [card.id, staleCard.id]
+        let mixed = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [card, staleCard])
+        let mixedPoints = [DailyBalance(date: today, balanceCents: -150_000)]
+        let mixedCore = core(mixedPoints, mixedIDs, -80_000, 85_000, contribution: -70_000)
+        XCTAssertEqual(mixed.display(mixedPoints, current: mixed, enabled: true, core: mixedCore).last?.balanceCents,
+                       -165_000)
+        let duplicate = BalanceHistoryWithVisa(points: mixedPoints, activeAccountIds: mixedIDs,
+                                               contributions: mixedCore.contributions + mixedCore.contributions)
+        XCTAssertEqual(mixed.display(mixedPoints, current: mixed, enabled: true, core: duplicate).last?.balanceCents,
+                       -150_000)
     }
 
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {

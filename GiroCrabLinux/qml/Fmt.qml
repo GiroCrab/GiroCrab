@@ -38,8 +38,8 @@ QtObject {
     }
     // CardAvailability.usedForDisplay (Swift): optional issuer amount, never an accounting balance.
     function visaUsedCredit(a, enabled) {
-        if (!enabled || !a || a.connector !== "AmazonVisa" || !Number.isSafeInteger(a.credit_limit_cents)
-                || !Number.isSafeInteger(a.available_credit_cents)) return null
+        if (!enabled || !a || a.kind !== "CreditCard" || a.connector !== "AmazonVisa"
+                || !Number.isSafeInteger(a.credit_limit_cents) || !Number.isSafeInteger(a.available_credit_cents)) return null
         const used = a.credit_limit_cents - a.available_credit_cents
         return Number.isSafeInteger(used) ? used : null
     }
@@ -97,9 +97,14 @@ QtObject {
         // Verify issuer observations against the actual Core read, not the current sum of
         // unrelated accounts (which can include future-dated bookings).
         const contributions = core.contributions.slice().sort((a, b) => a.account_id - b.account_id)
+        // Core may omit a card whose issuer observation is stale or unknown.
+        // Leave that booked contribution intact; validate every confirmed card.
+        const confirmedIDs = new Set(contributions.map(c => c.account_id))
+        const confirmed = contributions.map(c => [c.account_id, c.booked_cents, c.used_cents])
         if (!snapshot.complete || last.date !== snapshot.date
                 || JSON.stringify(core.active_account_ids.slice().sort((a, b) => a - b)) !== JSON.stringify(snapshot.activeIDs)
-                || JSON.stringify(contributions.map(c => [c.account_id, c.booked_cents, c.used_cents])) !== JSON.stringify(snapshot.entries)) return points
+                || confirmedIDs.size !== contributions.length
+                || JSON.stringify(confirmed) !== JSON.stringify(snapshot.entries.filter(e => confirmedIDs.has(e[0])))) return points
         let cents = last.balance_cents
         if (!Number.isSafeInteger(cents)) return points
         for (const entry of contributions) {

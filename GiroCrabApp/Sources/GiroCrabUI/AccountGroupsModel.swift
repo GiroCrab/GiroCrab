@@ -46,9 +46,14 @@ enum UsedCreditDisplay {
             // Validate card observations and membership against the same Core read as the
             // series. Other accounts may legitimately have a different as-of-today balance.
             let contributions = core.contributions.sorted { $0.accountId < $1.accountId }
+            // Core alone knows which issuer observations are fresh. An omitted card
+            // keeps its booked contribution; every returned entry must match exactly.
+            let confirmedIDs = Set(contributions.map(\.accountId))
+            let confirmed = contributions.map { Entry(id: $0.accountId, booked: $0.bookedCents, used: $0.usedCents) }
             guard enabled, complete, self == current, let last = points.last, last.date == date,
                   core.activeAccountIds.sorted() == activeIDs,
-                  contributions.map({ Entry(id: $0.accountId, booked: $0.bookedCents, used: $0.usedCents) }) == entries
+                  confirmedIDs.count == contributions.count,
+                  confirmed == entries.filter({ confirmedIDs.contains($0.id) })
             else { return points }
             var cents = last.balanceCents
             for entry in contributions {
@@ -118,8 +123,9 @@ extension Account {
 
     /// The optional Amazon Visa display amount is shared by the sidebar and the account header.
     func usedCreditForDisplay(enabled: Bool) -> Int64? {
-        CardAvailability.usedForDisplay(enabled: enabled, connector: connector,
-                                        available: availableCreditCents, limit: creditLimitCents)
+        guard kind == .creditCard else { return nil }
+        return CardAvailability.usedForDisplay(enabled: enabled, connector: connector,
+                                               available: availableCreditCents, limit: creditLimitCents)
     }
 
     /// The card row shows positive used credit; sums use its signed debt instead.
