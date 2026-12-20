@@ -2563,11 +2563,12 @@ class AppViewModelWriteTest {
         runBlocking { vm.selectionKpiLoad?.join() }
         assertEquals(setOf("7"), vm.state.value.selectedBookingIds)
         assertTrue(vm.state.value.selectionActive)
-        assertTrue(vm.state.value.isMultiSelection)
+        assertFalse("einzelne Auswahl ist noch keine Mehrfachauswahl", vm.state.value.isMultiSelection)
 
         vm.toggleBookingSelection("9")
         runBlocking { vm.selectionKpiLoad?.join() }
         assertEquals(setOf("7", "9"), vm.state.value.selectedBookingIds)
+        assertTrue(vm.state.value.isMultiSelection)
         assertEquals(listOf("bookingKpiShares(7)", "bookingKpiShares(7,9)"), vault.kpiCalls)
 
         vm.toggleBookingSelection("7")

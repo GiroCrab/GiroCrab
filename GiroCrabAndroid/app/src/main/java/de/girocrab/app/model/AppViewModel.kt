@@ -234,8 +234,8 @@ data class AppUiState(
 
     /** Wahr, sobald mindestens eine Buchung ausgewählt ist. */
     val selectionActive get() = selectedBookingIds.isNotEmpty()
-    /** Wie iOS: dieselbe Aussage unter dem Namen der Referenz-Schnittstelle. */
-    val isMultiSelection get() = selectedBookingIds.isNotEmpty()
+    /** Wie iOS `AppModel+Selection.isMultiSelection`: erst ab zwei ausgewählten Buchungen. */
+    val isMultiSelection get() = selectedBookingIds.size > 1
 
     val selectedAccountId get() = (scope as? Scope.OneAccount)?.accountId
 
@@ -1255,7 +1255,10 @@ class AppViewModel(
                 }
                 outcome.fold(
                     onSuccess = { rows ->
-                        val shares = rows.associateBy { it.bookingId }
+                        // Der Kern liefert nur die angefragten Ids; eine zu weite Antwort
+                        // (alte shares nach dem Prunen) darf keine gelöschte Auswahl wieder
+                        // in die Summenleiste bringen.
+                        val shares = rows.filter { it.bookingId in wanted }.associateBy { it.bookingId }
                         _state.update {
                             it.copy(
                                 selectionKpi = SelectionKpi(

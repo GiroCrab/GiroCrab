@@ -180,9 +180,9 @@ fun BookingStreamScreen(
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
 
-    Box(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize()) {
     LazyColumn(
-        Modifier.fillMaxWidth().then(if (selectionActive) Modifier.padding(bottom = 118.dp) else Modifier),
+        Modifier.fillMaxWidth().weight(1f),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item {
@@ -300,7 +300,7 @@ fun BookingStreamScreen(
             selectedIds = selectedIds,
             masked = masked,
             onClearSelection = onClearSelection,
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier,
         )
     }
     }
@@ -639,7 +639,7 @@ private fun BookingRow(
             .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Box(Modifier.padding(end = 8.dp).clickable(onClick = onToggleChecked)) {
+        Box(Modifier.padding(end = 8.dp).clickable(onClick = if (selectionActive) onClick else onToggleChecked)) {
             Surface(
                 modifier = Modifier.size(32.dp),
                 shape = CircleShape,
@@ -687,7 +687,7 @@ private fun BookingRow(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable(onClick = onOpen)
+                            .clickable(onClick = if (selectionActive) onClick else onOpen)
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 }
@@ -699,7 +699,7 @@ private fun BookingRow(
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f))
-                            .clickable(onClick = onOpen)
+                            .clickable(onClick = if (selectionActive) onClick else onOpen)
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 }
