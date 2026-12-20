@@ -192,14 +192,14 @@ fun BookingDetailSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (masked) "•" else booking.counterparty.trim().take(1).uppercase().ifBlank { "?" },
+                        if (masked) "•" else bookingInitial(booking),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
             Column {
                 Text(
-                    if (masked) "••••••" else booking.counterparty.ifBlank { "Unbekannt" },
+                    if (masked) "••••••" else bookingDetailTitle(booking),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )

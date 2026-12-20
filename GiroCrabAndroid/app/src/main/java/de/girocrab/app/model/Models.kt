@@ -147,6 +147,12 @@ data class Booking(
     val shownCents: Long? = null,
     val counterparty: String,
     val purpose: String,
+    /** Kernwert `cleanPurpose`: Zweck ohne SEPA-Schlüssel und Terminal-Codes. */
+    val cleanPurpose: String = "",
+    /** Händlername aus der Kern-Erkennung; iOS benennt die Zeile daraus. */
+    val merchantName: String = "",
+    /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
+    val paymentMethod: String = "",
     val reference: String? = null,
     val categoryId: String? = null,
     val categoryByRule: Boolean = false,

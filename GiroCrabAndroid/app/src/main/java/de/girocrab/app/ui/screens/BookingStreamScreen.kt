@@ -595,6 +595,9 @@ private fun BookingRow(
     onClick: () -> Unit,
     onOpen: () -> Unit,
 ) {
+    // iOS: merchant name, else booking text; the purpose line is the cleaned text.
+    val titleLine = bookingListTitle(booking)
+    val purposeLine = bookingPurposeLine(booking)
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick)
             .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
@@ -608,7 +611,7 @@ private fun BookingRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        if (masked) "••" else merchantInitials(booking.counterparty),
+                        if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -619,7 +622,7 @@ private fun BookingRow(
         }
         Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                if (masked) "••••••" else booking.counterparty.ifBlank { "—" },
+                if (masked) "••••••" else titleLine,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -665,9 +668,9 @@ private fun BookingRow(
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (booking.purpose.isNotBlank() && !expanded) {
+                if (purposeLine.isNotBlank() && !expanded) {
                     Text(
-                        if (masked) "••••••••••" else booking.purpose,
+                        if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -677,9 +680,9 @@ private fun BookingRow(
                 }
             }
             if (expanded) {
-                if (booking.purpose.isNotBlank()) {
+                if (purposeLine.isNotBlank()) {
                     Text(
-                        if (masked) "••••••••••" else booking.purpose,
+                        if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
