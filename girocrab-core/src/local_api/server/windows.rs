@@ -106,8 +106,27 @@ async fn accept(mut pipe: NamedPipeServer, state: Arc<State>) {
     }
 }
 
+// Mio lets queued writes finish after drop. On shutdown a client that never
+// reads could then retain the pipe name indefinitely and block the next start.
+struct Connection<'a> {
+    pipe: NamedPipeServer,
+    stopped: &'a AtomicBool,
+}
+
+impl Drop for Connection<'_> {
+    fn drop(&mut self) {
+        if self.stopped.load(Ordering::SeqCst) {
+            let _ = self.pipe.disconnect();
+        }
+    }
+}
+
 async fn serve_pipe(pipe: NamedPipeServer, state: Arc<State>) {
-    let mut reader = BufReader::new(pipe);
+    let mut connection = Connection {
+        pipe,
+        stopped: &state.stopped,
+    };
+    let mut reader = BufReader::new(&mut connection.pipe);
     while let Ok(Ok([_, ..])) = timeout(IDLE, reader.fill_buf()).await {
         let mut line = Vec::new();
         let mut limited = (&mut reader).take(MAX_LINE as u64 + 1);

@@ -9,7 +9,9 @@ use girocrab_core::local_api::ShareScope;
 use girocrab_core::local_api::server::LocalApiServer;
 use girocrab_mcp::Problem;
 use serde_json::json;
+use std::io::Write;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[test]
 fn named_pipe_enforces_key_scope_and_vault_lifetime() {
@@ -52,14 +54,34 @@ fn named_pipe_enforces_key_scope_and_vault_lifetime() {
     assert_eq!(mcp.check().unwrap_err().problem, Problem::KeyRejected);
     let mut fresh = adapter_at(&pipe, Ok(vault.create_local_api_token().unwrap()));
     assert_eq!(fresh.check().unwrap()["account_count"], 1);
+    // Leave far more replies than the pipe buffer can hold unread. A stalled
+    // client must not keep the pipe name after a lock and subsequent unlock.
+    let mut stalled = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe)
+        .unwrap();
+    stalled.write_all(&[b'\n'; 4096]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    server.stop();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let server = loop {
+        match LocalApiServer::start(vault.clone(), None) {
+            Ok(server) => break server,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => panic!("stalled reader prevented restart: {e}"),
+        }
+    };
+    drop(stalled);
+    assert_eq!(fresh.check().unwrap()["account_count"], 1);
     drop(vault);
     assert_eq!(fresh.check().unwrap_err().problem, Problem::Locked);
     server.stop();
     // Shutdown is non-blocking. A still-running server returning "locked"
     // must not count as a successful stop.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(3);
     while fresh.check().unwrap_err().problem != Problem::Unreachable {
-        assert!(std::time::Instant::now() < deadline, "pipe still reachable");
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(Instant::now() < deadline, "pipe still reachable");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
