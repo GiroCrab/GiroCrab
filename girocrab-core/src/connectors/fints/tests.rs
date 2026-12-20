@@ -2359,16 +2359,15 @@ fn bank_notice_loses_html_tags_but_keeps_plain_angle_brackets() {
 
 #[test]
 fn submit_reply_with_pending_approval_is_unknown() {
-    // 9050 next to "please approve": the bank may have taken the order.
+    // 9050 next to "please approve": the bank may have taken the instant order.
     let r = reply(b"HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+3955::Auftrag empfangen - Bitte freigeben.'");
     assert!(matches!(
         classify_submit_reply(&r, true, 4),
         OrderReply::Unknown(_)
     ));
-    assert!(matches!(
-        classify_submit_reply(&r, false, 4),
-        OrderReply::Unknown(_)
-    ));
+    // Regular orders keep the old handling (direct-debit batches resume from
+    // their files after a refusal).
+    assert_eq!(classify_submit_reply(&r, false, 4), OrderReply::Rejected);
 }
 
 #[test]
