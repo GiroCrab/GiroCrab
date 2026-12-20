@@ -5,6 +5,8 @@ import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
+import de.girocrab.app.model.CoreCategoryBudgetProgress
+import de.girocrab.app.model.CoreKpiShare
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
@@ -28,6 +30,8 @@ import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.CategoryBudgetStatus as CoreCategoryBudgetStatus
+import uniffi.girocrab_core.BookingKpiShare as CoreBookingKpiShare
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
@@ -108,6 +112,14 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
+    fun ignoreRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
+
+    /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
+    fun resetRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
 
     /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
@@ -309,6 +321,18 @@ interface OwnVault : AutoCloseable {
     /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
     fun deleteTag(tagId: Long)
 
+    /** Benennt einen Tag um (`rename_tag`), ohne Buchungen oder Regeln zu verändern. */
+    fun renameTag(tagId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameTag läuft hier nicht über den Kern")
+
+    /** Führt einen Tag in einen anderen zusammen (`merge_tag_into`); der Quelltag verschwindet. */
+    fun mergeTagInto(sourceId: Long, targetId: Long): Unit =
+        throw UnsupportedOperationException("mergeTagInto läuft hier nicht über den Kern")
+
+    /** Setzt die Farbe eines Tags (`set_tag_color`), übergeben als `#RRGGBB`. */
+    fun setTagColor(tagId: Long, colorHex: String): Unit =
+        throw UnsupportedOperationException("setTagColor läuft hier nicht über den Kern")
+
     /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
     fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
 
@@ -408,6 +432,19 @@ interface OwnVault : AutoCloseable {
 
     /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
     fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
+
+    /**
+     * Monatsbudgets mit Verbrauch über den Kern (`list_category_budget_progress`), tresorweit —
+     * der Kern kennt keinen Konto-Scope. [month] ist 1..12 (wie `u32` im Kern, auf der JVM als
+     * `Int` übergeben wie `count` bei `cashflowByPeriod`).
+     */
+    fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress>
+
+    /**
+     * KPI-Anteile der genannten Buchungen über den Kern (`booking_kpi_shares`), je Währung
+     * getrennt und nach Kategorierolle klassifiziert; fehlende Ids lässt der Kern weg.
+     */
+    fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare>
     // ---- Einstellungen (#1430) ----
     //
     // Die Einstellungen liegen im Tresor, nicht in der App: sonst überschreibt der nächste
@@ -779,6 +816,39 @@ class NativeVaultOpener {
             callWith("setCategoryBudget", categoryId, budgetCents)
         }
 
+        override fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress> {
+            // `month` ist im Kern ein `u32`; die generierte Methode erwartet auf der JVM ein `Int`
+            // (wie `cashflowByPeriod`), ein boxed `UInt` lehnt Reflection ab.
+            val rows = callWith("listCategoryBudgetProgress", year, month) as? List<*>
+                ?: throw IllegalStateException("listCategoryBudgetProgress did not return a list")
+            return rows.map { raw ->
+                val row = raw as? CoreCategoryBudgetStatus
+                    ?: throw IllegalStateException("listCategoryBudgetProgress returned an unexpected row")
+                CoreCategoryBudgetProgress(
+                    categoryId = row.categoryId,
+                    name = row.name,
+                    budgetCents = row.budgetCents,
+                    spentCents = row.spentCents,
+                    percent = row.percent,
+                )
+            }
+        }
+
+        override fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare> {
+            val rows = callWith("bookingKpiShares", ids) as? List<*>
+                ?: throw IllegalStateException("bookingKpiShares did not return a list")
+            return rows.map { raw ->
+                val row = raw as? CoreBookingKpiShare
+                    ?: throw IllegalStateException("bookingKpiShares returned an unexpected row")
+                CoreKpiShare(
+                    bookingId = row.bookingId,
+                    currency = row.currency,
+                    incomeCents = row.incomeCents,
+                    expenseCents = row.expenseCents,
+                )
+            }
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun listBankConnections(): List<CoreBankConnection> =
             callWith("listBankConnections") as? List<CoreBankConnection>
@@ -861,6 +931,14 @@ class NativeVaultOpener {
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit {
             callWith("replaceSplitWithCategory", bookingId, categoryId)
         }
+        override fun ignoreRecurring(seriesKey: String) {
+            callWith("ignoreRecurring", seriesKey)
+        }
+
+        override fun resetRecurring(seriesKey: String) {
+            callWith("resetRecurring", seriesKey)
+        }
+
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
                 ?: throw IllegalStateException("listRecurring lieferte keine Liste")
@@ -935,6 +1013,18 @@ class NativeVaultOpener {
 
         override fun deleteTag(tagId: Long) {
             callWith("deleteTag", tagId)
+        }
+
+        override fun renameTag(tagId: Long, name: String) {
+            callWith("renameTag", tagId, name)
+        }
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) {
+            callWith("mergeTagInto", sourceId, targetId)
+        }
+
+        override fun setTagColor(tagId: Long, colorHex: String) {
+            callWith("setTagColor", tagId, colorHex)
         }
 
         override fun createCategory(

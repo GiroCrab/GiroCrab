@@ -11,12 +11,12 @@
 <p align="center">FinTS 3.0 · PSD2 · SEPA · Datenimport — 100&nbsp;% lokal verschlüsselt, kostenlos, Daten bleiben auf deinem Gerät.</p>
 
 <p align="center">
-  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.3 · Apple Silicon (.dmg)" width="260" height="56"></a>
+  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.4 · Apple Silicon (.dmg)" width="260" height="56"></a>
   &nbsp;
   <a href="https://testflight.apple.com/join/KBmvKVpT"><img src="docs/assets/download-ios.svg" alt="iOS &amp; iPadOS App – kostenlos via Apple TestFlight" width="260" height="56"></a>
 </p>
 
-<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.3</sub></p>
+<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.4</sub></p>
 <p align="center">
   <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe"><img src="docs/assets/download-windows-alpha.svg" alt="Für Windows laden (Alpha – Frühe Vorschau)" width="260" height="56"></a>
   &nbsp;
@@ -264,7 +264,7 @@ Kurz: `girocrab-core` (Rust, per UniFFI) enthält Tresor, Regeln, Händler-Erken
 
 **Direkt-API (inoffiziell):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
-**Offizielle API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
+**Offizielle API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
 
 **PSD2 (Enable Banking):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, N26, PayPal (DE), Revolut, Weitere Banken per PSD2 (Enable Banking)
 
@@ -309,7 +309,7 @@ Die Demo enthält fiktive Konten und erfundene Buchungen – keine echten Daten.
 ### 📦 Download (macOS)
 
 Das fertige Disk-Image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) gibt es unter [GitHub Releases](../../releases) – ohne Rust oder Xcode.
-Aktuelle Version: **v0.9.3**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
+Aktuelle Version: **v0.9.4**. DMG öffnen und `GiroCrab.app` nach `/Programme` ziehen – die App ist **von Apple notarisiert** und aktualisiert sich per Sparkle selbst.
 **iPhone / iPad:** [TestFlight-Beta beitreten](https://testflight.apple.com/join/KBmvKVpT).
 
 **Intel-Macs:** Die offiziellen Binaries sind nur für Apple Silicon (`arm64`). Auf Intel-Macs lässt sich GiroCrab mit Swift/Xcode selbst aus dem Quellcode bauen (siehe [Schnellstart](#schnellstart)).
@@ -552,7 +552,7 @@ your bank directly. Optional iCloud sync exchanges an encrypted snapshot via you
 
 **Direct API (unofficial):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, unofficial)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
-**Official API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
+**Official API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
 
 **PSD2 (Enable Banking):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, More banks via PSD2 (Enable Banking), N26, PayPal (DE), Revolut
 
@@ -573,7 +573,7 @@ Adding a bank usually takes under 100 lines – start from
 ### Download (macOS)
 
 The pre-built disk image [`GiroCrab-macOS-arm64.dmg`](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg) (Apple Silicon, macOS 15+) is available under
-[GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.3**.
+[GitHub Releases](../../releases) – no Rust or Xcode required. Current version: **v0.9.4**.
 
 > 🧪 **Windows & Android (Early Alpha):** Experimental preview installers for [Windows (`x86_64-setup.exe`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe) and [Android (`.apk`)](https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-Android-alpha.apk) are available for early testing (best tried in demo mode). Open the DMG and drag `GiroCrab.app` to `/Applications` – the app is **notarized by Apple** and updates itself via Sparkle.
 **iPhone / iPad:** [join the TestFlight beta](https://testflight.apple.com/join/KBmvKVpT).

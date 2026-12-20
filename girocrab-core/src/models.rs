@@ -109,6 +109,9 @@ pub enum ConnectorKind {
     BwBankCard,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
+    /// interface (PublicNode or the user's own node).
+    Ethereum,
 }
 
 impl ConnectorKind {
@@ -158,6 +161,7 @@ impl ConnectorKind {
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::Bitpanda => "bitpanda",
+            ConnectorKind::Ethereum => "ethereum",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -236,6 +240,7 @@ impl ConnectorKind {
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
             ConnectorKind::Bitpanda,
+            ConnectorKind::Ethereum,
         ]
     }
 }

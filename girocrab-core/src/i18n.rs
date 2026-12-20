@@ -2377,6 +2377,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The interest rate of a manual loan is kept in its settings."
         }
+        "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The search expression of a manual loan is kept in its settings."
+        }
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
         }
@@ -2632,6 +2635,50 @@ fn english(de: &str) -> Option<&'static str> {
         "Eigener Bitcoin-Server (Esplora)" => "Own Bitcoin server (Esplora)",
         "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt." => {
             "Optional: address of your own Esplora or mempool server (e.g. https://node.local/api) for all Bitcoin wallets. Empty = mempool.space. http is only allowed on your own network."
+        }
+        "Bitte mindestens eine Ethereum-Adresse (0x…) eintragen." => {
+            "Please enter at least one Ethereum address (0x…)."
+        }
+        "Das ist ein privater Schlüssel. Bitte nur öffentliche Ethereum-Adressen (0x gefolgt von 40 Zeichen) eintragen." => {
+            "This is a private key. Please enter only public Ethereum addresses (0x followed by 40 characters)."
+        }
+        "Das sind Wiederherstellungswörter. Bitte niemals eingeben, sondern nur öffentliche Ethereum-Adressen (0x…)." => {
+            "These are recovery words. Never enter them; enter only public Ethereum addresses (0x…)."
+        }
+        "Eine Ethereum-Adresse ist ungültig. Erwartet wird 0x gefolgt von 40 Zeichen (0–9, a–f), mehrere getrennt durch Komma oder Zeilenumbruch." => {
+            "An Ethereum address is invalid. Expected is 0x followed by 40 characters (0–9, a–f), several separated by comma or line break."
+        }
+        "Es sind höchstens 50 Ethereum-Adressen je Zugang möglich." => {
+            "At most 50 Ethereum addresses are possible per login."
+        }
+        "Die Adresse des Ethereum-Servers ist ungültig. Erwartet wird z. B. https://node.local:8545." => {
+            "The Ethereum server address is invalid. Expected is e.g. https://node.local:8545."
+        }
+        "Der Ethereum-Server hat unerwartet geantwortet." => {
+            "The Ethereum server sent an unexpected answer."
+        }
+        "Der Ethereum-Server hat die Anfrage abgelehnt" => {
+            "The Ethereum server refused the request"
+        }
+        "Der Ethereum-Server gehört nicht zum Ethereum-Mainnet. Bitte die Adresse des Servers prüfen." => {
+            "The Ethereum server is not on the Ethereum mainnet. Please check the server address."
+        }
+        "Der aktuelle Ethereum-Kurs ist nicht verfügbar." => {
+            "The current Ethereum price is not available."
+        }
+        "Ethereum-Adressen (nur lesen, Guthaben in ETH)" => {
+            "Ethereum addresses (read-only, balance in ETH)"
+        }
+        "Öffentliche Ethereum-Adressen (0x…, mehrere durch Komma getrennt)" => {
+            "Public Ethereum addresses (0x…, several separated by commas)"
+        }
+        "Nur lesen: Für jede öffentliche Adresse entsteht ein Depot mit dem ETH-Guthaben; damit lässt sich nichts ausgeben. Das Guthaben kommt von PublicNode oder einem eigenen Ethereum-Knoten (Einstellungen der Verbindung); dieser Server sieht die Adressen. Der Euro-Kurs kommt von der Kursquelle für Krypto-Bestände. Umsätze und Token (ERC-20) werden nicht abgerufen. Niemals den privaten Schlüssel oder die Wiederherstellungswörter eingeben." => {
+            "Read-only: each public address becomes a depot with its ETH balance; nothing can be spent with it. The balance comes from PublicNode or your own Ethereum node (connection settings); this server sees the addresses. The euro price comes from the price source for crypto holdings. Transactions and tokens (ERC-20) are not fetched. Never enter the private key or the recovery words."
+        }
+        "Ethereum" => "Ethereum",
+        "Eigener Ethereum-Server (JSON-RPC)" => "Own Ethereum server (JSON-RPC)",
+        "Optional: Adresse eines eigenen Ethereum-Knotens (z. B. http://node.local:8545) für alle Ethereum-Adressen. Leer = PublicNode. http ist nur im eigenen Netz erlaubt." => {
+            "Optional: address of your own Ethereum node (e.g. http://node.local:8545) for all Ethereum addresses. Empty = PublicNode. http is only allowed on your own network."
         }
         "Bitcoin Core" => "Bitcoin Core",
         "comdirect Client-Secret" => "comdirect client secret",

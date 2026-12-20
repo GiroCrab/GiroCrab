@@ -176,6 +176,16 @@ data class AppUiState(
      * (# CodeRabbit #3189 review).
      */
     val analyticsBudgetUsage: Map<String, Long> = emptyMap(),
+    /**
+     * Monatsbudgets mit Verbrauch aus dem Kern (`list_category_budget_progress`), tresorweit ohne
+     * Kontoauswahl — wie die Budgetkarte in iOS (`PlanningUI.swift`). Leer im Demo-Modus.
+     */
+    val analyticsBudgetProgress: List<CoreCategoryBudgetProgress> = emptyList(),
+    /**
+     * KPI-Anteile einer ausdrücklich angefragten Buchungsauswahl (`booking_kpi_shares`); `null`,
+     * solange keine Auswahl geladen wurde. Die Auswahl-UI folgt in einem eigenen PR.
+     */
+    val selectionKpi: SelectionKpi? = null,
     /** Zuletzt geladener Auswertungszeitraum in Monaten (# CodeRabbit #3189 review). */
     val analyticsMonths: Int = 6,
     /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
@@ -311,6 +321,13 @@ class AppViewModel(
      */
     @Volatile private var flowTotalsGen = 0
     @Volatile private var analyticsGen = 0
+    @Volatile private var selectionKpiGen = 0
+    /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
+    var analyticsLoad: Job? = null
+        private set
+    /** Die letzte KPI-Ladung; Tests warten darauf, statt zu schlafen. */
+    var selectionKpiLoad: Job? = null
+        private set
     /** Auswahlrahmen des zuletzt geladenen Analytics-Stands; Abweichung ⇒ Listen leeren. */
     private var analyticsScopeKey: String? = null
     /** A background lock that arrived before the vault did (import still running). */
@@ -366,8 +383,13 @@ class AppViewModel(
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
-            if (!sameHandle) retireSync()
-            if (!sameHandle) closeOwnVault()
+            if (!sameHandle) {
+                // Nur ein echter Tresorwechsel beginnt eine neue Tresor-Sitzung; ein erneutes
+                // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
+                autoSyncAttemptedThisSession.clear()
+                retireSync()
+                closeOwnVault()
+            }
             ownVault = vault
             ownSnapshot = snapshot
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
@@ -394,11 +416,12 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    analyticsBudgetProgress = emptyList(),
+                    selectionKpi = null,
                     flowTotals = null,
                 )
             }
         }
-        autoSyncAttemptedThisSession.clear()
         autoSyncStart()
         reloadFlowTotals()
         loadKnownRecipients(vault)
@@ -476,12 +499,13 @@ class AppViewModel(
                         // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
                         // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
                         analyticsBudgetUsage = demoUsage,
+                        analyticsBudgetProgress = emptyList(),
                     )
                 }
             }
             return
         }
-        viewModelScope.launch(ioDispatcher) {
+        analyticsLoad = viewModelScope.launch(ioDispatcher) {
             // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
             // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
             val generation = synchronized(recipientLock) {
@@ -495,6 +519,7 @@ class AppViewModel(
                             analyticsMonths = months, analyticsLoading = true,
                             analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                             analyticsBudgetUsage = emptyMap(),
+                            analyticsBudgetProgress = emptyList(),
                         )
                     } else {
                         it.copy(analyticsMonths = months, analyticsLoading = true)
@@ -530,19 +555,9 @@ class AppViewModel(
                     tagIds = emptyList(),
                     untaggedOnly = false,
                 )
-                // Monatsaggregat für die Budgetnutzung, gleiche Grenze wie der Drill-down
-                // (# CodeRabbit #3189 review).
-                val monthCategories = vault.listCategoriesFilteredAmount(
-                    dateFrom = today.withDayOfMonth(1).toString(),
-                    dateTo = today.toString(),
-                    accountIds = accountIds,
-                    checked = null,
-                    direction = CoreBookingDirection.EXPENSE,
-                    amountMinCents = null,
-                    amountMaxCents = null,
-                    tagIds = emptyList(),
-                    untaggedOnly = false,
-                )
+                // Budgetfortschritt kommt tresorweit aus dem Kern (`list_category_budget_progress`);
+                // der Kern kennt keinen Konto-Scope, iOS zeigt die Budgetkarte bewusst ungescoped.
+                val budgetProgress = vault.listCategoryBudgetProgress(today.year, today.monthValue)
                 val categoryAmounts = categories.map(::categoryAmount).toMutableList()
                 val uncategorizedRow = vault.listCategoriesFilteredAmount(
                     dateFrom = periodStart.toString(),
@@ -572,7 +587,7 @@ class AppViewModel(
                     AnalyticsResult(
                         cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
                         categoryAmounts,
-                        monthCategories.associate { row -> row.id.toString() to abs(row.ownTotalCents) },
+                        budgetProgress,
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -593,7 +608,8 @@ class AppViewModel(
                             it.copy(
                                 analyticsCashflow = r.cashflow,
                                 analyticsCategoryAmounts = r.categories,
-                                analyticsBudgetUsage = r.budgetUsage,
+                                analyticsBudgetUsage = emptyMap(),
+                                analyticsBudgetProgress = r.budgetProgress,
                                 analyticsLoading = false,
                             )
                         }
@@ -606,6 +622,7 @@ class AppViewModel(
                                 analyticsCashflow = emptyList(),
                                 analyticsCategoryAmounts = emptyList(),
                                 analyticsBudgetUsage = emptyMap(),
+                                analyticsBudgetProgress = emptyList(),
                                 analyticsLoading = false,
                                 error = errorText("Auswertung", e),
                             )
@@ -640,7 +657,7 @@ class AppViewModel(
     private data class AnalyticsResult(
         val cashflow: List<PeriodCashflow>,
         val categories: List<CategoryAmount>,
-        val budgetUsage: Map<String, Long>,
+        val budgetProgress: List<CoreCategoryBudgetProgress>,
     )
 
     private fun categoryAmount(row: CoreCategory): CategoryAmount =
@@ -701,6 +718,8 @@ class AppViewModel(
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
+                    analyticsBudgetProgress = emptyList(),
+                    selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
@@ -1109,6 +1128,59 @@ class AppViewModel(
         }
     }
 
+    /**
+     * KPI-Anteile einer ausdrücklich genannten Buchungsauswahl über den Kern (`booking_kpi_shares`),
+     * getrennt je Währung und nach Kategorierolle klassifiziert. Eine leere Auswahl leerte den
+     * Zustand, ohne den Kern zu fragen; eine späte Antwort wird verworfen, wenn Tresor, Modus oder
+     * Generation gewechselt haben. Kein Screen ruft das heute auf — die Auswahl-UI folgt separat.
+     */
+    fun loadSelectionKpi(ids: List<Long>) {
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            ++selectionKpiGen
+            _state.update { it.copy(selectionKpi = null) }
+            selectionKpiGen
+        }
+        val wanted = ids.distinct()
+        if (wanted.isEmpty() || !own || vault == null) return
+        selectionKpiLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.bookingKpiShares(wanted))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    selectionKpiGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        val shares = rows.associateBy { it.bookingId }
+                        _state.update {
+                            it.copy(
+                                selectionKpi = SelectionKpi(
+                                    shares = shares,
+                                    complete = wanted.all { id -> shares.containsKey(id) },
+                                ),
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(selectionKpi = null, error = errorText("KPI", e))
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     // ---- Editing (categories, tags, notes, rules) ----
 
     private fun editData(f: (VaultSnapshot) -> VaultSnapshot) {
@@ -1148,6 +1220,21 @@ class AppViewModel(
     private fun queueWrite(what: String, write: (OwnVault) -> Unit) {
         val vault = ownVault ?: return
         lastWrite = viewModelScope.launch { runWrite(what, vault, write) }
+    }
+
+    /** Wie [queueWrite], aber mit einem gezielten Reload nach einem erfolgreichen Schreibzugriff. */
+    private fun queueWriteWithAfter(
+        what: String,
+        write: (OwnVault) -> Unit,
+        after: () -> Unit,
+    ) {
+        val vault = ownVault ?: return
+        lastWrite = viewModelScope.launch {
+            val outcome = runWrite(what, vault, write)
+            // Der Kern kann geschrieben haben, während das Snapshot-Lesen scheitert: die
+            // Serienliste hat ihren eigenen Lesepfad und darf dann trotzdem neu geladen werden.
+            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after()
+        }
     }
 
     /**
@@ -1674,6 +1761,40 @@ class AppViewModel(
             local = { it.copy(tags = it.tags + Tag("t_${System.nanoTime()}", name.trim(), colorHex)) },
         ) { v -> v.createTag(name.trim(), VaultSnapshotMapper.hex(colorHex)) }
     }
+
+    /** #3443/#1431 4.6: umbenennen geht über den Kern, nicht nur über den Speicherabzug. */
+    fun renameTag(tagId: String, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        writeThrough(
+            "Tag umbenennen",
+            local = { d -> d.copy(tags = d.tags.map { if (it.id == tagId) it.copy(name = clean) else it }) },
+        ) { v -> v.renameTag(coreId(tagId), clean) }
+    }
+
+    /** Der Quelltag verschwindet; Buchungen und Regeln tragen danach nur noch den Zieltag. */
+    fun mergeTagInto(sourceId: String, targetId: String) {
+        if (sourceId == targetId) return
+        writeThrough(
+            "Tags zusammenführen",
+            local = { d ->
+                d.copy(
+                    tags = d.tags.filterNot { it.id == sourceId },
+                    bookings = d.bookings.map { b ->
+                        if (sourceId in b.tagIds) b.copy(tagIds = (b.tagIds - sourceId + targetId).toSet()) else b
+                    },
+                    rules = d.rules.map { r ->
+                        if (sourceId in r.tagIds) r.copy(tagIds = (r.tagIds - sourceId + targetId).toSet()) else r
+                    },
+                )
+            },
+        ) { v -> v.mergeTagInto(coreId(sourceId), coreId(targetId)) }
+    }
+
+    fun setTagColor(tagId: String, colorHex: Long) = writeThrough(
+        "Tag-Farbe speichern",
+        local = { d -> d.copy(tags = d.tags.map { if (it.id == tagId) it.copy(colorHex = colorHex) else it }) },
+    ) { v -> v.setTagColor(coreId(tagId), VaultSnapshotMapper.hex(colorHex)) }
 
     fun deleteTag(tagId: String) = writeThrough(
         "Tag löschen",
@@ -2576,10 +2697,40 @@ class AppViewModel(
      */
     fun autoSyncTick(nowUnix: Long = System.currentTimeMillis() / 1000) {
         if (autoSyncTickJob?.isActive == true) return
+        // Ein laufender Abruf besitzt `lastSync`; der Tick darf ihn nicht überschreiben, sonst
+        // träfe ein späteres `cancelSync`/`retireSync` den falschen Job.
+        if (activeSync != null || syncStarting) return
         val job = viewModelScope.launch {
             try {
-                val due = withContext(Dispatchers.IO) { findDueAutoSyncConnection(nowUnix) }
-                    ?: return@launch
+                val lookup = withContext(Dispatchers.IO) { findDueAutoSyncConnection(nowUnix) }
+                val due = lookup.connection ?: return@launch
+                // Zwischen IO-Lookup und Start konnte ein Transfer, Dialog, Abruf oder eine
+                // Sperre dazukommen: Blocker vor dem Start erneut prüfen (Review-Befund).
+                if (!autoSyncCanRun(_state.value)) return@launch
+                // Der Zeitstempel darf erst NACH der letzten Blockerprüfung geschrieben werden:
+                // ein zwischenzeitlich geöffneter PIN-Dialog verwirft den Tick, ohne dass eine
+                // Bankanfrage lief — sonst wäre der fällige Zugang für Stunden blockiert.
+                val tickVault = ownVault ?: return@launch
+                val attemptWritten = withContext(Dispatchers.IO) {
+                    try {
+                        tickVault.setSetting(AutoSync.attemptKey(due.id), nowUnix.toString())
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                if (!attemptWritten) {
+                    autoSyncAttemptedThisSession += due.id
+                    _state.update {
+                        it.copy(
+                            error = "Automatischer Abruf: Zeitstempel für ${due.displayName} " +
+                                "konnte nicht geschrieben werden.",
+                        )
+                    }
+                    return@launch
+                }
                 startQuietSync(listOf(due), nowUnix, markScaBlock = true)
                 // Der äußere Tick-Job endet erst mit dem gestarteten Abruf, damit Tests auf
                 // `lastSync` warten können, egal welchen der beiden Jobs sie erwischen.
@@ -2594,24 +2745,30 @@ class AppViewModel(
             }
         }
         autoSyncTickJob = job
-        lastSync = job
     }
 
+    /** Ergebnis des IO-Lookups; der Versuchszeitstempel wird erst nach der Blockerprüfung geschrieben. */
+    private data class AutoSyncLookup(
+        val connection: BankConnection?,
+    )
+
+    /** Prüft alle Blocker des Zeitplans gegen den aktuellen Zustand; auch nach der IO-Suspension. */
+    private fun autoSyncCanRun(state: AppUiState): Boolean = AutoSync.canRunTick(
+        vaultUnlocked = state.vaultState == VaultState.Own && !state.demoActive,
+        backgroundLocked = state.backgroundLocked,
+        syncActive = activeSync != null || syncStarting || state.syncBusy,
+        transferActive = state.transferBusy || activeTransfer != null ||
+            state.transferChallenge != null || state.transferPayee != null ||
+            state.transferUnknown != null,
+        dialogOpen = state.tanChoice != null || state.syncPinFor != null ||
+            state.syncSchedule != null,
+    )
+
     /** Läuft auf IO; alle Tresoraufrufe hier sind synchron und teilen sich den DB-Mutex. */
-    private fun findDueAutoSyncConnection(nowUnix: Long): BankConnection? {
-        val vault = ownVault ?: return null
+    private fun findDueAutoSyncConnection(nowUnix: Long): AutoSyncLookup {
+        val vault = ownVault ?: return AutoSyncLookup(null)
         val state = _state.value
-        if (!AutoSync.canRunTick(
-                vaultUnlocked = state.vaultState == VaultState.Own && !state.demoActive,
-                backgroundLocked = state.backgroundLocked,
-                syncActive = activeSync != null || syncStarting || state.syncBusy,
-                transferActive = state.transferBusy || activeTransfer != null ||
-                    state.transferChallenge != null || state.transferPayee != null ||
-                    state.transferUnknown != null,
-                dialogOpen = state.tanChoice != null || state.syncPinFor != null ||
-                    state.syncSchedule != null,
-            )
-        ) return null
+        if (!autoSyncCanRun(state)) return AutoSyncLookup(null)
         val due = state.bankConnections.firstOrNull { conn ->
             if (conn.id in autoSyncAttemptedThisSession) return@firstOrNull false
             val hours = AutoSync.hours(vault.getSetting(AutoSync.scheduleKey(conn.id)))
@@ -2634,35 +2791,17 @@ class AppViewModel(
                     hours, true, conn.lastSyncUnix,
                     vault.getSetting(AutoSync.attemptKey(conn.id))?.toLongOrNull(), nowUnix,
                 ) == AutoSync.Decision.Run
-        } ?: return null
-        // attempt vor dem Start, sonst wiederholt jeder Tick eine TAN-fordernde Bank. Scheitert der
-        // Schreibvorgang, darf der Abruf nicht starten; die Id bleibt für diese Tresor-Sitzung
-        // gemerkt, damit andere fällige Zugänge trotzdem drankommen.
-        val written = try {
-            vault.setSetting(AutoSync.attemptKey(due.id), nowUnix.toString())
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            false
-        }
-        if (!written) {
-            autoSyncAttemptedThisSession += due.id
-            _state.update {
-                it.copy(
-                    error = "Automatischer Abruf: Zeitstempel für ${due.displayName} " +
-                        "konnte nicht geschrieben werden.",
-                )
-            }
-            return null
-        }
-        return due
+        } ?: return AutoSyncLookup(null)
+        return AutoSyncLookup(due)
     }
 
     /** Test-Hooks für den Zeitplan; nur für instrumentierte Tests sichtbar. */
     internal fun setScheduleForTest(id: Long, hours: Int) {
         ownVault?.setSetting(AutoSync.scheduleKey(id), hours.toString())
     }
+
+    /** Der Tick-Job gehört dem Zeitplan, nicht [lastSync]; Tests warten auf diesen. */
+    internal val autoSyncTickJobForTest get() = autoSyncTickJob
 
     internal fun markBackgroundForTest() {
         lockForBackground()
@@ -2750,13 +2889,17 @@ class AppViewModel(
                         withContext(Dispatchers.IO) {
                             val key = AutoSync.scaBlockKey(connection.id)
                             if (summary.approvalSkipped) {
-                                try {
-                                    vault.setSetting(key, nowUnix.toString())
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    // Die Sperre ist eine Schutzmaßnahme; der Fehler steht bereits
-                                    // als Warnzeile in `problems`.
+                                // Eine 24-h-Sperre setzt nur der geplante Pfad; ein manueller
+                                // Stillabgleich (requestSyncAll/startQuietSyncAll) schreibt keine.
+                                if (markScaBlock) {
+                                    try {
+                                        vault.setSetting(key, nowUnix.toString())
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        // Die Sperre ist eine Schutzmaßnahme; der Fehler steht bereits
+                                        // als Warnzeile in `problems`.
+                                    }
                                 }
                             } else {
                                 val blockedAt = vault.getSetting(key)?.toLongOrNull()
@@ -3008,6 +3151,8 @@ class AppViewModel(
         // in seinem CancellationException-Pfad schließen, sonst ist sie zu, bevor `run.cancel()`
         // sie erreicht („SyncSession object has already been destroyed").
         activeSync = null
+        autoSyncTickJob?.cancel()
+        autoSyncTickJob = null
         lastSync?.cancel()
         lastSync = viewModelScope.launch {
             try {
@@ -3197,10 +3342,26 @@ class AppViewModel(
      */
     private fun retireSync() {
         syncGeneration++
+        autoSyncTickJob?.cancel()
+        autoSyncTickJob = null
         lastSync?.cancel()
         lastSync = null
         closeSync()
     }
+
+    /**
+     * 4.5: die Serienliste liegt nicht im Snapshot, sondern kommt aus `list_recurring`. Nach dem
+     * Schreiben deshalb gezielt neu lesen (unter demselben Mutex wie der Schreibzugriff).
+     */
+    private fun recurringWrite(what: String, write: (OwnVault) -> Unit) {
+        queueWriteWithAfter(what, write, after = { loadRecurring() })
+    }
+
+    fun ignoreRecurring(seriesKey: String) =
+        recurringWrite("Wiederkehrende Zahlung ignorieren") { it.ignoreRecurring(seriesKey) }
+
+    fun resetRecurring(seriesKey: String) =
+        recurringWrite("Automatische Erkennung wiederherstellen") { it.resetRecurring(seriesKey) }
 
     /** Liest die wiederkehrenden Zahlungen des Kerns (Geplant / Abos & Verträge). */
     fun loadRecurring() {

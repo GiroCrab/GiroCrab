@@ -95,6 +95,12 @@ Rectangle {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
             }
 
+            SavingsInterestCard {
+                visible: info !== null
+                account: AppModel.selectedAccount
+                Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
+            }
+
             // Keine Buchung ausgewählt
             Card {
                 visible: inspector.bookingPage && !AppModel.isMultiSelection && inspector.b === null
