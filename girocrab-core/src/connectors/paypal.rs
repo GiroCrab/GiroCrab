@@ -83,6 +83,58 @@ impl PayPalConnector {
     }
 }
 
+/// Client-credentials token; the reply lists the scopes it carries.
+async fn request_token(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    secret: &str,
+) -> CoreResult<Value> {
+    let resp = client
+        .post(format!("{base}/v1/oauth2/token"))
+        .basic_auth(id, Some(secret))
+        .header("Accept", "application/json")
+        .form(&[("grant_type", "client_credentials")])
+        .send()
+        .await?;
+    let status = resp.status();
+    let v: Value = super::read_json_or_null(resp).await;
+    if !status.is_success() {
+        // PayPal's own text, cleaned and cut: it is shown, never trusted.
+        let said: String = v["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect::<String>()
+            .trim()
+            .to_string();
+        return Err(CoreError::Authentication {
+            message: if said.is_empty() {
+                "PayPal login failed".to_string()
+            } else {
+                said
+            },
+        });
+    }
+    if v["access_token"]
+        .as_str()
+        .is_none_or(|t| t.trim().is_empty())
+    {
+        return Err(CoreError::protocol("PayPal: no access token in the reply"));
+    }
+    Ok(v)
+}
+
+/// The token names its scopes and the one for Transaction Search is not among them.
+fn lacks_search_scope(token: &Value) -> bool {
+    const SEARCH: &str = "https://uri.paypal.com/services/reporting/search/read";
+    token["scope"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && !s.split_whitespace().any(|x| x == SEARCH))
+}
+
 impl Default for PayPalConnector {
     fn default() -> Self {
         Self::new()
@@ -115,25 +167,40 @@ impl BankConnector for PayPalConnector {
             "https://api-m.paypal.com".into()
         };
         let client = http_client_same_host()?;
-        let resp = client
-            .post(format!("{}/v1/oauth2/token", self.base))
-            .basic_auth(
-                ctx.setting("paypal.client_id")?,
-                Some(ctx.setting("paypal.client_secret")?),
-            )
-            .header("Accept", "application/json")
-            .form(&[("grant_type", "client_credentials")])
-            .send()
-            .await?;
-        let status = resp.status();
-        let v: Value = super::read_json_or_null(resp).await;
-        if !status.is_success() {
-            return Err(CoreError::Authentication {
-                message: v["error_description"]
-                    .as_str()
-                    .unwrap_or("PayPal login failed")
-                    .to_string(),
-            });
+        let id = ctx.setting("paypal.client_id")?;
+        let secret = ctx.setting("paypal.client_secret")?;
+        let mut v = request_token(&client, &self.base, id, secret).await?;
+        // PayPal hands out the same token for about nine hours. One issued
+        // before "Transaction Search" was enabled lacks the scope: terminate it and ask
+        // once for a new one. A token without a scope list is used as it is.
+        if lacks_search_scope(&v) {
+            let old = v["access_token"].as_str().unwrap_or_default().to_string();
+            // The reply only says whether the request went through; whether PayPal
+            // really took the token back shows in the next token.
+            let terminated = client
+                .post(format!("{}/v1/oauth2/token/terminate", self.base))
+                .basic_auth(id, Some(&secret))
+                .form(&[("token", old.as_str()), ("token_type_hint", "ACCESS_TOKEN")])
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            v = request_token(&client, &self.base, id, secret).await?;
+            if lacks_search_scope(&v) {
+                let mode = if sandbox { "Sandbox" } else { "Live" };
+                let mut message = crate::i18n::trf(
+                    "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen.",
+                    &[&mode],
+                );
+                if !terminated {
+                    message.push_str(crate::i18n::tr(
+                        " Das alte Zugriffsrecht konnte nicht abgemeldet werden.",
+                    ));
+                }
+                return Err(CoreError::Bank {
+                    code: "403".into(),
+                    message,
+                });
+            }
         }
         self.token = SecretString::new(v["access_token"].as_str().unwrap_or_default().to_string());
         self.client = Some(client);
@@ -352,6 +419,23 @@ fn retain_known(out: &mut FetchResult) {
 #[cfg(test)]
 mod currency_tests {
     use super::*;
+
+    #[test]
+    fn token_without_search_scope_is_recognised() {
+        let with = serde_json::json!({"scope": "openid https://uri.paypal.com/services/reporting/search/read"});
+        let without =
+            serde_json::json!({"scope": "openid https://uri.paypal.com/services/payments/payment"});
+        assert!(!lacks_search_scope(&with));
+        assert!(lacks_search_scope(&without));
+        // no scope list: nothing is known, the token is used
+        assert!(!lacks_search_scope(
+            &serde_json::json!({"access_token": "x"})
+        ));
+        assert!(!lacks_search_scope(&serde_json::json!({"scope": ""})));
+        // only the exact scope counts, not a longer one that contains it
+        let longer = serde_json::json!({"scope": "https://uri.paypal.com/services/reporting/search/read/extra"});
+        assert!(lacks_search_scope(&longer));
+    }
 
     #[test]
     fn retain_known_creates_zero_balance_account_for_foreign_currency_transactions() {
