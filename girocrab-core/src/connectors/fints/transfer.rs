@@ -267,6 +267,31 @@ pub(super) fn vop_result_code(h: &Segment) -> String {
     worst_vop_code(&refs)
 }
 
+/// True while the bank still reports the name check as pending: PDNG in EVPE
+/// or in the report, and no negative result stated. Decides whether polling
+/// goes on, independently of whether the report could prove a match: an
+/// incomplete report must not end the wait for the bank's final result.
+pub(super) fn vop_pending(h: &Segment) -> bool {
+    let mut codes: Vec<String> = Vec::new();
+    let evpe = h.get(6, 4).trim().to_ascii_uppercase();
+    if !evpe.is_empty() {
+        codes.push(evpe);
+    }
+    let report = h
+        .binary(5)
+        .map(crate::text::decode_bank_bytes)
+        .unwrap_or_default();
+    if !report.trim().is_empty()
+        && let Some(read) = report_statuses(&report)
+    {
+        codes.extend(read.codes);
+    }
+    codes.iter().any(|c| c == "PDNG")
+        && !codes
+            .iter()
+            .any(|c| matches!(c.as_str(), "RVNM" | "RVMC" | "RVNA"))
+}
+
 /// What a status report states about its transactions.
 pub(super) struct ReportStatuses {
     /// Known result codes from `TxSts`, `GrpSts`/`PmtInfSts` and from the
@@ -335,7 +360,10 @@ pub(super) fn report_statuses(report: &str) -> Option<ReportStatuses> {
     let mut certain = true;
     let mut any = false;
     let mut tx = 0usize;
-    let mut announced: Option<usize> = None;
+    // A result stated for the transaction itself (TxSts) or for its group or
+    // payment block with a name-check code; statistics alone are aggregate
+    // evidence and never waive the payer's review.
+    let mut definite = false;
     let add = |codes: &mut Vec<String>, c: &str| {
         if !codes.iter().any(|x| x == c) {
             codes.push(c.to_string());
@@ -347,14 +375,20 @@ pub(super) fn report_statuses(report: &str) -> Option<ReportStatuses> {
                 any = true;
                 tx += 1;
                 match text_of(n) {
-                    Some(v) if VOP_CODES.contains(&v.as_str()) => add(&mut codes, &v),
+                    Some(v) if VOP_CODES.contains(&v.as_str()) => {
+                        definite = true;
+                        add(&mut codes, &v)
+                    }
                     _ => certain = false,
                 }
             }
             "GrpSts" | "PmtInfSts" => {
                 any = true;
                 match text_of(n) {
-                    Some(v) if VOP_CODES.contains(&v.as_str()) => add(&mut codes, &v),
+                    Some(v) if VOP_CODES.contains(&v.as_str()) => {
+                        definite = true;
+                        add(&mut codes, &v)
+                    }
                     Some(v) if PAIN002_STATUSES.contains(&v.as_str()) => {}
                     _ => certain = false,
                 }
@@ -367,36 +401,50 @@ pub(super) fn report_statuses(report: &str) -> Option<ReportStatuses> {
                 let status = report_child(n, "DtldSts")
                     .and_then(text_of)
                     .unwrap_or_default();
-                if !VOP_CODES.contains(&status.as_str()) {
-                    continue;
-                }
+                // Zero counts are listed for every status and say nothing; a
+                // counted status that is unknown, empty or unreadable leaves
+                // a result open.
                 match count {
                     Some(0) => {}
-                    Some(_) => add(&mut codes, &status),
-                    None => certain = false,
+                    Some(_) if VOP_CODES.contains(&status.as_str()) => add(&mut codes, &status),
+                    _ => certain = false,
                 }
             }
-            "OrgnlNbOfTxs" => match text_of(n).and_then(|v| v.parse::<usize>().ok()) {
-                Some(c) => announced = Some(announced.map_or(c, |a| a.max(c))),
-                None => certain = false,
-            },
+            "OrgnlNbOfTxs" if text_of(n).and_then(|v| v.parse::<usize>().ok()).is_none() => {
+                certain = false;
+            }
             _ => {}
         }
     }
     if !any {
         return None;
     }
-    // Fewer transaction statuses than transactions announced: a result is missing.
-    if tx > 0 && announced.is_some_and(|a| tx < a) {
-        certain = false;
+    // Fewer transaction statuses than transactions announced: a result is
+    // missing. Each payment block is compared with its own count, the group
+    // count with all statuses, so a surplus in one block cannot hide a gap in
+    // another.
+    if tx > 0 {
+        let is_tx = |d: &roxmltree::Node| d.is_element() && d.tag_name().name() == "TxSts";
+        for n in doc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "OrgnlNbOfTxs")
+        {
+            let Some(announced) = text_of(n).and_then(|v| v.parse::<usize>().ok()) else {
+                continue;
+            };
+            let present = match n.parent_element() {
+                Some(p) if p.tag_name().name() == "OrgnlPmtInfAndSts" => {
+                    p.descendants().filter(is_tx).count()
+                }
+                _ => tx,
+            };
+            if present < announced {
+                certain = false;
+            }
+        }
     }
-    // Statistics alone or no result code at all: not certain.
-    if codes.is_empty()
-        || tx == 0
-            && !doc
-                .descendants()
-                .any(|n| matches!(n.tag_name().name(), "GrpSts" | "PmtInfSts") && n.is_element())
-    {
+    // Statistics alone, a neutral group status or no result code at all: not certain.
+    if !definite {
         certain = false;
     }
     Some(ReportStatuses { codes, certain })
@@ -813,7 +861,7 @@ impl FinTsConnector {
             let code = vop_result_code(h);
             let polling = h.binary(3).map(|b| b.to_vec());
             if !reply.errors().is_empty()
-                || !(code.is_empty() || code == "PDNG")
+                || !(code.is_empty() || code == "PDNG" || vop_pending(h))
                 || polling.is_none()
             {
                 break;
@@ -859,7 +907,8 @@ impl FinTsConnector {
             "RVNM" => PayeeMatch::NoMatch,
             _ => PayeeMatch::NotPossible,
         };
-        if result == PayeeMatch::Match && !reply.has("3945") {
+        // 3090 asks to check the result: then the user sees it, also for a match.
+        if result == PayeeMatch::Match && !reply.has("3945") && !reply.has("3090") {
             // 3091: the bank needs no HKVPA; the challenge is simply answered.
             self.vop_with_tan = self.vop_id.is_some() && !reply.has("3091");
             return None;

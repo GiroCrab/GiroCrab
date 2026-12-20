@@ -2484,6 +2484,56 @@ fn vop_report_is_parsed_not_searched() {
         code_of("<OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxSts>RCVC</TxSts>"),
         "RVNA"
     );
+    // A counted status that is unknown or empty leaves a result open.
+    assert_eq!(
+        code_of(
+            "<TxSts>RCVC</TxSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>XYZW</DtldSts></NbOfTxsPerSts>"
+        ),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of(
+            "<TxSts>RCVC</TxSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts></DtldSts></NbOfTxsPerSts>"
+        ),
+        "RVNA"
+    );
+    // ... with count zero it says nothing.
+    assert_eq!(
+        code_of(
+            "<TxSts>RCVC</TxSts><NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>XYZW</DtldSts></NbOfTxsPerSts>"
+        ),
+        "RCVC"
+    );
+    // Each payment block is compared with its own count: a surplus in one
+    // block does not hide a missing status in another.
+    assert_eq!(
+        code_of(
+            "<OrgnlPmtInfAndSts><OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>\
+<OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>"
+        ),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of(
+            "<OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>\
+<OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs></OrgnlPmtInfAndSts>"
+        ),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of(
+            "<OrgnlGrpInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs></OrgnlGrpInfAndSts><OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>"
+        ),
+        "RCVC"
+    );
+    // Statistics with a neutral group status and no transaction status: aggregate
+    // evidence only, never a match.
+    assert_eq!(
+        code_of(
+            "<OrgnlGrpInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><GrpSts>ACCP</GrpSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts></OrgnlGrpInfAndSts>"
+        ),
+        "RVNA"
+    );
     // EVPE counts only as an exact code.
     let seg = "HIVPP:5:1:3+@4@ABCD+++++DE89370400440532013000::::NOT_RCVC'";
     assert_eq!(
@@ -2598,6 +2648,52 @@ fn a_missing_result_with_3945_or_3090_still_asks_the_user() {
     let check = c.evaluate_payee(&with_3090).unwrap();
     assert_eq!(check.result, PayeeMatch::NotPossible);
     assert_eq!(check.notice.as_deref(), Some("Bitte pruefen"));
+}
+
+#[test]
+fn a_match_with_3090_still_asks_the_user() {
+    // 3090 asks to check the result: the user sees it, also when the report
+    // states a match (here written with a character reference).
+    let report = "<TxSts>RC&#86;C</TxSts>";
+    let raw = format!(
+        "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3090::Ergebnis Namensabgleich pruefen.'HIVPP:5:1:3+@8@VOPID123+++urn+@{}@{}++Bitte pruefen'",
+        report.len(),
+        report
+    );
+    let r = reply(raw.as_bytes());
+    let mut c = FinTsConnector::new("20041111");
+    order_for(&mut c);
+    let check = c.evaluate_payee(&r).unwrap();
+    assert_eq!(check.result, PayeeMatch::Match);
+    assert_eq!(check.notice.as_deref(), Some("Bitte pruefen"));
+}
+
+#[test]
+fn a_pending_result_keeps_polling_even_if_the_report_is_incomplete() {
+    // PDNG stated, one of two announced statuses missing: the result code is
+    // RVNA (never a match), but the bank is still working on it.
+    let report = "<OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxSts>PDNG</TxSts>";
+    let raw = format!(
+        "HIVPP:5:1:3+@8@VOPID123++@4@POLL+urn+@{}@{}'",
+        report.len(),
+        report
+    );
+    let r = reply(raw.as_bytes());
+    let h = r.first("HIVPP").unwrap();
+    assert_eq!(vop_result_code(h), "RVNA");
+    assert!(vop_pending(h));
+    // A negative result ends the wait.
+    let report = "<TxSts>PDNG</TxSts><TxSts>RVNM</TxSts>";
+    let raw = format!(
+        "HIVPP:5:1:3+@8@VOPID123++@4@POLL+urn+@{}@{}'",
+        report.len(),
+        report
+    );
+    let r = reply(raw.as_bytes());
+    assert!(!vop_pending(r.first("HIVPP").unwrap()));
+    // No PDNG: nothing to wait for.
+    let r = reply(b"HIVPP:5:1:3+@8@VOPID123+++++DE89370400440532013000::::RCVC'");
+    assert!(!vop_pending(r.first("HIVPP").unwrap()));
 }
 
 #[test]
