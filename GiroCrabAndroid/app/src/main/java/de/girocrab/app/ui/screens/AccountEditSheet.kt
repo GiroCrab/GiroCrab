@@ -1,6 +1,7 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -139,6 +140,7 @@ fun AccountEditSheet(
                             .size(30.dp)
                             .clip(CircleShape)
                             .background(Color(value))
+                            .clickable { color = value }
                             .then(
                                 if (color == value) {
                                     Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)

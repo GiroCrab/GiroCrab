@@ -181,7 +181,9 @@ fun accountMoreChanges(
     return AccountMoreChanges(
         note = newNote.takeIf { it != account.note.trim() },
         colorHex = colorHex?.let(::hex)?.takeIf { it != hex(account.colorHex) && it != "#000000" },
-        resetColor = colorHex == null && hex(account.colorHex) != "#607D8B",
+        // Ein expliziter Klick auf „Standardfarbe“ immer an den Kern geben: auch eine
+        // grau angezeigte Farbe kann eine abweichende Standardfarbe des Kerns verdecken.
+        resetColor = colorHex == null,
         archived = archived.takeIf { it != account.archived },
         kind = kind.takeIf { it != account.kind },
     )

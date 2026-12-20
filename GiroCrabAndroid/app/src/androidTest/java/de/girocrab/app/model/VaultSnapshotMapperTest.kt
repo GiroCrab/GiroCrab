@@ -342,6 +342,7 @@ class VaultSnapshotMapperTest {
         assertEquals("Meine Notiz", account.note)
         assertTrue("archiviert kommt aus archived_unix", account.archived)
         assertTrue("der eigene Schalter bleibt trotz Archiv an", account.includeInTotal)
+        assertFalse("die wirksame Zugehoerigkeit folgt dem Archiv", account.effectiveInTotal)
     }
 
     /** 3.2b: a mandate carries the core's fields — debtor, scheme, sequence, last collection. */
