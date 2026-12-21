@@ -130,6 +130,7 @@ fun BookingDetailSheet(
     state: AppUiState,
     vm: AppViewModel,
     onDismiss: () -> Unit,
+    onEditManualBooking: ((Booking) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val ctx = LocalContext.current
@@ -142,6 +143,9 @@ fun BookingDetailSheet(
     var textEditing by remember(booking.id) { mutableStateOf(false) }
     var draftCounterparty by remember(booking.id) { mutableStateOf(booking.counterparty) }
     var draftPurpose by remember(booking.id) { mutableStateOf(booking.purpose) }
+    // 4.5b: Bearbeiten/Löschen nur für Offline-Konten, nicht archiviert (iOS `isManuallyEditable`).
+    var confirmDelete by remember(booking.id) { mutableStateOf(false) }
+    val manuallyEditable = vm.isManuallyEditable(booking)
     val chooseCategory: (String?) -> Unit = { id ->
         // Die Sheet-Buchung ist der Ursprungsstand; nach dem Speichern einer Aufteilung steht
         // der aktuelle Stand im ViewModel (#3471 review).
@@ -231,6 +235,40 @@ fun BookingDetailSheet(
                     label = { Text(if (booking.checked) "Geprüft" else "Als geprüft markieren") },
                     leadingIcon = { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
                 )
+            }
+            if (manuallyEditable) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onEditManualBooking?.invoke(booking) },
+                        enabled = onEditManualBooking != null,
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Buchung bearbeiten")
+                    }
+                    OutlinedButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Löschen")
+                    }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Buchung löschen?") },
+                        text = { Text("Die Buchung wird gelöscht; der Kontosaldo wird neu berechnet.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                vm.deleteManualBooking(booking.id)
+                                onDismiss()
+                            }) { Text("Löschen") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") }
+                        },
+                    )
+                }
             }
             transferCause?.let { cause ->
                 TransferBanner(

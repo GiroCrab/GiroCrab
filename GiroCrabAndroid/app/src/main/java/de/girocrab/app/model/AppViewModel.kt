@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.CoreException
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
@@ -102,6 +103,11 @@ data class AppUiState(
      * solange nichts gelesen wurde. Sie stehen nicht im Speicherabzug.
      */
     val bankConnections: List<BankConnection> = emptyList(),
+    /**
+     * 4.5b: Ids der Konten, die manuelle Buchungen annehmen (`list_offline_account_ids`). Leer im
+     * Demo-Modus und solange der Kern nicht gelesen wurde — der Editor blendet sich dann aus.
+     */
+    val offlineAccountIds: Set<Long> = emptySet(),
     /** „TAN-Verfahren" des Zugangs, dessen Dialog offen ist (#2047); null = kein Dialog. */
     val tanChoice: TanChoice? = null,
     /** „Automatischer Abruf" des Zugangs, dessen Dialog offen ist; null = kein Dialog. */
@@ -304,6 +310,10 @@ class AppViewModel(
     var syncLogLoad: Job? = null
         private set
 
+    /** 4.5b: das Lesen der Offline-Konto-Ids; Tests warten darauf statt zu schlafen. */
+    var offlineAccountsLoad: Job? = null
+        private set
+
     /** Das Lesen der wiederkehrenden Zahlungen; Tests warten darauf wie auf [settingsLoad]. */
     var recurringLoad: Job? = null
         private set
@@ -425,6 +435,7 @@ class AppViewModel(
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
+                    offlineAccountIds = if (sameHandle) it.offlineAccountIds else emptySet(),
                     tanChoice = if (sameHandle) it.tanChoice else null,
                     syncSchedule = if (sameHandle) it.syncSchedule else null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
@@ -443,6 +454,8 @@ class AppViewModel(
         autoSyncStart()
         reloadFlowTotals()
         loadKnownRecipients(vault)
+        if (vault != null) reloadOfflineAccountIds(vault)
+        else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
 
     /**
@@ -721,6 +734,8 @@ class AppViewModel(
                     vaultState = VaultState.Demo, loading = false, data = demo,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
                     bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
+                    // 4.5b: Offline-Konten gehören zum eigenen Tresor, nicht in die Demo.
+                    offlineAccountIds = emptySet(),
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -1573,6 +1588,61 @@ class AppViewModel(
                 if (bookingId == null) "Der Saldo stimmt bereits." else "Korrekturbuchung angelegt.",
             )
         }
+    }
+
+    /**
+     * 4.5b: Konten, die manuelle Buchungen annehmen (iOS `offlineAccounts`): Offline laut Kern und
+     * nicht archiviert. Ohne diese Liste blendet die Oberfläche „Neue Buchung“ und den Editor aus.
+     */
+    fun manualBookingAccounts(): List<Account> =
+        manualBookingAccounts(_state.value.data, _state.value.offlineAccountIds)
+
+    /** 4.5b: Gibt es ein Offline-Konto, das eine neue Buchung annehmen kann (iOS `canAddManualBooking`)? */
+    fun canAddManualBooking(): Boolean =
+        _state.value.vaultState == VaultState.Own && manualBookingAccounts().isNotEmpty()
+
+    /** 4.5b: Ob [booking] bearbeitet oder gelöscht werden darf (iOS `isManuallyEditable`). */
+    fun isManuallyEditable(booking: Booking): Boolean =
+        _state.value.vaultState == VaultState.Own &&
+            canEditManualBooking(booking, _state.value.data, _state.value.offlineAccountIds)
+
+    /**
+     * 4.5b: Legt eine manuelle Buchung an (`bookingId == null`) oder ändert sie. Der Kern schreibt
+     * und liefert den neuen Snapshot; nichts wird optimistisch angezeigt. [amountCents] ist bereits
+     * mit Vorzeichen in Cent (negativ = Ausgabe).
+     */
+    fun saveManualBooking(
+        accountId: String,
+        bookingId: String?,
+        bookingDate: String,
+        amountCents: Long,
+        counterparty: String,
+        purpose: String,
+        categoryId: String?,
+        note: String,
+    ) {
+        writeThrough(
+            "Buchung speichern",
+            local = { d -> d },
+        ) { v ->
+            val setup = CoreManualBookingSetup(
+                bookingDate = bookingDate.trim(),
+                amountCents = amountCents,
+                counterparty = counterparty,
+                purpose = purpose,
+                categoryId = categoryId?.let(::coreId),
+                note = note,
+            )
+            v.saveManualBooking(coreId(accountId), bookingId?.let(::coreId), setup)
+        }
+    }
+
+    /** 4.5b: Löscht eine Buchung eines Offline-Kontos (`delete_manual_booking`); der Kern rechnet neu. */
+    fun deleteManualBooking(bookingId: String) {
+        writeThrough(
+            "Buchung löschen",
+            local = { d -> d },
+        ) { v -> v.deleteManualBooking(coreId(bookingId)) }
     }
 
     /**
@@ -2915,6 +2985,37 @@ class AppViewModel(
                     },
                     onFailure = { e ->
                         _state.update { it.copy(error = errorText("Bankzugänge lesen", e)) }
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * 4.5b: Liest die Ids der Offline-Konten (`list_offline_account_ids`). Der Lesevorgang läuft
+     * auf `Dispatchers.IO`; veröffentlicht wird nur in den eigenen Modus und nur für denselben
+     * Handle. Ein Fehler blendet den Editor aus und wird sichtbar gemeldet — eine stille leere
+     * Liste sähe aus wie „keine Offline-Konten“.
+     */
+    private fun reloadOfflineAccountIds(vault: OwnVault) {
+        offlineAccountsLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.listOfflineAccountIds().toSet())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { ids -> _state.update { it.copy(offlineAccountIds = ids) } },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(offlineAccountIds = emptySet(), error = errorText("Offline-Konten lesen", e))
+                        }
                     },
                 )
             }

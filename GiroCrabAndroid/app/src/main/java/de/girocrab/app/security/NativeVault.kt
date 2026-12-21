@@ -20,6 +20,7 @@ import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
+import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
@@ -257,6 +258,26 @@ interface OwnVault : AutoCloseable {
 
     fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? =
         throw UnsupportedOperationException("correctOfflineBalance läuft hier nicht über den Kern")
+
+    // ---- Manuelle Buchungen (Block 4.5b) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Offline-Konten liefert eine leere Liste und die Oberfläche
+    // blendet den Editor aus. Schreiben geht nur im echten Tresor; ein Stillfall wirft.
+
+    /** Ids der Konten, die manuelle Buchungen annehmen (`Vault::list_offline_account_ids`). */
+    fun listOfflineAccountIds(): List<Long> = emptyList()
+
+    /**
+     * Legt eine Buchung in einem Offline-Konto an (`bookingId == null`) oder ändert eine
+     * (`Vault::save_manual_booking`) und liefert die Buchungs-Id. [setup] trägt den Betrag in Cent,
+     * negativ = Ausgabe; `0` ist nur bei einer bestehenden Splitbuchung erlaubt.
+     */
+    fun saveManualBooking(accountId: Long, bookingId: Long?, setup: CoreManualBookingSetup): Long =
+        throw UnsupportedOperationException("saveManualBooking läuft hier nicht über den Kern")
+
+    /** Löscht eine Buchung eines Offline-Kontos (`Vault::delete_manual_booking`). */
+    fun deleteManualBooking(bookingId: Long): Unit =
+        throw UnsupportedOperationException("deleteManualBooking läuft hier nicht über den Kern")
 
     /**
      * Reads the whole vault into the app's snapshot format (#1429, 3.1).
@@ -759,6 +780,25 @@ class NativeVaultOpener {
 
         override fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? =
             callWith("correctOfflineBalance", accountId, targetCents) as? Long
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listOfflineAccountIds(): List<Long> =
+            (callNoArgs("listOfflineAccountIds") as? List<*>
+                ?: throw IllegalStateException("listOfflineAccountIds did not return a list"))
+                .map { raw ->
+                    (raw as? Number)?.toLong()
+                        ?: throw IllegalStateException("listOfflineAccountIds returned a non-number")
+                }
+
+        override fun saveManualBooking(accountId: Long, bookingId: Long?, setup: CoreManualBookingSetup): Long {
+            val raw = callWith("saveManualBooking", accountId, bookingId, setup)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("saveManualBooking did not return an id")
+        }
+
+        override fun deleteManualBooking(bookingId: Long) {
+            callWith("deleteManualBooking", bookingId)
+        }
 
         @Suppress("UNCHECKED_CAST")
         override fun snapshot(): VaultSnapshot {

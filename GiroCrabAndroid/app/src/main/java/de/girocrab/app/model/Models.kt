@@ -360,6 +360,23 @@ fun ownAccountFor(iban: String, accounts: List<Account>, excludeAccountId: Strin
     }
 }
 
+/**
+ * 4.5b: Konten, die manuelle Buchungen annehmen — Offline-Konten laut Kern
+ * (`list_offline_account_ids`), nicht archiviert, in Sidebar-Reihenfolge (iOS `offlineAccounts`).
+ * Eine leere Liste blendet den Editor aus, statt am Kern mit „account is not offline“ zu scheitern.
+ */
+fun manualBookingAccounts(data: VaultSnapshot, offlineAccountIds: Set<Long>): List<Account> =
+    data.accounts.filter { account ->
+        !account.archived && account.id.toLongOrNull()?.let { it in offlineAccountIds } == true
+    }
+
+/** 4.5b: Ob eine Buchung von Hand bearbeitet oder gelöscht werden darf (iOS `isManuallyEditable`). */
+fun canEditManualBooking(
+    booking: Booking,
+    data: VaultSnapshot,
+    offlineAccountIds: Set<Long>,
+): Boolean = manualBookingAccounts(data, offlineAccountIds).any { it.id == booking.accountId }
+
 data class Category(
     val id: String,
     val name: String,

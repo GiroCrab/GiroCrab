@@ -34,6 +34,7 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -129,6 +130,33 @@ class AppViewModelWriteTest {
             write("correctOfflineBalance($accountId, $targetCents)")
             return 7L
         }
+
+        // 4.5b: manuelle Buchungen. Die Argumente landen vollständig im Aufrufprotokoll.
+        var offlineIds: List<Long> = emptyList()
+
+        override fun listOfflineAccountIds(): List<Long> = offlineIds
+
+        override fun saveManualBooking(
+            accountId: Long,
+            bookingId: Long?,
+            setup: CoreManualBookingSetup,
+        ): Long {
+            val args = listOf(
+                accountId.toString(),
+                bookingId?.toString() ?: "null",
+                setup.bookingDate,
+                setup.amountCents.toString(),
+                setup.counterparty,
+                setup.purpose,
+                setup.categoryId?.toString() ?: "null",
+                setup.note,
+            )
+            write("saveManualBooking(" + args.joinToString(", ") + ")")
+            return 99L
+        }
+
+        override fun deleteManualBooking(bookingId: Long) =
+            write("deleteManualBooking($bookingId)")
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
@@ -1573,14 +1601,114 @@ class AppViewModelWriteTest {
         assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
     }
 
+    // ---- 4.5b: manuelle Buchungen auf Offline-Konten -------------------------------------------
+
+    private fun offlineAccount(id: String = "7", name: String = "Kasse", archived: Boolean = false) =
+        Account(
+            id = id, groupId = "g", bankName = "", name = name, iban = null,
+            kind = AccountKind.Cash, balanceCents = 10_000, archived = archived,
+        )
+
+    /** Eine neue Buchung geht mit `booking_id = None`, Datum und vorzeichenbehaftetem Cent-Betrag an den Kern. */
+    @Test
+    fun manualBookingIsCreatedThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.saveManualBooking("7", null, "2026-12-01", -12_50, "Bäcker", "Brötchen", "5", "Notiz")
+        await(vm)
+
+        assertEquals(
+            listOf("saveManualBooking(7, null, 2026-12-01, -1250, Bäcker, Brötchen, 5, Notiz)"),
+            vault.calls,
+        )
+    }
+
+    /** Bearbeiten schickt die Buchungs-Id als `Some(id)` und einen positiven Betrag unverändert durch. */
+    @Test
+    fun manualBookingEditSendsTheBookingId() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.saveManualBooking("7", "42", "2026-12-02", 50_00, "Arbeitgeber", "Lohn", null, "Danke")
+        await(vm)
+
+        assertEquals(
+            listOf("saveManualBooking(7, 42, 2026-12-02, 5000, Arbeitgeber, Lohn, null, Danke)"),
+            vault.calls,
+        )
+    }
+
+    /** Löschen geht an `delete_manual_booking`; der Kern rechnet den Saldo danach selbst neu. */
+    @Test
+    fun manualBookingDeleteGoesThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.deleteManualBooking("42")
+        await(vm)
+
+        assertEquals(listOf("deleteManualBooking(42)"), vault.calls)
+    }
+
+    /** Ohne optimistischen Wert: scheitert der Kern, bleibt die Buchungsliste leer und der Fehler steht da. */
+    @Test
+    fun aFailedManualBookingShowsNoOptimisticEntry() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "saveManualBooking").apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.saveManualBooking("7", null, "2026-12-01", -12_50, "Bäcker", "Brötchen", null, "")
+        await(vm)
+
+        assertTrue("kein optimistischer Eintrag", vm.state.value.data.bookings.isEmpty())
+        assertNotNull("der Fehler des Kerns ist sichtbar", vm.state.value.error)
+    }
+
+    /** 4.5b: Nur nicht archivierte Offline-Konten bieten den Editor; Bankkonten und Archiv nicht. */
+    @Test
+    fun manualBookingEditorIsOfferedOnlyForLiveOfflineAccounts() {
+        val online = Account(
+            id = "42", groupId = "g", bankName = "Bank", name = "Giro", iban = "DE00",
+            kind = AccountKind.Giro, balanceCents = 0, connectionId = 5,
+        )
+        val archived = offlineAccount(id = "7", archived = true)
+        val live = offlineAccount(id = "8", name = "Bargeld")
+        val snapshot = VaultSnapshot(accounts = listOf(online, archived, live))
+        val ids = setOf(7L, 8L)
+
+        assertEquals(
+            listOf("8"),
+            manualBookingAccounts(snapshot, ids).map { it.id },
+        )
+        assertFalse(canEditManualBooking(booking(id = "1", accountId = "42"), snapshot, ids))
+        assertFalse(canEditManualBooking(booking(id = "2", accountId = "7"), snapshot, ids))
+        assertTrue(canEditManualBooking(booking(id = "3", accountId = "8"), snapshot, ids))
+
+        // Auch das ViewModel blendet den Einstieg ohne Offline-Konten aus.
+        val vm = AppViewModel()
+        vm.adoptOwnVault(snapshot, RecordingVault())
+        runBlocking { vm.offlineAccountsLoad?.join() }
+        assertFalse("ohne gelesene Offline-Ids kein Einstieg", vm.canAddManualBooking())
+        assertFalse(vm.isManuallyEditable(booking(id = "3", accountId = "8")))
+    }
+
     private fun booking(
         id: String = "7",
+        accountId: String = "1",
         categoryId: String? = null,
         checked: Boolean = true,
         splits: List<SplitPart> = emptyList(),
     ) = Booking(
         id = id,
-        accountId = "1",
+        accountId = accountId,
         bookingDate = LocalDate.parse("2026-11-02"),
         amountCents = -12_34,
         counterparty = "Kiosk",

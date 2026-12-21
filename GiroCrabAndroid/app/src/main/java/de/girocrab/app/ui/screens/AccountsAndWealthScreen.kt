@@ -79,6 +79,8 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.Scope
+import de.girocrab.app.model.manualBookingAccounts
 import de.girocrab.app.model.primaryCurrency
 import java.text.NumberFormat
 import java.util.Currency
@@ -197,6 +199,7 @@ fun AccountsAndWealthScreen(
     onSelectAccount: (String) -> Unit = {},
     onSync: (Account) -> Unit = {},
     onEditAccount: (Account) -> Unit = {},
+    onNewManualBooking: (String?) -> Unit = {},
     onOpenWealth: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -204,6 +207,9 @@ fun AccountsAndWealthScreen(
     val masked = state.privacyMode
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val collapsed = remember { mutableStateOf(setOf<String>()) }
+    val offlineAccounts = remember(state.data.accounts, state.offlineAccountIds) {
+        manualBookingAccounts(state.data, state.offlineAccountIds)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -252,6 +258,32 @@ fun AccountsAndWealthScreen(
         }
 
         item { SectionTitle("Konten") }
+        // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.
+        if (offlineAccounts.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = {
+                            val selected = (state.scope as? Scope.OneAccount)?.accountId
+                            onNewManualBooking(selected?.takeIf { id -> offlineAccounts.any { it.id == id } })
+                        })
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Neue Buchung", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (masked) "••••" else "Für ein Offline-Konto erfassen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
         val visibleAccounts = state.data.accounts.filterNot { it.hidden }
         val groups = state.data.groups
         items(groups, key = { it.id }) { g ->

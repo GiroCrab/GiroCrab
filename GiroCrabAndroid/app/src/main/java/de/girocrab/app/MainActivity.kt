@@ -36,6 +36,8 @@ import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
+import de.girocrab.app.ui.screens.ManualBookingRequest
+import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
@@ -236,6 +238,8 @@ fun GiroCrabRoot(
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var showGroups by remember { mutableStateOf(false) }
+    // 4.5b: der offene Editor für eine manuelle Buchung (neu oder bearbeiten); null = zu.
+    var manualBooking by remember { mutableStateOf<ManualBookingRequest?>(null) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -243,6 +247,7 @@ fun GiroCrabRoot(
     val dialogStateHolder = rememberSaveableStateHolder()
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
+    val manualBookingStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
@@ -481,6 +486,7 @@ fun GiroCrabRoot(
                             onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
+                            onNewManualBooking = { accountId -> manualBooking = ManualBookingRequest(accountId) },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -596,7 +602,38 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+        detail?.let {
+            BookingDetailSheet(
+                it, state, vm,
+                onDismiss = { detail = null },
+                onEditManualBooking = { booking ->
+                    manualBooking = ManualBookingRequest(booking.accountId, booking)
+                    detail = null
+                },
+            )
+        }
+        manualBooking?.let { request ->
+            manualBookingStateHolder.SaveableStateProvider("manual-booking") {
+                key(request.booking?.id ?: request.accountId) {
+                    ManualBookingSheet(
+                        request = request,
+                        state = state,
+                        onDismiss = { manualBooking = null },
+                        onClearError = vm::clearError,
+                        onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
+                            vm.saveManualBooking(
+                                accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
+                            )
+                            manualBooking = null
+                        },
+                        onDelete = { id ->
+                            vm.deleteManualBooking(id)
+                            manualBooking = null
+                        },
+                    )
+                }
+            }
+        }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
         if (showGroups) {
             AccountGroupsSheet(
