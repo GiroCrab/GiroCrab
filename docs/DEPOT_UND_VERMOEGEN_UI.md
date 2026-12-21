@@ -144,6 +144,10 @@ darunter eine Summenzeile. Überschriften sortieren; die Sortierung gilt je Ansi
 Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Darstellung › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
 Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. In `Vermögen › Wertpapiere` steht unter jeder Position, in welchem Depot sie liegt (`depotLabel`); die Depotliste darüber springt per Klick (Chevron) ins Depot.
 
+Im **Sachwerte-Konto** auf dem Mac folgt die ausgewählte Zeile dem Kopfband wie in der Buchungsliste.
+Der Streifen links bleibt auch in der schmalen Ansicht mit aufgeklappten Details sichtbar.
+Gewinne und Verluste behalten ihr Vorzeichen. Ehemalige Positionen sind nur außerhalb der Auswahl abgedimmt.
+
 **ISIN kopieren:** neben der Kennung jeder Zeile, im Kontextmenü (auch bei den Aktivitäten) und in der aufgeklappten
 Zeile (`IsinCopy.swift`). Wie jedes Kopieren von Beständen gesperrt, solange der Privatmodus an ist.
 
