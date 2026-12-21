@@ -54,6 +54,7 @@ enum HeaderTotal {
 /// every group away and shows the total per currency.
 struct AllAccountsRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.selectedSidebarPalette) private var selection
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
@@ -75,7 +76,7 @@ struct AllAccountsRow: View {
                     DisclosureChevron(open: open)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SidebarInk.secondary)
                 .accessibilityLabel(open ? "Alle Konten einklappen" : "Alle Konten ausklappen")
                 .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             } else {
@@ -116,11 +117,16 @@ struct AllAccountsRow: View {
         }
     }
 
+    /// Every currency on the selection uses the full title contrast, including a negative total.
+    static func totalColor(cents: Int64, selection: ListSelectionPalette?) -> Color {
+        selection?.primary ?? (cents < 0 ? Theme.negative : Theme.secondary)
+    }
+
     private func totalAmount(_ total: (currency: String, cents: Int64)) -> some View {
         Text(Money.format(total.cents, currency: total.currency))
             .sensitive(.amounts)
             .appFont(.footnote, weight: .semibold, monospacedDigit: true)
-            .foregroundStyle(total.cents < 0 ? Theme.negative : Theme.secondary)
+            .foregroundStyle(Self.totalColor(cents: total.cents, selection: selection))
             .lineLimit(1)
             .fixedSize()
     }

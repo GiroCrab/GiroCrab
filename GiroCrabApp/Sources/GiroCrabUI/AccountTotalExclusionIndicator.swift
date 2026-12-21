@@ -32,7 +32,7 @@ struct AccountTotalExclusionIndicator: View {
     private var indicator: some View {
         Image(systemName: "eye.slash")
             .appFont(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .accessibilityLabel("Nicht in der Gesamtsumme")
             .accessibilityHint(Text(verbatim: help))
     }
