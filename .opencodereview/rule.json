@@ -1,0 +1,36 @@
+{
+  "include": [
+    "GiroCrabAndroid/app/src/**/*.kt"
+  ],
+  "exclude": [
+    "GiroCrabAndroid/app/src/main/generated/**",
+    "**/build/**"
+  ],
+  "rules": [
+    {
+      "path": "GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/**/*.kt",
+      "rule": "GiroCrab security boundary. Check key material, Keystore flags, biometric/device-credential policy, vault handle lifetime, FileProvider export/URI scope, and JNA/UniFFI call safety. A default read must be harmless; a default write must throw visibly. Never accept a Gesture/OS device passcode as a fallback factor. Report any change that weakens FLAG_SECURE, exported components, backup rules or privacy mode as a blocking finding.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "GiroCrabAndroid/app/src/main/java/de/girocrab/app/ui/**/*.kt",
+      "rule": "Android UI must mirror the iOS reference in GiroCrabApp/Sources/GiroCrabUI. A new interaction, gesture, badge, label or screen must have a concrete Swift precedent (cite file and line) or an explicit maintainer decision in the PR; swiping a list row is conventionally delete/archive, not a status toggle. Check that state comes from the current ViewModel snapshot after a reload, that privacyMode masks and blocks editing/clipboard for every sensitive field, that no button is decorative, and that Compose state is not read on the main thread after a suspended write.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "GiroCrabAndroid/app/src/main/java/de/girocrab/app/model/**/*.kt",
+      "rule": "ViewModel/state correctness. Every suspended read and queued write needs handle, mode, generation and snapshot guards; a late answer from another vault or booking must be discarded. Writes go through the core with reload afterwards, no optimistic value, and a partial failure must still refresh already committed fields (reloadOnFailedWrite). Errors must reach the existing Snackbar instead of an empty list. Check Dispatchers.IO for core calls and mutex serialisation of writers.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "GiroCrabAndroid/app/src/androidTest/**/*.kt",
+      "rule": "Instrumented tests. Every hand-built OwnVault fake must implement new interface methods explicitly; read methods need harmless defaults, write methods a loud sentinel. Assertions for joinToString() must expect ', ' unless the separator is overridden. Check deterministic ordering (no Thread.sleep), real core round-trips where claimed, and that a new exposed UI control has an accessibility label and an actual click handler.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "GiroCrabAndroid/**/*.kt",
+      "rule": "Payment path: flag any change to IBAN, amountCents, pain.001, confirmation/TAN flow or account balance parsing that could bypass validation, silently no-op, or write a value the user did not confirm. Signed account balances are not payment amounts; do not reuse the payment parser for them.",
+      "merge_system_rule": true
+    }
+  ]
+}

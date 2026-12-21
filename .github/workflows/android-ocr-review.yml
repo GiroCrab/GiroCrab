@@ -1,0 +1,62 @@
+name: Android AI Review (OpenCodeReview)
+
+# Review runner für den Android-Client. Läuft bewusst getrennt von den
+# Build-/Test-Jobs (eigener Runner-Label), damit die 1-Runner-Regel der CI
+# nicht greift. Kein PR-Code wird in den Arbeitsbaum ausgecheckt: die
+# Action nimmt den vertrauenswürdigen Base-Stand und holt nur die Blobs
+# des PR-Kopfs. Der LLM-Zugang bleibt ein GitHub-Secret, kein Runner-Secret.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'GiroCrabAndroid/**'
+      - '.opencodereview/rule.json'
+      - '.github/workflows/android-ocr-review.yml'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number to review'
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: android-ocr-review-${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    # Ohne ausdrückliche Freigabe läuft gar nichts: ein Label, das der
+    # Maintainer setzt, nachdem der Runner registriert und die Secrets
+    # angelegt sind. So hängt kein PR an einem nicht existierenden Label.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'review-runner-ready')
+    runs-on: [self-hosted, linux, x64, girocrab-android-review]
+    timeout-minutes: 45
+    steps:
+      - name: AI review of the Android diff
+        uses: alibaba/open-code-review@047781a60e86bfdb373b6a4ed5b9a9eb00f250d7 # v1.10.0, pinned
+        with:
+          llm_url: ${{ secrets.OCR_LLM_URL }}
+          llm_auth_token: ${{ secrets.OCR_LLM_TOKEN }}
+          llm_model: ${{ secrets.OCR_LLM_MODEL }}
+          llm_protocol: openai
+          llm_use_anthropic: ''
+          llm_reasoning_effort: high
+          language: English
+          ocr_version: 1.10.0
+          effort: high
+          incremental: 'true'
+          sticky_summary: 'true'
+          resolve_outdated: 'report'
+          route_categories: 'style,documentation'
+          max_tokens_budget: '200000'
+          upload_artifacts: 'true'
+          stream_progress: 'true'
+          pr_number: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
