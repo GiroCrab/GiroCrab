@@ -168,7 +168,6 @@ fun BookingStreamScreen(
     var docsOnly by rememberSaveable { mutableStateOf(false) }
     var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
-    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val shown = bookings
         .filter { b ->
@@ -292,14 +291,13 @@ fun BookingStreamScreen(
                     hasDocument = b.documentCount > 0,
                     masked = masked,
                     compact = compact,
-                    expanded = !selectionActive && expandedId == b.id,
                     selected = b.id in selectedIds,
                     selectionActive = selectionActive,
                     onToggleChecked = { onToggleChecked(b.id) },
                     onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
                     onClick = {
                         if (selectionActive) onToggleSelection(b.id)
-                        else expandedId = if (expandedId == b.id) null else b.id
+                        else onOpenBooking(b)
                     },
                     onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
@@ -640,7 +638,6 @@ private fun BookingRow(
     hasDocument: Boolean,
     masked: Boolean,
     compact: Boolean,
-    expanded: Boolean,
     selected: Boolean,
     selectionActive: Boolean,
     onToggleChecked: () -> Unit,
@@ -730,7 +727,7 @@ private fun BookingRow(
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (purposeLine.isNotBlank() && !expanded) {
+                if (purposeLine.isNotBlank()) {
                     Text(
                         if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
@@ -739,36 +736,6 @@ private fun BookingRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                }
-            }
-            if (expanded) {
-                if (purposeLine.isNotBlank()) {
-                    Text(
-                        if (masked) "••••••••••" else purposeLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Column(Modifier.padding(top = 2.dp)) {
-                    Text(
-                        "Valuta ${booking.valueDate.format(dayFmt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (booking.counterpartyIban.isNotBlank()) {
-                        Text(
-                            if (masked) "IBAN ••••" else "IBAN ${booking.counterpartyIban}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = onOpen) { Text("Details öffnen") }
-                }
-                if (tags.isNotEmpty()) Row(
-                    Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    tags.forEach { Pill("#${it.name}", color(it.colorHex)) }
                 }
             }
         }
@@ -857,15 +824,4 @@ private fun merchantInitials(name: String): String {
         else -> words.take(2).map { w -> w.first { it.isLetterOrDigit() } }.joinToString("")
     }
     return letters.uppercase()
-}
-
-@Composable
-private fun Pill(text: String, tint: Color) {
-    Text(
-        text,
-        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-        maxLines = 1,
-        color = tint,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(tint.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 2.dp),
-    )
 }
