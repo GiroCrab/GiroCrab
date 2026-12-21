@@ -170,6 +170,11 @@ struct FinTsState {
     /// them. Saved in the same transaction as the PDFs (`store_fetch`).
     #[serde(default)]
     pending_receipts: Vec<String>,
+    /// Statements fetched one by one after the overview (HKKAU), per account label:
+    /// `year/number`. They are not requested again; the bank serves statements already
+    /// collected elsewhere (online banking, other software) only by number.
+    #[serde(default)]
+    statements_seen: HashMap<String, Vec<String>>,
     /// The bank accepted the TAN medium only as `SO:<name>` (BestSign security
     /// object); the user enters the plain device name.
     #[serde(default)]
