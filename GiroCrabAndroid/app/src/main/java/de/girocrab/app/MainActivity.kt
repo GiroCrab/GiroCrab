@@ -16,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,7 +86,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -234,12 +237,30 @@ fun GiroCrabRoot(
     val dialogStateHolder = rememberSaveableStateHolder()
     val scaffoldStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
+    var tabHistory by rememberSaveable(
+        stateSaver = listSaver(
+            save = { list -> list.map { it.name } },
+            restore = { names -> names.mapNotNull { runCatching { MainTab.valueOf(it) }.getOrNull() } },
+        ),
+    ) { mutableStateOf(emptyList<MainTab>()) }
+    val navigateTo: (MainTab) -> Unit = { next ->
+        if (next != tab) {
+            tabHistory = TabBackStack.push(tabHistory, from = tab, to = next)
+            tab = next
+        }
+    }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
         (state.vaultState == VaultState.Locked && !state.loading) || state.backgroundLocked || lockPreview
+    BackHandler(enabled = lockPreview) { lockPreview = false }
+    BackHandler(enabled = !locked && TabBackStack.pop(tabHistory, tab) != null) {
+        val popped = TabBackStack.pop(tabHistory, tab) ?: return@BackHandler
+        tab = popped.first
+        tabHistory = popped.second
+    }
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
     LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode || locked) }
@@ -365,7 +386,7 @@ fun GiroCrabRoot(
                 MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
-                        onClick = { tab = t },
+                        onClick = { navigateTo(t) },
                         icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     )
@@ -395,7 +416,7 @@ fun GiroCrabRoot(
                         // direkt (AddBankSheet), nicht erst die leere Kontoübersicht.
                         onAddBank = { dialog = ManagementDialog.AddBank },
                         onRestore = {
-                            tab = MainTab.More
+                            navigateTo(MainTab.More)
                             settingsTab = 4
                         },
                         modifier = Modifier.align(Alignment.TopCenter),
@@ -410,7 +431,7 @@ fun GiroCrabRoot(
                                 val accountId = (state.scope as? Scope.OneAccount)?.accountId
                                 if (accountId != null) vm.startAccountSync(accountId) else vm.requestSyncAll()
                             },
-                            onNewTransfer = { tab = MainTab.Payments },
+                            onNewTransfer = { navigateTo(MainTab.Payments) },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
                         )
@@ -447,18 +468,18 @@ fun GiroCrabRoot(
                                 unreadByAccount = state.data.bookings.filter { !it.checked }.groupingBy { it.accountId }.eachCount(),
                                 documentsByAccount = state.data.bookings.groupBy { it.accountId }.mapValues { (_, v) -> v.sumOf { it.documentCount } },
                             ),
-                            onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
-                            onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
+                            onSelectGroup = { vm.selectGroup(it); navigateTo(MainTab.Bookings) },
+                            onSelectAccount = { vm.selectAccount(it); navigateTo(MainTab.Bookings) },
                             onSync = { vm.startAccountSync(it.id) },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
                                 vm.selectAll()
-                                tab = MainTab.Portfolio
+                                navigateTo(MainTab.Portfolio)
                             },
                           )
                         }
-                        MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
+                        MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { navigateTo(MainTab.Bookings) })
                         MainTab.Payments -> if (locked) {
                             // TransferRunDialogs is a sheet window and would sit above the lock;
                             // transferChallenge is ViewModel state, so the TAN step returns
@@ -536,7 +557,7 @@ fun GiroCrabRoot(
                             },
                             onOpenPortfolio = {
                                 vm.selectAll()
-                                tab = MainTab.Portfolio
+                                navigateTo(MainTab.Portfolio)
                             },
                         )
                     }
