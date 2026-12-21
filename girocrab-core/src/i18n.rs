@@ -1411,6 +1411,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
             "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
         }
+        "Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten." => {
+            "Scalable Capital: Wealth could not be fetched completely – the previous values are kept."
+        }
         "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
             "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
         }

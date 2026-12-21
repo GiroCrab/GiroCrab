@@ -447,7 +447,7 @@ Decisions that differ from the original plan:
 - **Wealth portfolios** (#3397) bring only their value as the balance; the API has no
   positions or bookings for them. Only `configuration` `SINGLE`, as in the CLI;
   cancelled ones with nothing invested are skipped. One without a readable value is still
-  listed (`balances_unknown`), so its stored balance stays.
+  listed (`balances_unknown`), so its stored balance stays. A failed query adds a sync warning.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
   tokens and codes are never logged.
 

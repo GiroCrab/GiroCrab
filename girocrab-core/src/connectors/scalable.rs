@@ -1604,8 +1604,9 @@ pub(crate) fn push_wealth(out: &mut FetchResult, id: &str, portfolio: &Value, ov
     let valuation = &overview["portfolioOverview"]["realTimeValuation"]["valuation"];
     let balance = json_number_to_cents_rounded(valuation).ok();
     let external_ref = format!("sc:wealth:{id}");
-    if balance.is_none() {
-        out.balances_unknown.push(external_ref.clone());
+    match balance {
+        Some(_) => out.balances_reported.push(external_ref.clone()),
+        None => out.balances_unknown.push(external_ref.clone()),
     }
     let mut name = str_of(&portfolio["personalizations"]["name"]);
     if name.is_empty() {
@@ -2737,6 +2738,7 @@ impl ScalableConnector {
             .cloned()
             .unwrap_or_default();
         log(&format!("wealth: {} portfolio(s)", portfolios.len()));
+        let mut result = Ok(());
         for portfolio in portfolios {
             let id = str_of(&portfolio["id"]);
             // like the CLI: no junior or joint portfolios
@@ -2757,14 +2759,15 @@ impl ScalableConnector {
                 .await
             {
                 Ok(o) => o,
+                // the others are still taken; the caller reports the error
                 Err(e) => {
-                    log(&format!("WealthOverview failed: {e}"));
+                    result = Err(e);
                     Value::Null
                 }
             };
             push_wealth(out, &id, &portfolio, &overview);
         }
-        Ok(())
+        result
     }
 }
 
@@ -2861,6 +2864,10 @@ impl BankConnector for ScalableConnector {
         }
         if let Err(e) = self.fetch_wealth(&account_id, &mut out).await {
             log(&format!("wealth fetch failed: {e}"));
+            out.warnings.push(
+                tr("Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten.")
+                    .into(),
+            );
         }
         // Erst Basisdaten aller Broker-Portfolios abrufen; Detail-Anreicherung folgt
         // in einem separaten Pass, damit ein 429 bei transactionDetails kein späteres
@@ -3200,6 +3207,10 @@ mod tests {
                 ("sc:wealth:w4", "Leer", 0),
                 ("sc:wealth:w5", "Fehler", 0),
             ]
+        );
+        assert_eq!(
+            out.balances_reported,
+            ["sc:wealth:w1", "sc:wealth:w2", "sc:wealth:w3"]
         );
         assert_eq!(out.balances_unknown, ["sc:wealth:w4", "sc:wealth:w5"]);
     }
