@@ -358,12 +358,11 @@ private struct MandateRow: View {
 
     var body: some View {
         let m = mandate
-        let row = PaymentRowStyle(selected: model.selectedMandateID == m.id, palette: palette, active: m.active)
-        let hasReturn = !model.openReturns(of: m).isEmpty
+        let row = PaymentRowStyle(selected: model.selectedMandateID == m.id, palette: palette,
+                                  active: m.active, hasOpenReturn: !model.openReturns(of: m).isEmpty)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                if !m.active && hasReturn && row.selection != nil {
-                    // The warning replaces the status line and the selected row is never dimmed.
+                if row.showsInactiveReturn {
                     row.icon("pause.circle").accessibilityLabel("Inaktiv")
                 } else {
                     row.icon("doc.text")
@@ -373,7 +372,7 @@ private struct MandateRow: View {
                     Text("\(m.reference) · \(m.scheme.title) · \(m.typeText)")
                         .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(1).sensitive()
                         .help(m.typeHelp)
-                    if hasReturn {
+                    if row.hasOpenReturn {
                         Label("Rücklastschrift – bitte prüfen", systemImage: "exclamationmark.triangle.fill")
                             .appFont(.caption, weight: .semibold).foregroundStyle(row.returnWarning)
                     } else {

@@ -172,6 +172,7 @@ struct PaymentRowStyle: ViewModifier {
     let selected: Bool
     let palette: ListSelectionPalette
     var active = true
+    var hasOpenReturn = false
 
     var selection: ListSelectionPalette? {
         #if os(macOS)
@@ -181,7 +182,16 @@ struct PaymentRowStyle: ViewModifier {
         #endif
     }
 
-    var rowOpacity: Double { active || selection != nil ? 1 : 0.65 }
+    // Keep an outstanding warning at full contrast. The pause icon still indicates inactivity.
+    var showsInactiveReturn: Bool {
+        #if os(macOS)
+        !active && hasOpenReturn
+        #else
+        false
+        #endif
+    }
+
+    var rowOpacity: Double { active || selection != nil || showsInactiveReturn ? 1 : 0.65 }
     var returnWarning: Color { selection?.readable(hex: Theme.negativeSpec.light) ?? Theme.negative }
 
     func icon(_ name: String) -> some View {
