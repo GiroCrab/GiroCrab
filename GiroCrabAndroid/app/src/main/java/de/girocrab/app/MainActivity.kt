@@ -235,6 +235,11 @@ fun GiroCrabRoot(
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
+    // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
+    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState) {
+        val booking = detail
+        if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
+    }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var showGroups by remember { mutableStateOf(false) }

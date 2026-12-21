@@ -2,6 +2,8 @@ package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.FlowTotals
+import de.girocrab.app.model.MerchantHistory
+import de.girocrab.app.model.MerchantTally
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
@@ -63,6 +65,8 @@ import uniffi.girocrab_core.TransferStep as CoreTransferStep
 import uniffi.girocrab_core.SyncSession as CoreSyncSession
 import uniffi.girocrab_core.SyncStep as CoreSyncStep
 import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
+import uniffi.girocrab_core.MerchantHistory as CoreMerchantHistory
+import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -134,10 +138,24 @@ interface OwnVault : AutoCloseable {
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
         throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
 
-    /** Einstellungen › Händler: master switch, bundled merchants and own merchants. */
+    /**
+     * Einstellungen › Händler: master switch, bundled merchants and own merchants. */
     fun merchantRecognition(): CoreMerchantRecognition {
         throw UnsupportedOperationException("merchantRecognition läuft hier nicht über den Kern")
     }
+
+    // ---- Händler-Historie (Block 4.8a) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Kern liefert eine leere Historie. Der echte Handle wirft,
+    // wenn der Kern nicht antworten kann — eine stille Null wäre von „keine Buchungen" nicht zu
+    // unterscheiden.
+
+    /**
+     * Händler-Historie einer Buchung (`Vault::merchant_history`): alle Konten und das eigene Konto
+     * der Buchung in einem Kernlauf (#591). [merchantKey] ist `booking.merchant.key`, [accountId]
+     * die Kern-Konto-Id (`i64`).
+     */
+    fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
 
     fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
@@ -1254,6 +1272,22 @@ class NativeVaultOpener {
 
         override fun setBuiltinMerchantEnabled(key: String, enabled: Boolean) {
             callWith("setBuiltinMerchantEnabled", key, enabled)
+        }
+
+        override fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory {
+            val raw = callWith("merchantHistory", merchantKey, accountId) as? CoreMerchantHistory
+                ?: throw IllegalStateException("merchantHistory lieferte keine Historie")
+            fun tally(stats: CoreMerchantStats) = MerchantTally(
+                key = stats.key,
+                name = stats.name,
+                // `count` ist im Kern ein `u32` → auf der JVM eine `UInt`.
+                count = stats.count.toInt(),
+                totalCents = stats.totalCents,
+                averageCents = stats.averageCents,
+                firstDate = stats.firstDate,
+                lastDate = stats.lastDate,
+            )
+            return MerchantHistory(all = tally(raw.all), account = tally(raw.account))
         }
 
         @Suppress("UNCHECKED_CAST")

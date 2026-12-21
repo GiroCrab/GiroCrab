@@ -225,6 +225,10 @@ object VaultSnapshotMapper {
         purpose = row.purpose,
         cleanPurpose = row.cleanPurpose,
         merchantName = row.merchantName,
+        // 4.8a: Schlüssel und Domain der Kern-Erkennung; der Schlüssel ist die Eingabe für
+        // `merchant_history`, die Domain steht auf der Händler-Historie-Karte.
+        merchantKey = row.merchant.key,
+        merchantDomain = row.merchant.domain,
         paymentMethod = row.paymentMethod,
         categoryId = row.categoryId?.toString(),
         categoryByRule = row.categorySource == CoreCategorySource.RULE,

@@ -69,6 +69,19 @@ data class SyncSchedule(
     val stored: Int,
 )
 
+/**
+ * 4.8a: Händler-Historie zur offenen Buchung (`merchant_history`). [bookingId] und [merchantKey]
+ * halten eine späte Antwort davon ab, an einer anderen Buchung oder als leere Karte zu erscheinen;
+ * ein Fehler steht in [error] statt in einer stillen Null.
+ */
+data class MerchantHistoryState(
+    val bookingId: String,
+    val merchantKey: String,
+    val history: MerchantHistory? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
 data class AppUiState(
     val vaultState: VaultState = VaultState.Locked,
     /** True once the own vault may contain real data; demo must then never overwrite it. */
@@ -181,6 +194,11 @@ data class AppUiState(
      * und solange kein Ergebnis vorliegt — dann rechnet die Oberfläche weiter lokal (#3148).
      */
     val flowTotals: FlowTotals? = null,
+    /**
+     * 4.8a: Händler-Historie der offenen Buchung aus `merchant_history`; `null` = keine Buchung
+     * offen oder Detail geschlossen. Im Demo-Modus bleibt sie leer.
+     */
+    val merchantHistory: MerchantHistoryState? = null,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
@@ -318,6 +336,10 @@ class AppViewModel(
     var recurringLoad: Job? = null
         private set
 
+    /** 4.8a: das Lesen der Händler-Historie; Tests warten darauf statt zu schlafen. */
+    var merchantHistoryLoad: Job? = null
+        private set
+
     /** Bookings after scope, search and filter, newest first. */
     val visibleBookings: StateFlow<List<Booking>> = _state
         .map { filterBookings(it) }
@@ -350,6 +372,8 @@ class AppViewModel(
     @Volatile private var flowTotalsGen = 0
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
+    /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
+    @Volatile private var merchantHistoryGen = 0
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -408,6 +432,8 @@ class AppViewModel(
             // Der Handwechsel wird gemerkt: die Bankliste des alten Tresors darf nicht stehen bleiben,
             // sonst träfe ein Löschen die Id des anderen Tresors.
             val sameHandle = ownVault === vault
+            // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
+            ++merchantHistoryGen
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
@@ -448,6 +474,7 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
+                    merchantHistory = null,
                 )
             }
         }
@@ -727,7 +754,10 @@ class AppViewModel(
             // Nur beim echten Wechsel invalidieren; ein verworfener Kaltstart-Load darf
             // keine laufende eigene Flow-Abfrage um ihren Nachweis bringen.
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
-            if (!discard) ++flowTotalsGen
+            if (!discard) {
+                ++flowTotalsGen
+                ++merchantHistoryGen
+            }
             _state.update {
                 if (discard) it.copy(loading = false)
                 else it.copy(
@@ -756,6 +786,7 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
+                    merchantHistory = null,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -1046,9 +1077,11 @@ class AppViewModel(
             ownVault = null
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
+            ++merchantHistoryGen
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
+                    merchantHistory = null,
                     recurring = emptyList(),
                     recoveryKey = null,
                     recurringError = null,
@@ -1162,6 +1195,85 @@ class AppViewModel(
                     _state.value.vaultState == VaultState.Own && ownVault === vault
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
             }
+        }
+    }
+
+    /**
+     * 4.8a: Lädt die Händler-Historie der offenen Buchung aus dem Kern (`merchant_history`).
+     * Der Aufruf läuft nur im eigenen Tresor und auf [ioDispatcher]; das Ergebnis wird unter
+     * [recipientLock] gegen Handle, Modus und Generation geprüft — eine Antwort eines anderen
+     * Tresors oder einer inzwischen geöffneten Buchung wird verworfen. Ein Kernfehler erscheint in
+     * [AppUiState.merchantHistory] (sichtbar, nicht als leere Karte).
+     */
+    fun loadMerchantHistory(booking: Booking) {
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        val merchantKey = booking.merchantKey
+        val accountId = booking.accountId.toLongOrNull()
+        val gen = synchronized(recipientLock) {
+            ++merchantHistoryGen
+            val entry = MerchantHistoryState(
+                bookingId = booking.id,
+                merchantKey = merchantKey,
+                loading = own && merchantKey.isNotBlank() && accountId != null,
+                error = if (own && merchantKey.isNotBlank() && accountId == null) {
+                    "Händler-Historie: Konto der Buchung nicht lesbar (${booking.accountId})."
+                } else {
+                    null
+                },
+            )
+            _state.update { it.copy(merchantHistory = entry) }
+            merchantHistoryGen
+        }
+        if (!own || vault == null || merchantKey.isBlank() || accountId == null) return
+        merchantHistoryLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.merchantHistory(merchantKey, accountId))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    merchantHistoryGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { history ->
+                        _state.update {
+                            it.copy(
+                                merchantHistory = MerchantHistoryState(
+                                    bookingId = booking.id,
+                                    merchantKey = merchantKey,
+                                    history = history,
+                                ),
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                merchantHistory = MerchantHistoryState(
+                                    bookingId = booking.id,
+                                    merchantKey = merchantKey,
+                                    error = errorText("Händler-Historie", e),
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.8a: Leert die Händler-Historie beim Schließen des Details; späte Antworten verfallen. */
+    fun clearMerchantHistory() {
+        synchronized(recipientLock) {
+            ++merchantHistoryGen
+            _state.update { it.copy(merchantHistory = null) }
         }
     }
 
