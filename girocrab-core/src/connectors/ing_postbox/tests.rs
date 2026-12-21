@@ -1,0 +1,353 @@
+//! Pages written for these tests after the shapes of the online banking
+//! (no real pages, all names and numbers are made up).
+
+use super::*;
+
+fn account(kind: AccountKind, number: &str, iban: &str) -> RemoteAccount {
+    RemoteAccount {
+        external_ref: format!("ref-{number}"),
+        name: String::new(),
+        owner: String::new(),
+        iban: iban.into(),
+        account_number: number.into(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 0,
+        balance_date: String::new(),
+    }
+}
+
+const LOGIN_PAGE: &str = r#"<html><body>
+<form id="id1" method="post" action="./login?x=AbC-12&amp;y=1">
+  <input type="hidden" name="id1_hf_0" value="">
+  <input type="text" name="view:alias:alias" value="" autocomplete="username">
+  <input type="password" name="view:secret:secret" value="">
+  <button type="submit" name="view:next-inline" value="">Weiter</button>
+</form></body></html>"#;
+
+const APPROVAL_PAGE: &str = r#"<html><body><h1>Log-in bestätigen</h1>
+<script>Wicket.Event.add(window, "load", function(event) {
+Wicket.Timer.set('id5', function(){Wicket.Ajax.ajax({"u":".\/login?x=AbC-12-1.0-auth-userInteraction-status","c":"id5"});}, 1200);
+});</script></body></html>"#;
+
+const POSTBOX_PAGE: &str = r##"<html><body>
+<div class="chips">
+ <a class="ibbr-chip ibbr-chip--selected" href="./postbox?x=box-a">Max Muster</a>
+ <a class="ibbr-chip" href="./postbox?x=box-b">Max Muster &amp; Erika Muster</a>
+ <a class="ibbr-chip" href="#">Hilfe</a>
+</div>
+<select id="idf" name="erweiterterFilter:zeitraum:zeitraum">
+ <option value="MONATE3" selected="selected">3 Monate</option>
+ <option value="MONATE6">6 Monate</option>
+ <option value="MONATE12">1 Jahr</option>
+ <option value="MONATE120">10 Jahre</option>
+ <option value="DATUM">Zeitraum</option>
+</select>
+<script>Wicket.Ajax.ajax({"u":".\/postbox?x=box-a-1.0-erweiterterFilter-zeitraum-zeitraum","m":"POST","c":"idf","e":"change"});</script>
+<table>
+ <tr class="ibbr-table-row postbox-unread">
+  <td>Kontoauszug</td><td>Girokonto 1234567890 / DE00 5001 0517 1234 5678 90</td><td>02.12.2026</td>
+  <td><a href="./postbox?x=dl-1" data-no-busy-indicator="">Download</a></td>
+ </tr>
+ <tr class="ibbr-table-row postbox-message">
+  <td>Ertragsabrechnung</td><td>Depot 9876543210 · Fonds XY</td><td>15.11.2026</td>
+  <td><a href="./postbox?x=dl-2" data-no-busy-indicator="">Download</a></td>
+ </tr>
+ <tr class="ibbr-table-row postbox-message">
+  <td>Mitteilung</td><td>Ohne Datei</td><td>01.11.2026</td>
+ </tr>
+</table></body></html>"##;
+
+fn page(path: &str) -> Url {
+    Url::parse(&format!("https://banking.ing.de{path}")).unwrap()
+}
+
+#[test]
+fn login_form_fills_access_number_pin_and_button() {
+    let (action, fields) = login_form(LOGIN_PAGE, "1234567890", "12345").unwrap();
+    assert_eq!(action, "./login?x=AbC-12&y=1");
+    let get = |n: &str| fields.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+    assert_eq!(get("view:alias:alias"), Some("1234567890"));
+    assert_eq!(get("view:secret:secret"), Some("12345"));
+    assert_eq!(get("id1_hf_0"), Some(""));
+    assert_eq!(get("view:next-inline"), Some(""));
+    assert!(login_form("<form action='x'><input name='q'></form>", "a", "b").is_none());
+}
+
+#[test]
+fn approval_timer_and_redirect_are_found() {
+    assert_eq!(
+        approval_poll_url(APPROVAL_PAGE).as_deref(),
+        Some("./login?x=AbC-12-1.0-auth-userInteraction-status")
+    );
+    assert_eq!(approval_poll_url(LOGIN_PAGE), None);
+    // the bank encrypts its URLs: the timer's call is the one to poll, not the other Ajax calls
+    let encrypted = r#"<script>Wicket.Ajax.ajax({"u":".\/login?x=other&t=1","c":"id1b","e":"click"});
+Wicket.Timer.set('id9', function(){Wicket.Ajax.ajax({"u":".\/login?x=EnCrYpTeD&t=2","c":"id9"});}, 1200);</script>"#;
+    assert_eq!(
+        approval_poll_url(encrypted).as_deref(),
+        Some("./login?x=EnCrYpTeD&t=2")
+    );
+    let waiting = r#"<?xml version="1.0" encoding="UTF-8"?><ajax-response></ajax-response>"#;
+    assert_eq!(ajax_redirect(waiting), None);
+    let done = r#"<ajax-response><redirect><![CDATA[https://access.ing.de/delogin/oauth/authorize?a=1&amp;b=2]]></redirect></ajax-response>"#;
+    assert_eq!(
+        ajax_redirect(done).as_deref(),
+        Some("https://access.ing.de/delogin/oauth/authorize?a=1&b=2")
+    );
+}
+
+#[test]
+fn only_ing_hosts_over_https_are_allowed() {
+    assert!(allowed(&page("/app/obligo")));
+    assert!(allowed(
+        &Url::parse("https://access.ing.de/delogin/w/login").unwrap()
+    ));
+    assert!(!allowed(&Url::parse("http://banking.ing.de/app").unwrap()));
+    assert!(!allowed(
+        &Url::parse("https://banking.ing.de.example.com/app").unwrap()
+    ));
+    assert!(!allowed(&Url::parse("https://example.com/app").unwrap()));
+}
+
+#[test]
+fn wicket_base_is_the_path_below_the_application() {
+    assert_eq!(
+        wicket_base(&page("/app/postbox/postbox?irtref=1")),
+        "postbox/postbox?irtref=1"
+    );
+    let login = Url::parse("https://access.ing.de/delogin/w/login?x=1").unwrap();
+    assert_eq!(wicket_base(&login), "w/login?x=1");
+}
+
+#[test]
+fn postbox_chips_range_and_rows_are_read() {
+    assert_eq!(
+        postbox_chips(POSTBOX_PAGE),
+        vec![
+            "./postbox?x=box-a".to_string(),
+            "./postbox?x=box-b".to_string()
+        ]
+    );
+    let (name, id, options) = range_select(POSTBOX_PAGE).unwrap();
+    assert_eq!(name, "erweiterterFilter:zeitraum:zeitraum");
+    assert_eq!(id, "idf");
+    assert_eq!(options.len(), 5);
+    assert_eq!(
+        ajax_url_for(POSTBOX_PAGE, "idf").as_deref(),
+        Some("./postbox?x=box-a-1.0-erweiterterFilter-zeitraum-zeitraum")
+    );
+    assert_eq!(ajax_url_for(POSTBOX_PAGE, "other"), None);
+
+    let rows = parse_rows(POSTBOX_PAGE);
+    assert_eq!(rows.len(), 2, "the row without a download is skipped");
+    assert_eq!(rows[0].href, "./postbox?x=dl-1");
+    assert_eq!(rows[0].date, "2026-12-02");
+    assert!(rows[0].unread);
+    assert!(!rows[1].unread);
+    assert!(!rows[0].text.to_lowercase().contains("download"));
+    assert_ne!(rows[0].key, rows[1].key);
+}
+
+#[test]
+fn the_key_does_not_change_when_a_document_is_read() {
+    let unread = parse_rows(POSTBOX_PAGE);
+    let read_page = POSTBOX_PAGE
+        .replace("postbox-unread", "postbox-message")
+        .replace("dl-1", "other-session-link");
+    let read = parse_rows(&read_page);
+    assert_eq!(unread[0].key, read[0].key);
+    assert!(!read[0].unread);
+}
+
+#[test]
+fn ajax_fragments_carry_the_new_rows() {
+    let xml = format!(
+        "<ajax-response><component id=\"idt\"><![CDATA[{}]]></component></ajax-response>",
+        r#"<tr class="ibbr-table-row"><td>Kontoauszug</td><td>05.01.2026</td><td><a href="./postbox?x=dl-9">Download</a></td></tr>"#
+    );
+    let rows = parse_rows(&ajax_components(&xml));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].date, "2026-01-05");
+}
+
+#[test]
+fn range_covers_the_window() {
+    let today = crate::dates::ymd(2026, 12, 21).unwrap();
+    let all: Vec<String> = ["MONATE3", "MONATE6", "MONATE12", "MONATE120"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        range_for("2026-12-14", today, &all).as_deref(),
+        Some("MONATE3")
+    );
+    assert_eq!(
+        range_for("2026-08-01", today, &all).as_deref(),
+        Some("MONATE6")
+    );
+    assert_eq!(
+        range_for("2026-01-01", today, &all).as_deref(),
+        Some("MONATE12")
+    );
+    assert_eq!(range_for("", today, &all).as_deref(), Some("MONATE120"));
+    let short = vec!["MONATE3".to_string(), "MONATE12".to_string()];
+    assert_eq!(range_for("", today, &short).as_deref(), Some("MONATE12"));
+}
+
+#[test]
+fn kinds_titles_and_file_names() {
+    assert_eq!(kind_of("Kontoauszug Girokonto").0, "kontoauszug");
+    assert_eq!(kind_of("Ertragsabrechnung Depot").0, "abrechnung");
+    assert_eq!(kind_of("Jahressteuerbescheinigung 2025").0, "steuer");
+    assert_eq!(kind_of("Mitteilung").0, "postbox");
+    assert_eq!(
+        disposition_file_name(r#"attachment; filename="Girokonto_1_Kontoauszug_20261202.pdf""#)
+            .as_deref(),
+        Some("Girokonto_1_Kontoauszug_20261202.pdf")
+    );
+    assert_eq!(
+        disposition_file_name(r#"attachment; filename="../../x.pdf""#).as_deref(),
+        Some("-..-x.pdf")
+    );
+    assert_eq!(disposition_file_name("attachment"), None);
+    let rows = parse_rows(POSTBOX_PAGE);
+    let doc = stub(&entry(&rows[0], 0)).unwrap();
+    assert_eq!(doc.title, "Kontoauszug");
+    assert_eq!(doc.doc_type, "kontoauszug");
+    assert_eq!(doc.date, "2026-12-02");
+    assert!(doc.source_url.starts_with(SOURCE_PREFIX));
+    assert_eq!(doc.file_name, "ING_Kontoauszug_2026-12-02.pdf");
+}
+
+#[test]
+fn documents_go_to_the_account_in_their_row() {
+    let giro = account(
+        AccountKind::Checking,
+        "1234567890",
+        "DE00500105171234567890",
+    );
+    let extra = account(AccountKind::Savings, "5555555555", "DE00500105175555555555");
+    let depot = account(AccountKind::Brokerage, "9876543210", "");
+    let accounts = [&giro, &extra, &depot];
+    let mut source = IngPostbox::new(HashSet::new());
+    let rows = parse_rows(POSTBOX_PAGE);
+    let docs: Vec<RemoteDocument> = rows
+        .iter()
+        .map(|r| {
+            let e = entry(r, 0);
+            let d = stub(&e).unwrap();
+            source.listed.insert(d.source_url.clone(), e);
+            d
+        })
+        .collect();
+    assert_eq!(
+        source
+            .assign(&docs[0], &accounts)
+            .map(|a| a.external_ref.as_str()),
+        Some("ref-1234567890")
+    );
+    assert_eq!(
+        source
+            .assign(&docs[1], &accounts)
+            .map(|a| a.external_ref.as_str()),
+        Some("ref-9876543210")
+    );
+}
+
+/// Manual check against the real online banking (#1465), never run in CI.
+/// Needs `ING_POSTBOX_USER` (access number) and `ING_POSTBOX_PIN`; the approval
+/// is given in the ING app. Without `ING_POSTBOX_OUT` it only lists, so nothing
+/// is marked read at the bank; with it, it downloads the documents since
+/// `ING_POSTBOX_SINCE` (default: 90 days back) into that folder. Prints dates,
+/// document kinds and counts only, no account data.
+///
+/// ```text
+/// read -rs ING_POSTBOX_PIN && export ING_POSTBOX_PIN
+/// ING_POSTBOX_USER=… GIROCRAB_DEPOT_DEBUG=1 cargo test -q -p girocrab-core --lib \
+///     ing_postbox::tests::live -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "talks to the real bank; run by hand"]
+async fn live() {
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let (user, pin) = (env("ING_POSTBOX_USER"), env("ING_POSTBOX_PIN"));
+    assert!(
+        !user.is_empty() && !pin.is_empty(),
+        "set ING_POSTBOX_USER and ING_POSTBOX_PIN"
+    );
+    let out = env("ING_POSTBOX_OUT");
+    let since = match env("ING_POSTBOX_SINCE") {
+        s if !s.is_empty() => s,
+        _ => crate::dates::iso(crate::dates::today() - crate::dates::days(90)),
+    };
+    let ctx = ConnectContext {
+        login_name: user,
+        secret: crate::secret::SecretString::new(pin),
+        ..Default::default()
+    };
+    let mut source = IngPostbox::new(HashSet::new());
+    let mut phase = source.begin(&ctx).await.expect("login");
+    while let Phase::Challenge(c) | Phase::Pending(c) = &phase {
+        if matches!(phase, Phase::Challenge(_)) {
+            println!("{} – {}", c.title, c.message);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        phase = source
+            .respond(&ctx, ChallengeResponse::Poll)
+            .await
+            .expect("approval");
+    }
+    assert!(matches!(phase, Phase::Ready), "not signed in");
+    println!("signed in");
+    let list = source.list(&since).await.expect("listing failed");
+    println!(
+        "{} post-box(es), {} documents since {since}",
+        source.box_count,
+        list.len()
+    );
+    for e in &list {
+        println!(
+            "  {} {:<26} {}",
+            e["date"].as_str().unwrap_or_default(),
+            e["title"].as_str().unwrap_or_default(),
+            if e["unread"] == json!(true) {
+                "ungelesen"
+            } else {
+                ""
+            }
+        );
+    }
+    if !out.is_empty() {
+        std::fs::create_dir_all(&out).expect("output folder");
+        let mut saved = 0;
+        for e in &list {
+            match source.download(e).await {
+                Some(d) => {
+                    std::fs::write(std::path::Path::new(&out).join(&d.file_name), &d.bytes)
+                        .expect("write");
+                    saved += 1;
+                }
+                None => println!(
+                    "  download failed: {}",
+                    e["date"].as_str().unwrap_or_default()
+                ),
+            }
+        }
+        println!("{saved} of {} saved in {out}", list.len());
+    }
+    source.finish(&ctx).await;
+}
+
+#[test]
+fn page_shape_keeps_structure_but_no_values() {
+    let shape = page_shape(APPROVAL_PAGE);
+    assert!(shape.contains("Log-in bestätigen"), "{shape}");
+    assert!(shape.contains("auth-userInteraction-status"), "{shape}");
+    let shape = page_shape(
+        r#"<form id="f"><input name="view:alias:alias" value="1234567890"></form><script>x("./login?x=SECRETVALUE")</script>"#,
+    );
+    assert!(shape.contains("view:alias:alias"), "{shape}");
+    assert!(!shape.contains("1234567890"), "{shape}");
+    assert!(!shape.contains("SECRETVALUE"), "{shape}");
+}

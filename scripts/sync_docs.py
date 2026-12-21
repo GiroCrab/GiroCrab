@@ -83,6 +83,7 @@ NAMES = {
         "American Express (Web-Portal)": "American Express (web portal)",
         "Consorsbank (Online-Archiv, inoffiziell)": "Consorsbank (Online-Archiv, unofficial)",
         "norisbank (Postfach, inoffiziell)": "norisbank (post box, unofficial)",
+        "ING (Post-Box, inoffiziell)": "ING (Post-Box, unofficial)",
     },
 }
 

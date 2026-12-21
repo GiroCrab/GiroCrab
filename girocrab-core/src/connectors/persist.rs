@@ -2646,7 +2646,8 @@ pub(crate) fn store_fetch_with_portal_context(
                 (Ok(Some(_)), _)
                     if d.source_url.starts_with("comdirect:postbox:")
                         || d.source_url
-                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX) =>
+                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
+                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -3054,7 +3055,8 @@ impl Vault {
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
     /// comdirect FinTS login (#838). Needs the API's client id and secret.
     /// For a Consorsbank FinTS login it switches the Online-Archiv (#1024),
-    /// which logs in with the login's own account number and PIN.
+    /// which logs in with the login's own account number and PIN, and for an ING
+    /// FinTS login the Post-Box of the online banking (#1465, access number and PIN).
     pub fn set_comdirect_postbox(
         &self,
         connection_id: i64,
@@ -3078,7 +3080,7 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) {
+        if is_consorsbank_fints(&key) || is_ing_fints(&key) {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -3616,6 +3618,16 @@ impl Vault {
                 Box::new(super::consorsbank_archive::ConsorsbankArchive::new(known)),
                 since,
             ));
+        } else if !demo
+            && is_ing_fints(&key_str)
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let known = self.ing_known_documents()?;
+            connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
+                connector,
+                Box::new(super::ing_postbox::IngPostbox::new(known)),
+                since,
+            ));
         }
         Ok(Arc::new(SyncSession::new(
             self.clone(),
@@ -3678,6 +3690,11 @@ fn is_consorsbank_fints(key: &str) -> bool {
     ConnectorKind::fints_blz(key) == Some("76030080")
 }
 
+/// Is `key` an ING login via FinTS (Post-Box of the online banking, #1465)?
+fn is_ing_fints(key: &str) -> bool {
+    ConnectorKind::fints_blz(key) == Some(super::ing_postbox::ING_BLZ)
+}
+
 impl Vault {
     /// Stable ids (`_id<n>` of the bank's file name) of the Consorsbank
     /// archive documents already stored for this login: fetched before, or
@@ -3731,6 +3748,29 @@ impl Vault {
             }
         }
         Ok(out)
+    }
+
+    /// Keys of the ING Post-Box documents already stored (from `source_url`,
+    /// #1465). They are not downloaded again, which would mark them read.
+    /// A joint account's document is the same in every owner's login, so the
+    /// keys of all logins count.
+    pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::ing_postbox::SOURCE_PREFIX;
+        // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
     }
 
     pub(crate) fn consorsbank_known_documents(

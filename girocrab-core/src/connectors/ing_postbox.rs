@@ -1,0 +1,1193 @@
+//! ING Post-Box next to a FinTS login (GitHub #1465).
+//!
+//! ING offers neither HKEKA, HKEKP nor HKKAA over FinTS; statements, securities
+//! settlements and tax documents lie only in the Post-Box of the online banking
+//! (`banking.ing.de`). [`IngPostbox`] is a [`PostboxSource`] for
+//! [`FintsWithPostbox`](super::comdirect_postbox::FintsWithPostbox): it signs in
+//! to the online banking with the login's access number and PIN, waits for the
+//! approval in the ING app, reads the Post-Box of every owner, downloads the
+//! documents not stored yet and logs out. It never creates accounts or bookings.
+//! The pages are an Apache Wicket application without an API; this module drives
+//! them like a browser (unofficial, they may change at any time).
+//!
+//! ```text
+//!  GET  banking.ing.de/app/obligo           -> OAuth redirects to access.ing.de/delogin/w/login
+//!  POST login form (view:alias:alias, view:secret:secret, button view:next-inline)
+//!                                           -> "Log-in bestätigen" with a Wicket Ajax timer
+//!                                              (`…userInteraction-status…`)
+//!  GET  the timer URL (Ajax, every ~1.5 s)  -> <ajax-response> without <redirect> while open,
+//!                                              with <redirect> to the OAuth authorize URL once approved
+//!  GET  the redirect                        -> banking.ing.de/app/login/oauth2/code/ibbr -> /app/obligo,
+//!                                              possibly /app/postlogin?checks=… -> /app/postlogin/process
+//!  GET  /app/obligo/postbox                 -> /app/postbox/postbox: one chip per owner (single and joint
+//!                                              accounts), select `…zeitraum:zeitraum` (MONATE3/6/12/120),
+//!                                              rows `ibbr-table-row` (unread: `postbox-unread`) with a
+//!                                              "Download" link that answers with the PDF
+//! ```
+//!
+//! Wicket links (`?x=…`) are only valid in the session that rendered them, so a
+//! document's key is a hash of its date and the row's text, never its link.
+//! Every download marks the document read at the bank, which is why known
+//! documents are skipped before downloading. Consent pages after the login
+//! (new terms, notices) are never answered: the fetch stops and asks the user to
+//! sign in once in the browser.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use regex::Regex;
+use reqwest::{Method, Url};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::comdirect_postbox::{PostboxSource, assign_account};
+use super::html::{INPUT, LINK, attr, attrs, text};
+use super::{
+    BROWSER_UA, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, MAX_DOC_BYTES, Phase,
+    RemoteAccount, client_builder, read_body_limited,
+};
+use crate::documents::RemoteDocument;
+use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
+use crate::models::AccountKind;
+
+/// Bank code of ING's FinTS logins.
+pub(crate) const ING_BLZ: &str = "50010517";
+const BANKING: &str = "https://banking.ing.de";
+const START: &str = "/app/obligo";
+const POSTBOX: &str = "/app/obligo/postbox";
+const LOGOUT: &str = "/app/logout";
+/// The only hosts the session talks to (redirects elsewhere end the request).
+const HOSTS: &[&str] = &["banking.ing.de", "access.ing.de"];
+/// `source_url` prefix of Post-Box documents.
+pub(crate) const SOURCE_PREFIX: &str = "ing:postbox:";
+/// The approval in the app expires after about five minutes.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+const METHOD_APP: &str = "Post-Box · ING App";
+const MAX_REDIRECTS: usize = 15;
+/// Upper bound of Post-Boxes (owners) read per fetch.
+const MAX_BOXES: usize = 8;
+/// Words of a row's text that only show its read state: left out of the key.
+const STATE_WORDS: &[&str] = &["ungelesen", "gelesen", "neu", "download", "herunterladen"];
+
+// ------------------------------------------------------------------ page helpers
+
+/// Is `url` one of ING's banking hosts, over https?
+fn allowed(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(|h| HOSTS.contains(&h))
+}
+
+/// `Wicket-Ajax-BaseURL` of a page: its path below the application's first
+/// segment (`/app/postbox/postbox?x=1` -> `postbox/postbox?x=1`).
+fn wicket_base(url: &Url) -> String {
+    let path = url.path().trim_start_matches('/');
+    let rest = path.split_once('/').map_or("", |(_, r)| r);
+    match url.query() {
+        Some(q) => format!("{rest}?{q}"),
+        None => rest.to_string(),
+    }
+}
+
+/// A URL from a Wicket script (`"u":"./login?x=…"`): JSON escapes undone.
+fn unescape_js(s: &str) -> String {
+    crate::text::decode_html_entities(
+        &s.replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("\\u003d", "="),
+    )
+}
+
+/// The URL of the Ajax timer that asks whether the login was approved: the
+/// call inside `Wicket.Timer.set(…)` (the bank encrypts its URLs, `?x=…`),
+/// or one that names the status component in clear text.
+fn approval_poll_url(html: &str) -> Option<String> {
+    static TIMER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)Wicket\.Timer\.set\(.{0,400}?"u"\s*:\s*"([^"]+)""#).expect("valid regex")
+    });
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"["']([^"'\s<>]*userInteraction-status[^"'\s<>]*)["']"#).expect("valid regex")
+    });
+    TIMER
+        .captures(html)
+        .or_else(|| NAMED.captures(html))
+        .map(|c| unescape_js(&c[1]))
+}
+
+/// The redirect target of a Wicket Ajax answer, once there is one.
+fn ajax_redirect(xml: &str) -> Option<String> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<redirect>\s*(?:<!\[CDATA\[)?\s*(.*?)\s*(?:\]\]>)?\s*</redirect>")
+            .expect("valid regex")
+    });
+    RE.captures(xml)
+        .map(|c| crate::text::decode_html_entities(c[1].trim()))
+        .filter(|u| !u.is_empty())
+}
+
+/// The re-rendered components of a Wicket Ajax answer, joined.
+fn ajax_components(xml: &str) -> String {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<component\b[^>]*>\s*<!\[CDATA\[(.*?)\]\]>\s*</component>")
+            .expect("valid regex")
+    });
+    RE.captures_iter(xml)
+        .map(|c| c[1].to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The login form: action and fields, with access number and PIN filled in
+/// and the submit button clicked.
+fn login_form(html: &str, user: &str, pin: &str) -> Option<(String, Vec<(String, String)>)> {
+    static FORM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<form\b([^>]*)>(.*?)</form\s*>").expect("valid regex"));
+    static BUTTON: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<button\b([^>]*)>").expect("valid regex"));
+    let form = FORM
+        .captures_iter(html)
+        .find(|c| c[2].contains("view:alias:alias"))?;
+    let action = attr(&attrs(&form[1]), "action")?.trim().to_string();
+    let body = &form[2];
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut button = None;
+    for input in INPUT.captures_iter(body) {
+        let a = attrs(&input[1]);
+        let Some(name) = attr(&a, "name").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let kind = attr(&a, "type").unwrap_or("text").to_ascii_lowercase();
+        match kind.as_str() {
+            "hidden" | "text" | "password" | "tel" | "number" => {
+                fields.push((name.to_string(), attr(&a, "value").unwrap_or("").into()));
+            }
+            "submit" if name.contains("next") => {
+                button = Some((
+                    name.to_string(),
+                    attr(&a, "value").unwrap_or("").to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if button.is_none() {
+        button = BUTTON.captures_iter(body).find_map(|b| {
+            let a = attrs(&b[1]);
+            let name = attr(&a, "name").filter(|n| n.contains("next"))?;
+            Some((
+                name.to_string(),
+                attr(&a, "value").unwrap_or("").to_string(),
+            ))
+        });
+    }
+    let mut set = |name: &str, value: &str| match fields.iter_mut().find(|(n, _)| n == name) {
+        Some((_, v)) => *v = value.to_string(),
+        None => fields.push((name.to_string(), value.to_string())),
+    };
+    set("view:alias:alias", user);
+    set("view:secret:secret", pin);
+    let (name, value) = button.unwrap_or_else(|| ("view:next-inline".into(), String::new()));
+    fields.push((name, value));
+    Some((action, fields))
+}
+
+/// The links to the Post-Boxes of the owners (chips), without duplicates.
+fn postbox_chips(html: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in LINK.captures_iter(html) {
+        let a = attrs(&l[1]);
+        let chip = attr(&a, "class").is_some_and(|c| c.to_ascii_lowercase().contains("chip"));
+        let Some(href) = attr(&a, "href").map(str::trim) else {
+            continue;
+        };
+        if chip && !href.is_empty() && !href.starts_with('#') && !href.starts_with("javascript:") {
+            let href = href.to_string();
+            if !out.contains(&href) {
+                out.push(href);
+            }
+        }
+    }
+    out
+}
+
+/// The first link of the account overview that leads to the Post-Box.
+fn postbox_link(html: &str) -> Option<String> {
+    LINK.captures_iter(html).find_map(|l| {
+        let a = attrs(&l[1]);
+        let href = attr(&a, "href")?.trim();
+        href.to_ascii_lowercase()
+            .contains("postbox")
+            .then(|| href.to_string())
+    })
+}
+
+/// The time range select of the Post-Box: (field name, element id, options).
+fn range_select(html: &str) -> Option<(String, String, Vec<String>)> {
+    static SELECT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<select\b([^>]*)>(.*?)</select\s*>").expect("valid regex")
+    });
+    static OPTION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<option\b([^>]*)>").expect("valid regex"));
+    SELECT.captures_iter(html).find_map(|s| {
+        let a = attrs(&s[1]);
+        let name = attr(&a, "name").filter(|n| n.ends_with("zeitraum:zeitraum"))?;
+        let id = attr(&a, "id").unwrap_or_default();
+        let options = OPTION
+            .captures_iter(&s[2])
+            .filter_map(|o| attr(&attrs(&o[1]), "value").map(str::to_string))
+            .collect();
+        Some((name.to_string(), id.to_string(), options))
+    })
+}
+
+/// The Ajax URL Wicket registered for the element `id` (`{"u":"…","c":"id",…}`).
+fn ajax_url_for(html: &str, id: &str) -> Option<String> {
+    static ATTRS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\{[^{}]*"u"\s*:\s*"[^"]*"[^{}]*\}"#).expect("valid regex"));
+    static URL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""u"\s*:\s*"([^"]*)""#).expect("valid regex"));
+    if id.is_empty() {
+        return None;
+    }
+    let component = format!("\"c\":\"{id}\"");
+    ATTRS
+        .find_iter(html)
+        .map(|m| m.as_str())
+        .find(|o| o.replace(' ', "").contains(&component))
+        .and_then(|o| URL.captures(o))
+        .map(|c| unescape_js(&c[1]))
+}
+
+/// The range option that covers `since` (`YYYY-MM-DD`, empty = everything).
+fn range_for(since: &str, today: jiff::civil::Date, options: &[String]) -> Option<String> {
+    let days = crate::dates::parse_iso(since).map(|d| crate::dates::days_between(d, today));
+    let wanted: &[&str] = match days {
+        Some(d) if d <= 90 => &["MONATE3", "MONATE6", "MONATE12", "MONATE120"],
+        Some(d) if d <= 180 => &["MONATE6", "MONATE12", "MONATE120"],
+        Some(d) if d <= 365 => &["MONATE12", "MONATE120"],
+        _ => &["MONATE120", "MONATE12"],
+    };
+    wanted
+        .iter()
+        .find(|w| options.iter().any(|o| o == *w))
+        .map(|w| w.to_string())
+}
+
+/// One row of the Post-Box table.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    key: String,
+    href: String,
+    date: String,
+    /// The row's text without links and read-state words (holds the account).
+    text: String,
+    unread: bool,
+}
+
+/// The rows of a Post-Box page or Ajax fragment that have a download link.
+fn parse_rows(html: &str) -> Vec<Row> {
+    static ROW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<(?:tr|div|li)\b[^>]*class\s*=\s*["'][^"']*\bibbr-table-row\b[^"']*["'][^>]*>"#,
+        )
+        .expect("valid regex")
+    });
+    let starts: Vec<(usize, &str)> = ROW
+        .find_iter(html)
+        .map(|m| (m.start(), m.as_str()))
+        .collect();
+    let mut out = Vec::new();
+    for (i, (start, tag)) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).map_or(html.len(), |(s, _)| *s);
+        let segment = &html[*start..end.min(start + 40_000)];
+        let Some(href) = download_href(segment) else {
+            continue;
+        };
+        let plain = text(&LINK.replace_all(segment, " "));
+        let Some(date) = crate::dates::find_de_date(&plain) else {
+            continue;
+        };
+        let words: Vec<&str> = plain
+            .split_whitespace()
+            .filter(|w| !STATE_WORDS.contains(&w.to_lowercase().as_str()))
+            .collect();
+        let row_text = words.join(" ");
+        let date = crate::dates::iso(date);
+        out.push(Row {
+            key: row_key(&date, &row_text),
+            href,
+            date,
+            text: row_text,
+            unread: tag.contains("postbox-unread"),
+        });
+    }
+    out
+}
+
+/// The download link of a row: the link named "Download", else one marked
+/// `data-no-busy-indicator` (the bank's file links).
+fn download_href(segment: &str) -> Option<String> {
+    let links: Vec<(Vec<(String, String)>, String)> = LINK
+        .captures_iter(segment)
+        .map(|l| (attrs(&l[1]), text(&l[2])))
+        .collect();
+    let usable = |a: &[(String, String)]| {
+        attr(a, "href")
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && !h.starts_with('#') && !h.starts_with("javascript:"))
+            .map(str::to_string)
+    };
+    links
+        .iter()
+        .find(|(a, t)| {
+            t.to_lowercase().contains("download")
+                || attr(a, "title").is_some_and(|t| t.to_lowercase().contains("download"))
+        })
+        .and_then(|(a, _)| usable(a))
+        .or_else(|| {
+            links
+                .iter()
+                .find(|(a, _)| attr(a, "data-no-busy-indicator").is_some())
+                .and_then(|(a, _)| usable(a))
+        })
+}
+
+/// Stable key of a document: its date and the row's text, hashed.
+fn row_key(date: &str, row_text: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(date.as_bytes());
+    h.update(b"\n");
+    h.update(row_text.to_lowercase().as_bytes());
+    let digest = h.finalize();
+    digest[..12].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Document kinds of the Post-Box: (word in the row, GiroCrab type, title).
+const KINDS: &[(&str, &str, &str)] = &[
+    ("kontoauszug", "kontoauszug", "Kontoauszug"),
+    ("rechnungsabschluss", "kontoauszug", "Rechnungsabschluss"),
+    (
+        "jahressteuerbescheinigung",
+        "steuer",
+        "Jahressteuerbescheinigung",
+    ),
+    ("steuer", "steuer", "Steuerdokument"),
+    ("ertragsabrechnung", "abrechnung", "Ertragsabrechnung"),
+    ("dividende", "abrechnung", "Dividendengutschrift"),
+    ("vorabpauschale", "abrechnung", "Vorabpauschale"),
+    ("abrechnung", "abrechnung", "Abrechnung"),
+    ("depotauszug", "postbox", "Depotauszug"),
+    ("kreditkarte", "kontoauszug", "Kreditkartenabrechnung"),
+];
+
+/// (GiroCrab document type, title) of a row.
+fn kind_of(row_text: &str) -> (&'static str, String) {
+    let t = row_text.to_lowercase();
+    KINDS.iter().find(|(word, _, _)| t.contains(word)).map_or(
+        ("postbox", tr("Dokument aus der Post-Box").into()),
+        |(_, ty, title)| (*ty, (*title).to_string()),
+    )
+}
+
+fn is_securities(row_text: &str) -> bool {
+    let t = row_text.to_lowercase();
+    [
+        "wertpapier",
+        "depot",
+        "ertrag",
+        "dividende",
+        "vorabpauschale",
+        "fonds",
+        "isin",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
+/// The entry of a row in the listing (`box` = index of its Post-Box).
+fn entry(row: &Row, boxno: usize) -> Value {
+    let (doc_type, title) = kind_of(&row.text);
+    json!({
+        "key": row.key,
+        "box": boxno,
+        "href": row.href,
+        "date": row.date,
+        "text": row.text,
+        "type": doc_type,
+        "title": title,
+        "unread": row.unread,
+    })
+}
+
+/// A listed document without its bytes.
+fn stub(entry: &Value) -> Option<RemoteDocument> {
+    let key = entry["key"].as_str().filter(|s| !s.is_empty())?;
+    let date = entry["date"].as_str().unwrap_or_default();
+    let title = entry["title"].as_str().unwrap_or_default();
+    Some(RemoteDocument {
+        account_ref: String::new(),
+        booking_external_id: None,
+        title: title.to_string(),
+        doc_type: entry["type"].as_str().unwrap_or("postbox").to_string(),
+        mime_type: "application/pdf".into(),
+        file_name: default_file_name(title, date),
+        bytes: Vec::new(),
+        source_url: format!("{SOURCE_PREFIX}{key}"),
+        date: date.to_string(),
+    })
+}
+
+fn default_file_name(title: &str, date: &str) -> String {
+    let t: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("ING_{t}_{date}.pdf")
+}
+
+/// The file name in a `Content-Disposition` header, made safe.
+fn disposition_file_name(header: &str) -> Option<String> {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)filename\*?\s*=\s*(?:UTF-8'')?"?([^";]+)"?"#).expect("valid regex")
+    });
+    let raw = RE.captures(header)?.get(1)?.as_str().trim();
+    let name: String = raw
+        .replace("%20", " ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_start_matches('.').to_string();
+    (!name.is_empty() && name.to_lowercase().ends_with(".pdf")).then_some(name)
+}
+
+// ------------------------------------------------------------------ session
+
+/// An answer of the online banking after all redirects.
+struct Answer {
+    url: Url,
+    status: u16,
+    content_type: String,
+    disposition: String,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn html(&self) -> String {
+        crate::text::decode_bank_bytes(&self.body)
+    }
+}
+
+pub(crate) struct IngPostbox {
+    client: Option<reqwest::Client>,
+    /// The page the last relative link belongs to.
+    page: Option<Url>,
+    poll: Option<(Url, String)>,
+    polls: u32,
+    started: Option<Instant>,
+    challenge: Option<Challenge>,
+    /// Keys of the documents already stored for this login.
+    known: HashSet<String>,
+    /// Listed entries by `source_url`, for [`assign`](PostboxSource::assign).
+    listed: HashMap<String, Value>,
+    /// The Post-Boxes: `None` = the one the Post-Box link opens, else a chip link.
+    box_count: usize,
+    /// The window of the listing, to reopen a Post-Box with the same rows.
+    since: String,
+    /// The Post-Box open in the session and its download links by key.
+    current_box: Option<usize>,
+    links: HashMap<String, Url>,
+    overview: String,
+    logged_in: bool,
+}
+
+impl IngPostbox {
+    pub(crate) fn new(known: HashSet<String>) -> Self {
+        Self {
+            client: None,
+            page: None,
+            poll: None,
+            polls: 0,
+            started: None,
+            challenge: None,
+            known,
+            listed: HashMap::new(),
+            box_count: 0,
+            since: String::new(),
+            current_box: None,
+            links: HashMap::new(),
+            overview: String::new(),
+            logged_in: false,
+        }
+    }
+
+    fn log(msg: &str) {
+        crate::depot_debug::log(&format!("ing postbox: {msg}"));
+    }
+
+    fn client(&self) -> CoreResult<&reqwest::Client> {
+        self.client.as_ref().ok_or(CoreError::SessionClosed)
+    }
+
+    fn resolve(&self, href: &str) -> CoreResult<Url> {
+        let base = self
+            .page
+            .clone()
+            .unwrap_or_else(|| Url::parse(BANKING).expect("valid base"));
+        let url = base.join(href.trim()).map_err(|_| unknown_page())?;
+        if allowed(&url) {
+            Ok(url)
+        } else {
+            Err(unknown_page())
+        }
+    }
+
+    /// A request with redirects followed by hand, only between ING's hosts. A
+    /// redirect after a POST continues as GET (the body is never sent again).
+    /// `ajax` = the `Wicket-Ajax-BaseURL` of the page the request comes from.
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        form: Option<&[(String, String)]>,
+        ajax: Option<&str>,
+    ) -> CoreResult<Answer> {
+        let mut method = method;
+        let mut url = url;
+        let mut form = form;
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        for _ in 0..MAX_REDIRECTS {
+            let n = seen.entry(url.as_str().to_string()).or_default();
+            *n += 1;
+            if *n >= 3 {
+                Self::log(&format!("redirect loop at {}", url.path()));
+                return Err(CoreError::Protocol {
+                    message: "ing postbox: redirect loop".into(),
+                });
+            }
+            if !allowed(&url) {
+                Self::log(&format!(
+                    "not following to {} (outside the banking)",
+                    url.host_str().unwrap_or_default()
+                ));
+                return Err(unknown_page());
+            }
+            let mut req = self
+                .client()?
+                .request(method.clone(), url.clone())
+                .header("Accept-Language", "de-DE,de;q=0.9");
+            // what a browser sends: the page the request comes from, and for a
+            // form its origin (Wicket and the bank's firewall refuse POSTs without)
+            let from = self.page.as_ref();
+            if let Some(page) = from {
+                req = req.header("Referer", page.as_str());
+            }
+            let site = match from {
+                Some(p) if p.host_str() == url.host_str() => "same-origin",
+                Some(_) => "same-site",
+                None => "none",
+            };
+            req = req.header("Sec-Fetch-Site", site);
+            if method == Method::POST
+                && let Some(host) = url.host_str()
+            {
+                req = req.header("Origin", format!("{}://{host}", url.scheme()));
+            }
+            if let Some(base) = ajax {
+                req = req
+                    .header("Wicket-Ajax", "true")
+                    .header("Wicket-Ajax-BaseURL", base)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Accept", "text/xml")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Dest", "empty");
+            } else {
+                req = req
+                    .header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    )
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Dest", "document");
+                if method == Method::POST {
+                    req = req.header("Sec-Fetch-User", "?1");
+                }
+            }
+            if let Some(f) = form {
+                req = req.form(f);
+            }
+            let resp = req.send().await?;
+            let status = resp.status();
+            if status.is_redirection()
+                && let Some(loc) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|h| h.to_str().ok())
+            {
+                let next = url.join(loc).map_err(|_| unknown_page())?;
+                Self::log(&format!(
+                    "{} {}{} HTTP {} -> {}{}",
+                    method,
+                    url.host_str().unwrap_or_default(),
+                    url.path(),
+                    status.as_u16(),
+                    next.host_str().unwrap_or_default(),
+                    next.path()
+                ));
+                url = next;
+                method = Method::GET;
+                form = None;
+                continue;
+            }
+            let header = |name: reqwest::header::HeaderName| {
+                resp.headers()
+                    .get(name)
+                    .and_then(|h| h.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let content_type = header(reqwest::header::CONTENT_TYPE);
+            let disposition = header(reqwest::header::CONTENT_DISPOSITION);
+            let final_url = resp.url().clone();
+            let body = read_body_limited(resp, MAX_DOC_BYTES).await?;
+            return Ok(Answer {
+                url: final_url,
+                status: status.as_u16(),
+                content_type,
+                disposition,
+                body,
+            });
+        }
+        Err(CoreError::Protocol {
+            message: "ing postbox: too many redirects".into(),
+        })
+    }
+
+    /// GET a page and make it the base of the next relative links.
+    async fn open(&mut self, url: Url) -> CoreResult<(Url, String)> {
+        let a = self.send(Method::GET, url, None, None).await?;
+        let html = a.html();
+        Self::log(&format!("GET {} HTTP {}", a.url.path(), a.status));
+        self.page = Some(a.url.clone());
+        Ok((a.url, html))
+    }
+
+    fn approval(&self) -> Challenge {
+        Challenge {
+            kind: ChallengeKind::DecoupledPush,
+            title: tr("In der ING App freigeben").into(),
+            message: tr(
+                "Öffnen Sie die ING App und bestätigen Sie die Anmeldung. GiroCrab lädt danach die Dokumente aus der Post-Box.",
+            )
+            .into(),
+            method_name: METHOD_APP.into(),
+            redirect_url: None,
+            image: None,
+            expires_in_seconds: Some(APPROVAL_TIMEOUT.as_secs() as u32),
+            poll_interval_seconds: 2,
+        }
+    }
+
+    /// After the approval: through the checks after the login to the account
+    /// overview. Never answers a page that asks for consent.
+    async fn complete_login(&mut self, mut url: Url, mut html: String) -> CoreResult<Phase> {
+        let mut waited = 0;
+        for _ in 0..16 {
+            let host = url.host_str().unwrap_or_default();
+            let path = url.path().to_string();
+            // the bank runs its checks after the login while this page shows; a browser
+            // reloads it until it moves on by itself
+            if host == "banking.ing.de" && path.starts_with("/app/postlogin/wait") && waited < 10 {
+                waited += 1;
+                Self::log(&format!("post-login wait page: {}", page_shape(&html)));
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                (url, html) = self.open(url.clone()).await?;
+                continue;
+            }
+            if host == "banking.ing.de" && path.starts_with("/app/postlogin") {
+                if path.starts_with("/app/postlogin/process") {
+                    break; // still there after processing: something waits for the user
+                }
+                Self::log(&format!("post-login page: {}", page_shape(&html)));
+                (url, html) = self.open(self.resolve("/app/postlogin/process")?).await?;
+                continue;
+            }
+            if host == "banking.ing.de" && path.starts_with("/app/") && !path.contains("login") {
+                self.logged_in = true;
+                self.overview = html;
+                Self::log("signed in");
+                return Ok(Phase::Ready);
+            }
+            break;
+        }
+        Self::log(&format!("login ended on {}", url.path()));
+        Err(CoreError::Authentication {
+            message: tr(
+                "Die ING zeigt nach der Anmeldung einen Hinweis, den GiroCrab nicht bestätigen darf. Bitte einmal im Browser im Online-Banking anmelden und danach erneut abrufen.",
+            )
+            .into(),
+        })
+    }
+
+    /// Opens Post-Box `boxno`, sets the time range and returns its rows.
+    async fn open_box(&mut self, boxno: usize, since: &str) -> CoreResult<Vec<Row>> {
+        // the Post-Box entry first, then the chip of box `boxno`: Wicket links
+        // belong to the page that rendered them, so they are always fresh
+        let start = match postbox_link(&self.overview) {
+            Some(href) => self.resolve(&href)?,
+            None => self.resolve(POSTBOX)?,
+        };
+        let (mut url, mut html) = self.open(start).await?;
+        if url.host_str() != Some("banking.ing.de") || !url.path().contains("postbox") {
+            Self::log(&format!("post-box link ended on {}", url.path()));
+            return Err(unknown_page());
+        }
+        let chips: Vec<Url> = postbox_chips(&html)
+            .iter()
+            .take(MAX_BOXES)
+            .filter_map(|h| self.resolve(h).ok())
+            .collect();
+        if self.box_count == 0 {
+            self.box_count = chips.len().max(1);
+            Self::log(&format!("{} post-box(es)", self.box_count));
+        }
+        if !chips.is_empty() {
+            let target = chips.get(boxno).cloned().ok_or_else(unknown_page)?;
+            (url, html) = self.open(target).await?;
+        } else if boxno > 0 {
+            return Err(unknown_page());
+        }
+        let mut rows = parse_rows(&html);
+        if let Some((name, id, options)) = range_select(&html)
+            && let Some(value) = range_for(since, crate::dates::today(), &options)
+            && let Some(ajax) = ajax_url_for(&html, &id)
+        {
+            let ajax = self.resolve(&ajax)?;
+            let form = [(name, value.clone())];
+            match self
+                .send(Method::POST, ajax, Some(&form), Some(&wicket_base(&url)))
+                .await
+            {
+                Ok(a) if a.status == 200 => {
+                    let fragment = ajax_components(&a.html());
+                    let updated = parse_rows(&fragment);
+                    Self::log(&format!(
+                        "range {value}: {} rows (page had {})",
+                        updated.len(),
+                        rows.len()
+                    ));
+                    if !updated.is_empty() || !fragment.is_empty() {
+                        rows = updated;
+                    }
+                }
+                Ok(a) => Self::log(&format!("range {value} HTTP {}", a.status)),
+                Err(_) => Self::log(&format!("range {value} request failed")),
+            }
+        }
+        self.current_box = Some(boxno);
+        self.links.clear();
+        for r in &rows {
+            if let Ok(u) = self.resolve(&r.href) {
+                self.links.insert(r.key.clone(), u);
+            }
+        }
+        Ok(rows)
+    }
+
+    async fn entries_since(&mut self, since: &str) -> CoreResult<Vec<Value>> {
+        self.since = since.to_string();
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let (mut listed, mut known) = (0usize, 0usize);
+        let mut boxno = 0;
+        loop {
+            let rows = self.open_box(boxno, since).await?;
+            for r in rows {
+                if !since.is_empty() && r.date.as_str() < since {
+                    continue;
+                }
+                listed += 1;
+                if !seen.insert(r.key.clone()) {
+                    continue; // a joint document in two Post-Boxes
+                }
+                if self.known.contains(&r.key) {
+                    known += 1;
+                } else {
+                    let mut e = entry(&r, boxno);
+                    if let Some(u) = self.links.get(&r.key) {
+                        e["href"] = json!(u.as_str());
+                    }
+                    out.push(e);
+                }
+            }
+            boxno += 1;
+            if boxno >= self.box_count {
+                break;
+            }
+        }
+        Self::log(&format!(
+            "{listed} listed since '{since}' in {} post-box(es), {known} already stored, {} to download",
+            self.box_count,
+            out.len()
+        ));
+        Ok(out)
+    }
+
+    async fn download_once(&mut self, entry: &Value) -> Result<RemoteDocument, String> {
+        let boxno = entry["box"].as_u64().unwrap_or(0) as usize;
+        let key = entry["key"].as_str().unwrap_or_default().to_string();
+        if self.current_box != Some(boxno) {
+            // the links of another Post-Box belong to its own page
+            let since = self.since.clone();
+            self.open_box(boxno, &since)
+                .await
+                .map_err(|_| "reopen".to_string())?;
+        }
+        let url = match self.links.get(&key) {
+            Some(u) => u.clone(),
+            None => self
+                .resolve(entry["href"].as_str().unwrap_or_default())
+                .map_err(|_| "no link".to_string())?,
+        };
+        let a = self
+            .send(Method::GET, url, None, None)
+            .await
+            .map_err(|_| "network".to_string())?;
+        let pdf = a.content_type.to_lowercase().contains("pdf") || a.body.starts_with(b"%PDF-");
+        if a.status != 200 || !pdf || !a.body.starts_with(b"%PDF-") {
+            return Err(format!("HTTP {}", a.status));
+        }
+        let mut doc = stub(entry).ok_or_else(|| "entry".to_string())?;
+        if let Some(name) = disposition_file_name(&a.disposition) {
+            doc.file_name = name;
+        }
+        doc.bytes = a.body;
+        Ok(doc)
+    }
+}
+
+/// The structure of a page for the debug log, without its content: title and
+/// headings, the names of form fields and buttons, and the paths of the Wicket
+/// Ajax calls and script URLs with every parameter value masked.
+fn page_shape(html: &str) -> String {
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<(title|h1|h2)\b[^>]*>(.*?)</(?:title|h1|h2)\s*>").expect("valid regex")
+    });
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<(?:input|button|select|form)\b[^>]*\b(?:name|id)\s*=\s*["']([^"']+)["']"#,
+        )
+        .expect("valid regex")
+    });
+    static AJAX_URL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)["'](\.?/?[a-z0-9_./-]*\?[^"'\s<>]{1,300})["']"#).expect("valid regex")
+    });
+    let mask = |u: &str| -> String {
+        let u = unescape_js(u);
+        let (path, query) = u.split_once('?').unwrap_or((&u, ""));
+        let keys: Vec<String> = query
+            .split('&')
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                // Wicket puts the component path in the key (`1-1.0-auth-status`): keep it,
+                // but only letters, digits and separators; values are never kept
+                let k: String = k
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c))
+                    .take(80)
+                    .collect();
+                // a Wicket path in the value (`3-1.0-auth-userInteraction-status`): only its words
+                let words: Vec<&str> = v
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .filter(|w| w.len() >= 4 && w.chars().any(|c| c.is_ascii_lowercase()))
+                    .collect();
+                match (
+                    v.is_empty(),
+                    v.matches('-').count() >= 2 && !words.is_empty(),
+                ) {
+                    (true, _) => k,
+                    (false, true) => format!("{k}=…{}", words.join("-")),
+                    (false, false) => format!("{k}=…"),
+                }
+            })
+            .collect();
+        format!("{path}?{}", keys.join("&"))
+    };
+    let heads: Vec<String> = HEAD
+        .captures_iter(html)
+        .map(|c| text(&c[2]).chars().take(60).collect())
+        .filter(|t: &String| !t.is_empty())
+        .take(6)
+        .collect();
+    let mut names: Vec<String> = NAME
+        .captures_iter(html)
+        .map(|c| c[1].chars().take(60).collect())
+        .collect();
+    names.dedup();
+    names.truncate(40);
+    let plain = html.replace("\\/", "/");
+    let mut urls: Vec<String> = AJAX_URL
+        .captures_iter(&plain)
+        .map(|c| mask(&c[1]))
+        .filter(|u| !u.starts_with("http") || HOSTS.iter().any(|h| u.contains(h)))
+        .collect();
+    urls.sort();
+    urls.dedup();
+    urls.truncate(30);
+    let lower = html.to_lowercase();
+    let markers: Vec<&str> = [
+        "userinteraction",
+        "wicket.timer",
+        "ajaxtimer",
+        "setinterval",
+        "settimeout",
+        "pushtan",
+        "apptan",
+        "photo",
+        "diba",
+        "freigabe",
+        "bestätig",
+        "fehler",
+        "error",
+        "captcha",
+    ]
+    .into_iter()
+    .filter(|m| lower.contains(m))
+    .collect();
+    format!(
+        "{} bytes, wicket.ajax {}x, markers {markers:?}, headings {heads:?}, names {names:?}, urls {urls:?}",
+        html.len(),
+        html.matches("Wicket.Ajax").count()
+    )
+}
+
+fn unknown_page() -> CoreError {
+    CoreError::Protocol {
+        message: tr("ING: Die Seite der Post-Box wurde nicht erkannt.").into(),
+    }
+}
+
+#[async_trait]
+impl PostboxSource for IngPostbox {
+    async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        *self = Self::new(std::mem::take(&mut self.known));
+        self.client = Some(
+            client_builder(Duration::from_secs(60))
+                .user_agent(BROWSER_UA)
+                .cookie_store(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+        );
+        let (url, html) = self.open(self.resolve(START)?).await?;
+        let user: String = ctx
+            .login_name
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let Some((action, fields)) = login_form(&html, &user, ctx.secret.expose()) else {
+            Self::log(&format!(
+                "no login form on {}: {}",
+                url.path(),
+                page_shape(&html)
+            ));
+            return Err(unknown_page());
+        };
+        Self::log(&format!(
+            "login form: action {}, fields {:?}",
+            action.split('?').next().unwrap_or_default(),
+            fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
+        ));
+        let action = self.resolve(&action)?;
+        if action.host_str() != Some("access.ing.de") {
+            return Err(unknown_page());
+        }
+        let a = self.send(Method::POST, action, Some(&fields), None).await?;
+        let html = a.html();
+        self.page = Some(a.url.clone());
+        Self::log(&format!("login POST -> {} HTTP {}", a.url.path(), a.status));
+        if a.status >= 400 {
+            Self::log(&format!("login refused: {}", page_shape(&html)));
+        }
+        if let Some(poll) = approval_poll_url(&html) {
+            let poll = self.resolve(&poll)?;
+            self.poll = Some((poll, wicket_base(&a.url)));
+            self.started = Some(Instant::now());
+            let c = self.approval();
+            self.challenge = Some(c.clone());
+            return Ok(Phase::Challenge(c));
+        }
+        if html.contains("view:alias:alias") {
+            return Err(CoreError::Authentication {
+                message: tr(
+                    "Die ING hat die Anmeldung zur Post-Box abgelehnt. Bitte Zugangsnummer und PIN prüfen.",
+                )
+                .into(),
+            });
+        }
+        if a.url.host_str() == Some("banking.ing.de") {
+            return self.complete_login(a.url, html).await;
+        }
+        Self::log(&format!("unknown page after login: {}", page_shape(&html)));
+        Err(CoreError::Authentication {
+            message: tr(
+                "Die ING verlangt eine Freigabe, die GiroCrab für die Post-Box nicht unterstützt. Bitte die Freigabe mit der ING App einrichten.",
+            )
+            .into(),
+        })
+    }
+
+    async fn respond(&mut self, _ctx: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        if !matches!(r, ChallengeResponse::Poll) {
+            return Ok(Phase::Pending(
+                self.challenge.clone().unwrap_or_else(|| self.approval()),
+            ));
+        }
+        if self.started.is_none_or(|s| s.elapsed() > APPROVAL_TIMEOUT) {
+            return Err(CoreError::Authentication {
+                message: tr("Die Freigabe in der ING App ist abgelaufen.").into(),
+            });
+        }
+        let Some((poll, base)) = self.poll.clone() else {
+            return Err(CoreError::SessionClosed);
+        };
+        let mut url = poll;
+        url.query_pairs_mut()
+            .append_pair("_", &crate::dates::now_ms().to_string());
+        let a = self.send(Method::GET, url, None, Some(&base)).await?;
+        if a.status >= 400 {
+            Self::log(&format!("approval status HTTP {}", a.status));
+            return Err(CoreError::Authentication {
+                message: tr("Die Anmeldung zur Post-Box wurde in der ING App nicht freigegeben.")
+                    .into(),
+            });
+        }
+        let answer = a.html();
+        if self.polls == 0 || self.polls.is_multiple_of(20) {
+            Self::log(&format!(
+                "approval poll {}: HTTP {}, {} bytes, redirect {}, components {}, evaluate {}",
+                self.polls,
+                a.status,
+                answer.len(),
+                answer.contains("<redirect"),
+                answer.matches("<component").count(),
+                answer.matches("<evaluate").count(),
+            ));
+        }
+        self.polls += 1;
+        let Some(redirect) = ajax_redirect(&answer) else {
+            return Ok(Phase::Pending(
+                self.challenge.clone().unwrap_or_else(|| self.approval()),
+            ));
+        };
+        Self::log("approval granted");
+        let target = self.resolve(&redirect)?;
+        let done = async {
+            let (url, html) = self.open(target).await?;
+            self.complete_login(url, html).await
+        };
+        done.await.map_err(super::after_approval_error)
+    }
+
+    async fn list(&mut self, since: &str) -> Option<Vec<Value>> {
+        if !self.logged_in {
+            return None;
+        }
+        match self.entries_since(since).await {
+            Ok(list) => {
+                for e in &list {
+                    if let Some(d) = stub(e) {
+                        self.listed.insert(d.source_url, e.clone());
+                    }
+                }
+                Some(list)
+            }
+            Err(e) => {
+                Self::log(&format!(
+                    "listing failed ({})",
+                    e.to_string().chars().take(80).collect::<String>()
+                ));
+                None
+            }
+        }
+    }
+
+    async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
+        for attempt in 0..2u64 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            match self.download_once(entry).await {
+                Ok(doc) => return Some(doc),
+                Err(why) => {
+                    Self::log(&format!("download failed ({why}), attempt {}", attempt + 1));
+                    if why.starts_with("HTTP 4") {
+                        break;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn stub(&self, entry: &Value) -> Option<RemoteDocument> {
+        stub(entry)
+    }
+
+    async fn finish(&mut self, _ctx: &ConnectContext) {
+        if self.logged_in
+            && let Ok(url) = self.resolve(LOGOUT)
+            && let Ok(a) = self.send(Method::GET, url, None, None).await
+        {
+            Self::log(&format!("logout HTTP {}", a.status));
+        }
+        self.logged_in = false;
+        self.client = None;
+        self.links.clear();
+    }
+
+    fn label(&self) -> String {
+        tr("Post-Box").into()
+    }
+
+    /// The account whose IBAN or number is in the row (or else in the PDF
+    /// text); securities documents go to the depot, or the login's only one.
+    fn assign<'a>(
+        &self,
+        doc: &RemoteDocument,
+        accounts: &[&'a RemoteAccount],
+    ) -> Option<&'a RemoteAccount> {
+        let row = self
+            .listed
+            .get(&doc.source_url)
+            .and_then(|e| e["text"].as_str())
+            .unwrap_or_default();
+        assign_account(&doc.title, row, accounts)
+            .or_else(|| {
+                let pdf = crate::documents::extract_pdf_text(&doc.bytes);
+                assign_account(&doc.title, &pdf, accounts)
+            })
+            .or_else(|| {
+                if !is_securities(row) {
+                    return None;
+                }
+                let mut depots = accounts
+                    .iter()
+                    .copied()
+                    .filter(|a| a.kind == AccountKind::Brokerage);
+                match (depots.next(), depots.next()) {
+                    (Some(only), None) => Some(only),
+                    _ => None,
+                }
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

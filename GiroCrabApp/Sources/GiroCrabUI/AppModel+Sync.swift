@@ -695,9 +695,17 @@ extension AppModel {
             : String(localized: "\(name): keine neuen Kontoauszüge")
     }
 
-    /// Toast suffix of a sync with the comdirect Postbox (#838) or the
-    /// Consorsbank Online-Archiv (#1024).
+    /// Toast suffix of a sync with the comdirect Postbox (#838), the
+    /// Consorsbank Online-Archiv (#1024) or the ING Post-Box (#1465).
     static func postboxNote(_ s: SyncSummary, _ c: BankConnection) -> String {
+        if c.connector == .finTsGeneric, c.bankCode == "50010517" {
+            guard let n = s.postboxDocuments else {
+                return String(localized: "Post-Box nicht abgerufen. Bitte PIN und Freigabe in der ING App prüfen.")
+            }
+            return n == 0
+                ? String(localized: "keine neuen Dokumente aus der Post-Box")
+                : String(localized: "\(n) neue Dokumente aus der Post-Box")
+        }
         if c.connector == .finTsGeneric, c.bankCode == "76030080" {
             guard let n = s.postboxDocuments else {
                 return String(localized: "Online-Archiv nicht abgerufen. Bitte PIN und Freigabe in der Consorsbank App prüfen.")

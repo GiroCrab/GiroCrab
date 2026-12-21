@@ -454,3 +454,36 @@ fn ffb_postfach_documents_in_the_vault_are_known_by_id() {
     let other = connection(&v, "ffb");
     assert!(newest(other).is_empty());
 }
+
+#[test]
+fn ing_postbox_switches_without_api_credentials() {
+    let (_dir, v) = vault("girocrab-postbox-ing");
+    let ing = connection(&v, "fints:50010517");
+    v.set_comdirect_postbox(ing, true).unwrap();
+    assert!(v.comdirect_postbox_enabled(ing).unwrap());
+    v.set_comdirect_postbox(ing, false).unwrap();
+    assert!(!v.comdirect_postbox_enabled(ing).unwrap());
+}
+
+#[test]
+fn ing_known_documents_come_from_the_source_url() {
+    let (_dir, v) = vault("girocrab-postbox-ing-known");
+    let mut d = doc("", "x");
+    d.source_url = format!("{}abc123", crate::connectors::ing_postbox::SOURCE_PREFIX);
+    let mut other = doc("", "y");
+    other.source_url = "comdirect:postbox:y".into();
+    {
+        let db = v.db().unwrap();
+        for d in [&d, &other] {
+            db.execute(
+                "INSERT INTO booking_documents(title, doc_type, mime_type, file_name, pdf_bytes, source_url, doc_date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![d.title, d.doc_type, d.mime_type, d.file_name, d.bytes, d.source_url, d.date],
+            )
+            .unwrap();
+        }
+    }
+    let known = v.ing_known_documents().unwrap();
+    assert_eq!(known.len(), 1);
+    assert!(known.contains("abc123"));
+}
