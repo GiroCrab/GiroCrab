@@ -1059,6 +1059,8 @@ fun SettingsScreen(
     onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     onOpenSyncLog: () -> Unit = {},
+    /** 4.1a: Einstieg in „Belege & Postbox“ (Unterseite von „Mehr“). */
+    onOpenDocuments: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
     /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
@@ -1118,6 +1120,7 @@ fun SettingsScreen(
             }
             SettingsSection("Verwalten") {
                 ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
+                DocumentsEntryRow(unseen = state.unseenDocuments, onClick = onOpenDocuments)
                 ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
                 ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
                 ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))

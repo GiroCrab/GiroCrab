@@ -820,3 +820,63 @@ data class VaultSnapshot(
     val assets: List<TangibleAsset> = emptyList(),
     val announcements: List<Announcement> = emptyList(),
 )
+
+/**
+ * 4.1a: Ein Dokument aus dem Kern (`DocumentInfo`). [sourceUrl] trägt bei Bankdokumenten den
+ * Bank-Schlüssel; eigene Belege haben keinen. Ein reiner Link-Beleg (#590) hat eine negative
+ * [id], eine [linkUrl] und keine gespeicherten Bytes.
+ */
+data class DocumentInfo(
+    val id: Long = 0L,
+    val bookingId: Long? = null,
+    val accountId: Long? = null,
+    val title: String = "",
+    val docType: String = "",
+    val mimeType: String = "",
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val sourceUrl: String = "",
+    val linkUrl: String = "",
+    val docDate: String = "",
+    val createdAt: Long = 0L,
+    val bookingLabel: String = "",
+    val accountName: String = "",
+    val seen: Boolean = false,
+) {
+    /** Postbox-Dokument der Bank; alte Demo-Tresore kennzeichnen eigene Belege mit `demo-doc-`. */
+    val isBankDocument: Boolean
+        get() = sourceUrl.isNotEmpty() && !sourceUrl.startsWith("demo-doc-")
+
+    /** Reiner Link-Beleg ohne gespeicherte Datei. */
+    val isLinkReceipt: Boolean
+        get() = id < 0L || linkUrl.isNotEmpty()
+
+    /** Nur gespeicherte Dateien mit Bytes lassen sich in einer Vorschau öffnen. */
+    val canPreview: Boolean
+        get() = id >= 0L && linkUrl.isEmpty() && sizeBytes > 0L
+
+    val originLabel: String
+        get() = if (isBankDocument) "Postbox" else "Beleg"
+}
+
+/** Filter wie im Kern (`DocumentFilter`); der Server filtert, die App reicht nur durch. */
+data class DocumentFilter(
+    val accountId: Long? = null,
+    val docType: String? = null,
+    val search: String? = null,
+    val unlinkedOnly: Boolean = false,
+    val connectionId: Long? = null,
+)
+
+/** Scopes der Dokumentliste wie iOS (`DocumentsScope`): alle, eigene Belege, Bankdokumente. */
+enum class DocumentScope(val label: String) {
+    All("Alle Dokumente"),
+    Receipts("Belege"),
+    Postbox("Postbox");
+
+    fun includes(doc: DocumentInfo): Boolean = when (this) {
+        All -> true
+        Receipts -> !doc.isBankDocument
+        Postbox -> doc.isBankDocument
+    }
+}
