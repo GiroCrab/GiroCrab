@@ -390,6 +390,22 @@ fun GiroCrabRoot(
         }
     }
 
+    // 4.1c: SAF-Export für Dokumente. Der Ordner-Picker wählt einen Baum; die Ids und der
+    // Konto-Unterordner stammen aus dem Klick auf „Alle sichtbaren“ bzw. „Auswahl exportieren“.
+    var pendingDocumentExportIds by remember { mutableStateOf<List<Long>?>(null) }
+    var pendingDocumentExportSubfolder by remember { mutableStateOf<String?>(null) }
+    val pickDocumentExportTree = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val ids = pendingDocumentExportIds
+        val subfolder = pendingDocumentExportSubfolder
+        pendingDocumentExportIds = null
+        pendingDocumentExportSubfolder = null
+        if (uri != null && ids != null) {
+            vm.exportDocuments(context.applicationContext, uri, ids, subfolder)
+        }
+    }
+
     if (state.loading && state.vaultState == VaultState.Locked) {
         Box(Modifier.fillMaxSize())
         return
@@ -603,6 +619,18 @@ fun GiroCrabRoot(
                                 onUnlinkDocuments = vm::unlinkDocuments,
                                 onSetAccount = vm::setDocumentsAccount,
                                 onDeleteDocuments = vm::deleteDocuments,
+                                onExport = { ids, subfolder ->
+                                    if (ids.isNotEmpty()) {
+                                        pendingDocumentExportIds = ids
+                                        pendingDocumentExportSubfolder = subfolder
+                                        runCatching { pickDocumentExportTree.launch(null) }
+                                            .onFailure {
+                                                pendingDocumentExportIds = null
+                                                pendingDocumentExportSubfolder = null
+                                                vm.setNotice("Keine Ordnerauswahl verfügbar.")
+                                            }
+                                    }
+                                },
                             )
                         } else SettingsScreen(
                             state = state,

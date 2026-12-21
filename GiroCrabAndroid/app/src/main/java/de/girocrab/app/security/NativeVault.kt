@@ -239,6 +239,27 @@ interface OwnVault : AutoCloseable {
         "autoMatchDocumentForAccount läuft hier nicht über den Kern",
     )
 
+    // ---- Dokumente exportieren (Block 4.1c) ----
+    //
+    // Export schreibt Dateien in den Zwischenspeicher; ein Fake ohne Kern wirft, damit kein
+    // stiller Erfolg eine Datei verspricht, die es nicht gibt.
+
+    /** Schreibt ein gespeichertes Dokument (`Vault::export_document`) und liefert den Zielpfad. */
+    fun exportDocument(docId: Long, destPath: String): String =
+        throw UnsupportedOperationException("exportDocument läuft hier nicht über den Kern")
+
+    /** Schreibt alle gespeicherten Dokumente nach `destDir` (`Vault::export_all_documents`). */
+    fun exportAllDocuments(destDir: String): Int =
+        throw UnsupportedOperationException("exportAllDocuments läuft hier nicht über den Kern")
+
+    /**
+     * Schreibt die Dokumente mit [docIds] nach `destDir` (`Vault::export_documents`); eine leere
+     * Liste exportiert wie der Kern alle. [subfolder] wird als Unterordner vor die Jahresordner
+     * gelegt. Liefert die Zahl der geschriebenen Dateien.
+     */
+    fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Int =
+        throw UnsupportedOperationException("exportDocuments läuft hier nicht über den Kern")
+
     fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
     }
@@ -1489,6 +1510,16 @@ class NativeVaultOpener {
             textHint,
             accountId,
         ) as? String
+
+        override fun exportDocument(docId: Long, destPath: String): String =
+            callWith("exportDocument", docId, destPath) as? String
+                ?: throw IllegalStateException("exportDocument did not return a path")
+
+        override fun exportAllDocuments(destDir: String): Int =
+            count(callWith("exportAllDocuments", destDir), "exportAllDocuments")
+
+        override fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Int =
+            count(callWith("exportDocuments", destDir, docIds, subfolder), "exportDocuments")
 
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =

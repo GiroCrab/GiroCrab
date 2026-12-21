@@ -65,6 +65,7 @@ fun DocumentsScreen(
     onUnlinkDocuments: (List<Long>) -> Unit = {},
     onSetAccount: (List<Long>, Long?) -> Unit = { _, _ -> },
     onDeleteDocuments: (List<Long>) -> Unit = {},
+    onExport: (List<Long>, String?) -> Unit = { _, _ -> },
 ) {
     var scope by rememberSaveable { mutableStateOf(DocumentScope.All) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -107,6 +108,8 @@ fun DocumentsScreen(
     val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten"
     val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
         ?: "Alle Verbindungen"
+    // iOS `exportSubfolder`: der Kontoordner nur, wenn die Liste auf ein Konto eingeengt ist.
+    val exportSubfolder = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -183,6 +186,37 @@ fun DocumentsScreen(
             modifier = Modifier.fillMaxWidth().testTag("document-import"),
         ) { Text("Beleg hinzufügen …") }
 
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextButton(
+                onClick = { onExport(visible.map { it.id }, exportSubfolder) },
+                enabled = visible.isNotEmpty() && !state.documentsExporting,
+                modifier = Modifier.weight(1f).testTag("document-export-visible"),
+            ) {
+                Text(
+                    if (visible.isNotEmpty()) "Alle sichtbaren exportieren …" else "Alle exportieren …",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (state.documentsExporting) {
+            Text(
+                "Belege werden exportiert …",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("document-export-progress"),
+            )
+        }
+        state.documentsExportMessage?.let { message ->
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("document-export-message"),
+            )
+        }
+
         if (selectedDocs.isNotEmpty()) {
             Card(Modifier.fillMaxWidth()) {
                 Column(
@@ -248,6 +282,16 @@ fun DocumentsScreen(
                             onClick = { selectedIds = emptySet() },
                             modifier = Modifier.testTag("document-clear-selection"),
                         ) { Text("Auswahl aufheben") }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = { onExport(selectedIdList, exportSubfolder) },
+                            enabled = selectedIdList.isNotEmpty() && !state.documentsExporting,
+                            modifier = Modifier.testTag("document-export-selected"),
+                        ) { Text("Auswahl exportieren …") }
                     }
                 }
             }

@@ -230,6 +230,69 @@ class NativeVaultDocumentsTest {
         }
     }
 
+    @Test
+    fun documentExportWritesSelectedFilesWithSubfolderAndWorksAgainAfterReopen() {
+        val path = File(dir, "documents-export.sqlcipher").path
+        val key = randomKey()
+        var selectedId = 0L
+        var selectedBytes = ByteArray(0)
+        var allCount = 0
+
+        val vault = handle(opener.open(path, key), "opener returned no handle (core not linked?)")
+        try {
+            vault.seedDemoData()
+            val stored = vault.listAllDocuments(DocumentFilter())
+                .filter { it.id >= 0L && it.sizeBytes > 0L && it.mimeType == "application/pdf" }
+            assertTrue("die Demodaten enthalten gespeicherte Belege", stored.isNotEmpty())
+            val selected = stored.first()
+            selectedId = selected.id
+            selectedBytes = vault.getDocumentBytes(selectedId)
+            assertTrue("der Beleg hat Bytes", selectedBytes.isNotEmpty())
+
+            val oneDir = File(dir, "export-one")
+            val oneCount = vault.exportDocuments(oneDir.path, listOf(selectedId), "Testkonto")
+            assertEquals("nur der gewählte Beleg wird geschrieben", 1, oneCount)
+            val exported = File(oneDir, "Testkonto").walkTopDown().filter { it.isFile }.toList()
+            assertEquals("ein Unterordner und darunter die Jahresdatei", 1, exported.size)
+            assertArrayEquals("die exportierten Bytes sind die des Belegs", selectedBytes, exported.single().readBytes())
+
+            val singleDir = File(dir, "export-single").apply { mkdirs() }
+            val singlePath = vault.exportDocument(selectedId, singleDir.path)
+            assertTrue(
+                "export_document schreibt in den gewählten Ordner",
+                File(singlePath).canonicalFile.parentFile == singleDir.canonicalFile,
+            )
+            assertArrayEquals(selectedBytes, File(singlePath).readBytes())
+
+            val allDir = File(dir, "export-all")
+            allCount = vault.exportAllDocuments(allDir.path)
+            assertTrue("alle gespeicherten Belege werden geschrieben", allCount > 0)
+            assertEquals(
+                "die Dateianzahl entspricht den Dateien im Baum",
+                allCount,
+                allDir.walkTopDown().count { it.isFile },
+            )
+        } finally {
+            vault.close()
+        }
+
+        val reopened = handle(opener.open(path, key), "reopening returned no handle")
+        try {
+            val againDir = File(dir, "export-again")
+            val again = reopened.exportDocuments(againDir.path, listOf(selectedId), "Testkonto")
+            assertEquals("auch nach dem Neuöffnen wird genau ein Beleg exportiert", 1, again)
+            val file = File(againDir, "Testkonto").walkTopDown().first { it.isFile }
+            assertArrayEquals("die Bytes bleiben nach dem Neuöffnen gleich", selectedBytes, file.readBytes())
+            assertEquals(
+                "auch die Gesamtliste bleibt vollständig",
+                allCount,
+                reopened.exportAllDocuments(File(dir, "export-all-again").path),
+            )
+        } finally {
+            reopened.close()
+        }
+    }
+
     private fun handle(vault: OwnVault?, message: String): OwnVault =
         vault ?: throw AssertionError(message)
 

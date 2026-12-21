@@ -43,6 +43,11 @@ private data class AutoMatchCall(
     val textHint: String?,
     val accountId: Long?,
 )
+private data class ExportCall(
+    val destDir: String,
+    val docIds: List<Long>,
+    val subfolder: String,
+)
 
 /**
  * 4.1a: Die Dokumentliste läuft über den Kern (`list_all_documents`) und nur über den eigenen
@@ -60,6 +65,8 @@ class AppViewModelDocumentsTest {
         private val writeFailure: Exception? = null,
         private val matchSummary: String? = null,
         private val failDeleteOnId: Long? = null,
+        private val exportResult: Int = 0,
+        private val exportFailure: Exception? = null,
     ) : OwnVault {
         val filterCalls = mutableListOf<DocumentFilter>()
         val markCalls = mutableListOf<Pair<List<Long>, Boolean>>()
@@ -70,6 +77,7 @@ class AppViewModelDocumentsTest {
         val setAccountCalls = mutableListOf<Pair<Long, Long?>>()
         val deleteCalls = mutableListOf<Long>()
         val autoMatchCalls = mutableListOf<AutoMatchCall>()
+        val exportCalls = mutableListOf<ExportCall>()
         private var stored = VaultSnapshot()
         private var nextId = 100L
 
@@ -216,7 +224,13 @@ class AppViewModelDocumentsTest {
         ): String? {
             autoMatchCalls += AutoMatchCall(fileName, bytes, textHint, accountId)
             writeFailure?.let { throw it }
-            return matchSummary
+            return            matchSummary
+        }
+
+        override fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Int {
+            exportCalls += ExportCall(destDir, docIds, subfolder)
+            exportFailure?.let { throw it }
+            return exportResult
         }
     }
 
@@ -491,5 +505,60 @@ class AppViewModelDocumentsTest {
         assertNull(vault.autoMatchCalls.single().accountId)
         assertEquals("Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt", vm.state.value.notice)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun exportPassesTheChosenIdsAndAccountSubfolderAndReportsTheCount() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vm = AppViewModel()
+        val vault = RecordingVault(exportResult = 2)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.exportDocuments(context, null, listOf(4L, 5L), "Girokonto")
+        await(vm.documentExportJob)
+
+        val call = vault.exportCalls.single()
+        assertTrue("der Export nutzt den Zwischenspeicher", call.destDir.endsWith("documents-export"))
+        assertEquals(listOf(4L, 5L), call.docIds)
+        assertEquals("Girokonto", call.subfolder)
+        val state = vm.state.value
+        assertEquals("2 Belege exportiert.", state.documentsExportMessage)
+        assertFalse(state.documentsExporting)
+        assertNull(state.error)
+        assertFalse("der Zwischenspeicher ist aufgeräumt", File(call.destDir).exists())
+    }
+
+    @Test
+    fun exportWithoutSelectionWritesNothing() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vm = AppViewModel()
+        val vault = RecordingVault(exportResult = 3)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        val job = vm.exportDocuments(context, null, emptyList(), "Girokonto")
+
+        assertNull("ohne Auswahl startet kein Auftrag", job)
+        assertTrue("der Kern wird nicht gefragt", vault.exportCalls.isEmpty())
+        assertEquals("Keine Belege zum Exportieren.", vm.state.value.documentsExportMessage)
+        assertFalse(vm.state.value.documentsExporting)
+        assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun aFailedExportShowsTheErrorInsteadOfASuccessMessage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vm = AppViewModel()
+        val vault = RecordingVault(exportFailure = IllegalStateException("Ziel nicht beschreibbar"))
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.exportDocuments(context, null, listOf(1L), null)
+        await(vm.documentExportJob)
+
+        val state = vm.state.value
+        assertNull("kein stiller Erfolg", state.documentsExportMessage)
+        assertNotNull("der Fehler wird sichtbar", state.error)
+        assertTrue("die Meldung nennt den Vorgang", state.error?.contains("Belege exportieren") == true)
+        assertTrue("die Kernursache steht darin", state.error?.contains("Ziel nicht beschreibbar") == true)
+        assertFalse(state.documentsExporting)
     }
 }

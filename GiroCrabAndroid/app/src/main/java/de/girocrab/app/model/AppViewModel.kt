@@ -27,6 +27,7 @@ import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.isValidIban
 import java.io.File
+import java.io.IOException
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -220,6 +221,10 @@ data class AppUiState(
     val documentsLoading: Boolean = false,
     /** Warum die Dokumentliste nicht gelesen werden konnte; `null` = kein Fehler. */
     val documentsError: String? = null,
+    /** 4.1c: Wahr, solange Belege in den Zwischenspeicher geschrieben und ins Ziel kopiert werden. */
+    val documentsExporting: Boolean = false,
+    /** 4.1c: Ergebnis des letzten Dokumentexports mit Dateianzahl; `null` = noch keine Meldung. */
+    val documentsExportMessage: String? = null,
     /** Konten mit mindestens einem Dokument (`document_account_ids`). */
     val documentAccountIds: List<Long> = emptyList(),
     /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
@@ -367,6 +372,7 @@ class AppViewModel(
 
     /** 4.1a: das Lesen der Dokumentliste; Tests warten darauf statt zu schlafen. */
     var documentsLoad: Job? = null
+    var documentExportJob: Job? = null
         private set
 
     /** 4.1a: das Stagen einer Vorschau; Tests warten darauf statt zu schlafen. */
@@ -1570,6 +1576,76 @@ class AppViewModel(
             }
             loadDocuments(documentFilter)
         }
+    }
+
+    /**
+     * 4.1c: Exportiert die gewählten Dokumente über den Kern (`export_documents`) in
+     * `cacheDir/documents-export` und kopiert die erzeugten Dateien über den ContentResolver in den
+     * vom SAF-Ordner-Picker gewählten Baum. [docIds] sind die sichtbaren bzw. ausgewählten Ids;
+     * eine leere Liste exportiert nichts. [subfolder] ist der Kontoordner, wenn die Liste auf ein
+     * Konto eingeengt ist. Der Zwischenspeicher wird in jedem Fall geleert; im Zustand landen nur
+     * Fortschritt und Dateianzahl, kein Dateipfad. Fehler erscheinen als sichtbare Meldung.
+     */
+    @MainThread
+    fun exportDocuments(
+        app: Context,
+        treeUri: Uri?,
+        docIds: List<Long>,
+        subfolder: String?,
+    ): Job? {
+        if (docIds.isEmpty()) {
+            _state.update { it.copy(documentsExportMessage = "Keine Belege zum Exportieren.") }
+            return null
+        }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(documentsExportMessage = "Kein Tresor geöffnet — Belege nicht exportiert.") }
+            return null
+        }
+        _state.update { it.copy(documentsExporting = true, documentsExportMessage = null) }
+        val job = viewModelScope.launch {
+            val count = try {
+                withContext(ioDispatcher) {
+                    val dir = File(app.cacheDir, "documents-export")
+                    if (dir.exists()) dir.deleteRecursively()
+                    if (!dir.mkdirs()) throw IOException("Zwischenspeicher lässt sich nicht anlegen")
+                    try {
+                        val written = vault.exportDocuments(dir.path, docIds, subfolder.orEmpty())
+                        if (treeUri == null) {
+                            written
+                        } else {
+                            val copied = copyExportedDocumentsToTree(app.contentResolver, treeUri, dir)
+                            if (copied != written) {
+                                throw IOException("$written Belege geschrieben, aber $copied kopiert")
+                            }
+                            copied
+                        }
+                    } finally {
+                        runCatching { dir.deleteRecursively() }
+                    }
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(documentsExporting = false) }
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        documentsExporting = false,
+                        documentsExportMessage = null,
+                        error = errorText("Belege exportieren", e),
+                    )
+                }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    documentsExporting = false,
+                    documentsExportMessage = if (count == 1) "1 Beleg exportiert." else "$count Belege exportiert.",
+                )
+            }
+        }
+        documentExportJob = job
+        return job
     }
 
     /**

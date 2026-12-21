@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.runtime.mutableStateOf
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
@@ -22,6 +24,7 @@ import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultState
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -243,6 +246,61 @@ class DocumentUiTest {
         compose.onNodeWithTag("document-delete-confirm").performClick()
         compose.waitForIdle()
         assertEquals(listOf(listOf(1L, 2L)), deleted)
+    }
+
+    @Test
+    fun exportActionsOfferVisibleAndSelectedDocumentsAndShowProgressAndResult() {
+        val exports = mutableListOf<Pair<List<Long>, String?>>()
+        val state = mutableStateOf(
+            AppUiState(
+                vaultState = VaultState.Own,
+                documents = listOf(
+                    doc(1L, "Erster Beleg"),
+                    doc(2L, "Zweiter Beleg"),
+                    doc(3L, "Dritter Beleg", seen = true),
+                ),
+            ),
+        )
+        compose.setContent {
+            MaterialTheme {
+                DocumentsScreen(
+                    state = state.value,
+                    onLoad = {},
+                    onMarkSeen = { _, _ -> },
+                    onMarkAllSeen = {},
+                    onOpen = {},
+                    onExport = { ids, subfolder -> exports += ids to subfolder },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("document-export-visible").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(1L, 2L, 3L), exports.last().first)
+        assertNull("ohne Kontofilter kein Unterordner", exports.last().second)
+
+        compose.onNodeWithTag("document-select-1").performScrollTo().performClick()
+        compose.onNodeWithTag("document-select-2").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-export-selected").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("die Mehrfachauswahl wird exportiert", listOf(1L, 2L), exports.last().first)
+
+        compose.runOnUiThread {
+            state.value = state.value.copy(documentsExporting = true, documentsExportMessage = null)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Belege werden exportiert …").assertExists()
+
+        compose.runOnUiThread {
+            state.value = state.value.copy(
+                documentsExporting = false,
+                documentsExportMessage = "2 Belege exportiert.",
+            )
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-export-message").assertTextEquals("2 Belege exportiert.")
     }
 
     @Test
