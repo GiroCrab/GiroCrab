@@ -217,17 +217,25 @@ fn month_str((y, m): (i32, u32)) -> String {
     format!("{y:04}-{m:02}")
 }
 
-/// The principal a bank writes in a rate's text ("Tilgung 142,30", "TILGUNG: 1.084,17 EUR").
+/// The principal a bank writes in a rate's text ("Tilgung 142,30", "TILGUNG: 1.084,17 EUR"); not a
+/// percentage ("Tilgung 2,00 %") and not within a longer word ("Sondertilgung").
 pub(super) fn principal_in_text(text: &str) -> Option<i64> {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
-        regex::Regex::new(r"(?i)tilgung:?\s*(\d{1,3}(?:\.\d{3})*|\d+),(\d{2})(?:\D|$)")
-            .expect("regex")
+        regex::Regex::new(
+            r"(?i)(?:^|[^\p{L}])tilgung:?\s*(\d{1,3}(?:\.\d{3})*|\d+),(\d{2})(\s*%|\d)?",
+        )
+        .expect("regex")
     });
-    let c = re.captures(text)?;
-    let euros: i64 = c[1].replace('.', "").parse().ok()?;
-    let cents: i64 = c[2].parse().ok()?;
-    Some(euros * 100 + cents)
+    // "Sondertilgung" or "Tilgung 2,00 %" is no principal of the rate
+    re.captures_iter(text).find_map(|c| {
+        if c.get(3).is_some() {
+            return None;
+        }
+        let euros: i64 = c[1].replace('.', "").parse().ok()?;
+        let cents: i64 = c[2].parse().ok()?;
+        euros.checked_mul(100)?.checked_add(cents)
+    })
 }
 
 /// What the history is computed from.
@@ -379,37 +387,66 @@ pub(super) fn last_rate(conn: &Connection, loan_id: i64) -> CoreResult<Option<i6
 }
 
 /// A nominal rate in a booking text ("Sollzinssatz 1,1500%", "ZINSSATZ 2,15"), in millionths.
+/// Only a whole label counts ("Effektivzinssatz", "Sollzinsen", "Sollzinsbindung" do not), and only
+/// a number of at most two whole digits and one decimal separator; a date ("ab 01.02.2026") is passed
+/// over, an amount ("12,34 EUR") ends the label.
 pub(super) fn rate_in_text(text: &str) -> Option<i64> {
     let low = text.to_lowercase();
-    for key in ["zinssatz", "sollzins"] {
+    for key in ["sollzinssatz", "zinssatz", "sollzins"] {
         let mut from = 0;
         while let Some(i) = low[from..].find(key) {
-            let rest = &low[from + i + key.len()..];
-            from += i + key.len();
-            // a whole label: "Sollzins." yes, "Sollzinsen" (an amount) or "Sollzinsbindung" no
-            if rest.chars().next().is_some_and(char::is_alphabetic) {
+            let at = from + i;
+            from = at + key.len();
+            let rest = &low[from..];
+            if low[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphabetic)
+                || rest.chars().next().is_some_and(char::is_alphabetic)
+            {
                 continue;
             }
-            // a label without a number close behind: look at the next one
-            let Some(start) = rest.find(|c: char| c.is_ascii_digit()).filter(|s| *s <= 12) else {
-                continue;
-            };
-            let num: String = rest[start..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
-                .collect();
-            let (whole, frac) = num.split_once([',', '.']).unwrap_or((num.as_str(), ""));
-            if let Ok(w) = whole.parse::<i64>() {
-                let mut f: String = frac.chars().take(4).collect();
-                while f.len() < 4 {
-                    f.push('0');
-                }
-                let ppm = w * 10_000 + f.parse::<i64>().unwrap_or(0);
-                if (1..=super::MAX_RATE_PPM).contains(&ppm) {
-                    return Some(ppm);
-                }
+            if let Some(ppm) = rate_after_label(rest) {
+                return Some(ppm);
             }
         }
+    }
+    None
+}
+
+/// The rate in the first characters after a label (see [`rate_in_text`]).
+fn rate_after_label(rest: &str) -> Option<i64> {
+    const WINDOW: usize = 16;
+    let is_num = |c: char| c.is_ascii_digit() || c == ',' || c == '.';
+    let mut pos = 0;
+    while pos < rest.len() {
+        let start = pos + rest[pos..].find(|c: char| c.is_ascii_digit())?;
+        if start > WINDOW {
+            return None;
+        }
+        let len = rest[start..]
+            .find(|c: char| !is_num(c))
+            .unwrap_or(rest.len() - start);
+        pos = start + len;
+        let token = rest[start..pos].trim_end_matches([',', '.']);
+        let after = rest[start + token.len()..]
+            .trim_start_matches([',', '.'])
+            .trim_start();
+        let (whole, frac) = token.split_once([',', '.']).unwrap_or((token, ""));
+        let valid = (1..=2).contains(&whole.len())
+            && frac.len() <= 4
+            && !frac.contains([',', '.'])
+            && (token.len() == whole.len() || !frac.is_empty());
+        if !valid {
+            continue; // a date or another number: look at the next one
+        }
+        if after.starts_with("eur") || after.starts_with('€') {
+            return None;
+        }
+        let w: i64 = whole.parse().ok()?;
+        let f: i64 = format!("{frac:0<4}").parse().ok()?;
+        let ppm = w * 10_000 + f;
+        return (1..=super::MAX_RATE_PPM).contains(&ppm).then_some(ppm);
     }
     None
 }

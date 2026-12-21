@@ -472,3 +472,27 @@ fn extra_repayments_merge_into_a_vault_that_has_none() {
         }]
     );
 }
+
+#[test]
+fn dates_amounts_and_other_rates_are_no_nominal_rate() {
+    assert_eq!(rate_in_text("Zinssatz ab 01.02.2026 3,50 %"), Some(35_000));
+    assert_eq!(rate_in_text("Effektivzinssatz 4,25 %"), None);
+    assert_eq!(
+        rate_in_text("Effektivzinssatz 4,25 % Sollzinssatz 3,90 %"),
+        Some(39_000)
+    );
+    assert_eq!(rate_in_text("Sollzins 12,34 EUR"), None);
+    assert_eq!(rate_in_text("Zinssatz 1.2.3"), None);
+}
+
+#[test]
+fn a_repayment_percentage_or_an_extra_repayment_is_no_principal() {
+    assert_eq!(principal_in_text("Tilgung 2,00 %"), None);
+    assert_eq!(
+        principal_in_text("Tilgung 2,00% Tilgung 140,00"),
+        Some(140_00)
+    );
+    assert_eq!(principal_in_text("Sondertilgung 5.000,00"), None);
+    assert_eq!(principal_in_text("Tilgung 1234,567"), None);
+    assert_eq!(principal_in_text("Tilgung 100000000000000000,00"), None);
+}
