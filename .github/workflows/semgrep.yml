@@ -1,0 +1,32 @@
+name: Semgrep (PR)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: semgrep/semgrep:1.190.0
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: Checkout PR head
+        run: |
+          set -e
+          git clone --quiet "http://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          SHA=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')
+          git checkout --quiet "$SHA"
+      - name: Scan changed files
+        run: |
+          set -e
+          CHANGED=$(git diff --name-only --diff-filter=ACMR origin/main...HEAD | grep -E '\.(kt|kts|swift|rs|py|js|jsx|ts|tsx|go|java|rb|php|sh|yaml|yml|json|toml)$' || true)
+          if [ -z "$CHANGED" ]; then echo "No scannable source changes in this PR."; exit 0; fi
+          echo "$CHANGED"
+          semgrep scan --config p/default --metrics off --jobs 4 --error --json --output semgrep.json $CHANGED
