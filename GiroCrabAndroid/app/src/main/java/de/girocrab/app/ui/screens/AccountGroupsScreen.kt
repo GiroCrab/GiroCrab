@@ -584,20 +584,22 @@ private fun GroupAccountRow(
         IconButton(onClick = onMoveDown, enabled = canMoveDown) {
             Icon(Icons.Default.ExpandMore, contentDescription = "Konto nach unten")
         }
+        val moveTargets = groups.filter { target ->
+            val targetUuid = if (target.isUngrouped) null else target.uuid
+            targetUuid != currentGroupUuid.takeIf { it.isNotEmpty() }
+        }
         Box {
-            TextButton(onClick = { moveOpen = true }) { Text("Verschieben") }
+            TextButton(onClick = { moveOpen = true }, enabled = moveTargets.isNotEmpty()) { Text("Verschieben") }
             DropdownMenu(expanded = moveOpen, onDismissRequest = { moveOpen = false }) {
-                groups.forEach { target ->
+                moveTargets.forEach { target ->
                     val targetUuid = if (target.isUngrouped) null else target.uuid
-                    if (targetUuid != currentGroupUuid.takeIf { it.isNotEmpty() }) {
-                        DropdownMenuItem(
-                            text = { Text("\u2003".repeat(target.depth) + target.name) },
-                            onClick = {
-                                moveOpen = false
-                                onMoveTo(targetUuid)
-                            },
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text("\u2003".repeat(target.depth) + target.name) },
+                        onClick = {
+                            moveOpen = false
+                            onMoveTo(targetUuid)
+                        },
+                    )
                 }
             }
         }

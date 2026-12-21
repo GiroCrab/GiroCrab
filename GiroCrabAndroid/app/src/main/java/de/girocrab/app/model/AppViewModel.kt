@@ -2401,7 +2401,7 @@ class AppViewModel(
      */
     fun reorderTags(ids: List<String>) {
         if (ids == _state.value.data.tags.map { it.id }) return
-        writeThrough("Tag-Reihenfolge speichern", local = { it }) { v ->
+        writeThrough("Tag-Reihenfolge speichern", local = { it.reorderTagsLocal(ids) }) { v ->
             v.reorderTags(ids.map(::coreId))
         }
     }
@@ -2478,7 +2478,7 @@ class AppViewModel(
         val siblings = _state.value.data.categories.filter { it.parentId == parentId }.map { it.id }
         if (ids.size != siblings.size || ids.toSet() != siblings.toSet()) return
         if (ids == siblings) return
-        writeThrough("Kategorie-Reihenfolge speichern", local = { it }) { v ->
+        writeThrough("Kategorie-Reihenfolge speichern", local = { it.reorderCategoriesLocal(parentId, ids) }) { v ->
             v.reorderCategories(parentId?.let(::coreId), ids.map(::coreId))
         }
     }
@@ -2598,7 +2598,7 @@ class AppViewModel(
     /** 4.3: Konto in eine Gruppe (oder `null` = „Ohne Gruppe“) verschieben, ans Ende. */
     fun moveAccountToGroup(accountId: String, groupUuid: String?) {
         val target = groupUuid?.takeIf { it.isNotEmpty() }
-        writeThrough("Konto verschieben", local = { it }) { v ->
+        writeThrough("Konto verschieben", local = { it.moveAccountToGroupLocal(accountId, target) }) { v ->
             v.moveAccountToGroup(coreId(accountId), target, null)
         }
     }
@@ -2608,7 +2608,7 @@ class AppViewModel(
         val current = _state.value.data.userGroups.filterNot { it.isUngrouped }.map { it.uuid }
         val next = uuids.filter { it.isNotEmpty() }
         if (next == current) return
-        writeThrough("Gruppenreihenfolge speichern", local = { it }) { v ->
+        writeThrough("Gruppenreihenfolge speichern", local = { it.reorderUserGroupsLocal(next) }) { v ->
             v.reorderUserGroups(next)
         }
     }
@@ -2624,7 +2624,7 @@ class AppViewModel(
         }
         val current = group?.accountIds
         if (current != null && accountIds == current) return
-        writeThrough("Kontoreihenfolge speichern", local = { it }) { v ->
+        writeThrough("Kontoreihenfolge speichern", local = { it.reorderAccountsInGroupLocal(target, accountIds) }) { v ->
             v.reorderAccountsInGroup(target, accountIds.map(::coreId))
         }
     }
