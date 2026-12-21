@@ -186,6 +186,11 @@ class AppViewModelWriteTest {
 
         override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
 
+        override fun reorderTags(ids: List<Long>) = write("reorderTags(${ids.joinToString()})")
+
+        override fun reorderCategories(parentId: Long?, ids: List<Long>) =
+            write("reorderCategories(${parentId ?: "null"}, ${ids.joinToString()})")
+
         override fun ignoreRecurring(seriesKey: String) = write("ignoreRecurring($seriesKey)")
 
         override fun resetRecurring(seriesKey: String) = write("resetRecurring($seriesKey)")
@@ -2667,6 +2672,74 @@ class AppViewModelWriteTest {
             "das alte Ergebnis darf nach dem Sperren nicht ankommen",
             vm.state.value.analyticsBudgetProgress.isEmpty(),
         )
+    }
+
+    /** 4.6a: die Tag-Reihenfolge geht vollständig in einem Kernaufruf; unverändert schreibt nichts. */
+    @Test
+    fun tagOrderIsWrittenAsOneCompleteList() {
+        val tags = listOf(Tag("1", "A"), Tag("2", "B"), Tag("3", "C"))
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(tags = tags) })
+        vm.adoptOwnVault(VaultSnapshot(tags = tags), vault)
+
+        vm.reorderTags(listOf("1", "3", "2"))
+        await(vm)
+        assertEquals(listOf("reorderTags(1, 3, 2)"), vault.calls)
+
+        // Die unveränderte Reihenfolge schreibt nichts (iOS: ids != tags.map(\.id)).
+        vm.reorderTags(listOf("1", "2", "3"))
+        await(vm)
+        assertEquals(listOf("reorderTags(1, 3, 2)"), vault.calls)
+    }
+
+    /** 4.6a: Geschwister tauschen in einem Kernaufruf; der Parent wird mitgeschickt, nie geändert. */
+    @Test
+    fun categoryOrderSwapsSiblingsAndKeepsTheirParent() {
+        val categories = listOf(
+            Category(id = "1", name = "Essen", parentId = null),
+            Category(id = "10", name = "Mittag", parentId = "1"),
+            Category(id = "11", name = "Abend", parentId = "1"),
+            Category(id = "2", name = "Reisen", parentId = null),
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(categories = categories) })
+        vm.adoptOwnVault(VaultSnapshot(categories = categories), vault)
+
+        vm.reorderCategories("1", listOf("11", "10"))
+        await(vm)
+        assertEquals(listOf("reorderCategories(1, 11, 10)"), vault.calls)
+
+        vm.reorderCategories(null, listOf("2", "1"))
+        await(vm)
+        assertEquals(
+            listOf("reorderCategories(1, 11, 10)", "reorderCategories(null, 2, 1)"),
+            vault.calls,
+        )
+    }
+
+    /** 4.6a: eine Liste mit fremden Geschwistern oder unveränderter Reihenfolge geht nicht zum Kern. */
+    @Test
+    fun categoryOrderRejectsForeignSiblingsAndUnchangedOrder() {
+        val categories = listOf(
+            Category(id = "1", name = "Essen", parentId = null),
+            Category(id = "10", name = "Mittag", parentId = "1"),
+            Category(id = "11", name = "Abend", parentId = "1"),
+            Category(id = "2", name = "Reisen", parentId = null),
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(categories = categories) })
+        vm.adoptOwnVault(VaultSnapshot(categories = categories), vault)
+
+        // Kategorie 2 ist keine Schwester von 1: würde sie der Kern aufnehmen, wechselte ihr Parent.
+        vm.reorderCategories("1", listOf("10", "2"))
+        await(vm)
+        // Auch unter der obersten Ebene sind 1/2 die Geschwister, 10 gehört nicht dazu.
+        vm.reorderCategories(null, listOf("1", "10"))
+        await(vm)
+        // Unverändert schreibt nichts.
+        vm.reorderCategories("1", listOf("10", "11"))
+        await(vm)
+        assertTrue("kein Kernaufruf: ${vault.calls}", vault.calls.isEmpty())
     }
 
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */

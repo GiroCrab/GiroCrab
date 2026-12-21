@@ -392,6 +392,17 @@ interface OwnVault : AutoCloseable {
     fun setTagColor(tagId: Long, colorHex: String): Unit =
         throw UnsupportedOperationException("setTagColor läuft hier nicht über den Kern")
 
+    /** Puts the tags in this order (`Vault::reorder_tags`); ids not listed keep their place after them. */
+    fun reorderTags(ids: List<Long>): Unit =
+        throw UnsupportedOperationException("reorderTags läuft hier nicht über den Kern")
+
+    /**
+     * Puts `ids` as the children of `parentId` in this order (`Vault::reorder_categories`);
+     * `null` is the top level. The App only reorders siblings and never changes a parent.
+     */
+    fun reorderCategories(parentId: Long?, ids: List<Long>): Unit =
+        throw UnsupportedOperationException("reorderCategories läuft hier nicht über den Kern")
+
     /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
     fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
 
@@ -1168,6 +1179,14 @@ class NativeVaultOpener {
 
         override fun setTagColor(tagId: Long, colorHex: String) {
             callWith("setTagColor", tagId, colorHex)
+        }
+
+        override fun reorderTags(ids: List<Long>) {
+            callWith("reorderTags", ids)
+        }
+
+        override fun reorderCategories(parentId: Long?, ids: List<Long>) {
+            callWith("reorderCategories", parentId, ids)
         }
 
         override fun createCategory(

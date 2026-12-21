@@ -283,6 +283,75 @@ class NativeVaultWriteTest {
         }
     }
 
+    /** 4.6a: `reorder_tags` schreibt die vollständige Reihenfolge; ein frischer Handle liest sie. */
+    @Test
+    fun tagOrderIsTheCoresAndSurvivesReopening() {
+        val expected = open { vault ->
+            vault.seedDemoData()
+            listOf("Erster", "Zweiter", "Dritter").forEachIndexed { i, name ->
+                vault.createTag(name, "#00000$i")
+            }
+            val ids = vault.snapshot().tags.map { it.id.toLong() }
+            val reversed = ids.reversed()
+            vault.reorderTags(reversed)
+            assertEquals(
+                "der Snapshot liest die neue Reihenfolge",
+                reversed.map(Long::toString),
+                vault.snapshot().tags.map { it.id },
+            )
+            vault.snapshot().tags.map { it.id }
+        }
+
+        open { vault ->
+            assertEquals(expected, vault.snapshot().tags.map { it.id })
+        }
+    }
+
+    /** 4.6a: `reorder_categories` tauscht nur Geschwister; Parent und Reihenfolge überleben das Neuladen. */
+    @Test
+    fun categoryOrderSwapsSiblingsAndSurvivesReopening() {
+        val expected = open { vault ->
+            vault.seedDemoData()
+            val parent = vault.createCategory("Reise", null, "", "#111111")
+            val first = vault.createCategory("Flug", parent, "", "#222222")
+            val second = vault.createCategory("Hotel", parent, "", "#333333")
+            vault.createCategory("Freizeit", null, "", "#444444")
+
+            val children = vault.snapshot().categories
+                .filter { it.parentId == parent.toString() }
+                .map { it.id.toLong() }
+            assertEquals(listOf(first, second), children)
+            vault.reorderCategories(parent, children.reversed())
+            val reorderedChildren = vault.snapshot().categories
+                .filter { it.parentId == parent.toString() }
+            assertEquals(
+                "Geschwister in neuer Reihenfolge",
+                listOf(second, first),
+                reorderedChildren.map { it.id.toLong() },
+            )
+            assertEquals(
+                "der Parent bleibt unverändert",
+                listOf(parent.toString(), parent.toString()),
+                reorderedChildren.map { it.parentId },
+            )
+
+            val roots = vault.snapshot().categories
+                .filter { it.parentId == null }
+                .map { it.id.toLong() }
+            vault.reorderCategories(null, roots.reversed())
+            assertEquals(
+                "Oberkategorien in neuer Reihenfolge",
+                roots.reversed(),
+                vault.snapshot().categories.filter { it.parentId == null }.map { it.id.toLong() },
+            )
+            vault.snapshot().categories.map { it.id }
+        }
+
+        open { vault ->
+            assertEquals(expected, vault.snapshot().categories.map { it.id })
+        }
+    }
+
     private data class Written(val bookingId: Long, val categoryId: Long, val tagId: Long)
 
     private fun <T> open(block: (OwnVault) -> T): T {

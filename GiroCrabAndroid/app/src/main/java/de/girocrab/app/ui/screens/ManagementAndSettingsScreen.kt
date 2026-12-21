@@ -36,6 +36,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -602,6 +604,16 @@ private fun <T : Enum<T>> EnumDropdown(label: String, value: T, options: List<T>
 // Tag & category managers
 // ---------------------------------------------------------------------------------------------
 
+/** Copies with the entries at [a] and [b] swapped; out-of-range indices leave the list as is. */
+private fun List<String>.swapped(a: Int, b: Int): List<String> {
+    if (a !in indices || b !in indices || a == b) return this
+    return toMutableList().also {
+        val tmp = it[a]
+        it[a] = it[b]
+        it[b] = tmp
+    }
+}
+
 @Composable
 fun TagManagerDialog(
     state: AppUiState,
@@ -610,6 +622,7 @@ fun TagManagerDialog(
     onRename: (String, String) -> Unit,
     onMerge: (String, String) -> Unit,
     onColor: (String, Long) -> Unit,
+    onReorder: (List<String>) -> Unit,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -643,6 +656,9 @@ fun TagManagerDialog(
                         val uses = state.data.bookings.count { t.id in it.tagIds }
                         val ruleCount = state.data.rules.count { t.id in it.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
+                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a).
+                        val allIds = state.data.tags.map { it.id }
+                        val tagIndex = allIds.indexOf(t.id)
                         ListItem(
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
                             headlineContent = {
@@ -654,6 +670,14 @@ fun TagManagerDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(
+                                            enabled = tagIndex > 0,
+                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex - 1)) },
+                                        ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
+                                        IconButton(
+                                            enabled = tagIndex in 0 until allIds.lastIndex,
+                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex + 1)) },
+                                        ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                         TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
                                         TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
                                         TextButton(onClick = {
@@ -736,6 +760,7 @@ fun CategoryManagerDialog(
     onDelete: (String) -> Unit,
     onRoles: (Category) -> List<CategoryRoleChoice>?,
     onSetRole: (String, CategoryRole?) -> Unit,
+    onReorder: (String?, List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
@@ -756,12 +781,23 @@ fun CategoryManagerDialog(
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     val ordered = roots.flatMap { r -> listOf(r to 0) + state.data.categories.filter { it.parentId == r.id }.map { it to 1 } }
                     items(ordered, key = { it.first.id }) { (c, depth) ->
+                        // Nur die Geschwister: der Parent bleibt beim Tauschen unverändert (#4.6a).
+                        val siblings = state.data.categories.filter { it.parentId == c.parentId }.map { it.id }
+                        val siblingIndex = siblings.indexOf(c.id)
                         ListItem(
                             modifier = Modifier.padding(start = (depth * 20).dp),
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(c.colorHex), CircleShape)) },
                             headlineContent = { Text(c.name) },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        enabled = siblingIndex > 0,
+                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
+                                    ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
+                                    IconButton(
+                                        enabled = siblingIndex in 0 until siblings.lastIndex,
+                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
+                                    ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                     // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
                                     // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
                                     // ließe sich dort nichts (#931).

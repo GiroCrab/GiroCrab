@@ -2079,6 +2079,18 @@ class AppViewModel(
         },
     ) { v -> v.deleteTag(coreId(tagId)) }
 
+    /**
+     * 4.6a: die vollständige Tag-Reihenfolge in einem Kernaufruf (`reorder_tags`). Wie in iOS
+     * (`applyTagOrder`) schreibt eine unveränderte Reihenfolge nichts. Der sichtbare Stand kommt
+     * danach aus dem Kern-Rücklesen, nicht aus einem optimistischen Wert.
+     */
+    fun reorderTags(ids: List<String>) {
+        if (ids == _state.value.data.tags.map { it.id }) return
+        writeThrough("Tag-Reihenfolge speichern", local = { it }) { v ->
+            v.reorderTags(ids.map(::coreId))
+        }
+    }
+
     fun addCategory(name: String, colorHex: Long = 0xFF607D8B, parentId: String? = null) {
         if (name.isBlank()) return
         writeThrough(
@@ -2140,6 +2152,21 @@ class AppViewModel(
             )
         },
     ) { v -> v.deleteCategory(coreId(categoryId)) }
+
+    /**
+     * 4.6a: tauscht nur innerhalb der Geschwister (`reorder_categories` mit dem unveränderten
+     * `parentId`). Wie in iOS (`shiftCategory`) wird die vollständige Geschwisterliste in einem
+     * Kernaufruf geschrieben; eine Liste, die nicht genau die aktuellen Geschwister sind, wird
+     * verworfen, damit eine Kategorie nie die übergeordnete wechselt.
+     */
+    fun reorderCategories(parentId: String?, ids: List<String>) {
+        val siblings = _state.value.data.categories.filter { it.parentId == parentId }.map { it.id }
+        if (ids.size != siblings.size || ids.toSet() != siblings.toSet()) return
+        if (ids == siblings) return
+        writeThrough("Kategorie-Reihenfolge speichern", local = { it }) { v ->
+            v.reorderCategories(parentId?.let(::coreId), ids.map(::coreId))
+        }
+    }
 
     /**
      * Saves a rule through the core and applies it — the two steps the Apple client takes in

@@ -640,6 +640,7 @@ fun GiroCrabRoot(
             onRename = vm::renameTag,
             onMerge = vm::mergeTagInto,
             onColor = vm::setTagColor,
+            onReorder = vm::reorderTags,
             onClearError = vm::clearError,
             onDismiss = { dialog = null },
         )
@@ -649,6 +650,7 @@ fun GiroCrabRoot(
             onDelete = vm::deleteCategory,
             onRoles = vm::categoryRoleChoices,
             onSetRole = vm::setCategoryRole,
+            onReorder = vm::reorderCategories,
             onDismiss = { dialog = null },
         )
         null -> Unit
