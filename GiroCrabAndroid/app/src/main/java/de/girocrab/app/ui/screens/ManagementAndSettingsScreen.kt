@@ -705,16 +705,13 @@ fun TagManagerDialog(
                                 IconButton(
                                     enabled = tagIndex > 0,
                                     onClick = { onReorder(allIds.swapped(tagIndex, tagIndex - 1)) },
-                                    modifier = Modifier.size(36.dp),
                                 ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
                                 IconButton(
                                     enabled = tagIndex in 0 until allIds.lastIndex,
                                     onClick = { onReorder(allIds.swapped(tagIndex, tagIndex + 1)) },
-                                    modifier = Modifier.size(36.dp),
                                 ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
                                 IconButton(
                                     onClick = { onDelete(t.id) },
-                                    modifier = Modifier.size(36.dp),
                                 ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
                             }
                             FlowRow(
@@ -888,12 +885,10 @@ fun CategoryManagerDialog(
                             IconButton(
                                 enabled = siblingIndex > 0,
                                 onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
-                                modifier = Modifier.size(36.dp),
                             ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
                             IconButton(
                                 enabled = siblingIndex in 0 until siblings.lastIndex,
                                 onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
-                                modifier = Modifier.size(36.dp),
                             ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
                             // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
                             // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
@@ -906,7 +901,6 @@ fun CategoryManagerDialog(
                             }
                             IconButton(
                                 onClick = { onDelete(c.id) },
-                                modifier = Modifier.size(36.dp),
                             ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
