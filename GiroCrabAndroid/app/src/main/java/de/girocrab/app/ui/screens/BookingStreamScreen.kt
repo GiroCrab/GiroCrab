@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,8 +28,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Sync
@@ -47,11 +50,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -258,7 +265,7 @@ fun BookingStreamScreen(
         groups.forEach { g ->
             item(key = "h_${g.month}") { MonthHeader(g, masked) }
             items(g.items, key = { it.id }) { b ->
-                BookingRow(
+                SwipeableBookingRow(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
                     tags = data.tags.filter { it.id in b.tagIds },
@@ -579,6 +586,90 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
         Spacer(Modifier.width(10.dp))
         Text(formatMoney(g.expense, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableBookingRow(
+    booking: Booking,
+    category: Category?,
+    tags: List<Tag>,
+    unchecked: Boolean,
+    hasDocument: Boolean,
+    masked: Boolean,
+    compact: Boolean,
+    expanded: Boolean,
+    onToggleChecked: () -> Unit,
+    onClick: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val latestToggle by rememberUpdatedState(onToggleChecked)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                latestToggle()
+            }
+            // Snap back instead of dismissing the row; under FlowFilter.Unchecked the row leaves
+            // naturally once `checked` flips.
+            false
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val dir = dismissState.dismissDirection
+            val isStart = dir == SwipeToDismissBoxValue.StartToEnd
+            val bg = if (unchecked) {
+                LocalGiroColors.current.positive.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+            val fg = if (unchecked) {
+                LocalGiroColors.current.positive
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            }
+            val icon = if (unchecked) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked
+            val label = if (unchecked) "Geprüft" else "Ungeprüft"
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(bg)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isStart) {
+                        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(18.dp))
+                        Text(label, color = fg, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text(label, color = fg, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        },
+        content = {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                BookingRow(
+                    booking = booking,
+                    category = category,
+                    tags = tags,
+                    unchecked = unchecked,
+                    hasDocument = hasDocument,
+                    masked = masked,
+                    compact = compact,
+                    expanded = expanded,
+                    onToggleChecked = onToggleChecked,
+                    onClick = onClick,
+                    onOpen = onOpen,
+                )
+            }
+        },
+    )
 }
 
 @Composable

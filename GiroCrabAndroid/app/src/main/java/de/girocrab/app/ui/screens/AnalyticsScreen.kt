@@ -54,6 +54,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.BookingFilter
@@ -95,12 +96,12 @@ private data class BudgetRow(
 private val de.girocrab.app.model.Category.displayPath: String
     get() = path.ifBlank { name }
 
+/** Nettosumme aus `tag_totals` des Kerns — Einnahme/Ausgabe je Tag wäre eine zweite Wahrheit. */
 private data class TagStat(
     val id: String,
     val name: String,
     val color: Color,
-    val incomeCents: Long,
-    val expenseCents: Long,
+    val netCents: Long,
     val count: Int,
 )
 
@@ -204,16 +205,28 @@ fun AnalyticsScreen(
         }
     }
 
-    val tags = remember(inPeriod, state.data.tags) {
-        state.data.tags.mapNotNull { t ->
-            val bs = inPeriod.filter { t.id in it.tagIds }
-            if (bs.isEmpty()) null else TagStat(
-                t.id, t.name, parseColor(t.colorHex),
-                bs.filter { it.amountCents > 0 }.sumOf { it.amountCents },
-                -bs.filter { it.amountCents < 0 }.sumOf { it.amountCents },
-                bs.size,
-            )
-        }.sortedByDescending { it.expenseCents + it.incomeCents }
+    val tags = remember(inPeriod, state.data.tags, state.analyticsTagTotals, state.vaultState) {
+        val byId = state.data.tags.associateBy { it.id.toLongOrNull() }
+        val fromCore = state.analyticsTagTotals.mapNotNull { row ->
+            // Der Summen-Eintrag ohne Tag hat keine id und ist hier nicht anklickbar.
+            val id = row.tagId ?: return@mapNotNull null
+            val tag = byId[id] ?: return@mapNotNull null
+            TagStat(tag.id, tag.name, parseColor(tag.colorHex), row.netCents, row.count)
+        }
+        if (state.vaultState == VaultState.Own) {
+            // Auch während des Ladens keine lokale Summe zeigen: das wäre eine zweite Wahrheit
+            // (CodeRabbit #3469). Ein abgeschlossener leerer Kern-Status bleibt leer.
+            fromCore.sortedByDescending { kotlin.math.abs(it.netCents) }
+        } else {
+            // Demo: der Kern hat keine Buchungen, die lokale Summe bleibt der einzige Pfad.
+            state.data.tags.mapNotNull { t ->
+                val bs = inPeriod.filter { t.id in it.tagIds }
+                if (bs.isEmpty()) null else TagStat(
+                    t.id, t.name, parseColor(t.colorHex),
+                    bs.sumOf { it.amountCents }, bs.size,
+                )
+            }.sortedByDescending { kotlin.math.abs(it.netCents) }
+        }
     }
 
     LazyColumn(
@@ -506,13 +519,18 @@ fun AnalyticsScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = spacedBy(10.dp)) {
                     Text("Auswertung nach Tags", style = MaterialTheme.typography.titleMedium)
                     if (tags.isEmpty()) {
-                        Text("Keine getaggten Buchungen im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        if (state.vaultState == VaultState.Own && state.analyticsLoading) {
+                            Text("Tag-Summen werden geladen …", style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Text("Keine getaggten Buchungen im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        }
                     } else {
-                        val totalIn = tags.sumOf { it.incomeCents }
-                        val totalOut = tags.sumOf { it.expenseCents }
+                        val net = tags.sumOf { it.netCents }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryCell("Einnahmen", formatEur(totalIn, hide), IncomeColor)
-                            SummaryCell("Ausgaben", formatEur(-totalOut, hide), ExpenseColor)
+                            SummaryCell(
+                                "Summe", formatEur(net, hide),
+                                if (net < 0) ExpenseColor else IncomeColor,
+                            )
                             SummaryCell("Buchungen", tags.sumOf { it.count }.toString(), MaterialTheme.colorScheme.onSurface)
                         }
                     }
@@ -520,7 +538,7 @@ fun AnalyticsScreen(
             }
         }
         items(tags, key = { it.id }) { t ->
-            val totalOut = tags.sumOf { it.expenseCents }
+            val totalAbs = tags.sumOf { kotlin.math.abs(it.netCents) }
             Card(
                 Modifier.fillMaxWidth().clickable {
                     vm.setFilter(BookingFilter(tagId = t.id, from = periodStart))
@@ -540,11 +558,12 @@ fun AnalyticsScreen(
                         )
                         Text("${t.count} Buchungen", style = MaterialTheme.typography.labelMedium)
                     }
-                    ShareBar(if (totalOut > 0) t.expenseCents.toFloat() / totalOut else 0f, t.color)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("+ ${formatEur(t.incomeCents, hide)}", color = IncomeColor, style = MaterialTheme.typography.bodySmall)
-                        Text(formatEur(-t.expenseCents, hide), color = ExpenseColor, style = MaterialTheme.typography.bodySmall)
-                    }
+                    ShareBar(if (totalAbs > 0) kotlin.math.abs(t.netCents).toFloat() / totalAbs else 0f, t.color)
+                    Text(
+                        formatEur(t.netCents, hide),
+                        color = if (t.netCents < 0) ExpenseColor else IncomeColor,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }

@@ -95,6 +95,9 @@ data class CoreRecurringSeries(
     val source: String,
 )
 
+/** Ein Kern-Tag-Total (#3148): Nettosumme, nicht Kotlin-Einnahme/Ausgabe. */
+data class CoreTagTotal(val tagId: Long?, val count: Int, val netCents: Long)
+
 interface OwnVault : AutoCloseable {
     /**
      * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
@@ -107,6 +110,12 @@ interface OwnVault : AutoCloseable {
 
     /** Writes a password-protected copy of this vault — the same format the desktop uses. */
     fun writeBackup(destPath: String, password: String)
+
+    /**
+     * Legt den deutschen Starter-Kategoriebaum samt Starter-Regeln an (`seed_starter_categories`).
+     * No-Op, sobald Kategorien existieren oder je existiert haben.
+     */
+    fun seedStarterCategories(): Int = 0
 
     /** Persists an app setting inside the vault (e.g. `fints.product_id`). */
     fun setSetting(key: String, value: String)
@@ -124,6 +133,13 @@ interface OwnVault : AutoCloseable {
     /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
     fun resetRecurring(seriesKey: String): Unit =
         throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
+
+    /**
+     * Tag-Summen aus dem Kern (`tag_totals`), mit Splitteilen und Erstattungsrollen.
+     * Demo/Tests ohne Kern liefern die Ausnahme wie bei den anderen Kern-Only-Abfragen.
+     */
+    fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> =
+        throw UnsupportedOperationException("tagTotals läuft hier nicht über den Kern")
 
     /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
@@ -590,6 +606,9 @@ class NativeVaultOpener {
             callWith("writeBackup", destPath, password)
         }
 
+        override fun seedStarterCategories(): Int =
+            count(callNoArgs("seedStarterCategories"), "seedStarterCategories")
+
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
         }
@@ -956,6 +975,35 @@ class NativeVaultOpener {
 
         override fun resetRecurring(seriesKey: String) {
             callWith("resetRecurring", seriesKey)
+        }
+
+        override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> {
+            // Der Kern setzt `limit`/`offset`/`tag_ids` in tag_totals selbst zurück; die
+            // übrigen Felder sind der echte Filter (Zeitraum, Konten, Richtung, Scope).
+            val filter = uniffi.girocrab_core.BookingFilter(
+                accountIds = accountIds,
+                categoryId = null,
+                includeSubcategories = false,
+                uncategorizedOnly = false,
+                search = null,
+                dateFrom = from,
+                dateTo = to,
+                limit = 0u,
+                offset = 0u,
+                scope = uniffi.girocrab_core.BookingScope.ALL,
+                merchantKey = null,
+                direction = uniffi.girocrab_core.BookingDirection.ALL,
+                checked = null,
+                wholeDays = false,
+            )
+            val rows = callWith("tagTotals", filter) as? List<*>
+                ?: throw IllegalStateException("tagTotals lieferte keine Liste")
+            return rows.map { row ->
+                val r = row as? uniffi.girocrab_core.TagTotal
+                    ?: throw IllegalStateException("tagTotals: unbekannte Zeile")
+                // `booking_count` ist u32 und damit auf der JVM ein int (#3148).
+                CoreTagTotal(r.tagId, r.bookingCount.toInt(), r.sumCents)
+            }
         }
 
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {

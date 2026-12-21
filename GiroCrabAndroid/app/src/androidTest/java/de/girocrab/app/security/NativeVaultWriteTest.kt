@@ -2,8 +2,11 @@ package de.girocrab.app.security
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import de.girocrab.app.model.CategoryRole
 import java.io.File
 import java.security.SecureRandom
+import java.time.LocalDate
+import java.time.YearMonth
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,7 +15,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.girocrab_core.AccountKind as CoreAccountKind
+import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import uniffi.girocrab_core.Vault as CoreVault
 
 /**
  * The write calls of #1430 against the real core, plus the promise behind them: a value written
@@ -197,31 +203,48 @@ class NativeVaultWriteTest {
     /** Budgetfortschritt über die Reflection-Brücke: `month` als Int, typisierte Zeilen. */
     @Test
     fun budgetProgressComesFromTheCoreWithMonthAsInt() {
-        open { vault ->
+        val month = YearMonth.now()
+        val categoryId = open { vault ->
             vault.seedDemoData()
-            val categoryId = vault.createCategory("Budgettest", null, "", "#123456")
-            vault.setCategoryBudget(categoryId, 12_345L)
-            val month = java.time.YearMonth.now()
+            val id = vault.createCategory("Budgettest", null, "", "#123456")
+            vault.setCategoryBudget(id, 10_000L)
+            id
+        }
+        // Eine echte Ausgabe im aktuellen Monat in der Budgetkategorie, keinen Demo-Zufall.
+        seedManualBooking(month.atDay(1), -4_000L, categoryId)
+
+        open { vault ->
             val rows = vault.listCategoryBudgetProgress(month.year, month.monthValue)
             val row = rows.firstOrNull { it.categoryId == categoryId }
             assertTrue("die Kategorie mit Budget erscheint im Fortschritt: $rows", row != null)
             assertEquals("Budgettest", row!!.name)
-            assertEquals(12_345L, row.budgetCents)
-            assertTrue("Verbrauch ist nicht negativ: ${row.spentCents}", row.spentCents >= 0L)
-            assertTrue("Prozent ist ein Double: ${row.percent}", row.percent >= 0.0)
+            assertEquals(10_000L, row.budgetCents)
+            assertEquals("die echte Ausgabe zählt im aktuellen Monat", 4_000L, row.spentCents)
+            assertEquals("Prozent aus den Kernwerten", 40.0, row.percent, 0.0)
         }
     }
 
-    /** KPI-Shares über die Reflection-Brücke: typisierte Zeilen, fehlende Ids fallen weg. */
+    /** KPI-Shares über die Reflection-Brücke: typisierte Zeilen mit den exakten Kernwerten. */
     @Test
     fun kpiSharesReadThroughTheHandle() {
-        open { vault ->
+        val categoryId = open { vault ->
             vault.seedDemoData()
-            val bookingId = vault.snapshot().bookings.first().id.toLong()
+            val id = vault.createCategory("KPI-Test", null, "", "#654321")
+            vault.setCategoryRole(id, CategoryRole.Consumption)
+            id
+        }
+        // Die Rolle entscheidet über die Seite, nicht das Vorzeichen: eine Ausgabe aus einer
+        // Consumption-Kategorie steht als negativer expenseCents im Anteil (PageSums::add).
+        val bookingId = seedManualBooking(LocalDate.now(), -4_000L, categoryId)
+
+        open { vault ->
             val shares = vault.bookingKpiShares(listOf(bookingId))
             assertEquals("eine Zeile für die angefragte Buchung", 1, shares.size)
-            assertEquals(bookingId, shares.single().bookingId)
-            assertTrue("die Währung ist gesetzt", shares.single().currency.isNotBlank())
+            val share = shares.single()
+            assertEquals(bookingId, share.bookingId)
+            assertEquals("EUR", share.currency)
+            assertEquals("Ausgabe in der Consumption-Rolle: keine Einnahme", 0L, share.incomeCents)
+            assertEquals("die Ausgabe trägt das Kernvorzeichen", -4_000L, share.expenseCents)
             assertTrue(
                 "eine unbekannte Id liefert keine Zeile statt eines Fehlers",
                 vault.bookingKpiShares(listOf(999_999_999L)).isEmpty(),
@@ -230,6 +253,24 @@ class NativeVaultWriteTest {
     }
 
     private data class Written(val bookingId: Long, val categoryId: Long, val tagId: Long)
+
+    /** Legt über den echten Kern ein Offline-Konto und eine Buchung an — echte Daten, kein Fake. */
+    private fun seedManualBooking(date: LocalDate, amountCents: Long, categoryId: Long): Long =
+        CoreVault.open(path, key).use { core ->
+            val accountId = core.createOfflineAccount("Testkonto", CoreAccountKind.CHECKING, "EUR", 0L)
+            core.saveManualBooking(
+                accountId,
+                null,
+                CoreManualBookingSetup(
+                    bookingDate = date.toString(),
+                    amountCents = amountCents,
+                    counterparty = "Testhandlung",
+                    purpose = "Testbuchung",
+                    categoryId = categoryId,
+                    note = "",
+                ),
+            )
+        }
 
     private fun <T> open(block: (OwnVault) -> T): T {
         val vault = opener.open(path, key)
