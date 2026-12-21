@@ -268,6 +268,10 @@ class VaultUnlocker(
                 onResult(UnlockResult.Unavailable)
                 return
             }
+            // Wie im Apple-Client (`AppModel.swift`): neuer Tresor bekommt sofort den deutschen
+            // Starter-Kategoriebaum samt Starter-Regeln (`seed_starter_categories`, No-Op falls
+            // bereits Kategorien existieren).
+            runCatching { vault.seedStarterCategories() }
             // Der Schlüssel existiert nur bei diesem einen Anlege-Vorgang roh (#1472). Er wird
             // Base64-kodiert genau einmal an die UI gegeben und danach wie jeder Rohschlüssel
             // überschrieben. Die UI zeigt ihn in einem nicht wegklickbaren Dialog zum Sichern.

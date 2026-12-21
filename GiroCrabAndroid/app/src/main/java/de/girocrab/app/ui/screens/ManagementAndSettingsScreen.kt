@@ -1022,6 +1022,7 @@ fun SettingsScreen(
     onCancelSync: () -> Unit = {},
     onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
+    onOpenSyncLog: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
     /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
@@ -1084,6 +1085,13 @@ fun SettingsScreen(
                 ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
                 ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
                 ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+            }
+            SettingsSection("Hilfe") {
+                ListItem(
+                    headlineContent = { Text("Abrufprotokoll") },
+                    supportingContent = { Text("Abrufe, Fehler und bereinigte Meldungen aus diesem Tresor.") },
+                    modifier = Modifier.clickable(onClick = onOpenSyncLog),
+                )
             }
             }
             1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

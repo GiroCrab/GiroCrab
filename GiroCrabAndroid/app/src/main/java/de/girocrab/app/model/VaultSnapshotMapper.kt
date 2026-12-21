@@ -28,6 +28,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleField as CoreRuleField
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
+import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransferReason as CoreTransferReason
 
@@ -215,6 +216,9 @@ object VaultSnapshotMapper {
         shownCents = row.shownCents,
         counterparty = row.counterparty,
         purpose = row.purpose,
+        cleanPurpose = row.cleanPurpose,
+        merchantName = row.merchantName,
+        paymentMethod = row.paymentMethod,
         categoryId = row.categoryId?.toString(),
         categoryByRule = row.categorySource == CoreCategorySource.RULE,
         currency = row.currency,
@@ -568,6 +572,17 @@ object VaultSnapshotMapper {
         else -> kind.name.split('_')
             .joinToString(" ") { word -> word.lowercase().replaceFirstChar { it.uppercase() } }
     }
+
+    /** Eine Protokollzeile: die Meldung bleibt unverändert, der Kern hat sie beim Schreiben bereinigt. */
+    fun syncLogEntry(row: CoreSyncLogEntry): SyncLogEntry = SyncLogEntry(
+        id = row.id,
+        timestampMs = row.timestampMs,
+        connectionName = row.connectionName,
+        source = SyncLogSource.valueOf(row.source.name),
+        outcome = SyncLogOutcome.valueOf(row.outcome.name),
+        message = row.message,
+        imported = row.imported.toInt(),
+    )
 
     private fun connector(kind: CoreConnector): ConnectorKind = when (kind) {
         CoreConnector.PAY_PAL -> ConnectorKind.PayPal

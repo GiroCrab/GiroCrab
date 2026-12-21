@@ -147,6 +147,12 @@ data class Booking(
     val shownCents: Long? = null,
     val counterparty: String,
     val purpose: String,
+    /** Kernwert `cleanPurpose`: Zweck ohne SEPA-Schlüssel und Terminal-Codes. */
+    val cleanPurpose: String = "",
+    /** Händlername aus der Kern-Erkennung; iOS benennt die Zeile daraus. */
+    val merchantName: String = "",
+    /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
+    val paymentMethod: String = "",
     val reference: String? = null,
     val categoryId: String? = null,
     val categoryByRule: Boolean = false,
@@ -577,6 +583,21 @@ data class BookingFilter(
 ) {
     val isActive get() = this != BookingFilter()
 }
+
+/** Eine Zeile des Abrufprotokolls (#238). [message] ist die vom Kern beim Schreiben bereinigte Meldung. */
+data class SyncLogEntry(
+    val id: Long,
+    val timestampMs: Long,
+    val connectionName: String,
+    val source: SyncLogSource,
+    val outcome: SyncLogOutcome,
+    val message: String,
+    val imported: Int,
+)
+
+enum class SyncLogSource { MANUAL, AUTOMATIC, STATEMENTS }
+
+enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED }
 
 /** Everything a vault (demo or own) provides. */
 data class VaultSnapshot(

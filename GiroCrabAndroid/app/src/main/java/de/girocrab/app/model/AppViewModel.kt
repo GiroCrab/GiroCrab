@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreRecurringSeries
+import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.TransferCancel
@@ -35,6 +36,9 @@ import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
+import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
+import uniffi.girocrab_core.SyncLogOutcome as CoreSyncLogOutcome
+import uniffi.girocrab_core.SyncLogSource as CoreSyncLogSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -105,6 +109,9 @@ data class AppUiState(
     val merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
     val merchantCustomNames: List<String> = emptyList(),
     val merchantError: String? = null,
+    /** Abrufprotokoll aus dem eigenen Tresor (#238); leer in der Demo. Meldungen sind kernbereinigt. */
+    val syncLog: List<SyncLogEntry> = emptyList(),
+    val syncLogError: String? = null,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -170,6 +177,8 @@ data class AppUiState(
      */
     val splitShownCents: Map<String, Long>? = null,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
+    /** Tag-Summen aus dem Kern (`tag_totals`), inklusive Splitteilen und Erstattungsrollen. */
+    val analyticsTagTotals: List<CoreTagTotal> = emptyList(),
     /**
      * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
      * positiv und über den gewählten Zeitraum; die Zeile mit `id == ""` sind die unkategorisierten
@@ -290,6 +299,10 @@ class AppViewModel(
 
     /** Das Lesen der Händlererkennung; Tests warten darauf wie auf [settingsLoad]. */
     var merchantLoad: Job? = null
+        private set
+
+    /** Das Lesen des Abrufprotokolls; Tests warten darauf wie auf [settingsLoad]. */
+    var syncLogLoad: Job? = null
         private set
 
     /** Das Lesen der wiederkehrenden Zahlungen; Tests warten darauf wie auf [settingsLoad]. */
@@ -425,7 +438,7 @@ class AppViewModel(
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
                     analyticsLoading = false,
-                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
@@ -433,6 +446,9 @@ class AppViewModel(
                     splitShownCents = null,
                 )
             }
+            // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
+            // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
+            ++selectionKpiGen
         }
         autoSyncStart()
         reloadFlowTotals()
@@ -492,14 +508,18 @@ class AppViewModel(
      * Ohne eigenen Tresor bleiben beide Listen leer und die Screens behalten ihren lokalen Fallback.
      */
     fun reloadAnalytics(months: Int) {
-        val vault = ownVault
-        // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
-            // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
-            // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
-            // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
-            // publizieren oder wird an der Prüfung abgewiesen — nie danach.
-            synchronized(recipientLock) {
+        // Generation, Scope-Schlüssel, Zustands-Reset und Konto-Ids werden VOR dem Start der
+        // Coroutine unter `recipientLock` beansprucht. Zwei schnelle Aufrufe bekommen ihre
+        // Generation damit in Aufrufreihenfolge, auch wenn die IO-Arbeit in umgekehrter
+        // Reihenfolge läuft — sonst könnte der ältere zuletzt gewinnen.
+        val request = synchronized(recipientLock) {
+            val vault = ownVault
+            // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
+            if (vault == null || _state.value.vaultState != VaultState.Own) {
+                // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
+                // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
+                // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
+                // publizieren oder wird an der Prüfung abgewiesen — nie danach.
                 ++analyticsGen
                 val demoUsage =
                     if (_state.value.vaultState == VaultState.Demo) demoBudgetUsage(_state.value)
@@ -508,29 +528,30 @@ class AppViewModel(
                 _state.update {
                     it.copy(
                         analyticsMonths = months, analyticsLoading = false,
-                        analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                        analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                         // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
                         // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
                         analyticsBudgetUsage = demoUsage,
                         analyticsBudgetProgress = emptyList(),
                     )
                 }
-            }
-            return
-        }
-        analyticsLoad = viewModelScope.launch(ioDispatcher) {
-            // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
-            // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
-            val generation = synchronized(recipientLock) {
-                val g = ++analyticsGen
-                val scopeKey = "$months|${_state.value.scopedAccountIds.joinToString(",")}"
+                null
+            } else {
+                // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
+                // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
+                val generation = ++analyticsGen
+                val state = _state.value
+                val scopeKey = "$months|${state.scopedAccountIds.joinToString(",")}"
                 val staleScope = scopeKey != analyticsScopeKey
                 analyticsScopeKey = scopeKey
+                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
+                // (# CodeRabbit #3189 review). Konto-Ids und Zustand kommen aus demselben Schnappschuss.
+                val accountIds = state.scopedAccountIds.mapNotNull(String::toLongOrNull)
                 _state.update {
                     if (staleScope) {
                         it.copy(
                             analyticsMonths = months, analyticsLoading = true,
-                            analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                            analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                             analyticsBudgetUsage = emptyMap(),
                             analyticsBudgetProgress = emptyList(),
                         )
@@ -538,12 +559,15 @@ class AppViewModel(
                         it.copy(analyticsMonths = months, analyticsLoading = true)
                     }
                 }
-                g
+                AnalyticsLoad(vault, generation, accountIds)
             }
+        }
+        if (request == null) return
+        val vault = request.vault
+        val generation = request.generation
+        val accountIds = request.accountIds
+        analyticsLoad = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
-                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
-                // (# CodeRabbit #3189 review).
-                val accountIds = _state.value.scopedAccountIds.mapNotNull(String::toLongOrNull)
                 val today = java.time.LocalDate.now()
                 val periodStart = today.minusMonths((months - 1).toLong()).withDayOfMonth(1)
                 // `count` ist ein `Int` auf purpose: ein `u32`-Parameter erzeugt ein `int`, und
@@ -601,6 +625,11 @@ class AppViewModel(
                         cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
                         categoryAmounts,
                         budgetProgress,
+                        vault.tagTotals(
+                            from = periodStart.toString(),
+                            to = today.withDayOfMonth(today.lengthOfMonth()).toString(),
+                            accountIds = accountIds,
+                        ),
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -620,6 +649,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 analyticsCashflow = r.cashflow,
+                                analyticsTagTotals = r.tagTotals,
                                 analyticsCategoryAmounts = r.categories,
                                 analyticsBudgetUsage = emptyMap(),
                                 analyticsBudgetProgress = r.budgetProgress,
@@ -633,6 +663,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 analyticsCashflow = emptyList(),
+                                analyticsTagTotals = emptyList(),
                                 analyticsCategoryAmounts = emptyList(),
                                 analyticsBudgetUsage = emptyMap(),
                                 analyticsBudgetProgress = emptyList(),
@@ -671,6 +702,14 @@ class AppViewModel(
         val cashflow: List<PeriodCashflow>,
         val categories: List<CategoryAmount>,
         val budgetProgress: List<CoreCategoryBudgetProgress>,
+        val tagTotals: List<CoreTagTotal>,
+    )
+
+    /** Was ein Analytics-Aufruf beim Beanspruchen der Generation festgehalten hat. */
+    private class AnalyticsLoad(
+        val vault: OwnVault,
+        val generation: Int,
+        val accountIds: List<Long>,
     )
 
     private fun categoryAmount(row: CoreCategory): CategoryAmount =
@@ -712,6 +751,9 @@ class AppViewModel(
             if (!discard) {
                 ++flowTotalsGen
                 ++splitShownGen
+                // Ein echter Moduswechsel leert `selectionKpi`; eine späte KPI-Antwort darf nach
+                // Demo → Own nicht wieder auftauchen.
+                ++selectionKpiGen
             }
             _state.update {
                 if (discard) it.copy(loading = false)
@@ -727,12 +769,14 @@ class AppViewModel(
                     // Die Händlererkennung gehört zum eigenen Tresor, nicht in die Demo (#3432 review).
                     merchantEnabled = false, merchantBuiltin = emptyList(),
                     merchantCustomNames = emptyList(), merchantError = null,
+                    // Das Protokoll liegt ebenfalls im eigenen Tresor, nicht in der Demo (#238).
+                    syncLog = emptyList(), syncLogError = null,
                     recurring = emptyList(), recurringError = null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
                     analyticsLoading = false,
-                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
@@ -826,6 +870,9 @@ class AppViewModel(
             ownSnapshot = null
             pendingBackgroundLock = false
             backgroundedAtMs = null
+            // Der Zustandsreset leert `selectionKpi`; die Generation muss mitziehen, damit eine
+            // Antwort des geschlossenen Handles nicht in den nächsten Zustand routing.
+            ++selectionKpiGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
@@ -1480,7 +1527,7 @@ class AppViewModel(
             val ownAccount = ownAccountFor(draft.iban, d.accounts, excludeAccountId = draft.accountId)
             val booking = Booking(
                 id = "b_tr_${System.nanoTime()}", accountId = draft.accountId, bookingDate = date,
-                amountCents = amount, counterparty = draft.recipient, purpose = draft.purpose,
+                amountCents = amount, counterparty = draft.recipient, merchantName = draft.recipient, purpose = draft.purpose,
                 isTransfer = true,
                 transferCause = if (ownAccount != null) TransferCause.OwnAccount else null,
                 transferReason = draft.purpose, counterpartyIban = draft.iban,
@@ -2657,6 +2704,9 @@ class AppViewModel(
     /** Bankzugang des laufenden manuellen Abrufs (für das Aufheben der SCA-Sperre). */
     private var activeSyncConnectionId: Long? = null
 
+    /** Quelle des laufenden Abrufs für das Abrufprotokoll (#3581 review). */
+    private var activeSyncSource: CoreSyncLogSource = CoreSyncLogSource.MANUAL
+
     /**
      * Wahr, solange `begin_sync` läuft. Ohne diese Marke kommen zwei schnelle Startversuche beide
      * durch die [activeSync]-Prüfung — der Lauf ist ja noch nicht gesetzt (#2660 review).
@@ -2944,6 +2994,9 @@ class AppViewModel(
                                 break
                             }
                             activeSync = run
+                            activeSyncSource = if (markScaBlock) {
+                                CoreSyncLogSource.AUTOMATIC
+                            } else CoreSyncLogSource.MANUAL
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             run?.let { runCatching { it.close() } }
                             throw e
@@ -2985,6 +3038,12 @@ class AppViewModel(
                                 }
                             }
                         }
+                        recordSyncLog(
+                            vault, connection.id,
+                            if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
+                            if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
+                            summary.notice(), summary.transactionsImported,
+                        )
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
                         // stehen in warnings/hints des Zusammenfassungsberichts — sie dürfen im
@@ -3011,6 +3070,12 @@ class AppViewModel(
                         runBankWrite("Abruf laden", vault) { }
                         problems += "${connection.displayName}: " +
                             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                        recordSyncLog(
+                            vault, connection.id,
+                            if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
+                            CoreSyncLogOutcome.ERROR,
+                            e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, 0,
+                        )
                         if (markScaBlock) {
                             try {
                                 withContext(Dispatchers.IO) {
@@ -3032,6 +3097,12 @@ class AppViewModel(
                         _state.update { it.copy(syncChallenge = null, syncFetching = false, syncRetrying = false) }
                         // Auch ein Fehler kann nach dem Speichern kommen (persist.rs store_fetch):
                         // die gespeicherten Zahlen trotzdem neu lesen (#2809 review).
+                        recordSyncLog(
+                            vault, connection.id,
+                            if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
+                            CoreSyncLogOutcome.ERROR,
+                            e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, 0,
+                        )
                         runBankWrite("Abruf laden", vault) { }
                         problems += "${connection.displayName}: " +
                             (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
@@ -3123,6 +3194,7 @@ class AppViewModel(
         // an der Prüfung oben vorbeikommen (#2660 review).
         syncStarting = true
         activeSyncConnectionId = connectionId
+        activeSyncSource = CoreSyncLogSource.MANUAL
         // A new retrieval does not throw away an undismissed error: only a newer error or the close
         // button removes it — otherwise a quick retry erases the message before it is read.
         _state.update {
@@ -3346,7 +3418,13 @@ class AppViewModel(
 
     private suspend fun finishSync(summary: SyncSummary, vault: OwnVault?) {
         val connectionId = activeSyncConnectionId
+        val source = activeSyncSource
         closeSync()
+        recordSyncLog(
+            vault, connectionId, source,
+            if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
+            summary.notice(), summary.transactionsImported,
+        )
         _state.update {
             it.copy(
                 syncBusy = false,
@@ -3378,7 +3456,10 @@ class AppViewModel(
         if (vault != null) runBankWrite("Abruf laden", vault) { }
     }
 
-    private fun failSync(e: Throwable) {
+    private suspend fun failSync(e: Throwable) {
+        val connectionId = activeSyncConnectionId
+        val source = activeSyncSource
+        val vault = ownVault
         closeSync()
         val message = e.message.orEmpty()
         val reason =
@@ -3389,6 +3470,7 @@ class AppViewModel(
             } else {
                 errorText("Abruf", e)
             }
+        recordSyncLog(vault, connectionId, source, CoreSyncLogOutcome.ERROR, reason, 0)
         _state.update {
             it.copy(
                 syncBusy = false,
@@ -3491,6 +3573,68 @@ class AppViewModel(
                         }
                     }.onFailure { e ->
                         _state.update { it.copy(merchantError = errorText("Händler lesen", e)) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Liest das Abrufprotokoll aus dem eigenen Tresor (#238). Demo hat keins. */
+    fun loadSyncLog() {
+        val vault = settingsVault()
+        if (vault == null) {
+            _state.update {
+                it.copy(
+                    syncLog = emptyList(),
+                    syncLogError = "Das Abrufprotokoll liegt im eigenen Tresor. Im Demo-Modus gibt es keins.",
+                )
+            }
+            return
+        }
+        syncLogLoad = viewModelScope.launch(Dispatchers.IO) {
+            writeLock.withLock {
+                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                val read = runCatching {
+                    vault.listSyncLog(
+                        CoreSyncLogFilter(connectionId = null, onlyErrors = false, search = null, limit = 0u),
+                    ).map(VaultSnapshotMapper::syncLogEntry)
+                }
+                synchronized(recipientLock) {
+                    if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    read.onSuccess { entries ->
+                        _state.update { it.copy(syncLog = entries, syncLogError = null) }
+                    }.onFailure { e ->
+                        _state.update { it.copy(syncLogError = errorText("Abrufprotokoll lesen", e)) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Leert das Abrufprotokoll im eigenen Tresor; der Kern löscht alle Zeilen (#238). */
+    /** Ein abgeschlossener Abruf schreibt genau eine Zeile — auch wenn das Protokoll Lesen scheitert. */
+    private suspend fun recordSyncLog(
+        vault: OwnVault?, connectionId: Long?, source: CoreSyncLogSource,
+        outcome: CoreSyncLogOutcome, message: String, imported: Int,
+    ) {
+        if (vault == null || connectionId == null) return
+        withContext(Dispatchers.IO) {
+            runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+        }
+    }
+
+    fun clearSyncLog() {
+        val vault = settingsVault() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            writeLock.withLock {
+                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                val written = runCatching { vault.clearSyncLog() }
+                synchronized(recipientLock) {
+                    if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                    written.onSuccess {
+                        _state.update { it.copy(syncLog = emptyList(), syncLogError = null) }
+                    }.onFailure { e ->
+                        _state.update { it.copy(syncLogError = errorText("Abrufprotokoll leeren", e)) }
                     }
                 }
             }
@@ -3746,7 +3890,10 @@ class AppViewModel(
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
                 .filter { f.to == null || !it.bookingDate.isAfter(f.to) }
                 .filter { b ->
-                    q.isEmpty() || listOf(b.counterparty, b.purpose, b.note, b.reference.orEmpty())
+                    q.isEmpty() || listOf(
+                        b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
+                        b.merchantName, b.bookingText,
+                    )
                         .any { it.contains(q, ignoreCase = true) }
                 }
                 .map { b ->
