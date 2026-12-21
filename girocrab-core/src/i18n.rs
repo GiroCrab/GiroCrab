@@ -379,6 +379,12 @@ fn english(de: &str) -> Option<&'static str> {
         "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
             "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
         }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
+            "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
+            "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
+        }
         "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden." => {
             "{0} of {1} orders from the bank could not be read."
         }
@@ -869,6 +875,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Datei enthält keine Mandate." => "The file contains no mandates.",
         "{0}: Daueraufträge – {1}" => "{0}: standing orders – {1}",
+        "{0}: Terminüberweisungen – {1}" => "{0}: scheduled transfers – {1}",
         "Sammelüberweisungen sind nur für FinTS-Konten möglich." => {
             "Batch transfers are only possible for FinTS accounts."
         }
@@ -1038,6 +1045,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Kartenumsätze" => "card transactions",
         "Depotbestand" => "holdings",
         "Daueraufträge" => "standing orders",
+        "Terminüberweisungen" => "scheduled transfers",
         "Kontoauszüge" => "statements",
         "diesen Auftrag" => "this order",
         "Die TAN-Eingabe für {0} wurde übersprungen." => "The TAN for {0} was skipped.",
@@ -2691,6 +2699,12 @@ fn english(de: &str) -> Option<&'static str> {
             "Create a REST app on developer.paypal.com with “Transaction Search” enabled."
         }
         "Secret derselben REST-App." => "Secret of the same REST app.",
+        "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen." => {
+            "PayPal has not yet granted “Transaction Search” to this app. Check the box under {0} and save; otherwise fetch again later."
+        }
+        " Das alte Zugriffsrecht konnte nicht abgemeldet werden." => {
+            " The old access token could not be revoked."
+        }
         "PayPal API-Benutzername" => "PayPal API username",
         "Nur für den Abruf per API-Signatur (klassische NVP-API): PayPal › Kontoeinstellungen › API-Zugriff." => {
             "Only for fetching via API signature (classic NVP API): PayPal › Account settings › API access."
