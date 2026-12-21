@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.sp
 /** 1:1 port of `Theme` in GiroCrabApp/Sources/GiroCrabUI/Formatting.swift + DESIGN.md. */
 object GiroColors {
     val Accent = Color(0xFF2563EB)          // AccentColor light
-    val AccentDark = Color(0xFF3B82F6)      // AccentColor dark
+    val AccentDark = Color(0xFF60A5FA)      // AccentColor dark (>= 4.5:1 on CanvasDark & CardDark; mirrors Linux Theme.qml)
     val Inflow = Color(0xFF047655)          // DESIGN.md inflow / Theme.inflowSpec light
     val InflowDark = Color(0xFF34D399)      // DESIGN.md inflow-dark
     val Negative = Color(0xFFB91C1C)        // DESIGN.md negative / Theme.negativeSpec
@@ -153,7 +153,7 @@ private val LightScheme = lightColorScheme(
 
 private val DarkScheme = darkColorScheme(
     primary = GiroColors.AccentDark,
-    onPrimary = Color.White,
+    onPrimary = GiroColors.CanvasDark,
     primaryContainer = GiroColors.AccentDark.copy(alpha = GiroColors.SelectionAlpha).compositeOver(GiroColors.CardDark),
     onPrimaryContainer = GiroColors.TextDark,
     secondary = GiroColors.InflowDark,

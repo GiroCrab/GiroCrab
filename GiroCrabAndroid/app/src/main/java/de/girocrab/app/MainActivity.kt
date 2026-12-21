@@ -157,7 +157,10 @@ class MainActivity : FragmentActivity() {
                     },
                     backupBusy = backup.busy,
                 )
-                GiroCrabIntro(skip = intent?.getBooleanExtra("skip_intro", false) == true)
+                GiroCrabIntro(
+                    skip = intent?.getBooleanExtra("skip_intro", false) == true,
+                    window = window,
+                )
                 backup.restoreFileName?.let { name ->
                     ImportPasswordDialog(
                         fileName = name,
@@ -1017,7 +1020,7 @@ private fun RulesListDialog(state: de.girocrab.app.model.AppUiState, vm: AppView
 
 /** Startup overlay: adaptive light/dark (system dark mode or 19:00-07:00), hero crab springs in, fades out after ~950 ms (`skip_intro` disables it). */
 @Composable
-private fun GiroCrabIntro(skip: Boolean) {
+private fun GiroCrabIntro(skip: Boolean, window: android.view.Window) {
     var show by rememberSaveable { mutableStateOf(!skip) }
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -1028,7 +1031,19 @@ private fun GiroCrabIntro(skip: Boolean) {
         }
     }
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
-    val dark = androidx.compose.foundation.isSystemInDarkTheme() || hour >= 19 || hour < 7
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = systemDark || hour >= 19 || hour < 7
+    androidx.compose.runtime.DisposableEffect(window, show, dark, systemDark) {
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        if (show) {
+            controller.isAppearanceLightStatusBars = !dark
+        }
+        onDispose {
+            if (show) {
+                controller.isAppearanceLightStatusBars = !systemDark
+            }
+        }
+    }
     val bg = androidx.compose.ui.graphics.Color(if (dark) 0xFF000000 else 0xFFF2F2F7)
     val fg = androidx.compose.ui.graphics.Color(if (dark) 0xFFF9FAFB else 0xFF111827)
     val sub = androidx.compose.ui.graphics.Color(if (dark) 0xFF9CA3AF else 0xFF6B7280)

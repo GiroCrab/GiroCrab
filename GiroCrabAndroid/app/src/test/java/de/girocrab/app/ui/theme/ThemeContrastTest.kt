@@ -63,6 +63,7 @@ class ThemeContrastTest {
             "WarningDark" to GiroColors.WarningDark,
             "InvestDark" to GiroColors.InvestDark,
             "LoanDark" to GiroColors.LoanDark,
+            "AccentDark" to GiroColors.AccentDark,
         )
         val surfaces = listOf("CanvasDark" to GiroColors.CanvasDark, "CardDark" to GiroColors.CardDark)
         for ((name, fg) in tokens) {
@@ -74,11 +75,5 @@ class ThemeContrastTest {
                 )
             }
         }
-        // AccentDark mirrors Apple's AccentColor asset (#3B82F6): >= 4.5:1 on CanvasDark (4.85:1).
-        val accentOnCanvas = contrastRatio(GiroColors.AccentDark, GiroColors.CanvasDark)
-        assertTrue(
-            "Dark AccentDark on CanvasDark contrast %.2f < 4.5".format(accentOnCanvas),
-            accentOnCanvas >= 4.5,
-        )
     }
 }
