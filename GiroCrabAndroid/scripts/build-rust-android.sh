@@ -138,7 +138,13 @@ if (( ! BINDINGS_ONLY )); then
   mkdir -p "$JNI_DIR"
   for abi in "${ABIS[@]}"; do
     echo "==> Building $CRATE ($PROFILE) for $abi"
-    cargo ndk -t "$abi" -P 26 -o "$JNI_DIR" build -p "$CRATE" --lib \
+    # Android 15+ requires 16 KB ELF LOAD segment alignment for 64-bit ABIs; NDK r27
+    # still defaults to 4 KB unless max-page-size=16384 is passed explicitly.
+    abi_rustflags="${RUSTFLAGS:-}"
+    case "$abi" in
+      arm64-v8a|x86_64) abi_rustflags="${abi_rustflags:+$abi_rustflags }-C link-arg=-Wl,-z,max-page-size=16384" ;;
+    esac
+    RUSTFLAGS="$abi_rustflags" cargo ndk -t "$abi" -P 26 -o "$JNI_DIR" build -p "$CRATE" --lib \
       "${BUILD_FLAGS[@]}" --target-dir "$TARGET_DIR"
     [[ -f "$(so_path "$abi")" ]] || { echo "error: $abi produced no $(so_path "$abi")" >&2; exit 1; }
   done
